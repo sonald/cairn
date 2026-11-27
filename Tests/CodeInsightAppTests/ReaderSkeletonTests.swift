@@ -425,6 +425,53 @@ struct ReaderSkeletonTests {
         try await Task.sleep(for: .milliseconds(200))
         #expect(fake.callCount == 8)
     }
+
+    /// `.ts` and `.tsx` parse the same bytes with different grammars, so a
+    /// scored `.ts` skeleton never stands in for the `.tsx` file.
+    @Test(.timeLimit(.minutes(2)))
+    func theSameBytesAsTsAndTsxAreScoredSeparately() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("overview-variant-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var lines = ["function main() {", "    const total = run(3);", "    console.log(total);", "}", "",
+                     "function run(n: number): number {", "    const a = step(n);", "    return a + 1;", "}", "",
+                     "function step(n: number): number {", "    return n + 1;", "}"]
+        for index in 0..<40 { lines += ["", "function helper\(index)(x: number): number {", "    const y = x + \(index);", "    return y * 2;", "}"] }
+        let bytes = Array((lines.joined(separator: "\n") + "\n").utf8)
+        let ts = root.appendingPathComponent("same.ts"), tsx = root.appendingPathComponent("same.tsx")
+        try Data(bytes).write(to: ts)
+        try Data(bytes).write(to: tsx)
+
+        let fake = FakeJev()
+        let controller = ReaderViewController()
+        controller.overviewScoring = OverviewScoring(
+            keyRevision: { 0 }, isConfigured: { true }, allows: { _ in true },
+            cache: JevScoreCache(directory: root.appendingPathComponent("cache")),
+            score: { try await fake.score($0) }
+        )
+        func text(variant: String?, scored: Bool) throws -> String {
+            let questions = try #require(SkeletonQuestions(bytes: bytes, language: .typescript, variant: variant))
+            let scores = scored ? Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, 1.0) }) : [:]
+            return try #require(distillSkeleton(bytes: bytes, language: .typescript, variant: variant, scores: scores))
+                .map(\.text).joined(separator: "\n")
+        }
+        #expect(try text(variant: "tsx", scored: false) != text(variant: nil, scored: true))
+
+        controller.display(ts, source: { _ in bytes }, languageMode: LanguageMode(language: .typescript))
+        let window = makeWindow(controller)
+        defer { window.close() }
+        controller.setReadingHeightLevel(.overview)
+        #expect(await waitUntil { fake.callCount == 1 })
+        let questions = try #require(SkeletonQuestions(bytes: bytes, language: .typescript))
+        fake.answer(.success(Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, 1.0) })))
+        let scoredTs = try text(variant: nil, scored: true)
+        #expect(await waitUntil { controller.selfTestSkeleton?.text == scoredTs })
+
+        // The `.tsx` file starts from its own rule skeleton and is sent itself.
+        controller.display(tsx, source: { _ in bytes }, languageMode: LanguageMode(language: .typescript, variant: "tsx"))
+        #expect(controller.selfTestSkeleton?.text == (try text(variant: "tsx", scored: false)))
+        #expect(await waitUntil { fake.callCount == 2 })
+    }
 }
 
 /// Answers each scoring call when the test says so, in call order. It

@@ -469,17 +469,17 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var shownSkeleton: (source: ContentID, overview: SkeletonOverview)?
     /// The most recently used skeletons, last most recent.
     private var skeletonCache: [SkeletonEntry] = []
-    private var skeletonTask: (contentID: ContentID, language: LanguageID, scored: Bool, task: Task<Void, Never>)?
+    private var skeletonTask: (source: SkeletonSource, scored: Bool, task: Task<Void, Never>)?
     /// Jev scoring for Overview; set only on a window's primary reader.
     /// Without it Overview never goes online.
     var overviewScoring: OverviewScoring?
     /// `run` tells a request from an earlier one for the same content.
-    private var scoringTask: (contentID: ContentID, run: Int, task: Task<Void, Never>)?
+    private var scoringTask: (source: SkeletonSource, run: Int, task: Task<Void, Never>)?
     private var scoringRuns = 0
     /// The key revision last seen, whether a key was saved then, and the
     /// content not to send again until the key changes (failed or too large).
     private var scoringKey: (revision: Int, configured: Bool)?
-    private var scoringSkipped: Set<ContentID> = []
+    private var scoringSkipped: Set<SkeletonSource> = []
     /// "Refining the overview…", in the skeleton's top trailing corner.
     private let scoringIndicator = NSStackView()
     /// Where to land once a pending skeleton arrives.
@@ -3507,7 +3507,7 @@ extension ReaderViewController {
         else { return hideSkeleton(landingOn: sourceLine, returningTo: anchor) }
         // The place to go back to belongs to one content.
         if skeletonReturn?.contentID != document.contentID { skeletonReturn = nil }
-        if scoringTask?.contentID != document.contentID { cancelScoring() }
+        if scoringTask?.source != SkeletonSource(document) { cancelScoring() }
         let scoring = scoringAllowed(for: file)
         guard let entry = skeletonEntry(for: document, scoring: scoring, landingOn: sourceLine, marksLanding: marksLanding)
         else { return }
@@ -3538,10 +3538,10 @@ extension ReaderViewController {
         for document: ReaderDocument, scoring: Bool, landingOn sourceLine: Int?, marksLanding: Bool
     ) -> SkeletonEntry? {
         let language = document.languageMode.language
+        let source = SkeletonSource(document)
         func cached(scored: Bool) -> SkeletonEntry? {
-            guard let index = skeletonCache.lastIndex(where: {
-                $0.contentID == document.contentID && $0.language == language && $0.scored == scored
-            }) else { return nil }
+            guard let index = skeletonCache.lastIndex(where: { $0.source == source && $0.scored == scored })
+            else { return nil }
             let entry = skeletonCache.remove(at: index)
             skeletonCache.append(entry)
             return entry
@@ -3557,7 +3557,7 @@ extension ReaderViewController {
         skeletonTask = nil
         pendingSkeletonLanding = nil
         let entry = SkeletonEntry(
-            contentID: document.contentID, language: language, scored: scores != nil,
+            source: source, scored: scores != nil,
             overview: SkeletonOverview(source: document, scores: scores ?? [:])
         )
         remember(entry)
@@ -3566,9 +3566,7 @@ extension ReaderViewController {
 
     // ponytail: eight entries cover switching between a few tabs at Overview.
     private func remember(_ entry: SkeletonEntry) {
-        skeletonCache.removeAll {
-            $0.contentID == entry.contentID && $0.language == entry.language && $0.scored == entry.scored
-        }
+        skeletonCache.removeAll { $0.source == entry.source && $0.scored == entry.scored }
         skeletonCache.append(entry)
         if skeletonCache.count > 8 { skeletonCache.removeFirst() }
     }
@@ -3590,13 +3588,14 @@ extension ReaderViewController {
     /// Sends the shown file's questions, once per content until the key
     /// changes; meanwhile the rule skeleton shows with a corner indicator.
     private func startScoring(_ document: ReaderDocument) {
-        guard let scoring = overviewScoring, scoringTask?.contentID != document.contentID,
-              !scoringSkipped.contains(document.contentID), shownSkeleton?.source == document.contentID
+        let source = SkeletonSource(document)
+        guard let scoring = overviewScoring, scoringTask?.source != source,
+              !scoringSkipped.contains(source), shownSkeleton?.source == document.contentID
         else { return }
         scoringIndicator.isHidden = false
         scoringRuns += 1
         let run = scoringRuns
-        scoringTask = (document.contentID, run, Task { [weak self] in
+        scoringTask = (source, run, Task { [weak self] in
             let outcome = await Self.score(document, with: scoring)
             self?.finishScoring(outcome, for: document, run: run)
         })
@@ -3635,14 +3634,12 @@ extension ReaderViewController {
         switch outcome {
         case .scored(let overview):
             let line = topSourceLine()
-            remember(SkeletonEntry(
-                contentID: document.contentID, language: document.languageMode.language, scored: true, overview: overview
-            ))
+            remember(SkeletonEntry(source: SkeletonSource(document), scored: true, overview: overview))
             refreshSkeleton(landingOn: line)
         case .notAsked:
-            scoringSkipped.insert(document.contentID)
+            scoringSkipped.insert(SkeletonSource(document))
         case .failed(let error):
-            scoringSkipped.insert(document.contentID)
+            scoringSkipped.insert(SkeletonSource(document))
             onNotice?(Self.scoringFailure(error))
         case .cancelled:
             break
@@ -3747,13 +3744,12 @@ extension ReaderViewController {
     private func awaitSkeleton(
         for document: ReaderDocument, scores: [String: Double]?, landingOn sourceLine: Int?, marksLanding: Bool
     ) {
-        let language = document.languageMode.language
+        let source = SkeletonSource(document)
         let scored = scores != nil
-        if skeletonTask?.contentID != document.contentID || skeletonTask?.language != language
-            || skeletonTask?.scored != scored {
+        if skeletonTask?.source != source || skeletonTask?.scored != scored {
             skeletonTask?.task.cancel()
             pendingSkeletonLanding = nil
-            skeletonTask = (document.contentID, language, scored, Task.detached(priority: .userInitiated) { [weak self] in
+            skeletonTask = (source, scored, Task.detached(priority: .userInitiated) { [weak self] in
                 let overview = SkeletonOverview(source: document, scores: scores ?? [:])
                 guard !Task.isCancelled else { return }
                 await self?.finishSkeleton(overview, for: document, scored: scored)
@@ -3771,12 +3767,10 @@ extension ReaderViewController {
     }
 
     private func finishSkeleton(_ overview: SkeletonOverview?, for document: ReaderDocument, scored: Bool) {
-        let language = document.languageMode.language
-        guard skeletonTask?.contentID == document.contentID, skeletonTask?.language == language,
-              skeletonTask?.scored == scored
-        else { return }
+        let source = SkeletonSource(document)
+        guard skeletonTask?.source == source, skeletonTask?.scored == scored else { return }
         skeletonTask = nil
-        remember(SkeletonEntry(contentID: document.contentID, language: language, scored: scored, overview: overview))
+        remember(SkeletonEntry(source: source, scored: scored, overview: overview))
         let landing = pendingSkeletonLanding
         pendingSkeletonLanding = nil
         // No skeleton: the ordinary Overview keeps its own viewport.
@@ -3966,9 +3960,20 @@ extension ReaderViewController {
 }
 
 /// A distilled skeleton of one content; a nil overview means it has none.
-private struct SkeletonEntry {
+/// One content read in one grammar: the same bytes as `.ts` and `.tsx` parse
+/// differently, so their skeletons and scores are separate.
+private struct SkeletonSource: Hashable {
     let contentID: ContentID
-    let language: LanguageID
+    let mode: LanguageMode
+
+    init(_ document: ReaderDocument) {
+        contentID = document.contentID
+        mode = document.languageMode
+    }
+}
+
+private struct SkeletonEntry {
+    let source: SkeletonSource
     /// Distilled with Jev scores.
     let scored: Bool
     let overview: SkeletonOverview?
