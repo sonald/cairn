@@ -42,7 +42,7 @@ bash scripts/vendor-libgit2.sh
 bash scripts/make-app.sh
 ```
 
-Packaging defaults to ad-hoc signing. Developer ID signing, notarization, and stapling require separate configuration and verification. Generated files in `Sources/CLibGit2Vendored` must not be edited manually.
+Packaging signs with this Mac's Apple Development certificate when there is one, and ad-hoc otherwise. Developer ID signing, notarization, and stapling require separate configuration and verification. Generated files in `Sources/CLibGit2Vendored` must not be edited manually.
 
 ## Start reading
 

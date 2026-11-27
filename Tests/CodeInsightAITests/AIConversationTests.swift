@@ -41,8 +41,7 @@ struct AIConversationTests {
         let model = AIConversationModel(
             helper: { try helpers.get() },
             settings: { AIProviderSettings(wireProtocol: wire, baseURL: base, model: "deepseek-v4-pro") },
-            apiKey: { "test-key" },
-            consent: AIConsentStore(suiteName: NSTemporaryDirectory() + "cairn-ai-tests-\(UUID().uuidString)")
+            apiKey: { "test-key" }
         )
         let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: ["a.txt", "b.txt"], source: nil, sessions: [])
         return Fixture(model: model, snapshot: snapshot, helpers: helpers)
@@ -264,7 +263,7 @@ struct AIConversationTests {
         let model = AIGuideModel(
             helper: { try f.helpers.get() },
             settings: { AIProviderSettings(wireProtocol: .anthropic, baseURL: "http://127.0.0.1:\(provider.port)", model: "m") },
-            apiKey: { "k" }, consent: AIConsentStore(suiteName: NSTemporaryDirectory() + "guide-\(UUID().uuidString)"),
+            apiKey: { "k" },
             directory: directory)
         model.show(path: "a.txt", in: f.snapshot)
         #expect(model.guide == nil)

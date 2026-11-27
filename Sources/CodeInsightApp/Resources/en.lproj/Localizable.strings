@@ -915,8 +915,6 @@
 "ai.empty.needsSettings" = "Choose a provider and model in Settings → AI, and add an API key or sign in with ChatGPT, first.";
 "ai.empty.ready" = "Ask about this project's code. The model reads the current snapshot with Cairn's read-only tools; the line above each answer lists what it read, and each piece of code opens in the reader.";
 "ai.helper.missing" = "Cairn's AI helper is missing. In a development build, run scripts/build-ai-helper.sh.";
-"ai.consent.message" = "Questions send excerpts of this project's code, and of its commit messages and past changes, to %@. Allow it for this project?";
-"ai.consent.allow" = "Allow and Ask";
 "ai.step.list" = "List %@";
 "ai.step.read" = "Read %@";
 "ai.step.search" = "Search “%@”";
@@ -976,14 +974,12 @@
 "settings.ai.check.ok" = "Connected; the model can call tools.";
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";
 "settings.ai.check.timeout" = "No answer within 45 seconds.";
-"settings.ai.privacy" = "When you ask a question, the model reads this project's code through Cairn's read-only tools, and those excerpts are sent to the address above. Cairn asks once per project before sending; a model on localhost is not asked about.";
+"settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code through Cairn's read-only tools, and those excerpts, along with commit messages and past changes, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
 "settings.jev.section" = "Overview scoring (Jev)";
 "settings.jev.key" = "Jev key";
 "settings.jev.key.configured" = "A Jev key is saved.";
 "settings.jev.key.missing" = "No Jev key is saved.";
 "settings.jev.privacy" = "Once a key is saved, opening the Overview of a Rust, Python, TypeScript, JavaScript or Go file sends that file's code (comments, docstrings and blank lines removed) to TypeSafe's Jev service (api.typesafe.ai), which judges which functions and statements matter. Only the scores are stored on this Mac, not the code sent. Without a key, Overview uses local rules only and does not go online.";
-"settings.ai.consent.revoke" = "Forget Allowed Projects";
-"settings.ai.consent.revoke.confirm" = "Ask again before sending code from any project?";
 
 /* File guide panel */
 "panel.guide" = "Guide";
@@ -991,8 +987,6 @@
 "guide.generate" = "Write Guide";
 "guide.regenerate" = "Rewrite";
 "guide.stop" = "Stop";
-"guide.allow" = "Allow and Write";
-"guide.consent.message" = "Writing a guide sends excerpts of this project's code, and of its commit messages and past changes, to %@. Allow it for this project? Asking AI uses the same permission.";
 "guide.noFile" = "Open a file to read its guide.";
 "guide.empty" = "No guide for this file yet. The model reads the file and what it touches with Cairn's read-only tools, then writes how it is put together: its flows, the role of each part, and what to ask next. Every piece of code it names opens in the reader.";
 "guide.stale" = "The file changed since this guide was written; it may be out of date.";

@@ -84,10 +84,9 @@ public final class AIConversationModel {
         helper: @escaping @MainActor () throws -> AIHelper? = { try AIHelper.shared() },
         settings: @escaping @MainActor () -> AIProviderSettings = { AIProviderSettings.load() },
         apiKey: @escaping @MainActor () -> String? = { AIKeychain.read() },
-        hasKey: (@MainActor () -> Bool)? = nil,
-        consent: AIConsentStore = AIConsentStore()
+        hasKey: (@MainActor () -> Bool)? = nil
     ) {
-        access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() }, consent: consent)
+        access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() })
         run = AIRun(helper: helper, tools: AITools.specs, maxRounds: Self.maxRounds,
                     answerAbove: Self.answerAbove, trimAbove: Self.trimAbove)
         run.update = { [weak self] in self?.apply($0) }
@@ -98,10 +97,6 @@ public final class AIConversationModel {
     /// What stops a question about `project` now, if anything.
     public func blocker(project: URL?) -> Blocker? {
         access.blocker(project: snapshot?.root ?? project, helperConnected: run.connectedHelper != nil)
-    }
-
-    public func allowSending(project: URL) {
-        access.allow(project)
     }
 
     /// Starts a new conversation on `snapshot` when there is none, then asks.

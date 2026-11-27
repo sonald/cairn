@@ -42,7 +42,7 @@ bash scripts/vendor-libgit2.sh
 bash scripts/make-app.sh
 ```
 
-默认是 ad-hoc 签名。Developer ID 签名、公证和 staple 需要独立配置与验证。不要手工编辑 `Sources/CLibGit2Vendored` 的生成文件。
+本机有 Apple Development 证书时默认用它签名，否则用 ad-hoc 签名。Developer ID 签名、公证和 staple 需要独立配置与验证。不要手工编辑 `Sources/CLibGit2Vendored` 的生成文件。
 
 ## 开始阅读
 

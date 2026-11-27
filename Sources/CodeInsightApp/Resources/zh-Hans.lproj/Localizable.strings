@@ -915,8 +915,6 @@
 "ai.empty.needsSettings" = "请先在“设置 → AI”中选择服务商和模型，并填写 API 密钥或登录 ChatGPT。";
 "ai.empty.ready" = "就这个项目的代码提问。模型通过 Cairn 的只读工具阅读当前快照；回答上方的一行列出它读过什么，读过的代码点击即可打开。";
 "ai.helper.missing" = "找不到 Cairn 的 AI 辅助程序。开发构建请先运行 scripts/build-ai-helper.sh。";
-"ai.consent.message" = "提问会把这个项目的代码片段，以及提交说明和历史改动，发送到 %@。允许这个项目这样做吗？";
-"ai.consent.allow" = "允许并提问";
 "ai.step.list" = "列出 %@";
 "ai.step.read" = "读取 %@";
 "ai.step.search" = "搜索“%@”";
@@ -976,14 +974,12 @@
 "settings.ai.check.ok" = "已连接，模型可以调用工具。";
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";
 "settings.ai.check.timeout" = "45 秒内没有回应。";
-"settings.ai.privacy" = "提问时，模型通过 Cairn 的只读工具阅读这个项目的代码，这些片段会发送到上面的地址。每个项目第一次发送前 Cairn 会先征得你的同意；本机（localhost）上的模型不需要。";
+"settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码，这些代码片段以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
 "settings.jev.section" = "概览评分（Jev）";
 "settings.jev.key" = "Jev 密钥";
 "settings.jev.key.configured" = "已保存 Jev 密钥。";
 "settings.jev.key.missing" = "尚未保存 Jev 密钥。";
 "settings.jev.privacy" = "填写后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的概览时，会把该文件的代码（已去掉注释、文档字符串和空行）发送到 TypeSafe 的 Jev 服务（api.typesafe.ai），由它判断哪些函数和语句重要；本机只保存评分，不保存发送的代码。不填写时，概览只用本地规则，不联网。";
-"settings.ai.consent.revoke" = "忘记已允许的项目";
-"settings.ai.consent.revoke.confirm" = "之后任何项目发送代码前都重新询问？";
 
 /* File guide panel */
 "panel.guide" = "导读";
@@ -991,8 +987,6 @@
 "guide.generate" = "生成导读";
 "guide.regenerate" = "重新生成";
 "guide.stop" = "停止";
-"guide.allow" = "允许并生成";
-"guide.consent.message" = "生成导读会把这个项目的代码片段，以及提交说明和历史改动，发送到 %@。允许这个项目这样做吗？AI 提问共用这项许可。";
 "guide.noFile" = "打开一个文件查看它的导读。";
 "guide.empty" = "这个文件还没有导读。模型会通过 Cairn 的只读工具阅读这个文件和它牵涉的代码，然后写出它是怎么搭起来的：有哪些流程、各部分负责什么、接下来值得问什么。导读里提到的代码点击即可在阅读区打开。";
 "guide.stale" = "文件在写导读之后改动过，内容可能已过时。";

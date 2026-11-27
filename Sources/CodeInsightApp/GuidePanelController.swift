@@ -194,8 +194,6 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             status = localized("ai.empty.needsSettings")
             showsSettings = true
         case .helperMissing: status = localized("ai.helper.missing")
-        case .needsConsent(let host):
-            status = localizedFormat("guide.consent.message", host)
         case nil: break
         }
         if path == nil { status = localized("guide.noFile") }
@@ -235,12 +233,11 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         if runningHere { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         let title: String
         if runningHere { title = localized("guide.stop") }
-        else if case .needsConsent = blocker { title = localized("guide.allow") }
         else { title = localized(guides.guide == nil ? "guide.generate" : "guide.regenerate") }
         actionButton.title = title
         actionButton.setAccessibilityLabel(title)
         actionButton.isEnabled = path != nil && !runningElsewhere
-            && (runningHere || blocker == nil || { if case .needsConsent = blocker { true } else { false } }())
+            && (runningHere || blocker == nil)
         render()
     }
 
@@ -285,10 +282,6 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
 
     @objc private func act(_ sender: Any?) {
         if guides.isRunningHere { return guides.cancel() }
-        if case .needsConsent = guides.blocker(project: appModel.projectRoot),
-           let root = guides.snapshot?.root ?? appModel.projectRoot {
-            guides.allowSending(project: root)
-        }
         guard guides.blocker(project: appModel.projectRoot) == nil else { return update() }
         let zh = Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true
         guides.generate(language: zh ? "Simplified Chinese" : "English")

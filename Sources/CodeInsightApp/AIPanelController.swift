@@ -27,18 +27,12 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private let turnsStack = NSStackView()
     private let placeholder = NSTextField(wrappingLabelWithString: "")
     private let placeholderButton = NSButton()
-    private let banner = NSStackView()
-    private let bannerLabel = NSTextField(wrappingLabelWithString: "")
-    private let bannerAllow = NSButton()
-    private let bannerCancel = NSButton()
     private let inputScroll = NSScrollView()
     /// A scroll view's own layer border does not draw; this plain view carries it.
     private let inputBox = NSView()
     private let input = AIInputTextView()
     private let sendButton = NSButton()
     private var turnViews: [AITurnView] = []
-    private var pendingQuestion: String?
-    private var pendingSelection: AIConversationModel.Selection?
     private var updateScheduled = false
 
     init(conversation: AIConversationModel, appModel: AppModel) {
@@ -106,27 +100,6 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
         ])
 
-        bannerLabel.font = .systemFont(ofSize: 12)
-        bannerAllow.title = localized("ai.consent.allow")
-        bannerAllow.bezelStyle = .rounded
-        bannerAllow.controlSize = .small
-        bannerAllow.target = self
-        bannerAllow.action = #selector(allowSending(_:))
-        bannerCancel.title = localized("settings.cancel")
-        bannerCancel.bezelStyle = .rounded
-        bannerCancel.controlSize = .small
-        bannerCancel.target = self
-        bannerCancel.action = #selector(cancelConsent(_:))
-        let bannerButtons = NSStackView(views: [bannerAllow, bannerCancel])
-        bannerButtons.spacing = 6
-        banner.setViews([bannerLabel, bannerButtons], in: .leading)
-        banner.orientation = .vertical
-        banner.alignment = .leading
-        banner.spacing = 6
-        banner.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
-        banner.wantsLayer = true
-        banner.isHidden = true
-
         input.delegate = self
         input.isRichText = false
         input.allowsUndo = true
@@ -165,13 +138,13 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         inputRow.spacing = 6
         inputRow.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
 
-        let column = NSStackView(views: [header, scrollView, banner, inputRow])
+        let column = NSStackView(views: [header, scrollView, inputRow])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 0
         column.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(column)
-        for view in [header, scrollView, banner, inputRow] {
+        for view in [header, scrollView, inputRow] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
         NSLayoutConstraint.activate([
@@ -222,10 +195,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         view.appearance = cairnAppearance(for: theme.variant)
         view.layer?.backgroundColor = theme.backgroundColor.cgColor
         header.layer?.backgroundColor = theme.chromeColor.cgColor
-        banner.layer?.backgroundColor = theme.chromeColor.cgColor
         snapshotLabel.textColor = theme.chromeSecondaryColor
         placeholder.textColor = theme.chromeSecondaryColor
-        bannerLabel.textColor = theme.foregroundColor
         input.textColor = theme.foregroundColor
         input.insertionPointColor = theme.foregroundColor
         input.backgroundColor = .clear
@@ -317,7 +288,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             text = localized("ai.empty.needsSettings")
             showsSettings = true
         case .helperMissing: text = localized("ai.helper.missing")
-        case .needsConsent, nil: text = localized("ai.empty.ready")
+        case nil: text = localized("ai.empty.ready")
         }
         if isEmpty {
             placeholder.stringValue = text
@@ -359,26 +330,15 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     // MARK: Asking
 
-    /// Asks `question` (or what is typed), after the first-use consent. A
-    /// question about a selection starts a new conversation.
+    /// Asks `question` (or what is typed). A question about a selection
+    /// starts a new conversation.
     func ask(_ question: String? = nil, about selection: AIConversationModel.Selection? = nil) {
         let text = (question ?? input.string).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        switch conversation.blocker(project: appModel.projectRoot) {
-        case .needsConsent(let host):
-            pendingQuestion = text
-            pendingSelection = selection
-            bannerLabel.stringValue = localizedFormat("ai.consent.message", host)
-            banner.isHidden = false
-            view.window?.makeFirstResponder(bannerAllow)
-            return
-        case .noProject, .needsSettings, .needsKey, .helperMissing:
+        guard conversation.blocker(project: appModel.projectRoot) == nil else {
             update()
             return
-        case nil:
-            break
         }
-        // After the checks, so a cancelled consent keeps the old conversation.
         if selection != nil { conversation.reset() }
         if question == nil { input.string = "" }
         input.didChangeText()
@@ -393,23 +353,6 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     @objc private func newConversation(_ sender: Any?) {
         conversation.reset()
-        focusInput()
-    }
-
-    @objc private func allowSending(_ sender: Any?) {
-        banner.isHidden = true
-        guard let root = appModel.projectRoot, let question = pendingQuestion else { return }
-        conversation.allowSending(project: root)
-        pendingQuestion = nil
-        ask(question, about: pendingSelection)
-        pendingSelection = nil
-        if input.string.trimmingCharacters(in: .whitespacesAndNewlines) == question { input.string = "" }
-    }
-
-    @objc private func cancelConsent(_ sender: Any?) {
-        banner.isHidden = true
-        pendingQuestion = nil
-        pendingSelection = nil
         focusInput()
     }
 

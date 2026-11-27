@@ -15,7 +15,6 @@ struct AISettingsView: View {
     @State private var checking = false
     @State private var checkResult: String?
     @State private var checkPassed = false
-    @State private var confirmsRevoke = false
     @State private var models: [String] = []
     @State private var modelsError: String?
     @State private var loadingModels = false
@@ -109,14 +108,6 @@ struct AISettingsView: View {
                 Text(localized("settings.ai.privacy"))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button(localized("settings.ai.consent.revoke")) { confirmsRevoke = true }
-                    .confirmationDialog(localized("settings.ai.consent.revoke.confirm"),
-                                        isPresented: $confirmsRevoke, titleVisibility: .visible) {
-                        Button(localized("settings.ai.consent.revoke"), role: .destructive) {
-                            AIConsentStore().revokeAll()
-                        }
-                        Button(localized("settings.cancel"), role: .cancel) {}
-                    }
             }
             Section(localized("settings.jev.section")) {
                 HStack {

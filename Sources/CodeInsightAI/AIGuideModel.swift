@@ -57,10 +57,9 @@ public final class AIGuideModel {
         settings: @escaping @MainActor () -> AIProviderSettings = { AIProviderSettings.load() },
         apiKey: @escaping @MainActor () -> String? = { AIKeychain.read() },
         hasKey: (@MainActor () -> Bool)? = nil,
-        consent: AIConsentStore = AIConsentStore(),
         directory: URL = AIGuideModel.defaultDirectory
     ) {
-        access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() }, consent: consent)
+        access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() })
         self.directory = directory
         run = AIRun(
             helper: helper, tools: AITools.specs + [AIGuide.submitTool], maxRounds: AIGuide.maxRounds,
@@ -85,7 +84,6 @@ public final class AIGuideModel {
         access.blocker(project: snapshot?.root ?? project, helperConnected: run.connectedHelper != nil)
     }
 
-    public func allowSending(project: URL) { access.allow(project) }
 
     /// Brings `path` of `snapshot` to the front and loads its saved guide.
     public func show(path: String, in snapshot: AISnapshot) {

@@ -1,7 +1,7 @@
 import Foundation
 
-/// What every AI feature checks before code goes out: settings, key, helper,
-/// and the user's permission to send this project to the provider's host.
+/// What every AI feature checks before code goes out: settings, key and
+/// helper. Saving a provider is the consent to send code to it.
 @MainActor
 public struct AIAccess {
     /// Why a request cannot be sent yet.
@@ -10,8 +10,6 @@ public struct AIAccess {
         case needsSettings
         case needsKey
         case helperMissing
-        /// Code from this project has not been allowed to go to this host.
-        case needsConsent(host: String)
     }
 
     let settings: @MainActor () -> AIProviderSettings
@@ -19,24 +17,15 @@ public struct AIAccess {
     /// Whether a key is stored, without reading it: reading the secret can
     /// raise a Keychain prompt, so only sending does.
     let hasKey: @MainActor () -> Bool
-    let consent: AIConsentStore
 
     /// What stops a request about `project` now, if anything.
     func blocker(project: URL?, helperConnected: Bool) -> Blocker? {
-        guard let project else { return .noProject }
+        guard project != nil else { return .noProject }
         let settings = settings()
         guard settings.isComplete else { return .needsSettings }
         if !settings.isLocal, !(settings.wireProtocol == .chatGPT ? ChatGPTAccount.isSignedIn() : hasKey()) { return .needsKey }
         if AIHelper.locate() == nil, !helperConnected { return .helperMissing }
-        if !settings.isLocal, let host = settings.host, !consent.allows(project, host: host) {
-            return .needsConsent(host: host)
-        }
         return nil
-    }
-
-    func allow(_ project: URL) {
-        guard let host = settings().host else { return }
-        consent.allow(project, host: host)
     }
 
     /// The provider settings for the helper; reads the key, or gets a fresh

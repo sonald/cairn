@@ -62,7 +62,7 @@ public struct AIProviderSettings: Equatable, Sendable {
 
     public var isComplete: Bool { host != nil && !model.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    /// A model on this machine sees nothing leave it, so it needs no consent.
+    /// A model on this machine needs no key.
     public var isLocal: Bool {
         guard let host = host?.lowercased() else { return false }
         return host == "localhost" || host == "127.0.0.1" || host == "::1" || host.hasSuffix(".localhost")
@@ -151,38 +151,5 @@ public final class KeychainKey: @unchecked Sendable {
         item[kSecValueData as String] = Data(key.utf8)
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-}
-
-/// Projects whose code the user agreed to send to a provider host.
-public struct AIConsentStore: Sendable {
-    /// v2: what is sent grew to commit messages and past changes, so
-    /// projects allowed before are asked again.
-    private static let key = "ai.consentedProjects.v2"
-    private let defaultsSuite: String?
-
-    public init(suiteName: String? = nil) { defaultsSuite = suiteName }
-
-    private var defaults: UserDefaults { defaultsSuite.flatMap(UserDefaults.init(suiteName:)) ?? .standard }
-
-    private static func entry(_ project: URL, host: String) -> String {
-        host.lowercased() + "\t" + project.resolvingSymlinksInPath().standardizedFileURL.path
-    }
-
-    public func allows(_ project: URL, host: String) -> Bool {
-        (defaults.stringArray(forKey: Self.key) ?? []).contains(Self.entry(project, host: host))
-    }
-
-    public func allow(_ project: URL, host: String) {
-        var entries = defaults.stringArray(forKey: Self.key) ?? []
-        let entry = Self.entry(project, host: host)
-        guard !entries.contains(entry) else { return }
-        entries.append(entry)
-        defaults.set(entries, forKey: Self.key)
-    }
-
-    public func revokeAll() {
-        defaults.removeObject(forKey: Self.key)
-        defaults.removeObject(forKey: "ai.consentedProjects")
     }
 }

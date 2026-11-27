@@ -4,7 +4,11 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUTPUT_DIR="${CAIRN_OUTPUT_DIR:-$REPO_ROOT/.build/distribution}"
-SIGNING_IDENTITY="${CAIRN_CODESIGN_IDENTITY:--}"
+# Default: this Mac's Apple Development certificate, else ad-hoc. A
+# certificate keeps the app's identity across rebuilds, so the Keychain's
+# "Always Allow" for its saved keys holds; ad-hoc changes it every build.
+SIGNING_IDENTITY="${CAIRN_CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')}"
+SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
 BUNDLE_IDENTIFIER="${CAIRN_BUNDLE_IDENTIFIER:-dev.cairn.Cairn}"
 NOTARY_PROFILE="${CAIRN_NOTARY_PROFILE:-}"
 APPLE_ID="${CAIRN_NOTARY_APPLE_ID:-}"
@@ -261,6 +265,7 @@ fi
 codesign "${app_sign_args[@]}" "$APP"
 rm -f "$ADHOC_ENTITLEMENTS"
 codesign --verify --strict --verbose=2 "$APP"
+echo "signed with: $SIGNING_IDENTITY"
 
 ditto -c -k --keepParent "$APP" "$ZIP"
 
@@ -282,7 +287,7 @@ if [[ ${#notary_args[@]} -gt 0 ]]; then
     rm -f "$ZIP"
     ditto -c -k --keepParent "$APP" "$ZIP"
 else
-    echo "No notarization credentials; completed ad-hoc signed bundle flow."
+    echo "No notarization credentials; bundle is signed but not notarized."
 fi
 
 echo "app: $APP"
