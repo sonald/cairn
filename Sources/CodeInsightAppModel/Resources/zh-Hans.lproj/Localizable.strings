@@ -255,7 +255,7 @@
 "model.query.suggest.comment" = "只在注释里找";
 "model.query.suggest.or" = "任一个都算";
 "model.query.suggest.near" = "放宽为相距 10 行以内";
-"model.query.suggest.distance" = "把行距放宽到三倍";
+"model.query.suggest.distance" = "放宽匹配项之间的行距";
 "model.query.suggest.area" = "不限区域";
 "model.query.suggest.exclude" = "取消最后一个排除条件";
 "model.query.suggest.code" = "去掉注释和字符串里的命中";

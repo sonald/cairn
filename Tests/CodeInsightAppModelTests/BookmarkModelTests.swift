@@ -366,9 +366,9 @@ func bookmarkModelRetainsLoadRescueAndDirtyMemoryWhenPersistenceFails() throws {
     #expect(try BookmarkStore(fileURL: fileURL).rawBytes() == corrupt)
 
     try FileManager.default.removeItem(at: fileURL)
-    try Data().write(to: fileURL)
     let blockedURL = fileURL.appendingPathComponent("bookmarks.json")
     let dirty = BookmarkModel(store: BookmarkStore(fileURL: blockedURL))
+    try Data().write(to: fileURL)
     let record = bookmarkPanelRecord(
         id: "00000000-0000-4000-8000-000000000107",
         path: "src/dirty.rs", symbolName: nil, note: "", updatedAt: .now
@@ -380,8 +380,8 @@ func bookmarkModelRetainsLoadRescueAndDirtyMemoryWhenPersistenceFails() throws {
 }
 
 @MainActor
-@Test
-func bookmarkModelNeverOverwritesAStoreThatCouldNotBeRead() throws {
+@Test(arguments: [false, true])
+func bookmarkModelNeverOverwritesAStoreThatCouldNotBeRead(blockParent: Bool) throws {
     let fileURL = bookmarkModelTestFileURL()
     defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
     let store = BookmarkStore(fileURL: fileURL)
@@ -391,8 +391,10 @@ func bookmarkModelNeverOverwritesAStoreThatCouldNotBeRead() throws {
         updatedAt: Date(timeIntervalSince1970: 20)
     )])
     let saved = try store.rawBytes()
-    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: fileURL.path)
-    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path) }
+    let blocked = blockParent ? fileURL.deletingLastPathComponent() : fileURL
+    let permissions = blockParent ? 0o700 : 0o600
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: blocked.path) }
 
     let model = BookmarkModel(store: store)
     #expect(model.storageError == .unreadable)
@@ -401,9 +403,8 @@ func bookmarkModelNeverOverwritesAStoreThatCouldNotBeRead() throws {
         id: "00000000-0000-4000-8000-00000000010b",
         path: "src/added.rs", symbolName: nil, note: "", updatedAt: .now
     )
+    try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: blocked.path)
     #expect(model.toggle(added) == .rejected)
-
-    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: fileURL.path)
     #expect(try store.rawBytes() == saved)
 }
 

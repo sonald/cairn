@@ -2628,7 +2628,8 @@ func exclusionRulesRefreshIndexKeepTabsAndPersistOutsideTheRepository() async th
     let tabs = model.tabStrip.tabs.count
     #expect(model.fileTree?.ruleExcludedPaths == [])
 
-    try model.updatePathRules(lines: ["vendor/", "!build/"], leaving: nil)
+    let comment = "#" + String(repeating: "a", count: ProjectPathRulesStore.maximumLineBytes - 3)
+    try model.updatePathRules(lines: ["vendor/", "!build/", comment + "路径"], leaving: nil)
     #expect(await testWaitUntil("refreshed") { model.snapshotPhase == .fullReady && !model.isRefreshingIndex })
     #expect(model.fileTree?.ruleExcludedPaths == ["vendor"])
     guard case let .ready(session, _) = model.projectState else {
@@ -2644,7 +2645,7 @@ func exclusionRulesRefreshIndexKeepTabsAndPersistOutsideTheRepository() async th
     #expect(!FileManager.default.fileExists(atPath: fixture.root.appendingPathComponent(".cairnignore").path))
     let reopened = AppModel(sessionURL: sessionURL, indexService: ProjectIndexService())
     reopened.openProject(root: fixture.root)
-    #expect(reopened.pathRules.lines == ["vendor/", "!build/"])
+    #expect(reopened.pathRules.lines == ["vendor/", "!build/", comment])
     #expect(await testWaitUntil("reopened ready") { reopened.snapshotPhase == .fullReady })
     #expect(reopened.fileTree?.ruleExcludedPaths == ["vendor"])
 }

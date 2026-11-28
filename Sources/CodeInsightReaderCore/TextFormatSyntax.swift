@@ -807,10 +807,14 @@ struct TextLexer {
                     var matched = false
                     while i < end {
                         let le = min(lineEnd(i), end)
-                        let content = heredoc.stripTabs ? skipSpaces(i, le) : i
-                        if word(content, trimEnd(content, le)) == heredoc.delimiter {
+                        let contentEnd = le > i && s[le - 1] == 0x0D ? le - 1 : le
+                        var content = i
+                        if heredoc.stripTabs {
+                            while content < contentEnd, s[content] == 0x09 { content += 1 }
+                        }
+                        if s[content..<contentEnd].elementsEqual(heredoc.delimiter.utf16) {
                             emit(bodyStart, i, .string)
-                            emit(content, trimEnd(content, le), .keyword)
+                            emit(content, contentEnd, .keyword)
                             i = min(end, le + 1)
                             matched = true
                             break
@@ -889,7 +893,9 @@ struct TextLexer {
                     i = max(varEnd, i + 1)
                     expectsCommand = false
                 }
-            case 0x3C where char(i + 1) == 0x3C && char(i + 2) != 0x3C:
+            case 0x3C where char(i + 1) == 0x3C && char(i + 2) == 0x3C:
+                i += 3
+            case 0x3C where char(i + 1) == 0x3C:
                 var j = i + 2
                 var strip = false
                 if char(j) == 0x2D { strip = true; j += 1 }

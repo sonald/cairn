@@ -255,7 +255,7 @@
 "model.query.suggest.comment" = "Search only comments";
 "model.query.suggest.or" = "Match either term";
 "model.query.suggest.near" = "Allow matches within 10 lines";
-"model.query.suggest.distance" = "Allow three times the line distance";
+"model.query.suggest.distance" = "Allow a larger line distance";
 "model.query.suggest.area" = "Search all areas";
 "model.query.suggest.exclude" = "Remove the last excluded term";
 "model.query.suggest.code" = "Skip comments and strings";

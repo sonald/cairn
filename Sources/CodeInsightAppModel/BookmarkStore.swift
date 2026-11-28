@@ -88,10 +88,18 @@ package struct BookmarkStore {
     }
 
     package func load() throws -> [BookmarkRecord] {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return [] }
+        let file: FileHandle
+        do {
+            file = try FileHandle(forReadingFrom: fileURL)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return []
+        } catch {
+            throw BookmarkStoreError.unreadable
+        }
+        defer { try? file.close() }
         let data: Data
         do {
-            data = try Data(contentsOf: fileURL)
+            data = try file.read(upToCount: Self.fileCap + 1) ?? Data()
         } catch {
             throw BookmarkStoreError.unreadable
         }
@@ -131,7 +139,7 @@ package struct BookmarkStore {
 
     package func rawBytes() throws -> Data {
         do {
-            return try Data(contentsOf: fileURL)
+            return try Data(contentsOf: fileURL, options: .mappedIfSafe)
         } catch {
             throw BookmarkStoreError.unreadable
         }

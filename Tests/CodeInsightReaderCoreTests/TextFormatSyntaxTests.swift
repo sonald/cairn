@@ -189,6 +189,11 @@ func shellHighlightsKeywordsVariablesStringsAndHeredocs() {
     // `in` after echo is an argument, not the loop keyword.
     #expect(result.filter { $0 == "keyword:in" }.count == 1)
     #expect(result.contains("number:42"))
+
+    let redirected = tokens(.shell, "cat <<-EOF\n EOF\nEOF \n\tEOF\ncat <<<word\necho 42")
+    #expect(redirected.contains("string: EOF\nEOF \n"))
+    #expect(redirected.contains("keyword:EOF"))
+    #expect(redirected.contains("number:42"))
 }
 
 @Test

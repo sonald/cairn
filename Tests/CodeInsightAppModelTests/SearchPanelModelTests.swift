@@ -850,6 +850,19 @@ func querySuggestionsFollowResultsAndFilterLearnedSyntax() throws {
     let relaxed = SearchPanelModel.suggestions(text: narrow.serialized, parsed: narrow, total: 0, truncated: false, testDirectory: nil, learned: [])
     #expect(relaxed.contains { $0.query.contains("near:10") && !$0.query.contains("same:fn") })
     #expect(relaxed.contains { !$0.query.contains("in:comment") })
+    for distance in [0, 2_000, Int.max - 1, Int.max] {
+        let query = try ProjectSearchQuery.parse("lock await near:\(distance)")
+        let suggested = SearchPanelModel.suggestions(text: query.serialized, parsed: query, total: 0,
+            truncated: false, testDirectory: nil, learned: []).first { $0.id == "relax.near" }
+        if distance == Int.max {
+            #expect(suggested == nil)
+        } else {
+            let suggestion = try #require(suggested)
+            let parsed = try ProjectSearchQuery.parse(suggestion.query)
+            let wider = try #require(parsed.near)
+            #expect(wider > distance)
+        }
+    }
     let broad = try ProjectSearchQuery.parse("lock await")
     let tightened = SearchPanelModel.suggestions(text: "lock await", parsed: broad, total: 5_001, truncated: true, testDirectory: "tests/", learned: [])
     #expect(tightened.map(\.query) == ["lock await same:fn", "lock await in:code", "lock await -path:tests/"])

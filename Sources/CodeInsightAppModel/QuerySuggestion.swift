@@ -64,8 +64,9 @@ extension SearchPanelModel {
                 var next = parsed; next.sameFunction = false; next.near = 10
                 add("relax.same", next.serialized, "near", feature: "near")
             }
-            if let near = parsed.near {
-                var next = parsed; next.near = min(333, near) * 3
+            if let near = parsed.near, near < Int.max {
+                var next = parsed
+                next.near = near > Int.max / 3 ? Int.max : max(1, near * 3)
                 add("relax.near", next.serialized, "distance")
             }
             if !parsed.includedAreas.isEmpty || !parsed.excludedAreas.isEmpty {

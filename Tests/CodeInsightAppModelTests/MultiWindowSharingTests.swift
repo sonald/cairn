@@ -132,10 +132,10 @@ func sharedBookmarkStoreRetainsDirtyTableForRetryAcrossWindows() throws {
         at: directory,
         withIntermediateDirectories: true
     )
-    try Data().write(to: blockedFile)
     let blockedURL = blockedFile.appendingPathComponent("bookmarks.json")
 
     let shared = SharedBookmarkStore(fileURL: blockedURL)
+    try Data().write(to: blockedFile)
     let windowA = BookmarkModel(sharedStore: shared)
     let windowB = BookmarkModel(sharedStore: shared)
 

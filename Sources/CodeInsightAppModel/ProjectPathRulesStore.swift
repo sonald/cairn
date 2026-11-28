@@ -36,8 +36,14 @@ struct ProjectPathRulesStore {
     }
 
     static func sanitized(_ lines: [String]) -> [String] {
-        Array(lines.prefix(maximumLineCount)).map { line in
-            line.utf8.count <= maximumLineBytes ? line : String(decoding: line.utf8.prefix(maximumLineBytes), as: UTF8.self)
+        lines.prefix(maximumLineCount).map { line in
+            let bytes = line.utf8
+            guard bytes.count > maximumLineBytes else { return line }
+            var end = bytes.index(bytes.startIndex, offsetBy: maximumLineBytes)
+            while end.samePosition(in: line.unicodeScalars) == nil {
+                bytes.formIndex(before: &end)
+            }
+            return String(line[..<end])
         }
     }
 

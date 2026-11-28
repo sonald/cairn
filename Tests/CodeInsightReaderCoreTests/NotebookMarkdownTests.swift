@@ -40,5 +40,8 @@ func notebookCellsBecomeMarkdownThatCellTextCannotBreak() throws {
     > ![](data:image/png;base64,iVBORw==)
     """)
     #expect(NotebookMarkdown.markdown(fromNotebook: Data("{\"a\": 1}".utf8)) == nil)
+    for json in [#"{"cells": []}"#, #"{"nbformat": 3, "cells": []}"#, #"{"nbformat": 5, "cells": []}"#] {
+        #expect(NotebookMarkdown.markdown(fromNotebook: Data(json.utf8)) == nil)
+    }
     #expect(NotebookMarkdown.markdown(fromNotebook: Data("not json".utf8)) == nil)
 }

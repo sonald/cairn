@@ -7,6 +7,7 @@ package enum NotebookMarkdown {
     /// `nil` when `data` is not an nbformat 4 notebook.
     package static func markdown(fromNotebook data: Data) -> String? {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              root["nbformat"] as? Int == 4,
               let cells = root["cells"] as? [[String: Any]]
         else { return nil }
         let metadata = root["metadata"] as? [String: Any]

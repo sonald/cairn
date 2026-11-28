@@ -83,15 +83,15 @@ public struct DiffCore: Sendable {
     }
 
     private func compareSupported(left: [UInt8], right: [UInt8]) -> Result {
-        let leftLines = splitLines(left)
-        let rightLines = splitLines(right)
-        guard max(leftLines.count, rightLines.count) <= Self.maximumLineCount else {
+        let (leftLines, leftCount) = splitLines(left)
+        let (rightLines, rightCount) = splitLines(right)
+        guard max(leftCount, rightCount) <= Self.maximumLineCount else {
             return Result(
                 hunks: [],
                 leftMarkers: [:],
                 rightMarkers: [:],
-                leftLineCount: leftLines.count,
-                rightLineCount: rightLines.count,
+                leftLineCount: leftCount,
+                rightLineCount: rightCount,
                 changeCount: 0,
                 truncated: true
             )
@@ -240,16 +240,22 @@ public struct DiffCore: Sendable {
         let facet: DeclarationFacet
     }
 
-    private func splitLines(_ bytes: [UInt8]) -> [HashedLine] {
-        guard !bytes.isEmpty else { return [] }
+    private func splitLines(_ bytes: [UInt8]) -> (lines: [HashedLine], count: Int) {
         var result: [HashedLine] = []
+        var count = 0
         var start = 0
         for index in bytes.indices where bytes[index] == 0x0A {
-            result.append(line(bytes, range: start..<(index + 1)))
+            count += 1
+            if count <= Self.maximumLineCount {
+                result.append(line(bytes, range: start..<(index + 1)))
+            }
             start = index + 1
         }
-        if start < bytes.count { result.append(line(bytes, range: start..<bytes.count)) }
-        return result
+        if start < bytes.count {
+            count += 1
+            if count <= Self.maximumLineCount { result.append(line(bytes, range: start..<bytes.count)) }
+        }
+        return (result, count)
     }
 
     private func line(_ bytes: [UInt8], range: Range<Int>) -> HashedLine {
