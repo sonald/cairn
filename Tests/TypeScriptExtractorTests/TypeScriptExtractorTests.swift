@@ -483,6 +483,7 @@ func wrongModeVariantAndInvalidUTF8FailBeforeParse() throws {
     }
 }
 
+#if DEBUG
 @Test
 func parserObserverIsZeroCalledForPreParseRejections() throws {
     let extractor = TypeScriptExtractor()
@@ -513,6 +514,7 @@ func parserObserverIsZeroCalledForPreParseRejections() throws {
         }
     }
 }
+#endif
 
 @Test
 func syntaxErrorNodesAreReported() throws {
@@ -659,8 +661,8 @@ private func tsLineRange(of needle: String, line number: Int, in source: String,
             let lineBytes = Array(line.utf8)
             let needleBytes = Array(needle.utf8)
             var hits = 0
-            for start in 0...(max(0, lineBytes.count - needleBytes.count)) {
-                if Array(lineBytes[start..<start + needleBytes.count]) == needleBytes {
+            for start in lineBytes.indices {
+                if lineBytes[start...].starts(with: needleBytes) {
                     hits += 1
                     if hits == occurrence {
                         let lower = offset + UInt32(start)
@@ -668,11 +670,11 @@ private func tsLineRange(of needle: String, line number: Int, in source: String,
                     }
                 }
             }
-            precondition(false, "missing \(needle) on line \(number)")
+            preconditionFailure("missing \(needle) on line \(number)")
         }
         offset += UInt32(line.utf8.count + 1)
     }
-    precondition(false, "no line \(number)")
+    preconditionFailure("no line \(number)")
 }
 
 @Test

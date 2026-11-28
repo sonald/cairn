@@ -192,6 +192,11 @@ private func unquote(_ node: Node, in bytes: [UInt8]) -> String? {
     return raw
 }
 
+private let tsPrimitiveNames: Set<String> = [
+    "string", "number", "boolean", "any", "unknown", "void", "never",
+    "object", "bigint", "symbol", "undefined", "null",
+]
+
 private func buildIndex(
     bytes: [UInt8],
     key: ContentIndexKey,
@@ -299,7 +304,7 @@ private func buildIndex(
 
     func tsTypeHead(_ node: Node) -> Node? {
         switch node.kind {
-        case "type_identifier", "identifier", "generic_type", "predefined_type", "builtin_type":
+        case "type_identifier", "identifier", "generic_type", "predefined_type":
             if node.kind == "generic_type" {
                 // Array<T> / Promise<T> / Readonly<T> peel to the element;
                 // user generics (HashMap<K, V>) keep their own head.
@@ -321,7 +326,7 @@ private func buildIndex(
         case "array_type":
             // `T[]` → T.
             return node.namedChildren.first.flatMap(tsTypeHead)
-        case "nested_type_identifier", "qualified_type_name?":
+        case "nested_type_identifier":
             return childField(node, "identifier") ?? node.namedChildren.last.flatMap(tsTypeHead)
         default:
             return node.namedChildren.count == 1
@@ -329,11 +334,6 @@ private func buildIndex(
                 : nil
         }
     }
-
-let tsPrimitiveNames: Set<String> = [
-    "string", "number", "boolean", "any", "unknown", "void", "never",
-    "object", "bigint", "symbol", "undefined", "null",
-]
 
     func declarationRange(_ node: Node, body: Node) -> CodeInsightCore.ByteRange {
         CodeInsightCore.ByteRange(

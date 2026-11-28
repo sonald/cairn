@@ -201,4 +201,10 @@ func cancellableParseHaltsAtTheFirstCancelledPoll() throws {
     #expect(cancelled == nil)
     #expect(cancelledPolls == 3)
     #expect(completePolls > 3, "a complete parse keeps polling beyond the cancelled point")
+
+    let next = Array("struct Other;".utf8)
+    let reused = try #require(parser.parse(next))
+    let fresh = try #require(makeRustParser()?.parse(next))
+    #expect(reused.rootNode.sExpression == fresh.rootNode.sExpression)
+    #expect(reused.rootNode.byteRange == fresh.rootNode.byteRange)
 }

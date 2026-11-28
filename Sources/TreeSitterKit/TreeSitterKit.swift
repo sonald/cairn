@@ -85,6 +85,9 @@ public final class Parser {
                     let tree = withExtendedLifetime(cancellation) {
                         ts_parser_parse_with_options(raw, nil, input, options)
                     }
+                    // A later call may supply a different document. Tree-sitter
+                    // otherwise resumes the unfinished parse at its old offset.
+                    if tree == nil { ts_parser_reset(raw) }
                     return tree.map(Tree.init)
                 }
             }

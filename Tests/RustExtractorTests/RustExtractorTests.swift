@@ -679,8 +679,8 @@ private func lineRange(
         if index + 1 == number {
             let lineBytes = Array(line.utf8)
             var hits = 0
-            for start in 0...(lineBytes.count - needleBytes.count) {
-                if Array(lineBytes[start..<start + needleBytes.count]) == needleBytes {
+            for start in lineBytes.indices {
+                if lineBytes[start...].starts(with: needleBytes) {
                     hits += 1
                     if hits == occurrence {
                         let lower = offset + UInt32(start)
@@ -691,11 +691,11 @@ private func lineRange(
                     }
                 }
             }
-            precondition(false, "missing \(needle) on line \(number)")
+            preconditionFailure("missing \(needle) on line \(number)")
         }
         offset += UInt32(line.utf8.count + 1)
     }
-    precondition(false, "no line \(number)")
+    preconditionFailure("no line \(number)")
 }
 
 @Test
