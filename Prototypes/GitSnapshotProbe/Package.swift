@@ -14,14 +14,15 @@ let package = Package(
     ],
     targets: [
         .systemLibrary(
-            name: "CLibGit2",
+            name: "CProbeLibGit2",
+            path: "Sources/CLibGit2",
             pkgConfig: "libgit2",
             providers: [.brew(["libgit2"])]
         ),
         .target(
             name: "GitSnapshotProbe",
             dependencies: [
-                "CLibGit2",
+                "CProbeLibGit2",
                 .product(name: "CodeInsightCore", package: "CodeInsight"),
                 .product(name: "CodeInsightRustExtractor", package: "CodeInsight"),
                 .product(name: "CodeInsightEngine", package: "CodeInsight"),

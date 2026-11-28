@@ -16,6 +16,8 @@ final class ExactProbeCoreTests: XCTestCase {
         XCTAssertEqual(messages.count, 2)
         XCTAssertEqual(messages[0]["result"] as? String, "你好")
         XCTAssertEqual(messages[1]["result"] as? Bool, true)
+
+        XCTAssertThrowsError(try decoder.append(Data("Content-Length:\r\n\r\n".utf8)))
     }
 
     func testCloseForceKillsUnresponsiveProcess() throws {

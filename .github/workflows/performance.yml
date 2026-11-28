@@ -35,24 +35,35 @@ jobs:
           app=.build/release/codeinsight-app
           fixture="$PWD/Tests/CodeInsightExactTests/Fixtures/exact_fixture/src/lib.rs"
           for run in 1 2 3; do
-            # The budget is judged on the median below, not on one sample.
-            "$app" --self-test >> .build/performance/base.jsonl || true
-            "$app" --self-test-project "$PWD" >> .build/performance/project.jsonl
-            "$app" --self-test-switch "$PWD" >> .build/performance/switch.jsonl
-            "$app" --self-test-open "$fixture" >> .build/performance/open.jsonl
+            # A single high footprint is valid input to the median. A crash,
+            # missing sample or functional failure must still fail the job.
+            sample=".build/performance/base-$run.json"
+            if "$app" --self-test > "$sample"; then
+              jq -se 'length == 1 and .[0].passed == true' "$sample" >/dev/null
+            else
+              status=$?
+              [[ "$status" == 1 ]]
+              jq -se 'length == 1 and (.[0] | .passed == false and .idleFootprintUnderBudget == false
+                and (del(.passed, .idleFootprintUnderBudget) | all(.[] | booleans; .)))' "$sample" >/dev/null
+            fi
+            "$app" --self-test-project "$PWD" > ".build/performance/project-$run.json"
+            "$app" --self-test-switch "$PWD" > ".build/performance/switch-$run.json"
+            "$app" --self-test-open "$fixture" > ".build/performance/open-$run.json"
           done
-          jq -se '(sort_by(.coldStartMS)[1].coldStartMS | . >= 0 and . < 500)
+          jq -se 'length == 3 and all(.[]; (.coldStartMS | type == "number") and (.idleFootprintMB | type == "number"))
+            and (sort_by(.coldStartMS)[1].coldStartMS | . >= 0 and . < 500)
             and (sort_by(.idleFootprintMB)[1].idleFootprintMB | . >= 0 and . < 100)' \
-            .build/performance/base.jsonl
-          jq -se '(sort_by(.treeVisibleMS)[1].treeVisibleMS | . >= 0 and . < 1000)
+            .build/performance/base-{1,2,3}.json
+          jq -se 'length == 3 and all(.[]; (.treeVisibleMS | type == "number") and (.indexReadyMS | type == "number"))
+            and (sort_by(.treeVisibleMS)[1].treeVisibleMS | . >= 0 and . < 1000)
             and (sort_by(.indexReadyMS)[1].indexReadyMS | . >= 0 and . < 2500)' \
-            .build/performance/project.jsonl
-          jq -se 'sort_by(.firstPaintMS)[1]
-            | .firstPaintMS >= 0 and .firstPaintMS < 1000' \
-            .build/performance/switch.jsonl
-          jq -se 'sort_by(.firstVisibleMS)[1]
-            | .firstVisibleMS >= 0 and .firstVisibleMS < 100' \
-            .build/performance/open.jsonl
+            .build/performance/project-{1,2,3}.json
+          jq -se 'length == 3 and all(.[]; .firstPaintMS | type == "number")
+            and (sort_by(.firstPaintMS)[1].firstPaintMS | . >= 0 and . < 1000)' \
+            .build/performance/switch-{1,2,3}.json
+          jq -se 'length == 3 and all(.[]; .firstVisibleMS | type == "number")
+            and (sort_by(.firstVisibleMS)[1].firstVisibleMS | . >= 0 and . < 100)' \
+            .build/performance/open-{1,2,3}.json
 
       - name: Check fold performance budgets
         run: |
@@ -72,5 +83,6 @@ jobs:
         with:
           name: performance-${{ github.run_id }}
           if-no-files-found: warn
+          include-hidden-files: true
           retention-days: 30
           path: .build/performance

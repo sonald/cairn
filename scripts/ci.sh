@@ -117,7 +117,7 @@ if grep -rnE 'import AppKit|import SwiftUI' \
     Sources/CodeInsightCore Sources/TreeSitterKit \
     Sources/CodeInsightAppModel Sources/CodeInsightReaderCore \
     Sources/CodeInsightRustExtractor Sources/CodeInsightEngine \
-    Sources/CodeInsightPythonExtractor Sources/CodeInsightTypeScriptExtractor \
+    Sources/CodeInsightGoExtractor Sources/CodeInsightPythonExtractor Sources/CodeInsightTypeScriptExtractor \
     Sources/CodeInsightGit Sources/CodeInsightExact Sources/CodeInsightAI; then
     echo "AppKit/SwiftUI imports are not allowed in core targets." >&2
     exit 1
@@ -183,8 +183,10 @@ if ! grep -E "$filter" .build/ci-test-list.txt > .build/ci-selected-tests.txt; t
 fi
 expected_total=$(wc -l < .build/ci-selected-tests.txt | tr -d ' ')
 completed_total=0
+skipped_total=0
+cancelled_total=0
 run_swift_test_batch() {
-    local name="$1" expected="$2" summary actual log_file=".build/ci-swift-test-$1.log"
+    local name="$1" expected="$2" summary actual skipped cancelled log_file=".build/ci-swift-test-$1.log"
     shift 2
     if [[ "$expected" -eq 0 ]]; then
         echo "FAIL: empty test batch: $name" >&2; return 1
@@ -203,8 +205,13 @@ run_swift_test_batch() {
         cat "$log_file" >&2
         echo "FAIL: discovered $expected tests but only $actual completed: $log_file" >&2; return 1
     fi
+    # Swift Testing includes skipped and cancelled cases in a successful run's total.
+    skipped=$(grep -Ec '^➜ Test .* skipped([.:]|$)' "$log_file" || true)
+    cancelled=$(grep -Ec '^➜ Test .* was cancelled ' "$log_file" || true)
     completed_total=$((completed_total + actual))
-    echo "PASS: $name $actual tests ($log_file)"
+    skipped_total=$((skipped_total + skipped))
+    cancelled_total=$((cancelled_total + cancelled))
+    echo "PASS: $name passed=$((actual - skipped - cancelled)) failed=0 skipped=$skipped cancelled=$cancelled ($log_file)"
 }
 main_count=$(grep -Ev "$isolated_filter" .build/ci-selected-tests.txt | wc -l | tr -d ' ')
 run_swift_test_batch selected "$main_count" --filter "$filter" --skip "$isolated_filter"
@@ -219,7 +226,7 @@ done
 if [[ "$completed_total" != "$expected_total" ]]; then
     echo "FAIL: discovered $expected_total tests, completed $completed_total" >&2; exit 1
 fi
-echo "PASS: selected domains total=$completed_total"
+echo "PASS: selected domains total=$completed_total passed=$((completed_total - skipped_total - cancelled_total)) failed=0 skipped=$skipped_total cancelled=$cancelled_total"
 
 if ! "$run_full"; then exit 0; fi
 swift build ${swift_options[@]+"${swift_options[@]}"}

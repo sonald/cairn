@@ -190,13 +190,13 @@ fi
 # ---------- validation helpers ----------
 
 validate_git() {
-    local dir="$1" label="$2"
+    local dir="$1" label="$2" tag="$3"
     if [[ ! -d "$dir/.git" ]]; then
         echo "FAIL  $label: no .git directory" >&2
         return 1
     fi
-    if ! git -C "$dir" rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1; then
-        echo "FAIL  $label: .git exists but has no commits (corrupted?)" >&2
+    if ! git -C "$dir" describe --tags --exact-match --match "$tag" HEAD >/dev/null 2>&1; then
+        echo "FAIL  $label: expected a checkout of $tag" >&2
         return 1
     fi
     local commit
@@ -228,13 +228,13 @@ validate_files() {
 }
 
 validate_corpus() {
-    local dir="$1" label="$2" min_rs="$3"
+    local dir="$1" label="$2" min_rs="$3" tag="$4"
     local ok=true
     if [[ ! -d "$dir" ]]; then
         echo "FAIL  $label: directory does not exist: $dir" >&2
         return 1
     fi
-    validate_git   "$dir" "$label" || ok=false
+    validate_git   "$dir" "$label" "$tag" || ok=false
     validate_cargo "$dir" "$label" || ok=false
     validate_files "$dir" "$label" "$min_rs" || ok=false
     $ok
@@ -276,10 +276,10 @@ echo ""
 
 if $check_only; then
     echo "--- checking tokio ---"
-    validate_corpus "$root/$TOKIO_DIR" "tokio" 300 || errors=$((errors + 1))
+    validate_corpus "$root/$TOKIO_DIR" "tokio" 300 "$TOKIO_TAG" || errors=$((errors + 1))
     echo ""
     echo "--- checking ripgrep ---"
-    validate_corpus "$root/$RIPGREP_DIR" "ripgrep" 50 || errors=$((errors + 1))
+    validate_corpus "$root/$RIPGREP_DIR" "ripgrep" 50 "$RIPGREP_TAG" || errors=$((errors + 1))
 else
     mkdir -p "$root"
 
@@ -300,9 +300,9 @@ else
     echo ""
 
     echo "--- verifying ---"
-    validate_corpus "$root/$TOKIO_DIR" "tokio" 300 || errors=$((errors + 1))
+    validate_corpus "$root/$TOKIO_DIR" "tokio" 300 "$TOKIO_TAG" || errors=$((errors + 1))
     echo ""
-    validate_corpus "$root/$RIPGREP_DIR" "ripgrep" 50 || errors=$((errors + 1))
+    validate_corpus "$root/$RIPGREP_DIR" "ripgrep" 50 "$RIPGREP_TAG" || errors=$((errors + 1))
 fi
 
 echo ""

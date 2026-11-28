@@ -34,7 +34,7 @@
 | 放得下时换行 | 正常 | 正常 |
 | 放不下时换行 | 空隙算作单词的一部分。`total` 连同提示一起换到下一行；`compute(` 加空隙超宽后，`items` 在单词中间断开（`i` / `tems,`） | 附件本身是断行点。`: usize` 单独换到下一行开头，`values:` 留在行尾而 `items` 换行，提示和锚点分开了 |
 | 字号变化 | 间距以点为单位，不会随字号变化，需要重新计算 | 尺寸在每次排版时由提供者给出，自动更新 |
-| 与 Cairn 现有管线 | `updateTypography` 会先清掉全文的 `.kern`，`applyTypography` 只给函数名重新写入 0.15 或 0（[CodeInsightReaderUI.swift:4145](../../Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift:4145)、[:4513](../../Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift:4513)）。提示必须在同一趟、函数名之后写入；锚点是函数名最后一个字符时，会覆盖它的 0.15（这一行是读代码得出的，未实测） | 需要给 `ReaderProjection` 增加"无源码字节"的段。目前只有源码段和折叠段（[ReaderProjection.swift:6](../../Sources/CodeInsightReaderCore/ReaderProjection.swift:6)） |
+| 与 Cairn 现有管线 | `updateTypography` 会先清掉全文的 `.kern`，`applyTypography` 只给函数名重新写入 0.15 或 0（[CodeInsightReaderUI.swift:4145](https://github.com/sonald/cairn/blob/757796fd5432e5a64cda1dd5cecff2a31f179721/Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift#L4145)、[:4513](https://github.com/sonald/cairn/blob/757796fd5432e5a64cda1dd5cecff2a31f179721/Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift#L4513)）。提示必须在同一趟、函数名之后写入；锚点是函数名最后一个字符时，会覆盖它的 0.15（这一行是读代码得出的，未实测） | 需要给 `ReaderProjection` 增加"无源码字节"的段。目前只有源码段和折叠段（[ReaderProjection.swift:6](https://github.com/sonald/cairn/blob/757796fd5432e5a64cda1dd5cecff2a31f179721/Sources/CodeInsightReaderCore/ReaderProjection.swift#L6)） |
 | 其他 | — | 视图半透明时，TextKit 会在它下面画默认的附件图标（折角文档）。视图要先画一层不透明底色 |
 
 ## 2. 行间卡片（独立视图）
@@ -51,7 +51,7 @@
 | 跨卡片的外层选区 | 文本不含占位符；高亮在空隙左侧露出一条窄带 | 含 U+FFFC；卡片所在行整行高亮，卡片盖在上面 |
 | 对投影的要求 | 无，显示文本不变。行号槽跟着移动（真实阅读区截图已确认） | 需要插入段 |
 | 位置维护 | 覆盖视图的位置要在每次可能移动锚点行的排版之后自己重算 | TextKit 负责 |
-| 与 Cairn 现有管线 | `updateTypography` 会用 `baseAttributes`（含 `paragraphStyle`）覆盖全文（[CodeInsightReaderUI.swift:4147](../../Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift:4147)），卡片的间距必须在同一趟里加回（读代码得出） | 原型给卡片段落单独设了不带 1.3 倍行高的样式；共用正文样式会怎样没有测 |
+| 与 Cairn 现有管线 | `updateTypography` 会用 `baseAttributes`（含 `paragraphStyle`）覆盖全文（[CodeInsightReaderUI.swift:4147](https://github.com/sonald/cairn/blob/757796fd5432e5a64cda1dd5cecff2a31f179721/Sources/CodeInsightReaderUI/CodeInsightReaderUI.swift#L4147)），卡片的间距必须在同一趟里加回（读代码得出） | 原型给卡片段落单独设了不带 1.3 倍行高的样式；共用正文样式会怎样没有测 |
 
 **`shouldEnumerate`**：卡片作为正文段落，由内容存储委托隐藏。
 - `NSTextView` 本身不占用这个委托，我们的委托也确实被调用了。

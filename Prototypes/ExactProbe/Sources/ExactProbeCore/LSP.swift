@@ -45,13 +45,14 @@ public struct LSPFrameDecoder {
             guard let lengthLine = header
                 .components(separatedBy: "\r\n")
                 .first(where: { $0.lowercased().hasPrefix("content-length:") }),
-                let length = Int(lengthLine.split(separator: ":", maxSplits: 1)[1].trimmingCharacters(in: .whitespaces))
+                let length = Int(lengthLine.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)),
+                length >= 0
             else {
-                throw LSPError.invalidFrame("missing Content-Length")
+                throw LSPError.invalidFrame("missing or invalid Content-Length")
             }
 
             let bodyStart = headerRange.upperBound
-            guard buffer.count >= bodyStart + length else { break }
+            guard buffer.endIndex - bodyStart >= length else { break }
             let body = buffer[bodyStart..<(bodyStart + length)]
             guard let message = try JSONSerialization.jsonObject(with: body) as? [String: Any] else {
                 throw LSPError.invalidMessage

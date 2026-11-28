@@ -25,8 +25,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify pinned Xcode and Swift
-        run: bash scripts/check-toolchain.sh
 
       - uses: actions/setup-node@v4
         with:
@@ -42,6 +40,8 @@ jobs:
             typescript-language-server@3.3.0 \
             typescript@5.0.2
           echo "$(npm root --global)/typescript/lib" >> "$GITHUB_PATH"
+      - name: Verify pinned Xcode and Swift
+        run: bash scripts/check-toolchain.sh
 
       - name: Checkout frozen Python and TypeScript corpora
         run: |

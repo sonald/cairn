@@ -3,6 +3,9 @@
 import argparse, hashlib, json, shutil, subprocess, time
 from pathlib import Path
 
+if not __debug__:
+    raise SystemExit("Run without Python optimization so the worktree and backup checks execute.")
+
 parser = argparse.ArgumentParser()
 parser.add_argument('action', choices=['install', 'seal', 'restore'])
 parser.add_argument('--root', required=True, type=Path)

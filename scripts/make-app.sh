@@ -7,8 +7,7 @@ OUTPUT_DIR="${CAIRN_OUTPUT_DIR:-$REPO_ROOT/.build/distribution}"
 # Default: this Mac's Apple Development certificate, else ad-hoc. A
 # certificate keeps the app's identity across rebuilds, so the Keychain's
 # "Always Allow" for its saved keys holds; ad-hoc changes it every build.
-SIGNING_IDENTITY="${CAIRN_CODESIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development: / { print $2; exit }')}"
-SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
+SIGNING_IDENTITY="${CAIRN_CODESIGN_IDENTITY:-}"
 BUNDLE_IDENTIFIER="${CAIRN_BUNDLE_IDENTIFIER:-dev.cairn.Cairn}"
 NOTARY_PROFILE="${CAIRN_NOTARY_PROFILE:-}"
 APPLE_ID="${CAIRN_NOTARY_APPLE_ID:-}"
@@ -34,6 +33,12 @@ while [[ $# -gt 0 ]]; do
         *) usage >&2; echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+
+if [[ -z "$SIGNING_IDENTITY" ]]; then
+    SIGNING_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null |
+        awk '/"Apple Development: / && !found { print $2; found=1 }')" || SIGNING_IDENTITY=""
+    SIGNING_IDENTITY="${SIGNING_IDENTITY:--}"
+fi
 
 # Release bundles default to the vendored static, network-off libgit2 so the
 # shipped app carries no SSH/TLS stack (the audit-tool security story). Requires
@@ -133,7 +138,7 @@ done
 # LICENSE already travels inside the ReaderCore resource bundle.
 licenses="$APP/Contents/Resources/Licenses"
 mkdir -p "$licenses"
-for grammar in CTreeSitter CTreeSitterPython CTreeSitterRust CTreeSitterTypeScript; do
+for grammar in CTreeSitter CTreeSitterGo CTreeSitterPython CTreeSitterRust CTreeSitterTypeScript; do
     cp "Sources/$grammar/LICENSE" "$licenses/$grammar-LICENSE"
 done
 cp Sources/CZstd/LICENSE "$licenses/zstd-LICENSE"

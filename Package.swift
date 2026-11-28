@@ -406,7 +406,8 @@ let package = Package(
                 "CodeInsightAppModel",
                 "CodeInsightCore",
                 "CodeInsightEngine",
-            ]
+            ],
+            exclude: ["Fixtures"]
         ),
         .testTarget(
             name: "CodeInsightAppTests",

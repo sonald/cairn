@@ -1,4 +1,4 @@
-import CLibGit2
+import CProbeLibGit2
 import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightRustExtractor

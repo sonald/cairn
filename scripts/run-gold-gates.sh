@@ -55,6 +55,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+if ! $run_tokio && ! $run_ripgrep && ! $run_python && ! $run_typescript && ! $run_go; then
+    echo "No corpus selected for the gold gates." >&2
+    exit 2
+fi
+
 # ---------- pre-flight checks ----------
 
 preflight_ok=true
@@ -298,7 +303,7 @@ check_go_corpus() {
 }
 
 check_corpus() {
-    local dir="$1" label="$2"
+    local dir="$1" label="$2" tag="$3" status
 
     if [[ ! -d "$dir" ]]; then
         echo "ERROR: $label corpus directory does not exist: $dir" >&2
@@ -316,11 +321,9 @@ check_corpus() {
         return 1
     fi
 
-    if ! git -C "$dir" rev-parse --verify 'HEAD^{commit}' >/dev/null 2>&1; then
-        echo "ERROR: $label corpus .git is corrupted (no commits): $dir" >&2
-        echo "       Remove and re-provision:" >&2
-        echo "         rm -rf '$dir'" >&2
-        echo "         bash scripts/provision-corpora.sh" >&2
+    if ! git -C "$dir" describe --tags --exact-match --match "$tag" HEAD >/dev/null 2>&1 ||
+       ! status="$(git -C "$dir" status --porcelain --untracked-files=normal)" || [[ -n "$status" ]]; then
+        echo "ERROR: $label gold assertions require a clean checkout of $tag: $dir" >&2
         preflight_ok=false
         return 1
     fi
@@ -350,8 +353,8 @@ check_corpus() {
 }
 
 echo "corpus root: $root"
-$run_tokio   && check_corpus "$root/tokio-tokio-1.47.1" "tokio"   || true
-$run_ripgrep && check_corpus "$root/ripgrep-14.1.1"     "ripgrep" || true
+$run_tokio   && check_corpus "$root/tokio-tokio-1.47.1" "tokio" "tokio-1.47.1" || true
+$run_ripgrep && check_corpus "$root/ripgrep-14.1.1"     "ripgrep" "14.1.1" || true
 $run_python  && check_python_corpus || true
 $run_typescript && check_typescript_corpus || true
 $run_go && check_go_corpus || true

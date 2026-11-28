@@ -2,10 +2,10 @@ name: Affected checks
 
 on:
   pull_request:
-    paths: ['Sources/**', 'Tests/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
+    paths: ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
   push:
     branches: [main]
-    paths: ['Sources/**', 'Tests/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
+    paths: ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
   workflow_dispatch:
 
 permissions:
@@ -27,8 +27,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify pinned Xcode and Swift
-        run: bash scripts/check-toolchain.sh
       - name: Select affected domains
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
@@ -80,6 +78,8 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" \
             --profile minimal --component rust-analyzer
           rust-analyzer --version
+      - name: Verify pinned Xcode and Swift
+        run: bash scripts/check-toolchain.sh
       - name: Run selected checks
         run: |
           set -o pipefail
