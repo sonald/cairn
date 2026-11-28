@@ -124,9 +124,9 @@ public final class KeychainKey: @unchecked Sendable {
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data
-        else { cached = .some(nil); return nil }
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        if status == errSecItemNotFound { cached = .some(nil) }
+        guard status == errSecSuccess, let data = result as? Data else { return nil }
         cached = .some(String(data: data, encoding: .utf8))
         return cached!
     }
@@ -143,13 +143,31 @@ public final class KeychainKey: @unchecked Sendable {
     /// An empty key removes it.
     @discardableResult
     public func write(_ key: String) -> Bool {
+        write(key, ifRevision: nil)
+    }
+
+    /// A refresh response may arrive after sign-out or another sign-in.
+    @discardableResult
+    func write(_ key: String, ifRevision expected: Int?) -> Bool {
         let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        lock.withLock { cached = nil; writes += 1 }
-        SecItemDelete(query as CFDictionary)
-        guard !key.isEmpty else { return true }
-        var item = query
-        item[kSecValueData as String] = Data(key.utf8)
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
+        lock.lock(); defer { lock.unlock() }
+        guard expected == nil || expected == writes else { return false }
+        if key.isEmpty {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { return false }
+        } else {
+            let data = Data(key.utf8)
+            var status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+            if status == errSecItemNotFound {
+                var item = query
+                item[kSecValueData as String] = data
+                item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlocked
+                status = SecItemAdd(item as CFDictionary, nil)
+            }
+            guard status == errSecSuccess else { return false }
+        }
+        cached = .some(key.isEmpty ? nil : key)
+        writes += 1
+        return true
     }
 }

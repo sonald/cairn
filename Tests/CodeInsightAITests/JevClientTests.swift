@@ -114,7 +114,9 @@ import Testing
         partial[first] = [:]
         var outOfRange = Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, ["noul": 0.5]) })
         outOfRange[first] = ["noul": 1.5]
+        let boolean = Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, ["noul": true]) })
         for body in [Data("not json".utf8), Data("{\"usage\":{}}".utf8),
+                     try JSONSerialization.data(withJSONObject: ["answers": boolean]),
                      try JSONSerialization.data(withJSONObject: ["answers": partial]),
                      try JSONSerialization.data(withJSONObject: ["answers": outOfRange])] {
             let (client, _) = client([.status(200, body)])

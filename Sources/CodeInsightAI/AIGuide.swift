@@ -251,9 +251,12 @@ public struct GuideFile: Sendable {
     }
 
     public init(path: String, in snapshot: AISnapshot) throws {
+        self.init(path: path, in: snapshot, bytes: try snapshot.bytes(of: path))
+    }
+
+    init(path: String, in snapshot: AISnapshot, bytes: [UInt8]) {
         self.path = path
         self.snapshot = snapshot
-        let bytes = try snapshot.bytes(of: path)
         lineCount = Self.lineCount(bytes)
         guard let (session, _, _, index) = snapshot.indexed(path) else {
             symbols = nil

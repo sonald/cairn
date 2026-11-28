@@ -25,6 +25,7 @@ struct AISettingsView: View {
     @State private var signedIn = ChatGPTAccount.isSignedIn()
     @State private var signingIn: Task<Void, Never>?
     @State private var signInError: String?
+    @State private var keychainWriteFailed = false
     /// The first sign-in says once that requests now use the ChatGPT plan.
     @AppStorage("ai.chatgpt.welcomed") private var welcomed = false
     @State private var showsWelcome = false
@@ -83,13 +84,18 @@ struct AISettingsView: View {
             if !isChatGPT { HStack {
                 SecureField(localized("settings.ai.key"), text: $keyDraft,
                             prompt: Text(hasKey ? localized("settings.ai.key.saved") : ""))
-                    .onSubmit(saveKey)
-                Button(localized("settings.ai.key.save"), action: saveKey)
+                    .onSubmit { saveKey() }
+                Button(localized("settings.ai.key.save")) { saveKey() }
                     .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                 if hasKey {
                     Button(localized("settings.ai.key.remove")) {
-                        AIKeychain.write("")
+                        guard AIKeychain.write("") else {
+                            keychainWriteFailed = true
+                            return
+                        }
                         hasKey = false
+                        keyRevision += 1
+                        checkResult = nil
                     }
                 }
             } }
@@ -118,7 +124,10 @@ struct AISettingsView: View {
                         .disabled(jevKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
                     if hasJevKey {
                         Button(localized("settings.ai.key.remove")) {
-                            AIKeychain.jev.write("")
+                            guard AIKeychain.jev.write("") else {
+                                keychainWriteFailed = true
+                                return
+                            }
                             hasJevKey = false
                         }
                     }
@@ -131,6 +140,9 @@ struct AISettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .alert(localized("settings.ai.key.writeFailed"), isPresented: $keychainWriteFailed) {
+            Button(localized("settings.chatgpt.welcome.ok")) {}
+        }
         .alert(localized("settings.chatgpt.welcome.title"), isPresented: $showsWelcome) {
             Button(localized("settings.chatgpt.welcome.ok")) {}
         } message: {
@@ -153,7 +165,10 @@ struct AISettingsView: View {
                 Link(localized("settings.chatgpt.usage"), destination: ChatGPTAccount.usageURL)
                 Button(localized("settings.chatgpt.signOut")) {
                     Task {
-                        await ChatGPTAccount.signOut()
+                        guard await ChatGPTAccount.signOut() else {
+                            keychainWriteFailed = true
+                            return
+                        }
                         signedIn = false
                         checkResult = nil
                     }
@@ -216,6 +231,7 @@ struct AISettingsView: View {
 
     private func loadModels() async {
         if isChatGPT { return await loadChatGPTModels() }
+        let profile = settings
         guard settings.host != nil, hasKey || settings.isLocal else {
             models = []
             modelsError = nil
@@ -236,7 +252,8 @@ struct AISettingsView: View {
         }
         // A rebuilt app may have to ask for Keychain access; keep the window responsive meanwhile.
         let key = await Task.detached { AIKeychain.read() ?? "" }.value
-        let result = await AIConversationModel.listModels(settings, apiKey: key, helper: helper)
+        guard !Task.isCancelled else { return }
+        let result = await AIConversationModel.listModels(profile, apiKey: key, helper: helper)
         guard !Task.isCancelled else { return }
         switch result {
         case .models(let names):
@@ -271,24 +288,36 @@ struct AISettingsView: View {
         }
     }
 
-    private func saveKey() {
+    @discardableResult
+    private func saveKey() -> Bool {
         let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        hasKey = AIKeychain.write(key)
+        guard !key.isEmpty else { return true }
+        guard AIKeychain.write(key) else {
+            keychainWriteFailed = true
+            return false
+        }
+        hasKey = true
         keyRevision += 1
         keyDraft = ""
         checkResult = nil
+        return true
     }
 
     private func saveJevKey() {
         let key = jevKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
-        hasJevKey = AIKeychain.jev.write(key)
+        guard AIKeychain.jev.write(key) else {
+            keychainWriteFailed = true
+            return
+        }
+        hasJevKey = true
         jevKeyDraft = ""
     }
 
     private func check() async {
-        saveKey()
+        guard isChatGPT || saveKey() else { return }
+        let checkedSettings = settings
+        let checkedSource = modelSource
         checking = true
         defer { checking = false }
         let outcome: AIConversationModel.ConnectionCheck
@@ -299,10 +328,11 @@ struct AISettingsView: View {
                 return
             }
             let key = isChatGPT ? try await ChatGPTAccount.accessToken() : AIKeychain.read() ?? ""
-            outcome = await AIConversationModel.checkConnection(settings, apiKey: key, helper: helper)
+            outcome = await AIConversationModel.checkConnection(checkedSettings, apiKey: key, helper: helper)
         } catch {
             outcome = .failed(Self.describe(error))
         }
+        guard settings == checkedSettings, modelSource == checkedSource else { return }
         switch outcome {
         case .ok:
             checkPassed = true

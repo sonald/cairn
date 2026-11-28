@@ -48,7 +48,6 @@ public final class AIGuideModel {
     @ObservationIgnored private let access: AIAccess
     @ObservationIgnored private let directory: URL
     @ObservationIgnored private var run: AIRun!
-    @ObservationIgnored private var checked: GuideDraft?
     @ObservationIgnored private var runFile: (file: GuideFile, hash: String, model: String)?
     @ObservationIgnored private var nudged = false
 
@@ -78,7 +77,10 @@ public final class AIGuideModel {
     }
 
     /// Whether a guide is being written for the file in front.
-    public var isRunningHere: Bool { runningPath != nil && runningPath == path }
+    public var isRunningHere: Bool {
+        guard let file = runFile?.file else { return false }
+        return file.path == path && file.snapshot.root == snapshot?.root
+    }
 
     public func blocker(project: URL?) -> AIAccess.Blocker? {
         access.blocker(project: snapshot?.root ?? project, helperConnected: run.connectedHelper != nil)
@@ -114,8 +116,8 @@ public final class AIGuideModel {
         let file: GuideFile
         let bytes: [UInt8]
         do {
-            file = try GuideFile(path: path, in: snapshot)
             bytes = try snapshot.bytes(of: path)
+            file = GuideFile(path: path, in: snapshot, bytes: bytes)
         } catch {
             state = .failed(String(describing: error))
             return
@@ -125,7 +127,6 @@ public final class AIGuideModel {
         state = .working
         steps = []
         runningStep = nil
-        checked = nil
         nudged = false
         run.reset()
         run.ask(AIGuide.request(for: file, language: language), in: snapshot, system: AIGuide.system,
@@ -140,12 +141,11 @@ public final class AIGuideModel {
     private func check(_ call: AIToolCall) -> String? {
         guard let runFile else { return "error: nothing is being written" }
         let draft = (try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any])?["draft"] as? String ?? ""
-        let (parsed, errors) = GuideDraft.check(draft, in: runFile.file)
+        let errors = GuideDraft.check(draft, in: runFile.file).errors
         guard errors.isEmpty else {
             return "error: the draft has \(errors.count) problem\(errors.count == 1 ? "" : "s"):\n"
                 + errors.joined(separator: "\n") + "\nFix only these lines and call submit_guide again with the whole draft."
         }
-        checked = parsed
         return nil
     }
 
@@ -159,20 +159,24 @@ public final class AIGuideModel {
             runningStep = nil
             steps.append(step)
         case .submitted(let call):
-            guard let runFile, let runningPath, let snapshot,
+            guard let runFile,
                   let draft = (try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any])?["draft"] as? String
             else { return finish(.failed("noDraft")) }
-            let written = Guide(path: runningPath, contentHash: runFile.hash, promptVersion: AIGuide.promptVersion,
+            let written = Guide(path: runFile.file.path, contentHash: runFile.hash, promptVersion: AIGuide.promptVersion,
                                 model: runFile.model, draft: draft, createdAt: Date())
-            save(written, project: snapshot.root)
-            if path == runningPath {
+            do {
+                try save(written, project: runFile.file.snapshot.root)
+            } catch {
+                return finish(.failed(error.localizedDescription))
+            }
+            if isRunningHere, let snapshot {
                 guide = written
-                isStale = false
+                isStale = (try? snapshot.bytes(of: written.path)).map(Self.hash) != written.contentHash
             }
             finish(.done)
         case .done:
             // The model wrote its answer as text instead of handing it in.
-            guard !nudged, let snapshot else { return finish(.failed("noDraft")) }
+            guard !nudged, let snapshot = runFile?.file.snapshot else { return finish(.failed("noDraft")) }
             nudged = true
             run.ask("You ended without handing in the guide. Call submit_guide with the whole draft now.",
                     in: snapshot, system: AIGuide.system, config: access.helperConfig)
@@ -198,9 +202,9 @@ public final class AIGuideModel {
         return directory.appendingPathComponent(key + ".json")
     }
 
-    private func save(_ guide: Guide, project: URL) {
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(guide) else { return }
-        try? data.write(to: fileURL(project: project, path: guide.path), options: .atomic)
+    private func save(_ guide: Guide, project: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(guide)
+        try data.write(to: fileURL(project: project, path: guide.path), options: .atomic)
     }
 }

@@ -95,6 +95,19 @@ struct AIConversationTests {
         }
     }
 
+    @Test func aTruncatedAnswerKeepsTheTextAndReportsTheOutputLimit() async throws {
+        let body = FakeProvider.fixture("openai-2-answer").replacingOccurrences(
+            of: #""finish_reason":"stop""#, with: #""finish_reason":"length""#)
+        let provider = try FakeProvider(replies: [.init(body: body)])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        f.model.ask("one answer", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        let turn = try #require(f.model.turns.last)
+        #expect(!turn.answer.isEmpty)
+        #expect(turn.state == .failed("the model's reply was cut off at the output limit"))
+    }
+
     @Test func cancelledRoundLeavesItsAnswerAndTheNextQuestionWorks() async throws {
         let provider = try FakeProvider(replies: [.init(body: FakeProvider.fixture("openai-2-answer"), hangAfterEvents: 8)])
         defer { provider.stop() }
@@ -230,11 +243,11 @@ struct AIConversationTests {
     }
 
     /// An Anthropic stream with one tool call.
-    func toolUse(_ name: String, _ input: [String: Any], id: String) throws -> String {
+    func toolUse(_ name: String, _ input: [String: Any], id: String, inputTokens: Int = 10) throws -> String {
         let json = String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
         let events: [[String: Any]] = [
             ["type": "message_start", "message": ["id": "m", "type": "message", "role": "assistant", "model": "m",
-                                                  "content": [Any](), "usage": ["input_tokens": 10, "output_tokens": 1]]],
+                                                  "content": [Any](), "usage": ["input_tokens": inputTokens, "output_tokens": 1]]],
             ["type": "content_block_start", "index": 0, "content_block": ["type": "tool_use", "id": id, "name": name, "input": [String: Any]()]],
             ["type": "content_block_delta", "index": 0, "delta": ["type": "input_json_delta", "partial_json": json]],
             ["type": "content_block_stop", "index": 0],
@@ -254,8 +267,8 @@ struct AIConversationTests {
         let good = "---\ntitle: a.txt\n---\nAlpha at `L1`.\n```ask\nWhy?\n```\n"
         let provider = try FakeProvider(replies: [
             .init(body: try toolUse("read", ["path": "a.txt"], id: "t1")),
-            .init(body: try toolUse("submit_guide", ["draft": bad], id: "t2")),
-            .init(body: try toolUse("submit_guide", ["draft": good], id: "t3")),
+            .init(body: try toolUse("submit_guide", ["draft": bad], id: "t2", inputTokens: AIConversationModel.answerAbove + 1)),
+            .init(body: try toolUse("submit_guide", ["draft": good], id: "t3", inputTokens: AIConversationModel.answerAbove + 1)),
         ])
         defer { provider.stop() }
         guard let f = try fixture(provider: provider, wire: .anthropic) else { return }
@@ -285,6 +298,32 @@ struct AIConversationTests {
         try "alpha changed\n".write(to: f.snapshot.root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         model.show(path: "a.txt", in: f.snapshot)
         #expect(model.guide?.draft == good && model.isStale)
+    }
+
+    @Test func aGuideFinishesInItsOriginalProjectAfterSwitchingProjects() async throws {
+        let draft = "Alpha at `L1`.\n```ask\nWhy?\n```"
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+            .init(body: try toolUse("submit_guide", ["draft": draft], id: "guide")),
+        ])
+        defer { provider.stop() }
+        guard let original = try fixture(provider: provider, wire: .anthropic),
+              let other = try fixture(provider: provider, wire: .anthropic) else { return }
+        let directory = original.snapshot.root.appendingPathComponent("guides")
+        let model = AIGuideModel(
+            helper: { try original.helpers.get() },
+            settings: { AIProviderSettings(wireProtocol: .anthropic, baseURL: "http://127.0.0.1:\(provider.port)", model: "m") },
+            apiKey: { "k" }, directory: directory)
+        model.show(path: "a.txt", in: original.snapshot)
+        model.generate(language: "English")
+        model.show(path: "a.txt", in: other.snapshot)
+        #expect(!model.isRunningHere)
+        try await waitUntil { !model.state.isRunning }
+        #expect(model.state == .done && model.guide == nil)
+        model.show(path: "a.txt", in: other.snapshot)
+        #expect(model.guide == nil)
+        model.show(path: "a.txt", in: original.snapshot)
+        #expect(model.guide?.draft == draft && !model.isStale)
     }
 
     /// Settings offers the endpoint's own model list; each protocol has its

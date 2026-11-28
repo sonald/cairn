@@ -970,6 +970,7 @@
 "settings.ai.key.saved" = "Saved in the Keychain";
 "settings.ai.key.save" = "Save";
 "settings.ai.key.remove" = "Remove";
+"settings.ai.key.writeFailed" = "Couldn’t update the Keychain. Check your Keychain access and try again.";
 "settings.ai.check" = "Test Connection";
 "settings.ai.check.ok" = "Connected; the model can call tools.";
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";

@@ -108,7 +108,7 @@ struct Conversation {
 }
 
 type Conversations = Arc<Mutex<HashMap<String, Conversation>>>;
-type Out = mpsc::UnboundedSender<Value>;
+type Out = mpsc::UnboundedSender<Option<Value>>;
 
 /// Follows the official SDKs' base-URL conventions: OpenAI-compatible bases
 /// already end in the version (`…/v1`, or DeepSeek's bare host); Anthropic
@@ -154,7 +154,7 @@ fn client(config: &Config) -> genai::Result<Client> {
 fn send(out: &Out, conversation: &str, round: u64, mut event: Value) {
     event["conversation"] = json!(conversation);
     event["round"] = json!(round);
-    let _ = out.send(event);
+    let _ = out.send(Some(event));
 }
 
 /// Streams one round and records the assistant's turn in the history.
@@ -183,17 +183,18 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
         options = options.with_prompt_cache_key(id.clone());
     }
     let mut retried = false;
+    let user_round = matches!(request.messages.last(), Some(m) if matches!(m.role, ChatRole::User));
     let end = loop {
-        match stream_round(&config, request.clone(), &options, &out, &id, round).await {
+        match stream_round(&config, request, &options, &out, &id, round).await {
             Ok(Some(end)) => break end,
             Ok(None) => return send(&out, &id, json!({"type": "error", "message": "the stream ended without a final event"})),
             // A question's first round may carry a long history: clear the old tool results
             // and try once more. Later rounds would need the current round's thinking edited.
-            Err(error) if !retried && too_long(&error.to_string()) && matches!(request.messages.last(), Some(m) if matches!(m.role, ChatRole::User)) => {
+            Err(error) if !retried && user_round && too_long(&error.to_string()) => {
                 retried = true;
                 let mut map = conversations.lock().await;
                 let Some(conversation) = map.get_mut(&id) else { return };
-                conversation.request = trim(conversation.request.clone(), &config.protocol);
+                trim(&mut conversation.request, &config.protocol);
                 request = conversation.request.clone();
             }
             Err(error) => return send(&out, &id, json!({"type": "error", "message": error.to_string()})),
@@ -218,21 +219,21 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
         let mut map = conversations.lock().await;
         let Some(conversation) = map.get_mut(&id) else { return };
         if let Some(message) = message {
-            conversation.request = conversation.request.clone().append_message(message);
+            conversation.request.messages.push(message);
         }
         conversation.round = None;
         conversation.last_input = tokens(|u| u.prompt_tokens);
     }
-    if calls.is_empty() {
+    if truncated {
+        // Streamed text remains visible. A cut-off tool call must not run;
+        // the next ask drops the unanswered call.
+        send(&out, &id, json!({"type": "error", "message": "the model's reply was cut off at the output limit"}));
+    } else if calls.is_empty() {
         send(&out, &id, json!({
             "type": "done",
             "input_tokens": tokens(|u| u.prompt_tokens),
             "output_tokens": tokens(|u| u.completion_tokens),
         }));
-    } else if truncated {
-        // A call cut off at the limit has incomplete arguments; running it would
-        // act on whatever part arrived. The next ask drops the unanswered call.
-        send(&out, &id, json!({"type": "error", "message": "the model's reply was cut off at the output limit"}));
     } else {
         send(&out, &id, json!({"type": "tool_calls", "calls": calls, "input_tokens": tokens(|u| u.prompt_tokens)}));
     }
@@ -271,7 +272,7 @@ const CLEARED: &str = "[This result was cleared to keep the conversation short. 
 /// block: Claude binds each block to everything sent before it, so after an edit the later
 /// blocks are rejected (a 400 on claude-haiku-5-5 with the check on, 2026-11-21), and blocks
 /// can only be removed from the front, so all go. Other protocols keep their reasoning.
-fn trim(mut request: ChatRequest, protocol: &str) -> ChatRequest {
+fn trim(request: &mut ChatRequest, protocol: &str) {
     let anthropic = protocol == "anthropic";
     for message in &mut request.messages {
         let parts = std::mem::take(&mut message.content).into_parts();
@@ -298,7 +299,6 @@ fn trim(mut request: ChatRequest, protocol: &str) -> ChatRequest {
             .collect();
         message.content = kept.into();
     }
-    request
 }
 
 async fn list_models(out: Out, id: String, config: Config) {
@@ -317,15 +317,13 @@ async fn list_models(out: Out, id: String, config: Config) {
 
 /// A round left half done (cancelled while Cairn ran the tools) would leave
 /// tool calls without results, which every provider rejects on the next ask.
-fn drop_unanswered_calls(request: ChatRequest) -> ChatRequest {
-    let mut request = request;
+fn drop_unanswered_calls(request: &mut ChatRequest) {
     if let Some(last) = request.messages.last()
         && matches!(last.role, ChatRole::Assistant)
         && !last.content.tool_calls().is_empty()
     {
         request.messages.pop();
     }
-    request
 }
 
 async fn handle(line: &str, conversations: &Conversations, out: &Out) {
@@ -351,12 +349,12 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
                 round.abort();
             }
             entry.config = config;
-            let mut request = drop_unanswered_calls(entry.request.clone());
+            drop_unanswered_calls(&mut entry.request);
             if trim_above.is_some_and(|limit| entry.last_input > limit) {
-                request = trim(request, &entry.config.protocol);
+                trim(&mut entry.request, &entry.config.protocol);
                 entry.last_input = 0;
             }
-            entry.request = request.append_message(ChatMessage::user(text));
+            entry.request.messages.push(ChatMessage::user(text));
             (conversation, round)
         }
         Request::ToolResults { conversation, results, round } => {
@@ -366,7 +364,7 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
             let responses: Vec<ToolResponse> =
                 results.into_iter().map(|r| ToolResponse::new(r.call_id, r.content)).collect();
             // Parallel calls' results must travel as one message (Anthropic rejects them split).
-            entry.request = entry.request.clone().append_message(ChatMessage::from(responses));
+            entry.request.messages.push(ChatMessage::from(responses));
             (conversation, round)
         }
         Request::Cancel { conversation } => {
@@ -394,10 +392,10 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
 
 #[tokio::main]
 async fn main() {
-    let (out, mut outgoing) = mpsc::unbounded_channel::<Value>();
+    let (out, mut outgoing) = mpsc::unbounded_channel::<Option<Value>>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
-        while let Some(event) = outgoing.recv().await {
+        while let Some(Some(event)) = outgoing.recv().await {
             let mut line = event.to_string();
             line.push('\n');
             if stdout.write_all(line.as_bytes()).await.is_err() || stdout.flush().await.is_err() {
@@ -413,6 +411,8 @@ async fn main() {
             handle(&line, &conversations, &out).await;
         }
     }
-    drop(out);
+    // Flush the events already queued, even if a pending provider request
+    // still owns a sender. Returning from main then stops those requests.
+    let _ = out.send(None);
     let _ = writer.await;
 }

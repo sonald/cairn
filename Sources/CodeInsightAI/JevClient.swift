@@ -78,10 +78,10 @@ public struct JevClient: Sendable {
         else { throw Failure.malformedResponse }
         var scores: [String: Double] = [:]
         for id in ids {
-            guard let answer = answers[id] as? [String: Any], let score = answer["noul"] as? Double,
-                  (0...1).contains(score)
+            guard let answer = answers[id] as? [String: Any], let number = answer["noul"] as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(), (0...1).contains(number.doubleValue)
             else { throw Failure.malformedResponse }
-            scores[id] = score
+            scores[id] = number.doubleValue
         }
         return scores
     }

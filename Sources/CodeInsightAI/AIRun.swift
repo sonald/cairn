@@ -100,6 +100,11 @@ final class AIRun {
         self.terminal = terminal
     }
 
+    deinit {
+        toolTask?.cancel()
+        if let conversationID { connectedHelper?.forget(conversationID) }
+    }
+
     /// Whether the helper holds this run's conversation, so a follow-up
     /// continues it.
     var hasConversation: Bool { conversationID != nil }
@@ -215,11 +220,7 @@ final class AIRun {
         guard let snapshot, let conversationID else { return }
         roundsThisRequest += 1
         let overBudget = roundsThisRequest > maxRounds || inputTokens > answerAbove
-        if overBudget, toldToAnswer {
-            cancel()
-            update(.failed(roundsThisRequest > maxRounds ? "roundLimit" : "contextLimit"))
-            return
-        }
+        let mustFinish = toldToAnswer
         toldToAnswer = overBudget
         update(.tools)
         let expectedRound = round
@@ -236,6 +237,7 @@ final class AIRun {
                     self.update(.submitted(call))
                     return
                 }
+                if mustFinish { continue }
                 if overBudget {
                     results.append(["call_id": call.callID, "content": "error: the tool budget is used up; \(self?.whenOverBudget ?? "")"])
                     continue
@@ -250,6 +252,11 @@ final class AIRun {
                 self.update(.stepFinished(ran.step, evidence: ran.evidence))
             }
             guard let self, !Task.isCancelled, self.isCurrent(expectedRound) else { return }
+            if mustFinish {
+                self.cancel()
+                self.update(.failed(self.roundsThisRequest > self.maxRounds ? "roundLimit" : "contextLimit"))
+                return
+            }
             self.connectedHelper?.send([
                 "type": "tool_results", "conversation": conversationID, "results": results, "round": self.nextRound(),
             ])

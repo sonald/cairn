@@ -886,9 +886,12 @@ enum AITools {
             }
             return nil
         }
-        for distance in 0...5 {
-            for candidate in distance == 0 ? [line] : [line - distance, line + distance] {
-                if let offset = find(on: candidate) { return (candidate, offset) }
+        // Tool arguments can contain any Int. Only nearby lines can match.
+        if (-4...count + 5).contains(line) {
+            for distance in 0...5 {
+                for candidate in distance == 0 ? [line] : [line - distance, line + distance] {
+                    if let offset = find(on: candidate) { return (candidate, offset) }
+                }
             }
         }
         throw AIToolError("no \"\(name)\" on or near line \(line) (the file has \(count) lines); read it to find the line")

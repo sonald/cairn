@@ -970,6 +970,7 @@
 "settings.ai.key.saved" = "已保存在钥匙串中";
 "settings.ai.key.save" = "保存";
 "settings.ai.key.remove" = "移除";
+"settings.ai.key.writeFailed" = "无法更新钥匙串。请检查钥匙串访问权限后重试。";
 "settings.ai.check" = "测试连接";
 "settings.ai.check.ok" = "已连接，模型可以调用工具。";
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";

@@ -69,8 +69,8 @@ public enum ChatGPTAccount {
     /// Opens the browser at OpenAI's sign-in page and waits for its answer.
     /// Cancelling the task stops waiting.
     public static func signIn(open: @Sendable (URL) -> Void) async throws {
-        let state = random(), nonce = random(), verifier = random()
-        let listener = try await LoopbackListener.start()
+        let state = try random(), nonce = try random(), verifier = try random()
+        let listener = try await LoopbackListener.start(state: state)
         defer { listener.stop() }
         let redirect = "http://127.0.0.1:\(listener.port)\(callbackPath)"
         let saved = defaults.string(forKey: clientIDKey)
@@ -95,7 +95,7 @@ public enum ChatGPTAccount {
         url.percentEncodedQuery = url.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         open(url.url!)
 
-        let answer = try await listener.callback(state: state)
+        let answer = try await listener.callback()
         if let error = answer["error"] { throw Failure.refused(error) }
         let returned = answer["client_id"]
         guard let code = answer["code"], let clientID = returned ?? saved,
@@ -118,14 +118,16 @@ public enum ChatGPTAccount {
 
     /// Forgets the tokens here and asks OpenAI to revoke them. The issued
     /// client ID stays, so signing in again reuses the registration.
-    public static func signOut() async {
+    @discardableResult
+    public static func signOut() async -> Bool {
         let tokens = read()
-        keychain.write("")
+        guard keychain.write("") else { return false }
         defaults.removeObject(forKey: emailKey)
         await refresher.reset()
-        guard let tokens, let clientID = defaults.string(forKey: clientIDKey) else { return }
+        guard let tokens, let clientID = defaults.string(forKey: clientIDKey) else { return true }
         // Best effort: the user can also disconnect Cairn in ChatGPT's settings.
         _ = try? await post(revokeURL, ["token": tokens.refresh, "token_type_hint": "refresh_token", "client_id": clientID])
+        return true
     }
 
     // MARK: Tokens for requests
@@ -146,7 +148,7 @@ public enum ChatGPTAccount {
             if let running { return try await running.value }
             let task = Task.detached { try await ChatGPTAccount.validToken() }
             running = task
-            defer { running = nil }
+            defer { if running == task { running = nil } }
             return try await task.value
         }
 
@@ -163,6 +165,7 @@ public enum ChatGPTAccount {
     ]
 
     private static func validToken() async throws -> String {
+        let revision = keychain.revision
         guard let tokens = read() else { throw Failure.signInAgain }
         if tokens.expiresAt.timeIntervalSinceNow > 5 * 60 { return tokens.access }
         guard let clientID = defaults.string(forKey: clientIDKey) else { throw Failure.signInAgain }
@@ -174,12 +177,12 @@ public enum ChatGPTAccount {
             ])
         } catch Failure.refused(let reason) where reauthErrors.contains(reason) {
             // A refused refresh token will not work again; other failures may pass.
-            keychain.write("")
+            keychain.write("", ifRevision: revision)
             throw Failure.signInAgain
         }
         // Saved at once: the old refresh token is spent, so losing these means signing in again.
         // A refreshed ID token is not checked; it only ever served the email shown in Settings.
-        return try save(body, previous: tokens).access
+        return try save(body, previous: tokens, ifRevision: revision).access
     }
 
     // MARK: Models
@@ -205,7 +208,7 @@ public enum ChatGPTAccount {
 
     /// Stores what a token response granted; `previous` keeps the refresh token if none came back.
     @discardableResult
-    private static func save(_ body: [String: Any], previous: Tokens?) throws -> Tokens {
+    private static func save(_ body: [String: Any], previous: Tokens?, ifRevision revision: Int? = nil) throws -> Tokens {
         let scopes = (body["scope"] as? String)?.split(separator: " ").map(String.init)
         guard let access = body["access_token"] as? String, !access.isEmpty,
               (body["token_type"] as? String)?.lowercased() == "bearer",
@@ -216,7 +219,10 @@ public enum ChatGPTAccount {
         if let scopes, !scopes.contains(planScope) { throw Failure.planNotShared }
         let tokens = Tokens(access: access, refresh: refresh, expiresAt: Date(timeIntervalSinceNow: seconds))
         let json = String(decoding: try JSONEncoder().encode(tokens), as: UTF8.self)
-        guard keychain.write(json) else { throw Failure.refused("the Keychain did not save the sign-in") }
+        guard keychain.write(json, ifRevision: revision) else {
+            if let revision, keychain.revision != revision { throw Failure.signInAgain }
+            throw Failure.refused("the Keychain did not save the sign-in")
+        }
         return tokens
     }
 
@@ -323,9 +329,11 @@ public enum ChatGPTAccount {
         return error?["code"] as? String ?? error?["message"] as? String ?? body?["detail"] as? String
     }
 
-    private static func random() -> String {
+    private static func random() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
+            throw Failure.refused("the system could not generate sign-in credentials")
+        }
         return base64URL(Data(bytes))
     }
 
@@ -353,15 +361,18 @@ private final class LoopbackListener: @unchecked Sendable {
     private let lock = NSLock()
     private var waiting: CheckedContinuation<[String: String], Error>?
     private var finished: Result<[String: String], Error>?
-    private var state = ""
-    private(set) var port: UInt16 = 0
+    private let state: String
+    var port: UInt16 { listener.port?.rawValue ?? 0 }
 
-    private init(_ listener: NWListener) { self.listener = listener }
+    private init(_ listener: NWListener, state: String) {
+        self.listener = listener
+        self.state = state
+    }
 
-    static func start() async throws -> LoopbackListener {
+    static func start(state: String) async throws -> LoopbackListener {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        let me = LoopbackListener(try NWListener(using: parameters))
+        let me = LoopbackListener(try NWListener(using: parameters), state: state)
         try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
             let pending = Pending(ready)
             me.listener.stateUpdateHandler = { state in
@@ -375,12 +386,10 @@ private final class LoopbackListener: @unchecked Sendable {
             me.listener.newConnectionHandler = { [weak me] connection in me?.serve(connection) }
             me.listener.start(queue: me.queue)
         }
-        me.port = me.listener.port?.rawValue ?? 0
         return me
     }
 
-    func callback(state: String) async throws -> [String: String] {
-        lock.withLock { self.state = state }
+    func callback() async throws -> [String: String] {
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 let done = lock.withLock { () -> Result<[String: String], Error>? in
@@ -434,9 +443,8 @@ private final class LoopbackListener: @unchecked Sendable {
             if query[item.name] != nil { repeated = true }
             query[item.name] = item.value ?? ""
         }
-        let expected = lock.withLock { state }
         let matches = words.first == "GET" && host == "127.0.0.1:\(port)" && url?.path == ChatGPTAccount.callbackPath
-            && !repeated && !expected.isEmpty && query["state"] == expected
+            && !repeated && query["state"] == state
         let page = matches
             ? "<!doctype html><meta charset=utf-8><title>Cairn</title><body style=\"font:16px system-ui;margin:18vh auto;max-width:32em\"><h1>Return to Cairn</h1><p>Cairn is finishing the ChatGPT sign-in. You can close this tab.</p>"
             : "Not found"
