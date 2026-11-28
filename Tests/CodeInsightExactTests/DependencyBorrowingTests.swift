@@ -244,6 +244,27 @@ func locationsOutsideTheSnapshotResolveToTheirRealDependencyPath() throws {
     #expect(try parse(checkout.appendingPathComponent("src/main.ts")).file == "src/main.ts")
 }
 
+@Test
+func changedSnapshotLocationDoesNotBecomeADependency() throws {
+    let root = try scratchDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("main.ts")
+    try Data("const original = 1".utf8).write(to: file)
+    let snapshot = try WorktreeSnapshot(repositoryURL: root)
+    try Data("const changed = 2".utf8).write(to: file)
+
+    do {
+        _ = try parseExactLocation(
+            ["uri": file.absoluteString, "range": ["start": ["line": 0, "character": 6]]],
+            projectURL: root,
+            snapshot: snapshot
+        )
+        Issue.record("an edited snapshot file was accepted as a dependency")
+    } catch GitError.changedSinceCapture(let path) {
+        #expect(path == "main.ts")
+    }
+}
+
 /// Answers `initialize`, asks the client for the `python` configuration,
 /// and serves call hierarchy whose callee lives in a dependency.
 private final class DependencyFakeServer: @unchecked Sendable {

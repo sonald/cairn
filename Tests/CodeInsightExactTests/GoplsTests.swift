@@ -401,7 +401,7 @@ func goplsWarmSwitchAnswersFromTheTargetCommitAtOnce() throws {
     let scratch = try temporaryTestDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }
     let checkout = try CheckoutRoot(
-        directory: scratch.appendingPathComponent("checkout"),
+        directory: scratch.appendingPathComponent("checkouts/window"),
         source: fixture.root
     )
     defer { try? checkout.remove() }
@@ -476,7 +476,7 @@ private func downloadEnvironment(modcache: URL) -> [String: String] {
 @Test(.enabled(if: goToolchain != nil, "go is not installed"))
 func goDownloadRunsPerWorkspaceModuleAgainstCopiesAndLeavesTheRepositoryUnchanged() async throws {
     let fixture = try GoFixture([
-        "go.work": "go 1.22\n\nuse (\n\t./a // first\n\t\"./b\"\n)\n",
+        "go.work": "go 1.22\n\nuse\t(\n\t./a // first\n)\nuse\t\"./b\"\n",
         "a/go.mod": "module example.com/a\n\ngo 1.22\n",
         "a/go.sum": "",
         "a/a.go": "package a\n",

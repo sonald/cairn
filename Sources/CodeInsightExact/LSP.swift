@@ -162,7 +162,7 @@ private func exactLocationFile(
         projectURL: projectURL
     )
     let bytes: [UInt8]
-    if let path = relative, let captured = try? snapshot.readBytes(path: path) {
+    if let path = relative, let captured = try snapshotBytesIfPresent(path: path, snapshot: snapshot) {
         bytes = captured
     } else {
         // Not a snapshot file: a dependency, possibly reached through a
@@ -176,6 +176,14 @@ private func exactLocationFile(
         throw ExactError.invalidUTF8(targetURL.path)
     }
     return (relative, targetURL, map)
+}
+
+func snapshotBytesIfPresent(path: String, snapshot: any Snapshot) throws -> [UInt8]? {
+    do {
+        return try snapshot.readBytes(path: path)
+    } catch GitError.missingPath {
+        return nil
+    }
 }
 
 func projectRelativePath(of url: URL, projectURL: URL) -> String? {
@@ -366,7 +374,9 @@ public final class LSPClient: @unchecked Sendable {
     private let outputHandle: FileHandle
     private let errorHandle: FileHandle?
     private let condition = NSCondition()
-    private let writeLock = NSLock()
+    // NSCondition waits take wall-clock dates; keep the I/O budget on the monotonic clock.
+    private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    private var writing = false
     private var decoder = LSPFrameDecoder()
     private var nextID = 1
     private var pendingRequestIDs: Set<Int> = []
@@ -469,11 +479,7 @@ public final class LSPClient: @unchecked Sendable {
         inputHandle = input.fileHandleForWriting
         outputHandle = output.fileHandleForReading
         errorHandle = errors.fileHandleForReading
-        guard Darwin.fcntl(
-            inputHandle.fileDescriptor,
-            F_SETNOSIGPIPE,
-            1
-        ) != -1 else {
+        guard Self.configureWritePipe(inputHandle) else {
             let error = NSError(
                 domain: NSPOSIXErrorDomain,
                 code: Int(errno)
@@ -510,6 +516,7 @@ public final class LSPClient: @unchecked Sendable {
         }
     }
 
+    /// Takes ownership of the client endpoints. Simulate peer EOF by closing the server endpoint.
     init(
         readHandle: FileHandle,
         writeHandle: FileHandle,
@@ -522,10 +529,17 @@ public final class LSPClient: @unchecked Sendable {
         outputHandle = readHandle
         errorHandle = errorReadHandle
         precondition(
-            Darwin.fcntl(inputHandle.fileDescriptor, F_SETNOSIGPIPE, 1) != -1,
-            "failed to disable SIGPIPE for LSP transport"
+            Self.configureWritePipe(inputHandle),
+            "failed to configure LSP write pipe"
         )
         installHandlers()
+    }
+
+    private static func configureWritePipe(_ handle: FileHandle) -> Bool {
+        let fd = handle.fileDescriptor
+        let flags = Darwin.fcntl(fd, F_GETFL)
+        return flags != -1 && Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK) != -1
+            && Darwin.fcntl(fd, F_SETNOSIGPIPE, 1) != -1
     }
 
     public func observeTermination(
@@ -583,7 +597,7 @@ public final class LSPClient: @unchecked Sendable {
             "initializationOptions": initializationOptions,
             "trace": "off",
         ], timeout: timeout)
-        try notify("initialized", params: [:])
+        try notify("initialized", params: [:], timeout: timeout)
         condition.lock()
         let tracksLoad = loadProgressTitle != nil
         condition.unlock()
@@ -624,10 +638,10 @@ public final class LSPClient: @unchecked Sendable {
         observer?(diagnostic)
     }
 
-    public func notify(_ method: String, params: Any? = nil) throws {
+    public func notify(_ method: String, params: Any? = nil, timeout: TimeInterval = 30) throws {
         var message: [String: Any] = ["jsonrpc": "2.0", "method": method]
         if let params { message["params"] = params }
-        try send(message)
+        try send(message, method: method, deadline: Self.uptime + timeout)
     }
 
     public func request(
@@ -636,43 +650,45 @@ public final class LSPClient: @unchecked Sendable {
         timeout: TimeInterval,
         shouldStart: @Sendable () -> Bool = { true }
     ) throws -> Any {
+        let deadline = Self.uptime + timeout
         condition.lock()
-        guard !closed, shouldStart() else {
+        guard !closed else {
             condition.unlock()
-            if closed { throw LSPError.connectionClosed }
+            throw LSPError.connectionClosed
+        }
+        guard shouldStart() else {
+            condition.unlock()
             throw LSPError.cancelled(method)
         }
         let id = nextID
         nextID += 1
         pendingRequestIDs.insert(id)
-
-        var message: [String: Any] = [
-            "jsonrpc": "2.0", "id": id, "method": method,
-        ]
-        if let params { message["params"] = params }
-        do {
-            try send(message)
-        } catch {
-            pendingRequestIDs.remove(id)
-            condition.unlock()
-            throw error
-        }
-
-        let deadline = Date().addingTimeInterval(max(0, timeout))
+        condition.unlock()
         defer {
+            condition.lock()
             pendingRequestIDs.remove(id)
             cancelledRequestIDs.remove(id)
             responses.removeValue(forKey: id)
             condition.unlock()
         }
+
+        var message: [String: Any] = [
+            "jsonrpc": "2.0", "id": id, "method": method,
+        ]
+        if let params { message["params"] = params }
+        try send(message, method: method, deadline: deadline, requestID: id)
+        condition.lock()
+        defer { condition.unlock() }
         while responses[id] == nil,
               !cancelledRequestIDs.contains(id),
               readError == nil,
               !reachedEOF,
-              transportIsOpen,
-              condition.wait(until: deadline)
-        {}
+              transportIsOpen, Self.uptime < deadline
+        {
+            _ = condition.wait(until: Date(timeIntervalSinceNow: deadline - Self.uptime))
+        }
 
+        if cancelledRequestIDs.contains(id) { throw LSPError.cancelled(method) }
         if let response = responses[id] {
             if let error = response["error"] as? [String: Any] {
                 let code = (error["code"] as? NSNumber)?.intValue
@@ -681,9 +697,6 @@ public final class LSPClient: @unchecked Sendable {
                 throw LSPError.requestFailed(code: code, message: message)
             }
             return response["result"] ?? NSNull()
-        }
-        if cancelledRequestIDs.contains(id) {
-            throw LSPError.cancelled(method)
         }
         if let readError { throw readError }
         if let process, !process.isRunning {
@@ -774,8 +787,14 @@ public final class LSPClient: @unchecked Sendable {
         cancelledRequestIDs.formUnion(ids)
         condition.broadcast()
         condition.unlock()
-        for id in ids {
-            try? notify("$/cancelRequest", params: ["id": id])
+        // Cancellation takes effect locally even if the server cannot read.
+        // Give all advisory notifications one short, shared write budget.
+        let deadline = Self.uptime + 0.05
+        for id in ids where Self.uptime < deadline {
+            try? send(
+                ["jsonrpc": "2.0", "method": "$/cancelRequest", "params": ["id": id]],
+                method: "$/cancelRequest", deadline: deadline
+            )
         }
     }
 
@@ -792,7 +811,7 @@ public final class LSPClient: @unchecked Sendable {
         let grace = max(0.01, grace)
         if process?.isRunning != false {
             _ = try? request("shutdown", timeout: grace)
-            try? notify("exit")
+            try? notify("exit", timeout: grace)
         }
 
         if let process {
@@ -877,14 +896,75 @@ public final class LSPClient: @unchecked Sendable {
         }
     }
 
-    private func send(_ message: [String: Any]) throws {
+    private func send(
+        _ message: [String: Any], method: String, deadline: TimeInterval, requestID: Int? = nil
+    ) throws {
         let data = try LSPFraming.encode(message)
-        writeLock.lock()
-        defer { writeLock.unlock() }
-        do {
-            try inputHandle.write(contentsOf: data)
-        } catch {
-            throw LSPError.connectionClosed
+        condition.lock()
+        defer { condition.unlock() }
+        // A queued request can expire or be cancelled without touching the pipe.
+        while writing {
+            try checkWrite(method: method, requestID: requestID, deadline: deadline, bytesSent: 0)
+            _ = condition.wait(until: Date(timeIntervalSinceNow: deadline - Self.uptime))
+        }
+        writing = true
+        defer { writing = false; condition.broadcast() }
+
+        try data.withUnsafeBytes { bytes in
+            var offset = 0
+            do {
+                while offset < bytes.count {
+                    try checkWrite(method: method, requestID: requestID, deadline: deadline, bytesSent: offset)
+                    let fd = inputHandle.fileDescriptor
+                    let n = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                    if n > 0 {
+                        offset += n
+                    } else if n < 0 && errno == EAGAIN {
+                        // Wait for capacity without blocking response handling, cancellation or close.
+                        // The writer owns the fd until it relinquishes the frame.
+                        let ms = Int32(min(50, max(1, ceil((deadline - Self.uptime) * 1000))))
+                        var pipe = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        condition.unlock()
+                        let ready = Darwin.poll(&pipe, 1, ms)
+                        let pollError = errno
+                        condition.lock()
+                        if ready < 0 && pollError != EINTR { throw LSPError.connectionClosed }
+                    } else if n == 0 || errno != EINTR {
+                        throw LSPError.connectionClosed
+                    }
+                }
+            } catch {
+                // A header/body prefix cannot be followed by another JSON-RPC frame.
+                if offset > 0 {
+                    try? inputHandle.close()
+                    discardWriteStreamLocked()
+                }
+                throw error
+            }
+        }
+    }
+
+    /// Called with condition held. An already-started frame may finish after
+    /// cancellation so a responsive server and later requests keep their stream.
+    private func checkWrite(method: String, requestID: Int?, deadline: TimeInterval, bytesSent: Int) throws {
+        if let readError { throw readError }
+        // A server may close stdout immediately after its initialize reply.
+        // It can still accept the matching initialized notification on stdin.
+        guard !closed, !handlesReleased, requestID == nil || !reachedEOF,
+              !closing || method == "shutdown" || method == "exit"
+        else { throw LSPError.connectionClosed }
+        let cancelled = requestID.map { cancelledRequestIDs.contains($0) } ?? false
+        let timedOut = Self.uptime >= deadline
+        if cancelled && (bytesSent == 0 || timedOut) { throw LSPError.cancelled(method) }
+        if timedOut { throw LSPError.timeout(method) }
+    }
+
+    private func discardWriteStreamLocked() {
+        readError = LSPError.connectionClosed
+        condition.broadcast()
+        if let process, process.isRunning {
+            didForceKill = true
+            Darwin.kill(process.processIdentifier, SIGKILL)
         }
     }
 
@@ -1013,11 +1093,15 @@ public final class LSPClient: @unchecked Sendable {
             result = NSNull()
         }
         do {
-            try send(["jsonrpc": "2.0", "id": id, "result": result])
+            try send(
+                ["jsonrpc": "2.0", "id": id, "result": result],
+                method: method, deadline: Self.uptime + 30
+            )
         } catch {
             condition.lock()
-            readError = error
-            condition.broadcast()
+            // The server needs this reply to make progress. Future queries may
+            // recover on a fresh connection, even when no reply bytes were written.
+            if !closing && !closed && readError == nil { discardWriteStreamLocked() }
             condition.unlock()
         }
     }
@@ -1050,6 +1134,8 @@ public final class LSPClient: @unchecked Sendable {
             return
         }
         handlesReleased = true
+        condition.broadcast()
+        while writing { condition.wait() }
         condition.unlock()
         outputHandle.readabilityHandler = nil
         errorHandle?.readabilityHandler = nil

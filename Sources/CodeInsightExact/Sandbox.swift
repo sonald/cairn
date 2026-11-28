@@ -24,20 +24,20 @@ struct Sandbox: Sendable {
         }
 
         let project = projectURL.standardizedFileURL
-        try FileManager.default.createDirectory(
-            at: cacheURL,
-            withIntermediateDirectories: true
-        )
         let cache = cacheURL.standardizedFileURL
         let canonicalProject = project.resolvingSymlinksInPath()
-        let canonicalCache = cache.resolvingSymlinksInPath()
-        guard
-            !canonicalCache.pathComponents.starts(
-                with: canonicalProject.pathComponents
-            )
+        // Foundation resolves symlinks only for an existing path. Check the
+        // nearest existing parent before creating anything in a read-only project.
+        var parent = cache
+        while parent.pathComponents.count > 1 && !FileManager.default.fileExists(atPath: parent.path) {
+            parent.deleteLastPathComponent()
+        }
+        let existing = parent.resolvingSymlinksInPath().pathComponents
+        guard !existing.starts(with: canonicalProject.pathComponents),
+              !(parent == cache && canonicalProject.pathComponents.starts(with: existing))
         else {
             throw ExactError.unavailable(
-                "private cache must be outside the project root"
+                "private cache and project root must not overlap"
             )
         }
 
@@ -93,11 +93,12 @@ struct Sandbox: Sendable {
         } catch {
             throw ExactError.unavailable("sandbox-exec failed to start: \(error)")
         }
+        let output = errors.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             let detail =
                 String(
-                    data: errors.fileHandleForReading.readDataToEndOfFile(),
+                    data: output,
                     encoding: .utf8
                 )?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             throw ExactError.unavailable(

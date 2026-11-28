@@ -595,7 +595,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                     "textDocument": [
                         "uri": projectURL.appendingPathComponent(path).absoluteString,
                     ],
-                ])
+                ], timeout: requestTimeout)
             }
             openedFiles.removeAll()
             try prepareFiles()
@@ -617,7 +617,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                     "workspace/didChangeWatchedFiles",
                     params: ["changes": changes.map {
                         ["uri": $0.url.absoluteString, "type": $0.kind.rawValue]
-                    }]
+                    }], timeout: requestTimeout
                 )
                 try awaitSwitchReadiness(
                     activeClient,
@@ -1174,7 +1174,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                 "version": 1,
                 "text": text,
             ],
-        ])
+        ], timeout: requestTimeout)
         openedFiles.insert(path)
     }
 
@@ -1190,7 +1190,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         guard let path = projectRelativePath(
             of: url,
             projectURL: projectURL
-        ), let bytes = try? snapshot.readBytes(path: path)
+        ), let bytes = try snapshotBytesIfPresent(path: path, snapshot: snapshot)
         else { return }
         try open(path: path, bytes: bytes, client: client)
     }
@@ -1274,30 +1274,11 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     }
 
     private func parseDefinition(_ value: Any) throws -> ExactDefinitionQueryResult {
-        if value is NSNull { return .completed([]) }
-        let objects: [[String: Any]]
-        if let dictionary = value as? [String: Any] {
-            objects = [dictionary]
-        } else if let array = value as? [[String: Any]] {
-            objects = array
-        } else {
-            throw ExactError.invalidDefinitionResponse(String(describing: value))
-        }
-        return .completed(try objects.map {
-            ExactTarget(location: try parseLocation($0))
-        })
+        .completed(try (parseLocations(value) ?? []).map(ExactTarget.init(location:)))
     }
 
     private func parseLocations(_ value: Any) throws -> [ExactLocation]? {
         try exactLocations(value, projectURL: projectURL, snapshot: snapshot)
-    }
-
-    private func parseLocation(_ object: [String: Any]) throws -> ExactLocation {
-        try parseExactLocation(
-            object,
-            projectURL: projectURL,
-            snapshot: snapshot
-        )
     }
 
     private func relativePath(_ input: String) throws -> String {

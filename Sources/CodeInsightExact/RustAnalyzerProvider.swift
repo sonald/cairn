@@ -195,8 +195,8 @@ public final class RustAnalyzerProvider: ExactProvider, @unchecked Sendable {
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
-        process.waitUntilExit()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw ExactError.unavailable(
                 "rust-analyzer --version exited \(process.terminationStatus)"

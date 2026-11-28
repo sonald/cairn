@@ -212,8 +212,8 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
-        process.waitUntilExit()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw ExactError.unavailable(
                 "\(failure) exited \(process.terminationStatus)"
@@ -238,20 +238,10 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
             arguments: ["--version"],
             failure: "node --version"
         )
-        let serverVersion: String
-        if let packageURL = URL(
-            string: languageServerURL.deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .appendingPathComponent("package.json").absoluteString
-        ) {
-            let package = try? JSONSerialization.jsonObject(
-                with: Data(contentsOf: packageURL),
-                options: []
-            ) as? [String: Any]
-            serverVersion = package?["version"] as? String ?? "unknown"
-        } else {
-            serverVersion = "unknown"
-        }
+        let packageURL = languageServerURL.deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("package.json")
+        let serverVersion = (try? Self.readJSONValueAtPath(packageURL, key: "version")) ?? "unknown"
         let tsVersion = try Self.readJSONValueAtPath(
             typescriptPackageURL,
             key: "version"

@@ -2,6 +2,50 @@ import CLibGit2
 import CodeInsightCore
 import Foundation
 
+private func checkoutPOSIXError(_ code: Int32, path: String) -> NSError {
+    NSError(domain: NSPOSIXErrorDomain, code: Int(code), userInfo: [NSFilePathErrorKey: path])
+}
+
+/// False only for a confirmed conflict on a nonblocking lock.
+private func lockCheckoutFile(_ fd: Int32, path: String, wait: Bool) throws -> Bool {
+    while flock(fd, wait ? LOCK_EX : LOCK_EX | LOCK_NB) != 0 {
+        let code = errno
+        if code == EINTR { continue }
+        if !wait && code == EWOULDBLOCK { return false }
+        throw checkoutPOSIXError(code, path: path)
+    }
+    return true
+}
+
+/// Synchronizes directory creation and deletion across stores and processes.
+/// The lock lives beside the checkout parent and survives clearing that parent.
+private func checkoutManagementLock(for parent: URL, wait: Bool = true) throws -> Int32 {
+    let container = parent.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+    let path = container.appendingPathComponent(".\(parent.lastPathComponent).lock").path
+    let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { throw checkoutPOSIXError(errno, path: path) }
+    do {
+        guard try lockCheckoutFile(fd, path: path, wait: wait) else {
+            throw checkoutPOSIXError(EWOULDBLOCK, path: path)
+        }
+        return fd
+    } catch {
+        close(fd)
+        throw error
+    }
+}
+
+private func removeCheckoutIfPresent(_ url: URL) throws {
+    var info = stat()
+    if lstat(url.path, &info) != 0 {
+        let code = errno
+        if code == ENOENT { return }
+        throw checkoutPOSIXError(code, path: url.path)
+    }
+    try FileManager.default.removeItem(at: url)
+}
+
 public enum CheckoutError: Error, Equatable, LocalizedError {
     /// The user repository's object store that the checkout reads through
     /// its alternates is gone (the repository was moved or deleted).
@@ -32,12 +76,25 @@ public final class CheckoutRoot: @unchecked Sendable {
     public let sourceRepositoryURL: URL
     private let sourceObjectsPath: String
     private let repository: GitRepository
+    // A checkout may still be finishing when the directory is being released.
+    // Wait for it before acquiring the cross-process management lock.
+    fileprivate let operationLock = NSLock()
     /// Held (flock) for the life of this object so another Cairn process
     /// — a packaged self-test beside the running app — never mistakes the
     /// directory for a leftover and deletes it.
     private var lockDescriptor: Int32 = -1
 
-    public init(directory: URL, source: URL) throws {
+    /// Place the directory in a dedicated checkout parent beside which the caller
+    /// can create a lock file. Both locations must be outside the source repository.
+    public convenience init(directory: URL, source: URL) throws {
+        let url = directory.standardizedFileURL
+        let fd = try checkoutManagementLock(for: url.deletingLastPathComponent())
+        defer { close(fd) }
+        if try Self.isHeld(url) { throw CheckoutError.directoriesInUse([url.path]) }
+        try self.init(lockedDirectory: url, source: source)
+    }
+
+    fileprivate init(lockedDirectory directory: URL, source: URL) throws {
         let url = directory.standardizedFileURL
         self.url = url
         sourceRepositoryURL = source.standardizedFileURL
@@ -109,11 +166,17 @@ public final class CheckoutRoot: @unchecked Sendable {
             to: info.appendingPathComponent("attributes")
         )
         repository = try GitRepository(url: url)
-        lockDescriptor = open(Self.lockPath(for: url), O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
-        guard lockDescriptor >= 0, flock(lockDescriptor, LOCK_EX | LOCK_NB) == 0 else {
-            if lockDescriptor >= 0 { close(lockDescriptor) }
-            lockDescriptor = -1
-            throw CheckoutError.directoriesInUse([url.path])
+        let path = Self.lockPath(for: url)
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o644)
+        guard fd >= 0 else { throw checkoutPOSIXError(errno, path: path) }
+        do {
+            guard try lockCheckoutFile(fd, path: path, wait: false) else {
+                throw CheckoutError.directoriesInUse([url.path])
+            }
+            lockDescriptor = fd
+        } catch {
+            close(fd)
+            throw error
         }
     }
 
@@ -127,17 +190,25 @@ public final class CheckoutRoot: @unchecked Sendable {
 
     /// True while a live `CheckoutRoot` (this process or another) holds the
     /// directory's lock.
-    static func isHeld(_ directory: URL) -> Bool {
-        let descriptor = open(lockPath(for: directory), O_RDONLY | O_CLOEXEC)
-        guard descriptor >= 0 else { return false }
+    fileprivate static func isHeld(_ directory: URL) throws -> Bool {
+        let path = lockPath(for: directory)
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard descriptor >= 0 else {
+            let code = errno
+            // A partial checkout without a lock file, or a loose file under the parent.
+            if code == ENOENT || code == ENOTDIR { return false }
+            throw checkoutPOSIXError(code, path: path)
+        }
         defer { close(descriptor) }
-        return flock(descriptor, LOCK_EX | LOCK_NB) != 0
+        return try !lockCheckoutFile(descriptor, path: path, wait: false)
     }
+
+    private var installedLinks: [String: URL] = [:]
 
     /// Symlinks this checkout holds into the user's workspace, borrowing
     /// ignored dependency directories (`node_modules`, a configured venv),
     /// by checkout-relative path → workspace directory.
-    public private(set) var borrowedLinks: [String: URL] = [:]
+    public var borrowedLinks: [String: URL] { operationLock.withLock { installedLinks } }
 
     /// Makes the directory hold exactly `commit`'s regular files. The
     /// current HEAD is the baseline, so only changed paths are rewritten;
@@ -150,6 +221,9 @@ public final class CheckoutRoot: @unchecked Sendable {
     /// parent directory exists and nothing occupies the path (tracked
     /// content wins).
     public func checkout(commit: GitOID, links: [String: URL] = [:]) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        guard holdsDirectory else { throw checkoutPOSIXError(ESTALE, path: url.path) }
         guard FileManager.default.fileExists(atPath: sourceObjectsPath) else {
             throw CheckoutError.sourceObjectsUnavailable(sourceObjectsPath)
         }
@@ -210,7 +284,7 @@ public final class CheckoutRoot: @unchecked Sendable {
                 let parent = path.split(separator: "/").dropLast().joined(separator: "/")
                 return !tracked.contains(path) && (parent.isEmpty || tracked.contains(parent))
             }
-            for (path, destination) in borrowedLinks where wanted[path] != destination {
+            for (path, destination) in installedLinks where wanted[path] != destination {
                 try unlinkBorrowed(path)
             }
 
@@ -239,7 +313,7 @@ public final class CheckoutRoot: @unchecked Sendable {
             try removeEmptyParents(of: path)
         }
         for (path, destination) in wanted.sorted(by: { $0.key < $1.key })
-            where borrowedLinks[path] == nil
+            where installedLinks[path] == nil
         {
             let link = fileURL(path)
             guard isRealDirectory(link.deletingLastPathComponent()),
@@ -249,7 +323,7 @@ public final class CheckoutRoot: @unchecked Sendable {
                 atPath: link.path,
                 withDestinationPath: destination.path
             )
-            borrowedLinks[path] = destination
+            installedLinks[path] = destination
         }
     }
 
@@ -262,7 +336,7 @@ public final class CheckoutRoot: @unchecked Sendable {
     /// Removes the link itself, never what it points at, and the
     /// directories its removal emptied.
     private func unlinkBorrowed(_ path: String) throws {
-        borrowedLinks[path] = nil
+        installedLinks[path] = nil
         let link = fileURL(path)
         var status = stat()
         guard lstat(link.path, &status) == 0,
@@ -306,12 +380,26 @@ public final class CheckoutRoot: @unchecked Sendable {
 
     /// Deletes the directory. The libgit2 handle is released on deinit.
     public func remove() throws {
-        if lockDescriptor >= 0 {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        guard holdsDirectory else { return }
+        let fd = try checkoutManagementLock(for: url.deletingLastPathComponent())
+        defer { close(fd) }
+        try removeUnderManagementLock()
+    }
+
+    fileprivate var holdsDirectory: Bool { lockDescriptor >= 0 }
+
+    fileprivate func removeUnderManagementLock() throws {
+        // A replaced root may still be referenced when a new root owns this path.
+        guard holdsDirectory else { return }
+        // A failed recursive deletion can already have unlinked .git/cairn.lock.
+        // Retire this lease after the attempt; later cleanup can reclaim leftovers.
+        defer {
             close(lockDescriptor)
             lockDescriptor = -1
         }
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
-        try FileManager.default.removeItem(at: url)
+        try removeCheckoutIfPresent(url)
     }
 }
 
@@ -325,6 +413,8 @@ public final class CheckoutStore: @unchecked Sendable {
     private var roots: [UUID: CheckoutRoot] = [:]
     private var maintenanceDepth = 0
 
+    /// A custom parent is a dedicated, clearable collection. Its enclosing
+    /// directory must be writable, and both belong outside user repositories.
     public init(parentURL: URL? = nil) {
         self.parentURL = (parentURL ?? Self.defaultParentURL).standardizedFileURL
     }
@@ -350,15 +440,19 @@ public final class CheckoutStore: @unchecked Sendable {
     public func root(owner: UUID, source: URL) throws -> CheckoutRoot {
         lock.lock()
         defer { lock.unlock() }
-        if let existing = roots[owner],
-           existing.sourceRepositoryURL == source.standardizedFileURL
-        {
+        let existing = roots[owner]
+        existing?.operationLock.lock()
+        defer { existing?.operationLock.unlock() }
+        if let existing, existing.holdsDirectory, existing.sourceRepositoryURL == source.standardizedFileURL {
             return existing
         }
-        try roots.removeValue(forKey: owner)?.remove()
+        let fd = try checkoutManagementLock(for: parentURL)
+        defer { close(fd) }
+        try roots.removeValue(forKey: owner)?.removeUnderManagementLock()
         let directory = directory(for: owner)
-        try? FileManager.default.removeItem(at: directory)
-        let root = try CheckoutRoot(directory: directory, source: source)
+        if try CheckoutRoot.isHeld(directory) { throw CheckoutError.directoriesInUse([directory.path]) }
+        try removeCheckoutIfPresent(directory)
+        let root = try CheckoutRoot(lockedDirectory: directory, source: source)
         roots[owner] = root
         return root
     }
@@ -367,7 +461,12 @@ public final class CheckoutStore: @unchecked Sendable {
     public func release(owner: UUID) throws {
         lock.lock()
         defer { lock.unlock() }
-        try roots.removeValue(forKey: owner)?.remove()
+        guard let root = roots[owner] else { return }
+        root.operationLock.lock()
+        defer { root.operationLock.unlock() }
+        let fd = try checkoutManagementLock(for: parentURL)
+        defer { close(fd) }
+        try roots.removeValue(forKey: owner)?.removeUnderManagementLock()
     }
 
     public var liveDirectoryCount: Int {
@@ -388,26 +487,34 @@ public final class CheckoutStore: @unchecked Sendable {
     public func removeAll() throws {
         lock.lock()
         defer { lock.unlock() }
-        let inUse = children().filter(CheckoutRoot.isHeld).map(\.path).sorted()
+        let fd = try checkoutManagementLock(for: parentURL)
+        defer { close(fd) }
+        let inUse = try children().filter(CheckoutRoot.isHeld).map(\.path).sorted()
         guard inUse.isEmpty else { throw CheckoutError.directoriesInUse(inUse) }
-        guard FileManager.default.fileExists(atPath: parentURL.path) else { return }
-        try FileManager.default.removeItem(at: parentURL)
+        try removeCheckoutIfPresent(parentURL)
     }
 
     /// Launch cleanup: deletes directories no live root holds.
     public func removeUnowned() {
-        lock.lock()
+        guard lock.try() else { return }
         defer { lock.unlock() }
-        for child in children() where !CheckoutRoot.isHeld(child) {
+        guard let fd = try? checkoutManagementLock(for: parentURL, wait: false) else { return }
+        defer { close(fd) }
+        guard let candidates = try? children() else { return }
+        for child in candidates where (try? CheckoutRoot.isHeld(child)) == false {
             try? FileManager.default.removeItem(at: child)
         }
     }
 
-    private func children() -> [URL] {
-        ((try? FileManager.default.contentsOfDirectory(
-            at: parentURL,
-            includingPropertiesForKeys: nil
-        )) ?? []).map(\.standardizedFileURL)
+    private func children() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(
+                at: parentURL,
+                includingPropertiesForKeys: nil
+            ).map(\.standardizedFileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return []
+        }
     }
 
     /// Bytes on disk under the parent, for the settings page.

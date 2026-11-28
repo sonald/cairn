@@ -1011,13 +1011,15 @@ func treeWalkKeepsExactlyFilesWhoseAncestorsAndSelfAreIncluded() throws {
 }
 
 final class GitFixture {
+    private let directory: URL
     let root: URL
 
     init() throws {
-        root = FileManager.default.temporaryDirectory.appendingPathComponent(
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent(
             "CodeInsightGitTests-\(UUID().uuidString)",
             isDirectory: true
         )
+        root = directory.appendingPathComponent("repo", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try git("init", "-q")
     }
@@ -1057,7 +1059,7 @@ final class GitFixture {
     }
 
     func remove() {
-        try? FileManager.default.removeItem(at: root)
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 

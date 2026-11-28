@@ -612,7 +612,8 @@ func typeScriptSessionRestartsOnceThenExhaustsAndIsUnavailable() throws {
         attribution: exactTestAttribution(provider: "fake-typescript")
     )
     defer { session.close() }
-    try firstClientToServer.fileHandleForWriting.close()
+    // The failed server closes its own output. The client owns its pipe endpoints.
+    try firstServerToClient.fileHandleForWriting.close()
 
     do {
         _ = try session.definition(file: "main.ts", byteOffset: 0)
@@ -1553,7 +1554,8 @@ func pyrightSessionRestartsOnceThenExhaustsAndIsUnavailable() throws {
         attribution: exactTestAttribution(provider: "fake-pyright")
     )
     defer { session.close() }
-    try firstClientToServer.fileHandleForWriting.close()
+    // The failed server closes its own output. The client owns its pipe endpoints.
+    try firstServerToClient.fileHandleForWriting.close()
 
     do {
         _ = try session.definition(file: "main.py", byteOffset: 0)
@@ -1687,6 +1689,167 @@ func lspClientStopsStdoutMonitoringAtEOFWhileClientStaysAlive() throws {
         serverToClient.fileHandleForReading.readabilityHandler == nil,
         "stdout readability monitor must be uninstalled at EOF"
     )
+}
+
+@Test
+func lspClientContinuesAfterACompleteRequestTimesOut() throws {
+    let clientToServer = Pipe()
+    let serverToClient = Pipe()
+    let done = DispatchSemaphore(value: 0)
+    let server = TypeScriptFakeServer(
+        input: clientToServer.fileHandleForReading,
+        output: serverToClient.fileHandleForWriting,
+        requestResponder: { method, _ in
+            method == "test/unanswered" ? .noResponse : .result("still connected")
+        },
+        done: { done.signal() }
+    )
+    server.start()
+    let client = LSPClient(
+        readHandle: serverToClient.fileHandleForReading,
+        writeHandle: clientToServer.fileHandleForWriting
+    )
+    defer {
+        client.close(grace: 0.05)
+        _ = done.wait(timeout: .now() + 2)
+    }
+
+    #expect {
+        _ = try client.request("test/unanswered", timeout: 0.1)
+    } throws: { error in
+        guard case LSPError.timeout("test/unanswered") = error else { return false }
+        return true
+    }
+    #expect(try client.request("test/next", timeout: 2) as? String == "still connected")
+    #expect(server.requestMethods.prefix(2) == ["test/unanswered", "test/next"])
+}
+
+@Test
+func lspClientBoundsBackpressuredWritesAndRetiresThePartialFrame() async throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // The child confirms one complete unanswered frame, then consumes only
+    // one byte of the next frame. The alarm bounds even a blocking-write regression.
+    let client = try LSPClient(
+        executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
+        arguments: ["-c", """
+            import pathlib, signal, sys, time
+            signal.alarm(12)
+            stream = sys.stdin.buffer
+            size = int(stream.readline().split(b":")[1])
+            stream.readline()
+            assert len(stream.read(size)) == size
+            pathlib.Path("waiting").touch()
+            assert stream.read(1)
+            pathlib.Path("partial").touch()
+            time.sleep(12)
+            """],
+        workingDirectory: root
+    )
+    defer { client.close(grace: 0.05) }
+    let pid = try #require(client.processIdentifier)
+    let pending = Task.detached {
+        do {
+            _ = try client.request("test/unanswered", timeout: 10)
+            return false
+        } catch LSPError.connectionClosed, LSPError.processExited { return true }
+    }
+    try #require(waitForFile(root.appendingPathComponent("waiting"), timeout: 3))
+    let started = ContinuousClock.now
+    let writer = Task.detached {
+        do {
+            _ = try client.request("test/large", params: ["text": String(repeating: "x", count: 2 << 20)], timeout: 2)
+            return false
+        } catch LSPError.timeout("test/large") { return true }
+    }
+    try #require(waitForFile(root.appendingPathComponent("partial"), timeout: 3))
+
+    // This request never acquired the writer. It has its own deadline.
+    #expect {
+        _ = try client.request("test/queued", timeout: 0.1)
+    } throws: { error in
+        guard case LSPError.timeout("test/queued") = error else { return false }
+        return true
+    }
+    #expect(ContinuousClock.now - started < .seconds(1.5))
+    let writeTimedOut = try await writer.value
+    let pendingSawClosure = try await pending.value
+    #expect(writeTimedOut)
+    #expect(pendingSawClosure)
+    #expect {
+        _ = try client.request("test/after-partial-frame", timeout: 3)
+    } throws: { error in
+        switch error {
+        case LSPError.connectionClosed, LSPError.processExited: true
+        default: false
+        }
+    }
+    client.close(grace: 0.05)
+    #expect(ContinuousClock.now - started < .seconds(6))
+    #expect(!client.isRunning)
+    #expect(waitpid(pid, nil, WNOHANG) == -1)
+    #expect(errno == ECHILD)
+}
+
+@Test
+func lspClientFinishesACancelledPartialFrameAndDropsTheQueuedRequest() async throws {
+    let clientToServer = Pipe()
+    let serverToClient = Pipe()
+    let done = DispatchSemaphore(value: 0)
+    let server = TypeScriptFakeServer(
+        input: clientToServer.fileHandleForReading,
+        output: serverToClient.fileHandleForWriting,
+        requestResponder: { method, _ in method == "test/partial" ? .noResponse : .result("ok") },
+        done: { done.signal() }
+    )
+    let client = LSPClient(
+        readHandle: serverToClient.fileHandleForReading,
+        writeHandle: clientToServer.fileHandleForWriting
+    )
+    defer { client.close(grace: 0.05) }
+    let partial = Task.detached {
+        do {
+            _ = try client.request("test/partial", params: ["text": String(repeating: "x", count: 2 << 20)], timeout: 8)
+            return false
+        } catch LSPError.cancelled("test/partial") { return true }
+    }
+    // The frame exceeds the pipe's capacity. Leave its first bytes in the
+    // pipe so the server must later decode the entire originally sent frame.
+    var readable = pollfd(fd: clientToServer.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+    let ready = Darwin.poll(&readable, 1, 2_000)
+    #expect(ready == 1 && readable.revents & Int16(POLLIN) != 0)
+
+    let admitted = DispatchSemaphore(value: 0)
+    let finished = DispatchSemaphore(value: 0)
+    let queued = Task.detached {
+        defer { finished.signal() }
+        do {
+            _ = try client.request("test/queued", timeout: 8) {
+                admitted.signal()
+                return true
+            }
+            return false
+        } catch LSPError.cancelled("test/queued") { return true }
+    }
+    func signalled(_ semaphore: DispatchSemaphore) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: semaphore.wait(timeout: .now() + 2) == .success)
+            }
+        }
+    }
+    #expect(await signalled(admitted))
+    let cancellation = Task.detached { client.cancelOutstandingRequests() }
+    #expect(await signalled(finished), "queued cancellation must not wait for pipe space")
+    server.start()
+    await cancellation.value
+    let dropped = try await queued.value
+    let cancelled = try await partial.value
+    #expect(dropped && cancelled)
+    #expect(try client.request("test/next", timeout: 2) as? String == "ok")
+    #expect(server.requestMethods == ["test/partial", "test/next"])
+    client.close(grace: 0.05)
+    #expect(await signalled(done))
 }
 
 @Test
@@ -2132,9 +2295,10 @@ func rustAnalyzerUsesEachCheckedOutCommitWhenInstalled() throws {
     )
     // One window's checkout directory follows the commit, and one warm
     // session follows it: HEAD first, then HEAD~1 in the same directory.
+    let scratch = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: scratch) }
     let checkout = try CheckoutRoot(
-        directory: fixture.root.deletingLastPathComponent()
-            .appendingPathComponent("checkout-\(fixture.root.lastPathComponent)"),
+        directory: scratch.appendingPathComponent("checkouts/window"),
         source: fixture.root
     )
     defer { try? checkout.remove() }
@@ -2197,7 +2361,7 @@ func rustAnalyzerWarmSwitchResolvesACrossFileDeclarationOnToydb() throws {
     let scratch = try temporaryTestDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }
     let checkout = try CheckoutRoot(
-        directory: scratch.appendingPathComponent("checkout"),
+        directory: scratch.appendingPathComponent("checkouts/window"),
         source: toydb
     )
     defer { try? checkout.remove() }
@@ -2277,7 +2441,7 @@ func rustAnalyzerWarmSwitchFollowsACargoLockChangeOnToydb() throws {
     let scratch = try temporaryTestDirectory()
     defer { try? FileManager.default.removeItem(at: scratch) }
     let checkout = try CheckoutRoot(
-        directory: scratch.appendingPathComponent("checkout"),
+        directory: scratch.appendingPathComponent("checkouts/window"),
         source: toydb
     )
     defer { try? checkout.remove() }
@@ -2501,7 +2665,8 @@ func rustAnalyzerSessionRestartsOnceThenExhaustsAndIsUnavailable() throws {
         _ = firstDone.wait(timeout: .now() + 5)
         _ = secondDone.wait(timeout: .now() + 5)
     }
-    try firstClientToServer.fileHandleForWriting.close()
+    // The failed server closes its own output. The client owns its pipe endpoints.
+    try firstServerToClient.fileHandleForWriting.close()
 
     do {
         _ = try session.definition(file: "src/lib.rs", byteOffset: 7)
@@ -2557,7 +2722,7 @@ func rustAnalyzerRestartFactoryFailureBecomesUnavailable() throws {
         session.close()
         _ = done.wait(timeout: .now() + 5)
     }
-    try clientToServer.fileHandleForWriting.close()
+    try serverToClient.fileHandleForWriting.close()
 
     do {
         _ = try session.definition(file: "src/lib.rs", byteOffset: 7)
@@ -3902,6 +4067,27 @@ func rustAnalyzerFindsCrossFileDefinitionWhenInstalled() throws {
     #expect(session.attribution.environment.limitations.contains(.procMacrosDisabled))
     #expect(session.attribution.configFingerprint.count == 64)
     #expect(session.attribution.environmentFingerprint.count == 64)
+}
+
+@Test
+func sandboxRejectsOverlappingCacheBeforeCreatingDirectories() throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project", isDirectory: true)
+    let link = root.appendingPathComponent("linked-project", isDirectory: true)
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: project)
+    for cache in [project.appendingPathComponent("cache"), link.appendingPathComponent("cache"), root] {
+        #expect {
+            try Sandbox(projectURL: project, cacheURL: cache, trustMode: .safe,
+                        helperURL: URL(fileURLWithPath: "/usr/bin/true"))
+        } throws: { error in
+            guard case ExactError.unavailable(let reason) = error else { return false }
+            return reason.contains("overlap")
+        }
+    }
+    #expect(try FileManager.default.contentsOfDirectory(atPath: project.path).isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("tmp").path))
 }
 
 @Test

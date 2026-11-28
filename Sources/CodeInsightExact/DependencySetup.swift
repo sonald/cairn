@@ -74,7 +74,8 @@ public struct DependencySetup: Equatable, Sendable {
             // download would not be pinned by the repository.
             let fileManager = FileManager.default
             let vendored = fileManager.fileExists(atPath: unit.appendingPathComponent("vendor").path)
-            let summed = goModules(unitRoot: unit).allSatisfy {
+            let modules = goModules(unitRoot: unit)
+            let summed = !modules.isEmpty && modules.allSatisfy {
                 fileManager.fileExists(atPath: $0.appendingPathComponent("go.sum").path)
             }
             return DependencySetup(
@@ -205,6 +206,8 @@ public struct DependencySetup: Equatable, Sendable {
                 do {
                     try Task.checkCancellation()
                     try process.run()
+                    // Cancellation can arrive after the check, before the process is running.
+                    if Task.isCancelled, process.isRunning { process.terminate() }
                 } catch {
                     process.terminationHandler = nil
                     continuation.resume(throwing: error)
@@ -239,13 +242,12 @@ func goModules(unitRoot: URL) -> [URL] {
             .trimmingCharacters(in: .whitespaces)
         if inBlock {
             if line == ")" { inBlock = false; continue }
-        } else if line == "use (" || line == "use(" {
-            inBlock = true
-            continue
-        } else if line.hasPrefix("use ") {
-            line = String(line.dropFirst(4)).trimmingCharacters(in: .whitespaces)
         } else {
-            continue
+            guard line.hasPrefix("use") else { continue }
+            let argument = line.dropFirst(3)
+            guard argument.first?.isWhitespace == true || argument.first == "(" else { continue }
+            line = argument.trimmingCharacters(in: .whitespaces)
+            if line == "(" { inBlock = true; continue }
         }
         let path = line.trimmingCharacters(in: CharacterSet(charactersIn: "\"`"))
         guard !path.isEmpty else { continue }

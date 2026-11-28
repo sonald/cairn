@@ -150,8 +150,8 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
         process.standardOutput = pipe
         process.standardError = pipe
         try process.run()
-        process.waitUntilExit()
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             throw ExactError.unavailable(
                 "pyright --version exited \(process.terminationStatus)"
@@ -207,8 +207,8 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
                 process.standardError = pipe
                 do {
                     try process.run()
-                    process.waitUntilExit()
                     let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
                     guard process.terminationStatus == 0 else {
                         return "interpreter=unavailable"
                     }

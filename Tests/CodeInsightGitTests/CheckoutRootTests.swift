@@ -1,4 +1,5 @@
 import CodeInsightCore
+import Darwin
 import Foundation
 import Testing
 @testable import CodeInsightGit
@@ -209,6 +210,7 @@ func twoCheckoutRootsOnOneRepositoryDoNotInterfere() throws {
     let replacement = try store.root(owner: owners.0, source: other.root)
     #expect(replacement !== a)
     #expect(replacement.url == a.url)
+    try a.remove() // A retained, already released root cannot delete its replacement.
     try replacement.checkout(commit: CommitSnapshot(repositoryURL: other.root, revision: "HEAD").commitOID)
     #expect(try filesOnDisk(replacement.url).keys.sorted() == ["main.rs"])
     #expect(try filesOnDisk(b.url) == expectedFiles(secondSnapshot))
@@ -253,6 +255,137 @@ func checkoutStoreLaunchCleanupRemovesOnlyUnownedDirectories() throws {
     #expect(throws: CheckoutError.directoriesInUse([live.url.path])) { try otherProcess.removeAll() }
     try store.release(owner: owner)
     try otherProcess.removeAll()
+}
+
+@Test
+func checkoutCleanupPreservesDirectoriesWithUnreadableOwnership() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    let store = CheckoutStore(parentURL: checkoutParent(beside: fixture))
+    let unknown = store.directory(for: UUID())
+    let stale = store.directory(for: UUID())
+    let git = unknown.appendingPathComponent(".git")
+    let fm = FileManager.default
+    try fm.createDirectory(at: git, withIntermediateDirectories: true)
+    try fm.createDirectory(at: stale, withIntermediateDirectories: true)
+    // O_NOFOLLOW cannot read this as a lease, even for a privileged process.
+    try fm.createSymbolicLink(at: git.appendingPathComponent("cairn.lock"), withDestinationURL: stale)
+    #expect {
+        try store.removeAll()
+    } throws: { error in
+        let error = error as NSError
+        return error.domain == NSPOSIXErrorDomain && error.code == Int(ELOOP)
+    }
+    #expect(fm.fileExists(atPath: stale.path))
+    store.removeUnowned()
+    #expect(fm.fileExists(atPath: unknown.path))
+    #expect(!fm.fileExists(atPath: stale.path))
+}
+
+/// Markers rendezvous with the other process; the deadline only bounds a broken test.
+private func waitForCheckoutState(_ label: String, until ready: () -> Bool) throws {
+    let deadline = ContinuousClock.now + .seconds(15)
+    while !ready() {
+        guard ContinuousClock.now < deadline else { throw FixtureError.git("Timed out: " + label) }
+        Thread.sleep(forTimeInterval: 0.005)
+    }
+}
+
+private func createCheckoutInPeer(parent: URL, source: URL, owner: UUID, crashDuringCreation: Bool) throws {
+    let scratch = source.deletingLastPathComponent()
+    let gitPaused = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+        do {
+            try LibGit2Executor.sync {
+                gitPaused.signal()
+                let resume = scratch.appendingPathComponent("resume-creation")
+                try waitForCheckoutState("resume creation") { FileManager.default.fileExists(atPath: resume.path) }
+                if crashDuringCreation { kill(getpid(), SIGKILL) }
+            }
+        } catch { _exit(2) }
+    }
+    guard gitPaused.wait(timeout: .now() + .seconds(15)) == .success else { _exit(3) }
+    let otherStore = CheckoutStore(parentURL: parent)
+    let root = try otherStore.root(owner: owner, source: source)
+    try Data().write(to: scratch.appendingPathComponent("root-is-live"))
+    let finish = scratch.appendingPathComponent("finish")
+    try waitForCheckoutState("finish") { FileManager.default.fileExists(atPath: finish.path) }
+    withExtendedLifetime(root) {}
+}
+
+@Test(arguments: [false, true])
+func checkoutConstructionAndCleanupInSeparateProcesses(crashDuringCreation: Bool) async throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    let source = fixture.root
+    let parent = checkoutParent(beside: fixture)
+    let store = CheckoutStore(parentURL: parent)
+    let owner = UUID()
+    let directory = store.directory(for: owner)
+    let fileManager = FileManager.default
+    let discarded = directory.appendingPathComponent("old-checkout")
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    try Data().write(to: discarded)
+
+    let scratch = source.deletingLastPathComponent()
+    let resume = scratch.appendingPathComponent("resume-creation")
+    let live = scratch.appendingPathComponent("root-is-live")
+    let finish = scratch.appendingPathComponent("finish")
+
+    // The creator uses the production store and runs in a separate copy of this test process.
+    // Hold only that process's Git queue. Removal of the old contents then tells the parent
+    // precisely when root(owner:) has entered creation, before a root can own .git/cairn.lock.
+    let creator = Task {
+        await #expect(processExitsWith: crashDuringCreation ? .signal(SIGKILL) : .success) {
+            [parent = parent as URL, source = source as URL, owner = owner as UUID,
+             crash = crashDuringCreation as Bool] in
+            try createCheckoutInPeer(parent: parent, source: source, owner: owner, crashDuringCreation: crash)
+        }
+    }
+
+    defer {
+        try? Data().write(to: resume)
+        try? Data().write(to: finish)
+    }
+    try await Task.detached {
+        try waitForCheckoutState("old contents removed") { !FileManager.default.fileExists(atPath: discarded.path) }
+    }.value
+    // Make the intermediate directory visible exactly as git_repository_init would, without
+    // depending on libgit2's timing. It has no lease file yet.
+    try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+    store.removeUnowned()
+    #expect(fileManager.fileExists(atPath: directory.path))
+
+    if crashDuringCreation {
+        try Data().write(to: resume)
+    } else {
+        let stale = store.directory(for: UUID())
+        try fileManager.createDirectory(at: stale, withIntermediateDirectories: true)
+        let clearStarted = scratch.appendingPathComponent("starting-clear")
+        let clearing = Task.detached {
+            try Data().write(to: clearStarted)
+            #expect(throws: CheckoutError.directoriesInUse([directory.path])) { try store.removeAll() }
+        }
+        try waitForCheckoutState("sweeper starts") { fileManager.fileExists(atPath: clearStarted.path) }
+        try Data().write(to: resume)
+        try await clearing.value
+        try waitForCheckoutState("root is live") { fileManager.fileExists(atPath: live.path) }
+        #expect(fileManager.fileExists(atPath: stale.path), "A refused clear must leave every candidate alone")
+        #expect(throws: CheckoutError.directoriesInUse([directory.path])) {
+            try store.root(owner: owner, source: source)
+        }
+        let attributes = directory.appendingPathComponent(".git/info/attributes")
+        let retained = Data("owned by live root".utf8)
+        try retained.write(to: attributes)
+        #expect(throws: CheckoutError.directoriesInUse([directory.path])) {
+            try CheckoutRoot(directory: directory, source: source)
+        }
+        #expect(try Data(contentsOf: attributes) == retained)
+        try Data().write(to: finish)
+    }
+    _ = await creator.value
+    store.removeUnowned()
+    #expect(!fileManager.fileExists(atPath: directory.path))
 }
 
 @Test
@@ -342,7 +475,7 @@ func checkoutRootRecomputesBorrowedLinksAndNeverWritesThroughThem() throws {
 /// up as an untracked path of the fixture.
 private func checkoutParent(beside fixture: GitFixture) -> URL {
     fixture.root.deletingLastPathComponent()
-        .appendingPathComponent("checkouts-\(fixture.root.lastPathComponent)", isDirectory: true)
+        .appendingPathComponent("checkouts", isDirectory: true)
 }
 
 private extension GitFixture {
