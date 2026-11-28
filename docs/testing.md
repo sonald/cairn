@@ -50,7 +50,9 @@ CODEX_SANDBOX=1 bash scripts/ci.sh full
 
 无参数显示帮助并退出，不再隐式全量运行。域选择只缩小执行范围；SwiftPM 发现测试时仍可能编译其他测试目标。
 
-`ci.sh` 从当前构建发现用例，再核对每批完整成功摘要的数量。零测试、命令失败、缺少成功摘要、进程提前退出导致少测都会失败。无需每次新增或删除用例维护固定总数。依赖独立 AppKit 进程的鼠标、字体及窗口测试，以及读取进程级工作计数器的 ownership 测量，均隔离执行。本地并行运行时，刷新进程级字体环境（`ReaderFontResolver.shared.refresh()`）的测试，与经注入验证会被刷新打断的锚点校正测试，都标记 `.readerFontEnvironment` 互斥执行：刷新后已挂载的 Reader 会按设计丢弃排队校正，直到宿主重新应用设置，而测试不会重新应用。App 测试目标有同名的一把锁（每个测试目标是独立进程，两把锁互不相干）：刷新或注册字体、改写 `UserDefaults.standard` 参数域字体偏好的测试，与实测会因此多测量一次的两个阅读集测试持有它；字体注册测试在放锁前注销字体并等刷新落地，因为注销触发的刷新是异步的。并发搜索的同步 gate 场景放在串行 suite 中，但仍和其余引擎检查处于同一批；等待上限不能超过用于证明行为的阻塞或计时器间隔，以免等待放宽后掩盖回归。
+`ci.sh` 从当前构建发现用例，再核对每批完整成功摘要的数量。汇总分列通过、失败、跳过和取消的用例数。零测试、命令失败、缺少成功摘要、进程提前退出导致少测都会失败。无需每次新增或删除用例维护固定总数。依赖独立 AppKit 进程的鼠标、字体及窗口测试，以及读取进程级工作计数器的 ownership 测量，均隔离执行。本地并行运行时，刷新进程级字体环境（`ReaderFontResolver.shared.refresh()`）的测试，与经注入验证会被刷新打断的锚点校正测试，都标记 `.readerFontEnvironment` 互斥执行：刷新后已挂载的 Reader 会按设计丢弃排队校正，直到宿主重新应用设置，而测试不会重新应用。App 测试目标有同名的一把锁（每个测试目标是独立进程，两把锁互不相干）：刷新或注册字体、改写 `UserDefaults.standard` 参数域字体偏好的测试，与实测会因此多测量一次的两个阅读集测试持有它；字体注册测试在放锁前注销字体并等刷新落地，因为注销触发的刷新是异步的。并发搜索的同步 gate 场景放在串行 suite 中，但仍和其余引擎检查处于同一批；等待上限不能超过用于证明行为的阻塞或计时器间隔，以免等待放宽后掩盖回归。
+
+检出目录并发回归在独立进程中调用真实的 `CheckoutStore.root`。测试利用子进程的 libgit2 队列和文件信号，在取得占用锁之前暂停创建，并在该同步点放置半成品目录，以覆盖启动清扫、手动清空和创建者异常退出。LSP 发送回归让子进程只读到下一条消息的第一个字节，再停止读取，检查排队请求的时限、失效连接的回收；另用可恢复的读端验证取消后能继续收发完整消息。
 
 测试进程（`swiftpm-testing-helper`、`xctest`）不写用户的索引缓存：未设置 `CODEINSIGHT_INDEX_CACHE_ROOT` 时，`IndexCache` 改用每个进程一个、退出时删除的临时目录；需要跨进程热缓存的 harness 和脚本显式设置该变量。直接 `open` 打包应用做原生验收时仍写 `~/Library/Application Support/CodeInsight/index-cache/`，需要隔离时同样设置该变量。测试和 self-test 的 `UserDefaults` suite 一律命名为 `NSTemporaryDirectory() + "<名字>-<UUID>"`：裸名字会在 `~/Library/Preferences` 留下 plist，`removePersistentDomain` 只清空内容不删文件；`ci.sh static` 拒绝字面量 suite 名。
 
@@ -58,7 +60,7 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，让
 
 Jev 评分的测试（`JevClientTests`）用 `URLProtocol` 桩代替网络，检查请求体与鉴权头、429/529 与断线的重试次数和间隔、取消、缺字段的回答，以及评分缓存的命中条件和文件内容；只用假密钥，鉴权头先比较成布尔值再断言，失败输出不打印头部。应用侧的 `ReaderSkeletonTests` 给阅读区注入假评分服务，验证规则版先出现、原地替换、切换与离开时取消、失败只提示一次和发送条件。骨架的评分不变量（任意评分下的映射、全零评分、提高评分不丢行、问题与取舍一一对应）在 `SkeletonScoreTests`。真实 Jev 不在测试里调用。
 
-远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成像 ssh 那样把参数拼起来交给本机 zsh 的命令，对临时目录跑同一段远端脚本。`RemoteSnapshotTests`（`engine` 域）在含空格、引号、非 ASCII、超长路径、符号链接、无权限文件与目录、LFS 指针的目录树和固定种子生成的目录树上，核对 Python、bash 与 gzip 三条路径得到的清单与本地 `WorktreeSnapshot` 相同，捕获后改动或删除的文件读成 `changedSinceCapture`；另有字节缓存太小时仍能读、读循环被杀后报断开直到重连、重新捕获只取变化的文件、无响应时超时与取消、长窗口 zstd 流解码。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。`RemoteProjectTests`（`app` 域）走打开 → 索引 → 读当前内容 → 断开 → 重连 → 只取变化 → 从会话恢复的完整旅程，以及断线时搜索报告截断与断开、`RemoteOrigin` 的解析和占位目录判定。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过（打印 SKIP），只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
+远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成像 ssh 那样把参数拼起来交给本机 zsh 的命令，对临时目录跑同一段远端脚本。`RemoteSnapshotTests`（`engine` 域）在含空格、引号、非 ASCII、超长路径、符号链接、无权限文件与目录、LFS 指针的目录树和固定种子生成的目录树上，核对 Python、bash 与 gzip 三条路径得到的清单与本地 `WorktreeSnapshot` 相同，捕获后改动或删除的文件读成 `changedSinceCapture`；另有字节缓存太小时仍能读、读循环被杀后报断开直到重连、重新捕获只取变化的文件、无响应时超时与取消、长窗口 zstd 流解码。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。`RemoteProjectTests`（`app` 域）走打开 → 索引 → 读当前内容 → 断开 → 重连 → 只取变化 → 从会话恢复的完整旅程，以及断线时搜索报告截断与断开、`RemoteOrigin` 的解析和占位目录判定。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 由 Swift Testing 标记为跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
 
 日常 GitHub CI 根据改动路径选择域；文档不会触发 Swift 全套。产品语料质量和性能工作流改为手动触发，避免每个 PR 下载完整语料、安装全部语言工具链并重复运行性能测试。手动门禁用于明确的跨域验收或发布决策。
 
