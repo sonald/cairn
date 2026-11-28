@@ -113,7 +113,7 @@ package func detectedLanguages(
     in files: [(path: String, contentID: ContentID, fileMode: FileMode)]
 ) -> [LanguageID] {
     var found = Set<LanguageID>()
-    for file in files where file.fileMode == .regular || file.fileMode == .lfsPointer {
+    for file in files where file.fileMode.isRegularFile {
         if let mode = LanguageMode.classify(path: file.path) {
             found.insert(mode.language)
         }
@@ -338,7 +338,7 @@ public final class CommitSnapshot: Snapshot, Sendable {
                 guard configurationLanguage(
                     for: fileName(of: entry)
                 ) != nil,
-                      captured[entry]?.fileMode != .symlink
+                      captured[entry]?.fileMode.isRegularFile == true
                 else { return false }
                 return true
             }

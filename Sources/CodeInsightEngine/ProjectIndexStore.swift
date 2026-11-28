@@ -57,13 +57,13 @@ public final class ProjectIndexStore: @unchecked Sendable {
         lock.withLock { storedNamePosting }
     }
 
-    /// Registers source contents; `cachingBytes` also offers the bytes to
-    /// the shared cache (false when they went through it already).
-    func insert(_ bytesByContent: [ContentID: [UInt8]], cachingBytes: Bool = true) {
-        if cachingBytes {
-            for (contentID, bytes) in bytesByContent { sourceBytes.insert(bytes, for: contentID) }
-        }
-        lock.withLock { storedSourceContentIDs.formUnion(bytesByContent.keys) }
+    func registerSourceContentIDs(_ ids: some Sequence<ContentID>) {
+        lock.withLock { storedSourceContentIDs.formUnion(ids) }
+    }
+
+    func insert(_ bytesByContent: [ContentID: [UInt8]]) {
+        for (contentID, bytes) in bytesByContent { sourceBytes.insert(bytes, for: contentID) }
+        registerSourceContentIDs(bytesByContent.keys)
     }
 
     func insert(
@@ -157,10 +157,7 @@ struct SnapshotView: Sendable {
         let rootPath = store.paths.resolve(analysisProfile.projectRoot)
         let activeFiles = unitFiles ?? manifest.files.filter { file in
             let path = store.paths.resolve(file.pathID)
-            return LanguageMode.classify(
-                path: path,
-                language: analysisProfile.language
-            ) != nil && isWithin(root: rootPath, path: path)
+            return file.detectedLanguage == analysisProfile.language && isWithin(root: rootPath, path: path)
         }
         activePathIDs = Set(activeFiles.map(\.pathID))
         let activeManifest = SnapshotManifest(
@@ -247,7 +244,7 @@ struct SnapshotView: Sendable {
         var modules: [String: String] = [:]
         for file in manifest.files {
             let path = paths.resolve(file.pathID)
-            guard path == "go.mod" || path.hasSuffix("/go.mod"), isWithin(root: root, path: path),
+            guard file.fileMode.isRegularFile, path == "go.mod" || path.hasSuffix("/go.mod"), isWithin(root: root, path: path),
                   let module = try bytes(file.contentID).flatMap(ModuleMap.goModulePath(inGoMod:))
             else { continue }
             var directory = String(path.dropLast("go.mod".count).dropLast())

@@ -130,6 +130,8 @@ func pathGlobSupportsGlobstarAlternativesAndDirectoryPatterns() throws {
     #expect(try matches("/build", "build/out.rs"))
     #expect(try !matches("/build", "src/build/out.rs"), "a leading slash anchors at the root")
     #expect(try matches("a{b", "x/a{b"), "an unclosed brace is literal")
+    #expect(try matches("**/tests/**", "line\nbreak/tests/a.rs"))
+    #expect(try !matches("*.rs", "a.rs\n"), "a trailing newline is part of the file name")
     #expect(PathGlob("   ") == nil)
     #expect(PathGlob.list("src/**, *.{rs,ts} ,, ").map(\.pattern) == ["src/**", "*.{rs,ts}"])
 }

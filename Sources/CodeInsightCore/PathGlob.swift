@@ -27,7 +27,9 @@ package struct PathGlob: Sendable {
         let body = Self.translate(Substring(text))
         let prefix = anchored ? "" : "(?:.*/)?"
         let suffix = directoryOnly ? "/.*" : "(?:/.*)?"
-        guard let expression = try? NSRegularExpression(pattern: "^" + prefix + body + suffix + "$") else {
+        guard let expression = try? NSRegularExpression(
+            pattern: "\\A" + prefix + body + suffix + "\\z", options: .dotMatchesLineSeparators
+        ) else {
             return nil
         }
         self.expression = expression

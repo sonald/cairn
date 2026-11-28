@@ -36,12 +36,12 @@ public final class SourceByteCache: @unchecked Sendable {
     public static var defaultBudget: Int {
         let mib = 1 << 20
         if let value = ProcessInfo.processInfo.environment["CAIRN_SOURCE_BYTE_CACHE_MIB"].flatMap(Int.init),
-           value >= 0
+           (0...(Int.max / mib)).contains(value)
         {
             return value * mib
         }
         let configured = UserDefaults.standard.integer(forKey: "Cairn.sourceByteCacheBudgetMiB")
-        if configured > 0 { return configured * mib }
+        if (1...(Int.max / mib)).contains(configured) { return configured * mib }
         let physical = Int(clamping: ProcessInfo.processInfo.physicalMemory)
         return min(max(physical / 8, 64 * mib), 4096 * mib)
     }

@@ -325,15 +325,18 @@ private final class LockedFlag: @unchecked Sendable {
 func silentRemoteTimesOutAndCancellationStopsTheWait() async throws {
     let fixture = try Fixture()
     let silent = ["/bin/sh", "-c", "sleep 30", "ssh"]
-    let started = Date()
-    let slow = try transport(fixture.root, prefix: silent, timeout: 0.5)
-    #expect {
-        try slow.connect()
-    } throws: { error in
-        if case SSHTransport.Failure.timedOut = error { return true }
-        return false
+    let noisy = ["/bin/zsh", "-c", "for i in {1..40}; do echo waiting >&2; sleep 0.05; done", "ssh"]
+    for prefix in [silent, noisy] {
+        let started = Date()
+        let slow = try transport(fixture.root, prefix: prefix, timeout: 0.5)
+        #expect {
+            try slow.connect()
+        } throws: { error in
+            if case SSHTransport.Failure.timedOut = error { return true }
+            return false
+        }
+        #expect(Date().timeIntervalSince(started) < 5)
     }
-    #expect(Date().timeIntervalSince(started) < 5)
 
     let patient = try transport(fixture.root, prefix: silent, timeout: 60)
     let task = Task.detached { try patient.connect() }
@@ -345,14 +348,27 @@ func silentRemoteTimesOutAndCancellationStopsTheWait() async throws {
     #expect(Date().timeIntervalSince(cancelled) < 5)
 }
 
-/// `zstd --long=27` output (the remote default) decodes here, fed in pieces.
 @Test
+func captureReadsSplitCompressionHeaderWithoutWritingPythonCaches() throws {
+    let fixture = try Fixture()
+    try fixture.write("main.rs", "fn main() {}\n")
+    let cache = fixture.url("pycache")
+    // Relay one byte immediately, keeping the rest of the header for a later read.
+    let relay = #"exec /bin/zsh -c "$*" | { dd bs=1 count=1 2>/dev/null; sleep 0.2; cat; }"#
+    let prefix = ["/usr/bin/env", "PYTHONPYCACHEPREFIX=\(cache.path)", "/bin/sh", "-c", relay, "ssh"]
+    let link = try transport(fixture.root, gzip: true, prefix: prefix)
+    defer { link.close() }
+    try link.connect()
+    var captured: [UInt8]?
+    try link.capture(["main.rs"]) { _, bytes in captured = bytes }
+    #expect(captured == Array("fn main() {}\n".utf8))
+    #expect(!FileManager.default.fileExists(atPath: cache.path))
+}
+
+/// `zstd --long=27` output (the remote default) decodes here, fed in pieces.
+@Test(.enabled(if: zstdOnPath() != nil, "zstd is not on PATH"))
 func longWindowZstdStreamDecodes() throws {
-    guard let zstd = zstdOnPath() else {
-        // ponytail: no zstd on this machine; nothing to produce the input.
-        print("SKIP longWindowZstdStreamDecodes: no zstd on PATH")
-        return
-    }
+    let zstd = try #require(zstdOnPath())
     var generator = SeededGenerator(state: 27)
     let block = (0..<300_000).map { _ in UInt8.random(in: 0...255, using: &generator) }
     // Repeats far apart only a long window finds.
@@ -397,15 +413,12 @@ private struct SeededGenerator: RandomNumberGenerator {
 /// is set (never by default): the three script paths agree on the same
 /// directory, a hashed-only file reads back, and closing removes the control
 /// socket. The remote side is only read.
-@Test
+@Test(.enabled(if: ProcessInfo.processInfo.environment["CAIRN_SSH_TEST_TARGET"] != nil,
+               "Set CAIRN_SSH_TEST_TARGET to host:/absolute/path to run the live SSH test"))
 func realHostCapturesAgreeAcrossScriptPaths() throws {
-    guard let target = ProcessInfo.processInfo.environment["CAIRN_SSH_TEST_TARGET"],
-          let colon = target.firstIndex(of: ":")
-    else {
-        print("SKIP realHostCapturesAgreeAcrossScriptPaths: CAIRN_SSH_TEST_TARGET not set")
-        return
-    }
-    let host = String(target[..<colon]), path = String(target[target.index(after: colon)...])
+    let target = try #require(ProcessInfo.processInfo.environment["CAIRN_SSH_TEST_TARGET"])
+    let origin = try #require(RemoteOrigin(parsing: target), "Expected host:/absolute/path")
+    let host = origin.host, path = origin.path
     var manifests: [[String]] = []
     for (shell, gzip) in [(false, false), (true, false), (false, true)] {
         let probe = try SSHTransport(host: host, remotePath: path)

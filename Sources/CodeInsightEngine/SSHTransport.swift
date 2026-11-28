@@ -299,8 +299,12 @@ public final class SSHTransport: @unchecked Sendable {
         var cursor = 0
         var index = 0
         func more() throws -> Bool {
-            guard let chunk = try channel.nextChunk(idle: timeout, cancellable: true) else { return false }
+            guard var chunk = try channel.nextChunk(idle: timeout, cancellable: true) else { return false }
             if decoder == nil {
+                while chunk.count < 4 {
+                    guard let next = try channel.nextChunk(idle: timeout, cancellable: true) else { return false }
+                    chunk += next
+                }
                 let started = try Decoder(magic: chunk)
                 decoder = started
                 lock.withLock { lastCaptureFormat = started.format }
@@ -362,7 +366,7 @@ public final class SSHTransport: @unchecked Sendable {
 
         var bootstrap: String {
             switch self {
-            case .python: "python3 -c 'import sys;b=sys.stdin.buffer;exec(b.read(int(b.readline())))'"
+            case .python: "python3 -B -c 'import sys;b=sys.stdin.buffer;exec(b.read(int(b.readline())))'"
             case .bash: "bash -c 'IFS= read -r -d \"\" s;eval \"$s\"'"
             }
         }
@@ -582,8 +586,9 @@ private final class Channel {
     private(set) var errorTail: [UInt8] = []
 
     init(_ arguments: [String]) throws {
-        var stdinPipe: [Int32] = [0, 0], stdoutPipe: [Int32] = [0, 0], stderrPipe: [Int32] = [0, 0]
+        var stdinPipe: [Int32] = [-1, -1], stdoutPipe: [Int32] = [-1, -1], stderrPipe: [Int32] = [-1, -1]
         guard pipe(&stdinPipe) == 0, pipe(&stdoutPipe) == 0, pipe(&stderrPipe) == 0 else {
+            for fd in stdinPipe + stdoutPipe + stderrPipe where fd >= 0 { Darwin.close(fd) }
             throw SSHTransport.Failure.remote("cannot create pipes")
         }
         var actions: posix_spawn_file_actions_t?
@@ -663,11 +668,15 @@ private final class Channel {
 
     /// Waits for progress on stdout; false once it has ended.
     private func pump(idle: TimeInterval, cancellable: Bool) throws -> Bool {
-        var waited: TimeInterval = 0
+        var deadline = ProcessInfo.processInfo.systemUptime + idle
         while output >= 0 {
             if cancellable, Task.isCancelled {
                 terminate()
                 throw CancellationError()
+            }
+            if ProcessInfo.processInfo.systemUptime >= deadline {
+                terminate()
+                throw SSHTransport.Failure.timedOut("no answer within \(Int(idle.rounded(.up))) s")
             }
             var fds = [pollfd(fd: output, events: Int16(POLLIN), revents: 0)]
             if errors >= 0 { fds.append(pollfd(fd: errors, events: Int16(POLLIN), revents: 0)) }
@@ -678,56 +687,49 @@ private final class Channel {
                 if errno == EINTR { continue }
                 throw SSHTransport.Failure.disconnected("poll failed")
             }
-            if ready == 0 {
-                waited += 0.1
-                if waited >= idle {
-                    terminate()
-                    throw SSHTransport.Failure.timedOut("no answer within \(Int(idle.rounded(.up))) s")
-                }
-                continue
-            }
-            var progressed = false
+            if ready == 0 { continue }
+            var received = false
             for item in fds where item.revents != 0 {
                 if item.fd == input {
                     let count = outbox[sent...].withUnsafeBytes { Darwin.write(input, $0.baseAddress, $0.count) }
                     if count > 0 {
+                        deadline = ProcessInfo.processInfo.systemUptime + idle
                         sent += count
                         if sent == outbox.count, closeAfterSend { closeInput() }
-                    } else if count < 0, errno != EAGAIN {
+                    } else if count < 0, errno != EAGAIN, errno != EINTR {
                         // The reader is gone; what it said so far is still read.
                         sent = outbox.count
                         closeInput()
                     }
                 } else if item.fd == errors {
-                    if !readSome(errors, into: { errorTail = Array((errorTail + $0).suffix(4096)) }) {
+                    if readSome(errors, into: { errorTail = Array((errorTail + $0).suffix(4096)) }) == 0 {
                         Darwin.close(errors)
                         errors = -1
                     }
                 } else if item.fd == output {
-                    if readSome(output, into: { inbox += $0 }) {
-                        progressed = true
-                    } else {
+                    let count = readSome(output, into: { inbox += $0 })
+                    if count > 0 { received = true }
+                    if count == 0 {
                         Darwin.close(output)
                         output = -1
                         return false
                     }
                 }
             }
-            if progressed { return true }
-            waited = 0
+            if received { return true }
         }
         return false
     }
 
-    /// False at end of stream.
-    private func readSome(_ fd: Int32, into append: ([UInt8]) -> Void) -> Bool {
+    /// Byte count, zero at end, or -1 when a nonblocking read must retry.
+    private func readSome(_ fd: Int32, into append: ([UInt8]) -> Void) -> Int {
         var buffer = [UInt8](repeating: 0, count: 1 << 16)
         let count = buffer.withUnsafeMutableBytes { Darwin.read(fd, $0.baseAddress, $0.count) }
         if count > 0 {
             append(Array(buffer[..<count]))
-            return true
+            return count
         }
-        return count < 0 && (errno == EAGAIN || errno == EINTR)
+        return count < 0 && (errno == EAGAIN || errno == EINTR) ? -1 : 0
     }
 
     /// The next bytes from stdout, or nil at its end.
@@ -789,8 +791,8 @@ private final class Channel {
     }
 
     /// Reads what stderr still holds after the process ended.
-    private func drainErrors() throws {
-        while errors >= 0, readSome(errors, into: { errorTail = Array((errorTail + $0).suffix(4096)) }) {}
+    private func drainErrors() {
+        while errors >= 0, readSome(errors, into: { errorTail = Array((errorTail + $0).suffix(4096)) }) > 0 {}
     }
 
     /// Kills the process group if still running, closes the streams and
@@ -799,7 +801,7 @@ private final class Channel {
     func terminate() -> Int32 {
         closeInput()
         defer {
-            try? drainErrors()
+            drainErrors()
             for fd in [output, errors] where fd >= 0 { Darwin.close(fd) }
             output = -1
             errors = -1

@@ -28,6 +28,9 @@ public enum FileMode: Sendable {
     case symlink
     case gitlink
     case lfsPointer
+
+    /// Regular Git blobs, including files whose contents are an LFS pointer.
+    package var isRegularFile: Bool { self == .regular || self == .lfsPointer }
 }
 
 public struct FileOccurrence: Sendable {

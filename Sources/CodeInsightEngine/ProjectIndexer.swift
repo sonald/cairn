@@ -259,7 +259,7 @@ public struct ProjectIndexer: Sendable {
         let startedAt = Date()
         let stored = store.snapshot()
         let files = snapshot.listFiles().sorted { $0.path < $1.path }
-        let sourcePaths = files.map(\.path)
+        let sourcePaths = files.compactMap { $0.fileMode.isRegularFile ? $0.path : nil }
         let profiles = try languages.map { language in
             try ProfileDetector.detect(
                 snapshot: snapshot,
@@ -273,33 +273,33 @@ public struct ProjectIndexer: Sendable {
         var newInputs = Array(repeating: [ExtractionInput](), count: languages.count)
         var missingKeys = Array(repeating: Set<ContentIndexKey>(), count: languages.count)
         var reusedKeys = Array(repeating: Set<ContentIndexKey>(), count: languages.count)
-        var capturedBytes: [ContentID: [UInt8]] = [:]
+        var sourceContentIDs = Set<ContentID>()
         let sourceReader = SourceReader.reading(snapshot)
         let configurationPaths = Set(snapshot.configurationPaths)
 
         for (offset, file) in files.enumerated() {
             try Task.checkCancellation()
-            let mode = LanguageMode.classify(path: file.path, languages: languages)
+            let mode = file.fileMode.isRegularFile
+                ? LanguageMode.classify(path: file.path, languages: languages) : nil
             // Only semantic sources and real configuration are read and
             // reach the store; non-source payloads stay in the snapshot,
             // where previews and the manifest read them by path. A commit's
             // source already in the shared cache is not read again.
             var bytes: [UInt8]?
-            if mode != nil
-                || configurationPaths.contains(file.path)
-                || (languages.contains(.go) && (file.path == "go.mod" || file.path.hasSuffix("/go.mod")))
-            {
+            if file.fileMode.isRegularFile && (
+                mode != nil || configurationPaths.contains(file.path)
+                    || (languages.contains(.go) && (file.path == "go.mod" || file.path.hasSuffix("/go.mod")))
+            ) {
                 // A file that changed on disk since the worktree capture (or
                 // a blob that cannot be read) is listed but not indexed, like
                 // a rejected file; reads of it report it unavailable, and
                 // opening it shows the stale-index notice.
+                sourceContentIDs.insert(file.contentID)
                 do {
                     bytes = try sourceReader.bytes(for: file.contentID, path: file.path, in: store.sourceBytes)
-                    capturedBytes[file.contentID] = bytes
                 } catch is SourceByteCache.Unavailable {
                     // Registered without bytes, so later reads throw rather
                     // than call it a non-source.
-                    if capturedBytes[file.contentID] == nil { capturedBytes[file.contentID] = [] }
                 }
             }
             let size = try bytes.map { UInt64($0.count) } ?? snapshot.fileSize(path: file.path)
@@ -335,7 +335,7 @@ public struct ProjectIndexer: Sendable {
         }
         try Task.checkCancellation()
         // The bytes went through the cache already.
-        store.insert(capturedBytes, cachingBytes: false)
+        store.registerSourceContentIDs(sourceContentIDs)
         var pending: [(
             missing: [ExtractionInput],
             deferred: [ExtractionDraft],
@@ -473,7 +473,7 @@ public struct ProjectIndexer: Sendable {
         var filesByRoot: [String: [FileOccurrence]] = [:]
         for file in manifest.files {
             let path = store.paths.resolve(file.pathID)
-            guard LanguageMode.classify(path: path, language: extractor.language) != nil,
+            guard file.detectedLanguage == extractor.language,
                   let root = unitRoot(path)
             else { continue }
             filesByRoot[root, default: []].append(file)

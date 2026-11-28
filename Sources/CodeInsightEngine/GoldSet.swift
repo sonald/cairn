@@ -23,16 +23,22 @@ public func evaluateGoldSet(
     persist: Bool = false,
     language: LanguageID = .rust
 ) throws -> GoldSetReport {
+    let assertions = parseAssertions(
+        try String(contentsOf: goldFile, encoding: .utf8)
+    )
+    guard !assertions.isEmpty else {
+        throw GoldSetError("no assertions in \(goldFile.path)")
+    }
     let indexer = persist ? ProjectIndexer(persistingProjectAt: corpus) : ProjectIndexer()
     let session = try indexer.index(root: corpus, language: language)
     if persist { indexer.flushPersistentWrites() }
+    guard session.stats.fileCount > 0 else {
+        throw GoldSetError("no \(language) source files in corpus: \(corpus.path)")
+    }
     let context = QueryContext(
         snapshotID: session.snapshotID,
         analysisProfileID: session.analysisProfile.id,
         generation: 1
-    )
-    let assertions = parseAssertions(
-        try String(contentsOf: goldFile, encoding: .utf8)
     )
     var metrics = GoldSetMetrics()
 

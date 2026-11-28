@@ -1208,7 +1208,7 @@ func repositoryAdjacentCommitReuseExceedsEightyPercent() throws {
 }
 
 @Test
-func snapshotIndexerCountsLFSPointerWithoutParsingItAsRust() throws {
+func snapshotIndexerCountsLFSPointerAndExcludesSymlinkFromRustSources() throws {
     let fixture = try SnapshotGitFixture()
     defer { fixture.remove() }
     let pointer = Array("""
@@ -1227,6 +1227,10 @@ func snapshotIndexerCountsLFSPointerWithoutParsingItAsRust() throws {
         session.paths.resolve($0.pathID) == "src/large.rs"
     })
 
+    let link = try #require(session.manifest.files.first { $0.fileMode == .symlink })
+    #expect(link.detectedLanguage == nil)
+    #expect(!session.activePathIDs.contains(link.pathID))
+    #expect(session.content(at: link.pathID) == nil)
     #expect(file.fileMode == .lfsPointer)
     #expect(file.detectedLanguage == .rust)
     #expect(session.stats.fileCount == 3)
@@ -1782,8 +1786,12 @@ private final class SnapshotGitFixture {
     func commitLFSPointer(_ bytes: [UInt8]) throws {
         let file = root.appendingPathComponent("src/large.rs")
         try Data(bytes).write(to: file)
-        try git("add", "src/large.rs")
-        try commit("lfs pointer")
+        try FileManager.default.createSymbolicLink(
+            atPath: root.appendingPathComponent("src/alias.rs").path,
+            withDestinationPath: "main.rs"
+        )
+        try git("add", "src/large.rs", "src/alias.rs")
+        try commit("lfs pointer and symlink")
     }
 
     private func write(_ path: String, _ contents: String) throws {

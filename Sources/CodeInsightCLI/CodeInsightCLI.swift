@@ -11,7 +11,7 @@ import TreeSitterKit
 @main
 struct CodeInsight: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Inspect Rust, Python and TypeScript source with CodeInsight.",
+        abstract: "Inspect Rust, Python, TypeScript and Go source with CodeInsight.",
         subcommands: [
             Parse.self, Overview.self, Index.self, Dump.self, Defs.self, Callers.self,
             Calls.self, Impls.self, Overrides.self, Resolve.self,
@@ -64,26 +64,34 @@ private func parsedLanguage(_ option: String) -> LanguageID? {
 }
 
 /// The explicit `--language`, else the supported language with the most
-/// source files under `project` (ties go to the earlier of Rust, Python,
-/// TypeScript), announced on stderr. The CLI analyzes one language at a time.
-private func resolvedLanguage(_ option: String?, project: String) throws -> LanguageID {
+/// source files in the selected snapshot or directory. Ties follow the
+/// supported language order. The CLI analyzes one language at a time.
+private func resolvedLanguage(
+    _ option: String?, project: String, snapshot: (any CodeInsightGit.Snapshot)? = nil
+) throws -> LanguageID {
     if let option {
         guard let language = parsedLanguage(option) else {
             throw ValidationError("Unknown --language \(option); use rust, python, typescript, or go.")
         }
         return language
     }
-    let root = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL
+    let paths: [String]
+    if let snapshot {
+        paths = snapshot.listFiles().compactMap { $0.fileMode.isRegularFile ? $0.path : nil }
+    } else {
+        let root = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL
+        paths = try ProjectTreeWalk.regularFiles(under: root, rules: ProjectPathRules()).files.map(\.path)
+    }
     var counts: [LanguageID: Int] = [:]
-    for file in try ProjectTreeWalk.regularFiles(under: root, rules: ProjectPathRules()).files {
-        if let mode = LanguageMode.classify(path: file.path) {
+    for path in paths {
+        if let mode = LanguageMode.classify(path: path) {
             counts[mode.language, default: 0] += 1
         }
     }
     guard let language = LanguageMode.supported.max(by: { counts[$0, default: 0] < counts[$1, default: 0] }),
           let count = counts[language]
     else {
-        throw ValidationError("No supported source files found (Rust, Python, TypeScript) in \(project).")
+        throw ValidationError("No supported source files found (Rust, Python, TypeScript, Go) in \(project).")
     }
     FileHandle.standardError.write(Data(
         "language: \(language) (\(count) source files; pass --language to choose another)\n".utf8
@@ -541,7 +549,7 @@ extension CodeInsight {
 
         @Option(
             name: .long,
-            help: "Language: rust, python, or typescript (default: the one with the most source files in the worktree)."
+            help: "Language: rust, python, typescript, or go (default: the one with the most source files in the worktree)."
         )
         var language: String?
 
@@ -658,7 +666,7 @@ extension CodeInsight {
 
         @Option(
             name: .long,
-            help: "Language: rust, python, or typescript (default: the one with the most source files)."
+            help: "Language: rust, python, typescript, or go (default: the one with the most source files)."
         )
         var language: String?
 
@@ -1230,7 +1238,7 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
 
     struct Symbols: ParsableCommand {
         static let configuration = CommandConfiguration(
-            abstract: "List every indexed declaration of the project (one row per file)."
+            abstract: "List every indexed declaration of the project (one row per declaration)."
         )
 
         @OptionGroup var options: ProjectOptions
@@ -1333,25 +1341,30 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
             } else {
                 nil
             }
-            let session = if let snapshot {
-                try ProjectIndexer().indexSnapshot(
+            let sessions: [EngineSession]
+            if let snapshot {
+                let indexer = options.persist ? ProjectIndexer(persistingProjectAt: projectURL) : ProjectIndexer()
+                defer { if options.persist { indexer.flushPersistentWrites() } }
+                let prepared = try indexer.prepareSnapshot(
                     snapshot,
                     into: ProjectIndexStore(),
-                    language: options.languageID()
+                    language: resolvedLanguage(options.language, project: options.project, snapshot: snapshot)
                 )
+                sessions = try indexer.completeSnapshot(prepared)
             } else {
-                try indexProject(
+                sessions = [try indexProject(
                     options.project,
                     persist: options.persist,
                     language: options.languageID()
-                )
+                )]
             }
+            // All units share the snapshot's path interner and indexing statistics.
+            guard let firstSession = sessions.first else { throw ValidationError("No analysis unit found.") }
             if repeatCount != nil {
-                timing("index ready_ms=\(milliseconds(since: indexStarted)) files=\(session.stats.fileCount) extracted=\(session.stats.extractedCount) reused=\(session.stats.reusedCount)")
+                timing("index ready_ms=\(milliseconds(since: indexStarted)) files=\(firstSession.stats.fileCount) extracted=\(firstSession.stats.extractedCount) reused=\(firstSession.stats.reusedCount)")
             }
-            let context = queryContext(for: session)
             var matchesByPath: [PathID: [SearchMatch]] = [:]
-            var coverage: SearchBatch?
+            var finalBatches: [SearchBatch] = []
             var completeness = Completeness.complete
             var truncatedPathIDs: Set<PathID> = []
             var firstResultTimes: [Double] = []
@@ -1361,18 +1374,25 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
                 truncatedPathIDs.removeAll(keepingCapacity: true)
                 completeness = .complete
                 let started = ContinuousClock.now
-                let stream = try session.search(query, caseSensitive: caseSensitive, wholeWord: wholeWord, isRegex: regex, context: context)
+                finalBatches.removeAll(keepingCapacity: true)
                 var firstResult: Double?
-                for try await batch in stream {
-                    if firstResult == nil, batch.matchesByPath.values.contains(where: { !$0.isEmpty }) {
-                        firstResult = milliseconds(since: started)
+                for session in sessions {
+                    let stream = try session.search(
+                        query, caseSensitive: caseSensitive, wholeWord: wholeWord,
+                        isRegex: regex, context: queryContext(for: session)
+                    )
+                    for try await batch in stream {
+                        if firstResult == nil, batch.matchesByPath.values.contains(where: { !$0.isEmpty }) {
+                            firstResult = milliseconds(since: started)
+                        }
+                        for (pathID, matches) in batch.matchesByPath {
+                            matchesByPath[pathID, default: []].append(contentsOf: matches)
+                        }
+                        if batch.isFinal { finalBatches.append(batch) }
+                        if batch.completeness != .complete { completeness = batch.completeness }
+                        truncatedPathIDs.formUnion(batch.truncatedPathIDs)
                     }
-                    for (pathID, matches) in batch.matchesByPath {
-                        matchesByPath[pathID, default: []].append(contentsOf: matches)
-                    }
-                    coverage = batch
-                    completeness = batch.completeness
-                    truncatedPathIDs.formUnion(batch.truncatedPathIDs)
+                    try Task.checkCancellation()
                 }
                 let complete = milliseconds(since: started)
                 if repeatCount != nil {
@@ -1387,7 +1407,7 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
 
             let files = matchesByPath.map { pathID, matches in
                 ContentSearchFileJSON(
-                    file: session.paths.resolve(pathID),
+                    file: firstSession.paths.resolve(pathID),
                     matches: matches.sorted {
                         $0.byteRange.lowerBound < $1.byteRange.lowerBound
                     }.map(ContentSearchMatchJSON.init),
@@ -1395,7 +1415,8 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
                 )
             }.sorted { $0.file < $1.file }
             let totalMatches = files.reduce(0) { $0 + $1.matches.count }
-            let truncatedFiles = truncatedPathIDs.map(session.paths.resolve).sorted()
+            let truncatedFiles = truncatedPathIDs.map(firstSession.paths.resolve).sorted()
+            let coverage = ContentSearchCoverageJSON(finalBatches)
 
             if options.global.json {
                 try printJSON(ContentSearchJSON(
@@ -1404,7 +1425,7 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
                     fileCount: files.count,
                     files: files,
                     truncatedFiles: truncatedFiles,
-                    coverage: ContentSearchCoverageJSON(coverage)
+                    coverage: coverage
                 ))
             } else {
                 for file in files {
@@ -1413,8 +1434,8 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
                     }
                 }
                 print("\(totalMatches) matches in \(files.count) files")
-                if let coverage {
-                    print("Searched \(coverage.searchedPathCount) source files (\(coverage.searchedLanguages.map { String(describing: $0) }.joined(separator: ", "))). Path excluded: \(coverage.excludedPathCount); non-source: \(coverage.nonSourcePathCount); project rules: \(coverage.projectExcludedPathCount.map(String.init) ?? "unknown"); regex skipped: \(coverage.regexSkippedPathCount).")
+                if !finalBatches.isEmpty {
+                    print("Searched \(coverage.searchedPathCount) source files (\(coverage.searchedLanguages.joined(separator: ", "))). Path excluded: \(coverage.excludedPathCount); non-source: \(coverage.nonSourcePathCount); project rules: \(coverage.projectExcludedPathCount.map(String.init) ?? "unknown"); regex skipped: \(coverage.regexSkippedPathCount).")
                     if !coverage.truncatedConditionIndices.isEmpty {
                         print("Incomplete conditions: \(coverage.truncatedConditionIndices.sorted().map { String($0 + 1) }.joined(separator: ", "))")
                     }
@@ -1465,7 +1486,11 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
             guard let languageID = parsedLanguage(language) else {
                 throw ValidationError("unsupported language: \(language)")
             }
-            try Self.validateCorpus(corpusURL, language: languageID)
+            var isDirectory: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: corpusURL.path, isDirectory: &isDirectory),
+                  isDirectory.boolValue else {
+                throw ValidationError("corpus not found or not a directory: \(corpusURL.path)")
+            }
             let report = try evaluateGoldSet(
                 at: URL(fileURLWithPath: goldFile),
                 corpus: corpusURL,
@@ -1480,85 +1505,6 @@ static func codeinsightTypeHopLine(_ hop: TypeHopResult, session: EngineSession)
             if report.unexpectedFailures > 0 { throw ExitCode.failure }
         }
 
-        private static func validateCorpus(
-            _ url: URL,
-            language: LanguageID = .rust
-        ) throws {
-            let fm = FileManager.default
-            var isDir: ObjCBool = false
-
-            guard fm.fileExists(atPath: url.path, isDirectory: &isDir),
-                  isDir.boolValue
-            else {
-                throw ValidationError(
-                    "corpus not found or not a directory: \(url.path)\n"
-                        + "Run: bash scripts/provision-corpora.sh"
-                )
-            }
-
-            let gitDir = url.appendingPathComponent(".git")
-            guard fm.fileExists(atPath: gitDir.path) else {
-                throw ValidationError(
-                    "corpus has no .git directory: \(url.path)\n"
-                        + "A git history is required for rust-analyzer readiness.\n"
-                        + "The directory may have been destroyed by the macOS "
-                        + "temp-file cleaner.\n"
-                        + "Run: bash scripts/provision-corpora.sh"
-                )
-            }
-
-            let headFile = gitDir.appendingPathComponent("HEAD")
-            guard fm.fileExists(atPath: headFile.path) else {
-                throw ValidationError(
-                    "corpus .git is corrupted (no HEAD): \(url.path)\n"
-                        + "Remove the directory and re-provision:\n"
-                        + "  rm -rf '\(url.path)'\n"
-                        + "  bash scripts/provision-corpora.sh"
-                )
-            }
-
-            switch language {
-            case .rust:
-                let cargoToml = url.appendingPathComponent("Cargo.toml")
-                guard fm.fileExists(atPath: cargoToml.path) else {
-                    throw ValidationError(
-                        "corpus has no Cargo.toml: \(url.path)\n"
-                            + "Source files may have been destroyed.\n"
-                            + "Remove the directory and re-provision:\n"
-                            + "  rm -rf '\(url.path)'\n"
-                            + "  bash scripts/provision-corpora.sh"
-                    )
-                }
-            case .python:
-                let pyproject = url.appendingPathComponent("pyproject.toml")
-                let uvLock = url.appendingPathComponent("uv.lock")
-                guard fm.fileExists(atPath: pyproject.path),
-                      fm.fileExists(atPath: uvLock.path)
-                else {
-                    throw ValidationError(
-                        "corpus has no pyproject.toml or uv.lock: \(url.path)\n"
-                    )
-                }
-            case .typescript:
-                let tsconfig = url.appendingPathComponent("tsconfig.json")
-                let package = url.appendingPathComponent("package.json")
-                let bunLock = url.appendingPathComponent("bun.lockb")
-                guard fm.fileExists(atPath: tsconfig.path),
-                      fm.fileExists(atPath: package.path),
-                      fm.fileExists(atPath: bunLock.path)
-                else {
-                    throw ValidationError(
-                        "corpus is missing tsconfig.json, package.json, or bun.lockb: \(url.path)\n"
-                    )
-                }
-            case .go:
-                guard fm.fileExists(atPath: url.appendingPathComponent("go.mod").path) else {
-                    throw ValidationError("corpus has no go.mod: \(url.path)\n")
-                }
-            case .javascript:
-                throw ValidationError("unsupported language: \(language)")
-            }
-        }
     }
 }
 
@@ -1745,14 +1691,16 @@ private struct ContentSearchCoverageJSON: Codable {
     let regexSkippedPathCount: Int
     let truncatedConditionIndices: [Int]
 
-    init(_ batch: SearchBatch?) {
-        searchedPathCount = batch?.searchedPathCount ?? 0
-        excludedPathCount = batch?.excludedPathCount ?? 0
-        searchedLanguages = batch?.searchedLanguages.map { String(describing: $0) } ?? []
-        nonSourcePathCount = batch?.nonSourcePathCount ?? 0
-        projectExcludedPathCount = batch?.projectExcludedPathCount
-        regexSkippedPathCount = batch?.regexSkippedPathCount ?? 0
-        truncatedConditionIndices = batch?.truncatedConditionIndices.sorted() ?? []
+    init(_ batches: [SearchBatch]) {
+        searchedPathCount = batches.reduce(0) { $0 + $1.searchedPathCount }
+        excludedPathCount = batches.reduce(0) { $0 + $1.excludedPathCount }
+        searchedLanguages = Set(batches.flatMap(\.searchedLanguages))
+            .sorted { $0.rawValue < $1.rawValue }.map { String(describing: $0) }
+        // These two counts describe the shared manifest, once for the whole project.
+        nonSourcePathCount = batches.first?.nonSourcePathCount ?? 0
+        projectExcludedPathCount = batches.first?.projectExcludedPathCount
+        regexSkippedPathCount = batches.reduce(0) { $0 + $1.regexSkippedPathCount }
+        truncatedConditionIndices = Set(batches.flatMap(\.truncatedConditionIndices)).sorted()
     }
 }
 
