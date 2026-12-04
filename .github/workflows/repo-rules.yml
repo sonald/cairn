@@ -1,0 +1,29 @@
+name: Repository rules
+
+# Runs on every change, docs-only included: links, docs layout, README parity,
+# XCTest ban and commit titles (scripts/check-repo-rules.py).
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+            python3 scripts/check-repo-rules.py
+          else
+            python3 scripts/check-repo-rules.py --commits "$BASE_SHA..$HEAD_SHA"
+          fi

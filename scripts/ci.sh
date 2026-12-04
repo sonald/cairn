@@ -112,13 +112,27 @@ fi
 
 # Model keys live in CodeInsightAppModel's bundle (see the script).
 python3 scripts/check-model-key-usage.py
+python3 scripts/check-repo-rules.py
+
+# UpperCamelCase types, lowerCamelCase members (swift-format's naming rules only).
+if command -v swift >/dev/null; then
+    naming_hits=$(swift format lint -r -p Sources/CodeInsight* Sources/TreeSitterKit Tests 2>&1 \
+        | grep -E '\[(AlwaysUseLowerCamelCase|TypeNamesShouldBeCapitalized)\]' || true)
+    if [[ -n "$naming_hits" ]]; then
+        echo "$naming_hits"
+        echo "FAIL: Swift naming" >&2
+        exit 1
+    fi
+else
+    echo "SKIP: Swift naming lint needs the Xcode toolchain"
+fi
 
 if grep -rnE 'import AppKit|import SwiftUI' \
     Sources/CodeInsightCore Sources/TreeSitterKit \
     Sources/CodeInsightAppModel Sources/CodeInsightReaderCore \
     Sources/CodeInsightRustExtractor Sources/CodeInsightEngine \
     Sources/CodeInsightGoExtractor Sources/CodeInsightPythonExtractor Sources/CodeInsightTypeScriptExtractor \
-    Sources/CodeInsightGit Sources/CodeInsightExact Sources/CodeInsightAI; then
+    Sources/CodeInsightGit Sources/CodeInsightExact Sources/CodeInsightAI Sources/CodeInsightCLI; then
     echo "AppKit/SwiftUI imports are not allowed in core targets." >&2
     exit 1
 fi

@@ -4,38 +4,30 @@
 
 ## 构建与运行
 
-应用最低运行版本为 macOS 14；构建基线为 Xcode 27.1（27A9275）、随附 Swift 6.4（swiftlang-6.4.0.34.1）和 macOS SDK 27.0。构建机器需能运行该 Xcode。SwiftPM 默认使用 Homebrew libgit2：
+应用最低运行版本为 macOS 14；构建基线（Xcode、Swift、SDK 版本）写在 [check-toolchain.sh](../scripts/check-toolchain.sh)，本地与 CI 共用。SwiftPM 默认使用 Homebrew libgit2：
 
 ```bash
 brew install libgit2
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 bash scripts/check-toolchain.sh
 swift build
+bash scripts/build-ai-helper.sh
 swift run codeinsight --help
 CAIRN_LIBGIT2=brew bash scripts/make-app.sh
 open .build/distribution/Cairn.app
 ```
 
-本地 Xcode 若安装在其他位置，调整 `DEVELOPER_DIR`，不必修改全局 `xcode-select`。`ci.sh` 的 Swift 测试、打包及产品门禁会先检查工具链；直接调用 `swift build/test` 时先手动执行上述检查。`Package.swift` 的 `swift-tools-version: 6.0` 是包工具最低要求，不会选择或安装 Swift 编译器。
-
-三个 Swift 工作流统一使用 `xcode-27` runner，并通过 `DEVELOPER_DIR` 显式选择 `/Applications/Xcode_27.1.app/Contents/Developer`；共享脚本校验 Xcode build、Swift 和 SDK，拒绝 PATH 中的其他 Swift。版本升级需同时修改工作流、检查脚本及本页，然后完成本地和远端验证。不要使用 `latest` 或依赖镜像默认值。
+`ci.sh` 的 Swift 测试、打包及产品门禁会先检查工具链；直接调用 `swift build/test` 时先手动执行上述检查。`Package.swift` 的 `swift-tools-version: 6.0` 是包工具最低要求，不会选择或安装 Swift 编译器。版本升级需同时修改工作流的 Xcode 选择与检查脚本，然后完成本地和远端验证。
 
 2026-10-18 核对的 [GitHub 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)（镜像 20261012.0260.1）包含 27A9275，安装在 `Xcode_27.1_Release_Candidate.app`，`Xcode_27.1.app` 是它的别名；镜像默认仍是 27.0，`xcode-27` 仍标为 preview。镜像更新或移除该版本时，检查会明确失败，需重新选择共同支持的版本。固定构建工具不等于验证 macOS 14 兼容性；旧系统运行仍需独立验收。
 
-AI 提问依赖 Rust 写的辅助程序 `Helpers/cairn-ai`，需要 rustup 安装的工具链（edition 2024，CI 固定 `RUSTUP_TOOLCHAIN`），`check-toolchain.sh` 会检查 `cargo`。`bash scripts/build-ai-helper.sh` 以 `--locked` 构建到 `.build/cairn-ai/release/cairn-ai`：`swift run` 启动的应用向上找到 `.build` 后从这里取辅助程序，找不到时 AI 面板提示先运行该脚本；`make-app.sh` 调用同一脚本，把它放进 `Contents/Helpers/` 并先于应用签名，把 197 个链接进去的 crate 的许可文件复制到 `Contents/Resources/Licenses/cairn-ai/`（`scripts/ai-helper-notices.py`）。`ci.sh` 选到 AI 测试时先构建辅助程序。genai 版本写死在 `Cargo.toml`（`=0.7.5`），升级时同时更新 `Cargo.lock` 并重新录制 `Tests/CodeInsightAITests/Fixtures`。
+AI 提问依赖 Rust 写的辅助程序 `Helpers/cairn-ai`，由 [build-ai-helper.sh](../scripts/build-ai-helper.sh) 构建（输出位置见脚本开头）：`swift run` 启动的应用向上找到 `.build` 后从那里取辅助程序，找不到时 AI 面板提示先运行该脚本；`make-app.sh` 调用同一脚本，把它和链接进去的 crate 的许可文件放进应用包。`ci.sh` 选到 AI 测试时先构建辅助程序。genai 版本在 `Cargo.toml` 中写死，升级时同时更新 `Cargo.lock` 并重新录制 `Tests/CodeInsightAITests/Fixtures`。
 
 应用自测二进制为 `.build/debug/codeinsight-app` 或 `.build/release/codeinsight-app`；验收产品交互时使用刚打包的 `Cairn.app`，确认没有误操作另一个旧版本实例。
 
-分发包使用 vendored 静态 libgit2，关闭其网络能力：
+分发包使用 vendored 静态 libgit2，命令与签名限制见 [README](../README.zh-CN.md)。`make-app.sh` 与普通 SwiftPM 的默认 libgit2 模式不同，参数与签名方式以脚本开头为准。
 
-```bash
-bash scripts/vendor-libgit2.sh
-bash scripts/make-app.sh
-```
-
-`make-app.sh` 与普通 SwiftPM 的默认 libgit2 模式不同；以脚本参数为准。脚本会复制 SwiftPM 资源 bundle 并生成 `Sources/CLibGit2Vendored` 头文件/shim，不手工编辑生成目录。默认用本机第一张 Apple Development 证书签名（没有则 ad-hoc；`CAIRN_CODESIGN_IDENTITY=-` 或 `--signing-identity -` 强制 ad-hoc），这样重新打包后钥匙串里已“始终允许”的密钥不再弹授权框。签名方式不代表已经完成 Developer ID、公证、staple 或另一台 Mac 的发布验收。
-
-远端目录的捕获流用 zstd 解码。`Sources/CZstd` 是 vendored 的 Zstandard 1.5.7，只含解码部分，按 BSD 许可使用；源码已在仓库里，构建不需要联网，也不需要本机装 zstd。升级时运行 `bash scripts/vendor-zstd.sh`（需联网，校验发布包的 SHA-256，重写 `lib/`、`LICENSE` 和 `VENDORED.md`），来源与保留范围见 [VENDORED.md](../Sources/CZstd/VENDORED.md)。
+`Sources/CZstd` 是 vendored 的 Zstandard 解码部分，用于远端目录的捕获流；源码已在仓库里，构建不需要联网，也不需要本机装 zstd。来源、保留范围与升级方法见 [VENDORED.md](../Sources/CZstd/VENDORED.md)。
 
 ## CLI 定位语义问题
 
@@ -43,14 +35,11 @@ bash scripts/make-app.sh
 
 ```bash
 swift build --product codeinsight
-.build/debug/codeinsight index /path/to/project --stats
 .build/debug/codeinsight resolve src/main.rs:12:9 --project /path/to/project --type-hop
-.build/debug/codeinsight resolve pkg/models.py:9:20 --project /path/to/project --type-hop
 .build/debug/codeinsight exact-typedef src/main.rs:12:9 --project /path/to/project
-.build/debug/codeinsight exact-hover --help
 ```
 
-行/列是从 1 开始的 UTF-8 字节位置，不是视觉字符列。CLI 一次分析一门语言：`resolve` 可由文件扩展名推断语言；`index`、`search`、`symsearch`、`switch-stats` 等项目级命令未传 `--language` 时取源码文件最多的语言，并在 stderr 写明；完整命令、选项与语言支持以各子命令 `--help` 为准。CLI 成功只证明这条 CLI 路径，不等于原生窗口的焦点、悬浮或沙箱交互成功。
+行/列是从 1 开始的 UTF-8 字节位置，不是视觉字符列；命令、选项和默认语言见各子命令 `--help`。CLI 成功只证明这条 CLI 路径，不等于原生窗口的焦点、悬浮或沙箱交互成功。
 
 ## 按故障路径排查
 
@@ -84,7 +73,7 @@ python3 scripts/check-search-repeat.py .build/release/codeinsight
   > /tmp/search-result.json 2> /tmp/search-timing.log
 ```
 
-`--repeat N` 要求正整数；stdout 只输出最后一次搜索结果，stderr 记录索引就绪时间、每轮首个非空批次与流结束的毫秒数及中位数。无命中时首批为 `none`。搜索计时包含查询准备和批次合并，不包含建索引、最后的排序、JSON 编码与打印；`completeness=truncated` 表示结束时仍有截断，不等于完整扫描。省略 `--repeat` 不输出计时。原生输入防抖和绘制另行测量。`--commit <rev>` 改为搜索该 commit 的快照（源码字节经共享缓存读取，见 [architecture.md](architecture.md)“身份与源码事实”）；环境变量 `CAIRN_SOURCE_BYTE_CACHE_MIB` 设定源码字节缓存预算。`switch-stats --from <rev> --to <rev> [--to <rev> …] [--persist]` 在同一 store 里依次切换，每步打印进程物理内存占用、缓存中的源码字节和内容索引数量与粗略大小；`--persist` 读写该项目的持久索引缓存，测量时用 `CODEINSIGHT_INDEX_CACHE_ROOT` 指向隔离目录。
+stdout 只输出最后一次搜索结果，stderr 记录索引就绪时间、每轮首个非空批次与流结束的毫秒数及中位数。无命中时首批为 `none`。搜索计时包含查询准备和批次合并，不包含建索引、最后的排序、JSON 编码与打印；`completeness=truncated` 表示结束时仍有截断，不等于完整扫描。原生输入防抖和绘制另行测量。`switch-stats` 测量 commit 切换中的内容复用与内存（选项见 `--help`），`--persist` 测量时用 `CODEINSIGHT_INDEX_CACHE_ROOT` 指向隔离目录。
 
 冷/热持久化索引用新的隔离目录，先后执行两次；不要清理日常缓存：
 
@@ -97,7 +86,7 @@ CODEINSIGHT_INDEX_CACHE_ROOT="$query_cache" /usr/bin/time -l \
 
 JSON 的 `elapsedMilliseconds` 是内部索引时间；进程 wall time 另包含持久化写入完成和进程开销。`/usr/bin/time -l` 的 maximum resident set size 在 macOS 上以字节计。退出后统计缓存目录所有文件的字节数，包含仍存在的 WAL。当前测量及限制见[搜索性能证据](evidence/search-performance-2026-10.md)。
 
-Reader 真实工作量样本可选择相关 suite（`identifiers`、`gutter`、`projection`、`reflow`、`lifetime`）：
+Reader 真实工作量样本只选相关 suite（见脚本 `--help`）：
 
 ```bash
 swift build -c release --product codeinsight-app
@@ -115,14 +104,8 @@ bash scripts/run-fold-perf.sh \
   --manifest fixtures/fold_perf.manifest.json
 ```
 
-fixture 的哈希记录在 [fixtures](../fixtures/) 下各自的 manifest 中。种子与重建入口：readonly 见其 [README](../fixtures/readonly/README.md)；wrap 由 `scripts/gen-wrap-fixtures.sh` 生成并校验（`--verify`）；`fold_perf.rs` 由 `scripts/provision-corpora.sh --gen-fold-fixture`（`--verify-fold-fixture` 校验）生成。不要改变 fixture 或阈值来掩盖失败。`run-readonly-workload.sh --enforce-budgets` 目前会明确失败，因为没有已校准的时间/内存预算；不要把该参数当现有性能保证。
+fixture 的哈希、种子与重建/校验入口见 [fixtures](../fixtures/) 下各自的 manifest、[readonly README](../fixtures/readonly/README.md) 与生成脚本开头的用法。不要改变 fixture 或阈值来掩盖失败。`run-readonly-workload.sh --enforce-budgets` 目前会明确失败，因为没有已校准的时间/内存预算；不要把该参数当现有性能保证。
 
 报告区分准备、操作耗时、实际绘制、稳定可用、源坐标正确性与进程内存。减少工作量不能直接推出所有交互更快，原生绘制调用耗时也不是显示器帧间隔。高成本精确恢复不适用时应记 NOT_RUN，不把 no-op 当 PASS。只读负载的每份报告用 `notRunScenarios`、`notRunCount` 列出没有执行的场景，`selectedSuiteRan` 为 false 表示所选套件没有一个自己的场景通过；`run-readonly-workload.sh` 的汇总行和 `result.json` 给出 NOT_RUN 总数。总状态仍只有 pass / blocked / fail，判读时要同时看 NOT_RUN。
 
 [保留证据](evidence/README.md) 中的最终 readonly 配对记录只用于理解既有取舍；普通文件热查询与颜色变化收益和冷路径警戒同时存在。chunked-content 探索因为改变几何未采用，当前没有分块内容框架的实施要求。
-
-## 文档与产物
-
-产品行为更新 [product.md](product.md)，长期不变量更新 [architecture.md](architecture.md)，执行范围更新 [testing.md](testing.md)。一次实现不需要另外创建需求、设计、计划、评审、阶段验收五份文档。
-
-临时日志、截图和报告放 `.build/` 或任务产物。完成时报告实际执行的检查、完整结果和未验证范围；需要长期保存的证据才进入 `docs/evidence/` 并加简短说明。许可证、上游来源与 fixture 的再现方法留在其资源附近。
