@@ -604,7 +604,9 @@ public final class ContextWindowModel {
         if tracking == .enclosing {
             switch stage {
             case .candidates, .typeHop:
-                symbolStageBeforeEnclosing = (stage, locatedToken, exactBatch != nil)
+                symbolStageBeforeEnclosing = (
+                    stage, locatedToken, exactBatch != nil ? exactUpgrade : nil
+                )
             case .idle, .indexBuilding, .enclosing:
                 symbolStageBeforeEnclosing = nil
             }
@@ -624,12 +626,25 @@ public final class ContextWindowModel {
         symbolStageBeforeEnclosing = nil
         // R4.3 holds across the switch: the symbol shown before the
         // enclosing mode comes back at once, with the user's candidate
-        // choice, instead of an empty lens until a lookup answers. Only an
-        // interrupted Exact upgrade, or nothing to restore, asks again.
+        // choice, instead of an empty lens until a lookup answers. An
+        // interrupted Exact upgrade restarts with the selection epoch it
+        // first captured, so a choice made after it was sent still wins.
         if let saved, displayedToken != nil {
             stage = saved.stage
             locatedToken = saved.located
-            guard saved.upgradeInFlight else { return }
+            guard let upgrade = saved.upgrade else { return }
+            if saved.located != nil, case let .ready(session, context) = projectState {
+                startExactUpgrade(
+                    upgrade.token,
+                    session: session,
+                    context: context,
+                    request: requestID,
+                    requestTypeDefinition: upgrade.typeDefinition,
+                    selectionEpoch: upgrade.selectionEpoch
+                )
+                return
+            }
+            // The generation moved on while away: look the token up afresh.
             locatedToken = nil
         } else if case .enclosing = stage {
             stage = .idle
@@ -641,8 +656,15 @@ public final class ContextWindowModel {
 
     /// What the symbol mode showed when the enclosing mode took over.
     private var symbolStageBeforeEnclosing: (
-        stage: Stage, located: LocatedToken?, upgradeInFlight: Bool
+        stage: Stage, located: LocatedToken?, upgrade: ExactUpgrade?
     )?
+
+    /// What the running Exact upgrade needs to restart where it left off.
+    private typealias ExactUpgrade = (
+        token: Token, typeDefinition: Bool, selectionEpoch: UInt64
+    )
+    /// Valid while `exactBatch` is non-nil.
+    private var exactUpgrade: ExactUpgrade?
 
     /// R6.1/R6.2: the pin is orthogonal to tracking. Entering the pin keeps
     /// the exact-upgrade semantics of the old `setMode(.pinned)`.
@@ -1481,7 +1503,8 @@ public final class ContextWindowModel {
         session: EngineSession,
         context: QueryContext,
         request: UInt64,
-        requestTypeDefinition: Bool = false
+        requestTypeDefinition: Bool = false,
+        selectionEpoch: UInt64? = nil
     ) {
         guard exactResolver != nil else { return }
         Task { [weak self] in
@@ -1490,7 +1513,8 @@ public final class ContextWindowModel {
                 session: session,
                 context: context,
                 request: request,
-                requestTypeDefinition: requestTypeDefinition
+                requestTypeDefinition: requestTypeDefinition,
+                selectionEpoch: selectionEpoch
             )
         }
     }
@@ -1500,12 +1524,14 @@ public final class ContextWindowModel {
         session: EngineSession,
         context: QueryContext,
         request: UInt64,
-        requestTypeDefinition: Bool = false
+        requestTypeDefinition: Bool = false,
+        selectionEpoch resumedSelectionEpoch: UInt64? = nil
     ) async {
         guard let exactResolver,
               let batch = makeUpgradeBatch()
         else { return }
-        let requestSelectionEpoch = selectionEpoch
+        let requestSelectionEpoch = resumedSelectionEpoch ?? selectionEpoch
+        exactUpgrade = (token, requestTypeDefinition, requestSelectionEpoch)
         let result = await exactResolver(
             token.file,
             token.offset,

@@ -2136,6 +2136,50 @@ func contextExactPinnedUpgradeUsesSelectionAfterVerification() async throws {
     )
 }
 
+/// R6.1 + R4.3: Exact work the enclosing mode interrupted restarts on the
+/// way back, and the candidate the user chose before the switch survives it.
+@MainActor
+@Test
+func contextReturningToSymbolTrackingResumesInterruptedExactWork() async throws {
+    let root = try exactTemporaryProject(["main.rs": twoCloseSource])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = try ProjectIndexer().index(root: root)
+    let gate = ContextExactGate()
+    let model = ContextWindowModel(
+        { session, file, offset, context in
+            try session.resolve(file: file, offset: offset, context: context)
+        },
+        exactResolver: gate.resolve
+    )
+    model.updateProjectState(
+        .ready(session, exactQueryContext(for: session, generation: 1)),
+        root: root
+    )
+    model.tokenClicked(file: "main.rs", offset: exactByteOffset(of: "close();", in: twoCloseSource))
+    #expect(await testWaitUntil("fuzzy candidates pending exact") {
+        model.candidateCount == 2 && gate.count == 1
+    })
+    let target = twoCloseSecondDefinition()
+    // Choose the candidate Exact will not name.
+    model.selectNext()
+    if model.displayedCandidate?.targetByteOffset == target { model.selectNext() }
+    let chosen = try #require(model.displayedCandidate?.targetByteOffset)
+    #expect(chosen != target)
+
+    model.setTracking(.enclosing)
+    model.setTracking(.symbol)
+    #expect(model.displayedCandidate?.targetByteOffset == chosen)
+    #expect(await testWaitUntil("interrupted upgrade restarted") { gate.count == 2 })
+    gate.complete(0, with: nil)
+    gate.complete(1, with: exactEntry(file: "main.rs", byteOffset: target))
+    #expect(await testWaitUntil("target upgraded to Exact") {
+        contextCandidates(model).contains {
+            $0.targetByteOffset == target && $0.certainty == .exact
+        }
+    })
+    #expect(model.displayedCandidate?.targetByteOffset == chosen)
+}
+
 @MainActor
 @Test
 func contextExactVerificationDoesNotBuildReaderDocuments() async throws {
