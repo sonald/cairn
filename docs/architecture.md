@@ -48,7 +48,7 @@
 
 提取事实区分 declaration facet、scope、binding、调用位置及执行区域。函数之外的类体/模块体也可能有调用；相同名字不证明是同一目标。当前解析策略与范围以 [Resolver](../Sources/CodeInsightEngine/Resolver.swift) 和语言抽取器为准，不复制早期编译器级 resolver 路线图。
 
-Rust 枚举变体、`macro_rules!` 和 Python 模块级变量也是 declaration facet，但全局按名称兜底只在各自的语法位置收它们：宏只回答宏调用（不展开）；变体只回答限定名恰为所属枚举（或 `Self`）的 `Enum::Variant`，此时只给变体，所以标准库 `Some` 不会落到项目里同名的变体；Python 模块变量只经同文件作用域或 import 到达，不从别的文件按名字兜底。
+Rust 枚举变体、宏（`macro_rules!` 与过程宏函数声明的宏）、TypeScript 枚举成员和 Python 模块级变量也是 declaration facet，但全局按名称兜底只在各自的语法位置收它们：宏只回答宏调用（不展开）；TypeScript 枚举成员从不按名字兜底（`Color.Red` 只经 Exact 到达）；变体只回答限定名恰为所属枚举（或 `Self`）的 `Enum::Variant`，此时只给变体，所以标准库 `Some` 不会落到项目里同名的变体；Python 模块变量只经同文件作用域或 import 到达，不从别的文件按名字兜底。
 
 Go 按“目录即包”解析，包与导入路径的规则见 [ModuleMap](../Sources/CodeInsightEngine/ModuleMap.swift) 的 `GoPackages`；`go.work` 让整个工作区成为一个单元。`Resolver` 让同包文件不经 import 互相可见；导入路径不在本单元任何模块内（标准库、第三方）时不解析，交给 Exact。接收者方法没有父 facet，所属类型记在方法自己的 `ImplRelation` 上（`implFacetIndex` 指向方法本身，`typeNameID` 是接收者的基础类型名）：`x.M()` 在 `x` 的类型可知时按接收者找方法，否则按方法名回退；项目符号的 `receiverTypeName` 与 DiffCore 的函数键都从这条关系读所属类型。
 

@@ -1596,8 +1596,8 @@ public final class ContextWindowModel {
                 // resolving instead of spinning forever.
                 if requestID == request { markTypeHopExactUnavailable(foundNoType: true) }
             case .unsupported:
-                // The server never answers typeDefinition (TypeScript,
-                // Pyright): that is not "not ready". Leave the pending hop
+                // The server never answers typeDefinition: that is not
+                // "not ready". Leave the pending hop
                 // for the candidates and show the definition it refused.
                 guard requestID == request,
                       case let .typeHop(hop, _) = stage,

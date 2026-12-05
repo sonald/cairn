@@ -675,6 +675,7 @@ public final class RelationTreeModel {
             var loaded = LoadResult(edges: [], isTruncated: false)
             var engineLoadFailed = false
             var exactResult: ExactCoordinator.RelationQueryResult?
+            var baseReferences: ExactCoordinator.RelationQueryResult?
             var hasEngineResult = false
             var pendingQueryCount = 0
             let relationContextID = RelationQueryContextID()
@@ -693,7 +694,8 @@ public final class RelationTreeModel {
                 loaded: LoadResult?,
                 exact: ExactCoordinator.RelationQueryResult?,
                 engineFailed: Bool,
-                timedOut: Bool
+                timedOut: Bool,
+                baseReferences: ExactCoordinator.RelationQueryResult?
             )>.makeStream()
             var queryTasks: [Task<Void, Never>] = []
             if case let .engine(symbol) = identity {
@@ -705,10 +707,11 @@ public final class RelationTreeModel {
                             try await loader(session, context, symbol, direction),
                             nil,
                             false,
-                            false
+                            false,
+                            nil
                         ))
                     } catch {
-                        continuation.yield((nil, nil, true, false))
+                        continuation.yield((nil, nil, true, false, nil))
                     }
                 })
             }
@@ -727,8 +730,33 @@ public final class RelationTreeModel {
                             exactBatch
                         ),
                         false,
-                        false
+                        false,
+                        nil
                     ))
+                })
+            }
+            // Servers answer implementations without subclasses (Pyright: not
+            // at all; tsserver: no sub-interfaces; rust-analyzer: no
+            // sub-traits). References to the base confirm the static ones.
+            if direction == .implementations,
+               case let .engine(symbol) = identity,
+               session.analysisProfile.language != .go,
+               let kind = Self.facet(for: symbol, in: session)?.1.kind,
+               [.pythonClass, .typescriptClass, .typescriptInterface, .rustTrait].contains(kind),
+               let exactRelationsResolver, let query
+            {
+                pendingQueryCount += 1
+                queryTasks.append(Task { @MainActor in
+                    guard !Task.isCancelled else { return }
+                    let references = await exactRelationsResolver(
+                        query.path,
+                        query.byteOffset,
+                        nil,
+                        .references,
+                        context.generation,
+                        exactBatch
+                    )
+                    continuation.yield((nil, nil, false, false, references ?? .unsupported))
                 })
             }
             relationQueryContexts[relationContextID] = RelationQueryContext(
@@ -749,7 +777,7 @@ public final class RelationTreeModel {
                 } catch {
                     return
                 }
-                continuation.yield((nil, nil, false, true))
+                continuation.yield((nil, nil, false, true, nil))
                 continuation.finish()
             }
             defer {
@@ -772,7 +800,9 @@ public final class RelationTreeModel {
                     else {
                         return
                     }
-                    if let engineResult = result.loaded {
+                    if let references = result.baseReferences {
+                        baseReferences = references
+                    } else if let engineResult = result.loaded {
                         loaded = engineResult
                         hasEngineResult = true
                         heuristicCandidateCount = engineResult.edges.count
@@ -789,7 +819,10 @@ public final class RelationTreeModel {
                     } else if !result.timedOut {
                         // A timeout carries no exact answer; it must not
                         // erase one that already arrived.
-                        exactResult = result.exact
+                        exactResult = direction == .implementations
+                            && session.analysisProfile.language != .go
+                            ? result.exact.map { Self.droppingImportSites($0, session: session) }
+                            : result.exact
                         if let exactResult {
                             relationQueryContexts[relationContextID]?.exactQuery =
                                 .completed(Self.relationQueryObservation(exactResult))
@@ -799,7 +832,19 @@ public final class RelationTreeModel {
                         if pendingQueryCount == 0 { break }
                         continue
                     }
-                    let displayed = if let exactResult {
+                    let root: SymbolOccurrenceID? = if case let .engine(symbol) = identity { symbol } else { nil }
+                    let merged = Self.confirmingBases(
+                        exactResult,
+                        references: baseReferences,
+                        candidates: loaded.edges,
+                        root: root,
+                        session: session
+                    )
+                    if let merged, merged.confirmed {
+                        relationQueryContexts[relationContextID]?.exactQuery =
+                            .completed(Self.relationQueryObservation(merged.result))
+                    }
+                    let displayed = if let exactResult = merged?.result {
                         mergeExact(
                             exactResult,
                             into: loaded,
@@ -1295,6 +1340,81 @@ public final class RelationTreeModel {
                 exactState: .queried(attribution.environment)
             )
         }
+    }
+
+    /// tsserver answers `implementation` on a base with the specifier of
+    /// `import { Base as B }` too; an import is never an implementation.
+    private nonisolated static func droppingImportSites(
+        _ result: ExactCoordinator.RelationQueryResult,
+        session: EngineSession
+    ) -> ExactCoordinator.RelationQueryResult {
+        guard case let .relations(relations, origin, attribution) = result else { return result }
+        let filesByPath = filesByNormalizedPath(in: session)
+        let kept = relations.filter { relation in
+            guard let file = filesByPath[normalizedPath(relation.location.file)],
+                  let offset = UInt32(exactly: relation.location.byteOffset),
+                  let index = contentIndex(at: file.pathID, in: session)
+            else { return true }
+            return !index.imports.contains { $0.range.contains(offset) }
+        }
+        return .relations(kept, origin: origin, attribution: attribution)
+    }
+
+    /// Adds the static subtype candidates the server's references to the base
+    /// confirm: a reference lands on the candidate's recorded base name, or
+    /// on the `import Base as B` its base name `B` comes through. Unconfirmed
+    /// candidates stay inferred.
+    private nonisolated static func confirmingBases(
+        _ exact: ExactCoordinator.RelationQueryResult?,
+        references: ExactCoordinator.RelationQueryResult?,
+        candidates: [LoadedEdge],
+        root: SymbolOccurrenceID?,
+        session: EngineSession
+    ) -> (result: ExactCoordinator.RelationQueryResult, confirmed: Bool)? {
+        guard case let .relations(found, origin, attribution)? = references,
+              let root,
+              let rootName = facet(for: root, in: session)?.1.nameID
+        else { return exact.map { ($0, false) } }
+        let filesByPath = filesByNormalizedPath(in: session)
+        var referenced: [PathID: [UInt32]] = [:]
+        for reference in found {
+            guard let file = filesByPath[normalizedPath(reference.location.file)],
+                  let offset = UInt32(exactly: reference.location.byteOffset)
+            else { continue }
+            referenced[file.pathID, default: []].append(offset)
+        }
+        let confirmed = candidates.compactMap { edge -> ExactCoordinator.Relation? in
+            guard edge.certainty != .exact,
+                  let symbol = edge.symbol,
+                  let offsets = referenced[symbol.pathID],
+                  let index = contentIndex(at: symbol.pathID, in: session),
+                  index.supertypes.contains(where: { relation in
+                      relation.facetIndex == symbol.localIndex
+                          && (offsets.contains(relation.nameRange.lowerBound)
+                              || index.imports.contains { binding in
+                                  binding.importedName == rootName
+                                      && binding.localName == relation.nameID
+                                      && offsets.contains { binding.range.contains($0) }
+                              })
+                  })
+            else { return nil }
+            return ExactCoordinator.Relation(
+                name: nil,
+                location: ExactLocation(
+                    file: edge.path,
+                    byteOffset: Int(edge.byteOffset),
+                    line: Int(edge.line),
+                    column: 0
+                ),
+                item: nil,
+                callSites: []
+            )
+        }
+        guard !confirmed.isEmpty else { return exact.map { ($0, false) } }
+        if case let .relations(relations, exactOrigin, exactAttribution)? = exact {
+            return (.relations(relations + confirmed, origin: exactOrigin, attribution: exactAttribution), true)
+        }
+        return (.relations(confirmed, origin: origin, attribution: attribution), true)
     }
 
     private func candidateOnlyEdges(

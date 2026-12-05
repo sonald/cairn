@@ -325,6 +325,28 @@ func skipsMacroDefinitionAndInvocationSubtrees() throws {
     #expect(text(in: source, range: macroCall.range)?.hasPrefix("println!(") == true)
 }
 
+/// A proc-macro function keeps its function facet and also declares the
+/// macro it exports.
+@Test
+func procMacroFunctionsAlsoDeclareTheirMacro() throws {
+    let result = try extract(
+        """
+        #[proc_macro]
+        pub fn make(input: TokenStream) -> TokenStream { input }
+        #[proc_macro_derive(Builder, attributes(builder))]
+        pub fn derive_builder(input: TokenStream) -> TokenStream { input }
+        /// Docs.
+        #[proc_macro_attribute]
+        pub fn route(attr: TokenStream, item: TokenStream) -> TokenStream { item }
+        pub fn plain() {}
+        """
+    )
+    let macros = result.index.symbols.filter { $0.kind == .rustMacro }
+        .map { result.names.resolve($0.nameID) }
+    #expect(macros == ["make", "Builder", "route"])
+    #expect(result.index.symbols.filter { $0.kind == .rustFn }.count == 4)
+}
+
 @Test
 func extractsBracedMacroItemsAtOriginalByteRanges() throws {
     let source = """

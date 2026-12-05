@@ -46,7 +46,7 @@ public extension DeclarationKind {
         case .rustMod: .module
         case .rustMacro: .macro
         case .rustConst, .rustStatic, .rustField, .rustEnumVariant, .pythonVariable,
-             .goConst, .goVar, .goField: .value
+             .goConst, .goVar, .goField, .typescriptEnumMember: .value
         }
     }
 
@@ -58,7 +58,7 @@ public extension DeclarationKind {
             .rust
         case .pythonFunction, .pythonClass, .pythonVariable: .python
         case .typescriptFunction, .typescriptClass, .typescriptInterface,
-             .typescriptTypeAlias, .typescriptEnum: .typescript
+             .typescriptTypeAlias, .typescriptEnum, .typescriptEnumMember: .typescript
         case .goFunction, .goMethod, .goStruct, .goInterface, .goType,
              .goConst, .goVar, .goField: .go
         }

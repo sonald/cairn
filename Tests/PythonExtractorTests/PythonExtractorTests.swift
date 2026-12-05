@@ -399,6 +399,43 @@ func visibilityFollowsUnderscoreConventionAndNesting() throws {
     }
 }
 
+/// A literal `__all__` overrides the underscore convention for module-level
+/// names; class members and dunders keep their own rule.
+@Test
+func literalDunderAllDecidesModuleLevelVisibility() throws {
+    let result = try extract(
+        """
+        __all__ = ["run"]
+        __all__ += ("Engine",)
+        def run(): pass
+        def helper(): pass
+        class Engine:
+            def stop(self): pass
+        version = 1
+        """
+    )
+    func visibility(_ name: String) -> DeclarationVisibility? {
+        facet(named: name, in: result)?.visibility
+    }
+    #expect(visibility("run") == .public)
+    #expect(visibility("Engine") == .public)
+    #expect(visibility("helper") == .private)
+    #expect(visibility("version") == .private)
+    #expect(visibility("stop") == .public)
+    #expect(visibility("__all__") == .public)
+
+    // A computed `__all__` cannot be read: the underscore rule decides.
+    let computed = try extract(
+        """
+        __all__ = list(names())
+        def shown(): pass
+        def _hidden(): pass
+        """
+    )
+    #expect(facet(named: "shown", in: computed)?.visibility == .public)
+    #expect(facet(named: "_hidden", in: computed)?.visibility == .private)
+}
+
 private struct ExtractionResult {
     let source: String
     let index: ContentIndex

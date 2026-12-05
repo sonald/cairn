@@ -10,8 +10,11 @@ facets:
   - drop kind=13 parent=5 visibility=private
   - #seal kind=13 parent=5 visibility=private
   - Shape kind=15 parent=- visibility=public
+  - area kind=13 parent=10 visibility=-
   - Point kind=16 parent=- visibility=private
   - Color kind=17 parent=- visibility=public
+  - Red kind=29 parent=13 visibility=-
+  - Green kind=29 parent=13 visibility=-
   - later kind=13 parent=- visibility=public
 bindings:
   - value kind=0 scope=1

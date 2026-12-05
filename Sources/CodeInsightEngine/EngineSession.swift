@@ -20,14 +20,25 @@ private struct ImplIndex: Sendable {
     let byTypeName: [NameID: [(ContentIndexKey, UInt32)]]
     /// Supertype relations by the base name they spell.
     let byBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]]
+    /// Supertype relations spelled through `import Base as B`, by `Base`.
+    let byAliasedBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]]
 
     init(indexes: [ContentIndexKey: ContentIndex]) {
         var byTraitName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
         var byTypeName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
         var byBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
+        var byAliasedBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
         for (key, index) in indexes {
             for relation in index.supertypes {
                 byBaseName[relation.nameID, default: []].append((key, relation))
+            }
+            for binding in index.imports {
+                guard let imported = binding.importedName, let local = binding.localName,
+                      imported != local
+                else { continue }
+                for relation in index.supertypes where relation.nameID == local {
+                    byAliasedBaseName[imported, default: []].append((key, relation))
+                }
             }
             for relation in index.implRelations {
                 if let traitNameID = relation.traitNameID {
@@ -45,6 +56,7 @@ private struct ImplIndex: Sendable {
         self.byTraitName = byTraitName
         self.byTypeName = byTypeName
         self.byBaseName = byBaseName
+        self.byAliasedBaseName = byAliasedBaseName
     }
 }
 
@@ -386,8 +398,7 @@ public final class EngineSession: Sendable {
     /// declaration's own file is strong, one whose file defines its own
     /// declaration of that name is dropped; elsewhere the resolver decides,
     /// and a base it resolves to another declaration is dropped. A base spelled
-    /// through an import alias is not found (ponytail: name lookup only,
-    /// follow alias imports if this misses real code).
+    /// through `import Base as B` is looked up by `B` in the importing file.
     public func subtypes(
         of declaration: SymbolOccurrenceID,
         context: QueryContext
@@ -403,7 +414,9 @@ public final class EngineSession: Sendable {
         let resolver = Resolver(session: self)
         var seen: Set<SymbolOccurrenceID> = []
         var results: [ResolutionCandidate] = []
-        for (key, relation) in implIndex.byBaseName[base.nameID] ?? [] {
+        let spelled = (implIndex.byBaseName[base.nameID] ?? [])
+            + (implIndex.byAliasedBaseName[base.nameID] ?? [])
+        for (key, relation) in spelled {
             let definesBase = contentIndexes[key]?.symbols.contains {
                 $0.parentFacetIndex == nil && $0.nameID == base.nameID && kinds.contains($0.kind)
             } ?? false
@@ -695,6 +708,23 @@ public final class EngineSession: Sendable {
                 memberHops: memberHops,
                 capAtProbable: false
             )
+        case let .union(members):
+            // Every member that resolves; the weakest member's certainty.
+            var targets: [ResolutionCandidate] = []
+            var certainty = Certainty.exact
+            for member in members {
+                guard case let .targets(found, foundCertainty) = try hopToType(
+                    spelling: member,
+                    file: typeFile,
+                    firstHop: firstHop,
+                    context: context,
+                    memberHops: memberHops,
+                    capAtProbable: false
+                ) else { continue }
+                targets += found.filter { candidate in !targets.contains { $0.target == candidate.target } }
+                certainty = min(certainty, foundCertainty)
+            }
+            return targets.isEmpty ? .none : .targets(targets, certainty: certainty)
         }
     }
 
@@ -1108,7 +1138,7 @@ public final class EngineSession: Sendable {
         case .rustEnum, .rustTrait: 18
         case .rustTypeAlias, .rustMod: 14
         case .rustMacro: 16
-        case .rustEnumVariant: 12
+        case .rustEnumVariant, .typescriptEnumMember: 12
         case .rustConst, .rustStatic: 10
         case .rustImpl: 8
         case .rustField: 0

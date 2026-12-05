@@ -12,7 +12,7 @@ import Testing
 func typeScriptLanguageServerProviderNegotiatesMaximumIntersectionAndSafeOptions() throws {
     #expect(
         TypeScriptLanguageServerProvider.supportedCapabilities
-            == [.definition, .implementations, .callHierarchy, .references, .hover]
+            == [.definition, .implementations, .callHierarchy, .references, .hover, .typeDefinition]
     )
     let canonicalPath = "/opt/homebrew/lib/node_modules/typescript/bin/tsserver.js"
     let canonicalOptions = TypeScriptLanguageServerProvider.initializationOptions(
@@ -3966,9 +3966,9 @@ func pyrightSurvivesParentProbeIntervalsAndFindsDefinitionWhenInstalled() throws
     }
     let cache = try temporaryTestDirectory()
     defer { try? FileManager.default.removeItem(at: cache) }
-    try Data("def answer():\n    return 42\n".utf8)
+    try Data("class Reply: ...\ndef answer():\n    return Reply()\n".utf8)
         .write(to: root.appendingPathComponent("helper.py"))
-    let source = "from helper import answer\nanswer()\n"
+    let source = "from helper import answer\nanswer()\nreply = answer()\n"
     try Data(source.utf8).write(to: root.appendingPathComponent("main.py"))
     let snapshot = try DirectorySnapshot(root: root, files: ["helper.py", "main.py"])
     let session: any ExactSession
@@ -3996,15 +3996,23 @@ func pyrightSurvivesParentProbeIntervalsAndFindsDefinitionWhenInstalled() throws
         Issue.record("Pyright exited before the definition request: \(reason)")
         return
     }
-    let call = try #require(source.range(of: "answer()", options: .backwards))
+    let call = try #require(source.range(of: "answer()\nreply"))
     let location = try onlyDefinitionLocation(try session.definition(
         file: "main.py",
         byteOffset: source[..<call.lowerBound].utf8.count
     ))
     #expect(session.readiness == .ready)
     #expect(location.file == "helper.py")
-    #expect(location.line == 1)
+    #expect(location.line == 2)
     #expect(location.column == 5)
+    // Pyright answers typeDefinition: the inferred binding lands on its class.
+    let reply = try #require(source.range(of: "reply"))
+    let type = try onlyDefinitionLocation(try session.typeDefinition(
+        file: "main.py",
+        byteOffset: source[..<reply.lowerBound].utf8.count
+    ))
+    #expect(type.file == "helper.py")
+    #expect(type.line == 1)
     session.close()
     #expect(session.readiness == .closed)
 }

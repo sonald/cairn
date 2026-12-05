@@ -1318,6 +1318,71 @@ func relationTreeUpgradesRowsInPlaceWithoutCertaintyGroupsInAllDirections()
     }
 }
 
+/// Pyright has no implementation query: the server's references to the base
+/// confirm the static subclasses whose base name (or the import aliasing it)
+/// they land on; the rest stay inferred.
+@MainActor
+@Test
+func relationTreeConfirmsSubclassesByReferencesToTheBase() async throws {
+    let files = [
+        "base.py": "class Base:\n    pass\n",
+        "sub.py": "from base import Base\n\nclass Child(Base):\n    pass\n",
+        "alias.py": "from base import Base as B\n\nclass Aliased(B):\n    pass\n",
+        "late.py": "from base import Base\n\nclass Unseen(Base):\n    pass\n",
+    ]
+    let root = try relationTemporaryProject(files)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let session = try ProjectIndexer().index(root: root, language: .python)
+    let context = relationQueryContext(for: session)
+    let base = try #require(session.definitions(of: "Base", context: context).first?.0)
+    func offset(_ needle: String, in path: String) throws -> Int {
+        let source = try #require(files[path])
+        let range = try #require(source.range(of: needle))
+        return source.utf8.distance(from: source.startIndex, to: range.lowerBound)
+    }
+    // Pyright's references to `Base`: the base in `Child(Base)` and the
+    // name in `import Base as B`, not `late.py`.
+    let references = [
+        relationExactLocation(file: "sub.py", offset: try offset("Base):", in: "sub.py")),
+        relationExactLocation(file: "alias.py", offset: try offset("Base as", in: "alias.py")),
+    ]
+    let model = RelationTreeModel(
+        loader: { session, context, symbol, _ in
+            .init(edges: try session.subtypes(of: symbol, context: context).map { candidate in
+                let index = try #require(session.contentForCLI(at: candidate.target.pathID))
+                let facet = index.symbols[Int(candidate.target.localIndex)]
+                return .init(
+                    title: session.names.resolve(facet.nameID),
+                    certainty: candidate.certainty,
+                    dispatch: candidate.dispatch,
+                    symbol: candidate.target,
+                    path: session.paths.resolve(candidate.target.pathID),
+                    byteOffset: facet.nameRange.lowerBound,
+                    line: index.lineTable.lineColumn(at: facet.nameRange.lowerBound)?.line ?? 1,
+                    evidence: candidate.evidence
+                )
+            }, isTruncated: false)
+        },
+        exactRelationsResolver: { _, _, _, direction, _, _ in
+            // tsserver's `implementation` also names the import specifier.
+            let found = direction == .references ? references : [references[1]]
+            return .relations(found.map {
+                .init(name: nil, location: $0, item: nil, callSites: [])
+            }, origin: .worktree, attribution: relationExactAttribution())
+        }
+    )
+    model.updateProjectState(.ready(session, context))
+    await model.setRoot(target: .engine(base), direction: .implementations)?.value
+
+    let rows = relationVisibleEdgeRows(model.root)
+    #expect(rows.map(\.title).sorted() == ["Aliased", "Child", "Unseen"])
+    let badges = Dictionary(uniqueKeysWithValues: rows.map { ($0.title, $0.badge ?? "-") })
+    #expect(badges["Child"] == "Verified")
+    #expect(badges["Aliased"] == "Verified")
+    #expect(badges["Unseen"] != nil && badges["Unseen"] != "Verified")
+    #expect(!relationSurfaceText(model.root).contains("does not support implementations"))
+}
+
 @MainActor
 @Test
 func relationTreeKeepsFuzzyReferencesWhenExactIsUnsupported() async throws {

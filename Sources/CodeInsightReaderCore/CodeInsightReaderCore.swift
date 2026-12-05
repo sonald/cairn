@@ -144,7 +144,7 @@ public enum OutlineKind: String, Hashable, Sendable, CaseIterable {
         case .rustTypeAlias, .typescriptTypeAlias, .goType: .typeAlias
         case .rustField, .goField: .field
         case .pythonClass, .typescriptClass: .class
-        case .rustEnumVariant: .enumMember
+        case .rustEnumVariant, .typescriptEnumMember: .enumMember
         case .rustMacro: .macro
         case .pythonVariable, .goVar: .variable
         }

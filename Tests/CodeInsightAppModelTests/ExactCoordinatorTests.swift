@@ -2522,7 +2522,7 @@ func commandClickOnATypeScriptImportSpecifierJumpsToTheDeclarationFile() async t
     #expect(jump?.path == dependency)
 }
 
-/// TypeScript and Pyright never answer typeDefinition: the import must not
+/// A server without typeDefinition: the import must not
 /// park in a "not ready" type hop while the jump already opened the target.
 @MainActor
 @Test

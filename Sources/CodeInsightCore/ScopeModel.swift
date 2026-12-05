@@ -108,6 +108,8 @@ public enum TypeRef: Codable, Hashable, Sendable {
     case constructed(ByteRange)                 // `S` in `S::new()` / `S { .. }`
     case genericBound(parameter: ByteRange, bound: ByteRange)
     case genericUnbounded(parameter: ByteRange)
+    /// Each non-null member head of a TypeScript `A | B`.
+    case union([ByteRange])
 
     /// Every byte range the reference points through.
     public var ranges: [ByteRange] {
@@ -119,6 +121,8 @@ public enum TypeRef: Codable, Hashable, Sendable {
             [parameter, bound]
         case let .genericUnbounded(parameter):
             [parameter]
+        case let .union(members):
+            members
         }
     }
 }

@@ -54,6 +54,33 @@ func extractsFunctionsClassesMethodsAndArrowVariables() throws {
 }
 
 @Test
+func enumMembersAndInterfaceMethodSignaturesAreChildFacets() throws {
+    let result = try extract(
+        """
+        export enum Color { Red, Green = 2, "Blue" = 3 }
+        export interface Shape {
+            area(): number
+            side: number
+        }
+        """,
+        mode: LanguageMode(language: .typescript)
+    )
+    let color = try #require(facet(named: "Color", in: result))
+    let shape = try #require(facet(named: "Shape", in: result))
+    for name in ["Red", "Green"] {
+        let member = try #require(facet(named: name, in: result))
+        #expect(member.kind == .typescriptEnumMember)
+        #expect(member.parentFacetIndex == color.symbolGroupID.rawValue)
+        #expect(member.visibility == nil)
+    }
+    let area = try #require(facet(named: "area", in: result))
+    #expect(area.kind == .typescriptFunction)
+    #expect(area.parentFacetIndex == shape.symbolGroupID.rawValue)
+    #expect(facet(named: "Blue", in: result) == nil)
+    #expect(facet(named: "side", in: result) == nil)
+}
+
+@Test
 func topLevelClosureVariablesHaveSignatureAndBodyFingerprints() throws {
     let source = """
         const f = (x: string) => x.toUpperCase()

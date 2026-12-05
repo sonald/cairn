@@ -128,11 +128,38 @@ struct RustDeclarations {
             visibility: visibility(of: node, parent: parent, kind: kind, byteOffset: byteOffset)
         ))
 
-        // `trait Sub: Base + mod::Other<T>`; `?Sized`, lifetimes and
-        // `where Self: Base` bounds are not recorded.
-        if kind == .rustTrait,
-           let bounds = node.directNamedChild(where: { $0.kind == "trait_bounds" })
+        // A proc-macro function also declares the macro it exports: its own
+        // name, or the derive's name in `#[proc_macro_derive(Name)]`.
+        if kind == .rustFn, let macroName = procMacroName(of: node, parent: parent, byteOffset: byteOffset),
+           let macroString = macroName.text(in: bytes, byteOffset: byteOffset)
         {
+            facets.append(DeclarationFacet(
+                symbolGroupID: SymbolGroupID(rawValue: UInt32(facets.count)),
+                space: .macro,
+                kind: .rustMacro,
+                nameID: names.intern(macroString),
+                range: node.coreByteRange(byteOffset: byteOffset),
+                nameRange: macroName.coreByteRange(byteOffset: byteOffset),
+                parentFacetIndex: parentFacetIndex(for: .rustMacro),
+                signatureFingerprint: fingerprints.signature,
+                bodyFingerprint: fingerprints.body,
+                visibility: .public
+            ))
+        }
+
+        // `trait Sub: Base + mod::Other<T>`; `?Sized` and lifetimes are not
+        // recorded.
+        // `where Self: Base` counts as a supertrait too.
+        let selfBounds = kind == .rustTrait
+            ? (node.directNamedChild(where: { $0.kind == "where_clause" })?.namedChildren ?? [])
+                .filter { $0.kind == "where_predicate" }
+                .filter { $0.child(namedField: "left")?.text(in: bytes, byteOffset: byteOffset) == "Self" }
+                .compactMap { $0.child(namedField: "bounds") }
+            : []
+        let traitBounds = kind == .rustTrait
+            ? node.directNamedChild(where: { $0.kind == "trait_bounds" }).map { [$0] } ?? []
+            : []
+        for bounds in traitBounds + selfBounds {
             for bound in bounds.namedChildren where bound.kind != "removed_trait_bound" {
                 guard let base = typeName(in: bound),
                       let baseName = base.text(in: bytes, byteOffset: byteOffset)
@@ -225,6 +252,41 @@ struct RustDeclarations {
         if compact == "pub" { return .public }
         if compact == "pub(self)" { return .private }
         return .restricted
+    }
+
+    /// `#[proc_macro]` / `#[proc_macro_attribute]` name the function itself;
+    /// `#[proc_macro_derive(Name, …)]` names `Name`.
+    private func procMacroName(of node: Node, parent: Node?, byteOffset: UInt32) -> Node? {
+        for attribute in precedingAttributes(of: node, parent: parent) {
+            guard let path = attribute.namedChildren.first(where: { $0.kind == "attribute" })?
+                .namedChildren.first,
+                let name = path.text(in: bytes, byteOffset: byteOffset)
+            else { continue }
+            switch name {
+            case "proc_macro", "proc_macro_attribute":
+                return nameChild(of: node)
+            case "proc_macro_derive":
+                return attribute.namedChildren.first(where: { $0.kind == "attribute" })?
+                    .child(namedField: "arguments")?
+                    .namedChildren.first(where: { $0.kind == "identifier" })
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    private func precedingAttributes(of node: Node, parent: Node?) -> [Node] {
+        guard let siblings = parent?.namedChildren,
+              let index = siblings.firstIndex(where: { $0.byteRange == node.byteRange })
+        else { return [] }
+        var attributes: [Node] = []
+        for sibling in siblings[..<index].reversed() {
+            if sibling.kind == "line_comment" || sibling.kind == "block_comment" { continue }
+            guard sibling.kind == "attribute_item" else { break }
+            attributes.append(sibling)
+        }
+        return attributes
     }
 
     /// Attributes are the item's preceding siblings, not its children.

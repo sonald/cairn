@@ -433,6 +433,7 @@ package enum ContentIndexDraftCodec {
             case let .constructed(r)?: u8(4); range(r)
             case let .genericBound(p, b)?: u8(5); range(p); range(b)
             case let .genericUnbounded(p)?: u8(6); range(p)
+            case let .union(members)?: u8(7); count(members.count); members.forEach { range($0) }
             }
         }
     }
@@ -571,6 +572,7 @@ package enum ContentIndexDraftCodec {
             case 4: .constructed(try range())
             case 5: .genericBound(parameter: try range(), bound: try range())
             case 6: .genericUnbounded(parameter: try range())
+            case 7: .union(try (0..<count()).map { _ in try range() })
             default: throw invalid
             }
         }

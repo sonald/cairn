@@ -16,6 +16,8 @@ public enum CanonicalDump {
             "genericBound@\(at(parameter))+\(at(bound))"
         case let .genericUnbounded(parameter):
             "genericUnbounded@\(at(parameter))"
+        case let .union(members):
+            "union@" + members.map(at).joined(separator: "+")
         }
     }
 

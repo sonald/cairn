@@ -9,6 +9,7 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
         .callHierarchy,
         .references,
         .hover,
+        .typeDefinition,
     ]
 
     public let language: LanguageID = .typescript
@@ -402,6 +403,7 @@ extension LSPLanguageSpec {
                     "callHierarchyProvider": .callHierarchy,
                     "referencesProvider": .references,
                     "hoverProvider": .hover,
+                    "typeDefinitionProvider": .typeDefinition,
                 ]).intersection(
                     TypeScriptLanguageServerProvider.supportedCapabilities
                 )

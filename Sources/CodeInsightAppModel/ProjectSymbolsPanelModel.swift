@@ -121,7 +121,7 @@ struct ProjectSymbolsData: Sendable {
         case .value:
             switch kind {
             case .rustField, .goField: return .field
-            case .rustEnumVariant: return .enumMember
+            case .rustEnumVariant, .typescriptEnumMember: return .enumMember
             default: return .value
             }
         }

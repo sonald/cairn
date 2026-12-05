@@ -430,6 +430,41 @@ func typescriptTypeHopResolvesAnnotatedParameterToClass() throws {
     })
 }
 
+/// A union hops to every named member; interfaces, type aliases and enums
+/// are syntactic targets too.
+@Test
+func typescriptTypeHopReachesUnionMembersInterfacesAliasesAndEnums() throws {
+    let session = try makeSession([
+        "src/index.ts": """
+        interface Shape {}
+        class Square {}
+        type Id = Square;
+        enum Color { Red }
+
+        export function f(a: Shape | Square | null, b: Id, c: Color, d: Shape): void {
+            a; b; c; d;
+        }
+        """,
+    ], language: .typescript)
+    func targets(column: UInt32) throws -> [String] {
+        let hop = try session.typeHop(
+            file: try pathID("src/index.ts", in: session),
+            offset: try offset(line: 7, column: column, in: session, path: "src/index.ts"),
+            context: queryContext(for: session)
+        )
+        guard case let .targets(found, _) = hop else { return [] }
+        return found.compactMap { candidate in
+            session.content(at: candidate.target.pathID).map {
+                session.names.resolve($0.1.symbols[Int(candidate.target.localIndex)].nameID)
+            }
+        }
+    }
+    #expect(try targets(column: 5) == ["Shape", "Square"])
+    #expect(try targets(column: 8) == ["Id"])
+    #expect(try targets(column: 11) == ["Color"])
+    #expect(try targets(column: 14) == ["Shape"])
+}
+
 @Test
 func typeHopPythonProbesResolveThroughGoldSet() throws {
     let fixture = repositoryRoot.appendingPathComponent("goldset/fixtures/type-hop-py")

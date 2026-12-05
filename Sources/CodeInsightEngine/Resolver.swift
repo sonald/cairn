@@ -301,12 +301,15 @@ struct Resolver {
     /// enum variant answers only `Enum::Variant` / `Self::Variant` naming its
     /// own enum, and then the variants alone answer (std's `Some` is not a
     /// project variant named `Some`; `Shape::Circle` is not `struct Circle`).
+    /// A TypeScript enum member never answers by name (ponytail: `Color.Red`
+    /// goes to the member through Exact only).
     private func fallbackDefinitions(
         _ occurrences: [(SymbolOccurrenceID, DeclarationFacet, PathID)],
         qualifier: String?
     ) -> [(SymbolOccurrenceID, DeclarationFacet, PathID)] {
         let general = occurrences.filter {
             $0.1.space != .macro && $0.1.kind != .pythonVariable && $0.1.kind != .rustEnumVariant
+                && $0.1.kind != .typescriptEnumMember
         }
         guard let qualifier else { return general }
         let variants = occurrences.filter { occurrence, facet, pathID in

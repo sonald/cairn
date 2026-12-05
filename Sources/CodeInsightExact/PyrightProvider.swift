@@ -8,6 +8,7 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
         .references,
         .callHierarchy,
         .hover,
+        .typeDefinition,
     ]
 
     public let language: LanguageID = .python
@@ -351,6 +352,7 @@ extension LSPLanguageSpec {
                     "callHierarchyProvider": .callHierarchy,
                     "referencesProvider": .references,
                     "hoverProvider": .hover,
+                    "typeDefinitionProvider": .typeDefinition,
                 ]).intersection(PyrightProvider.supportedCapabilities)
             },
             languageID: { _ in "python" }

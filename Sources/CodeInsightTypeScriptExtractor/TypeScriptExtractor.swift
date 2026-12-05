@@ -5,7 +5,7 @@ import TreeSitterKit
 
 public struct TypeScriptExtractor: LanguageExtractor, Sendable {
     public static let grammarVersion: UInt32 = 1
-    public static let extractorVersion: UInt32 = 6
+    public static let extractorVersion: UInt32 = 7
 
     #if DEBUG
     @TaskLocal
@@ -283,8 +283,13 @@ private func buildIndex(
         ))
     }
 
-    /// R1.2/R1.4 (P4): a `: type` annotation's head TypeRef.
+    /// R1.2/R1.4 (P4): a `: type` annotation's head TypeRef; a union with
+    /// two or more named members keeps each member's head.
     func annotationTypeRef(_ annotation: Node) -> TypeRef? {
+        let named = unionMembers(annotation).compactMap(tsTypeHead).filter {
+            !tsPrimitiveNames.contains(text($0, in: bytes) ?? "")
+        }
+        if named.count > 1 { return .union(named.map(coreRange)) }
         if let head = tsTypeHead(annotation) {
             if let name = text(head, in: bytes), tsPrimitiveNames.contains(name) {
                 return .primitive(coreRange(head))
@@ -300,6 +305,22 @@ private func buildIndex(
             .compactMap { symbols.indices.contains(Int($0)) ? symbols[Int($0)] : nil }
             .last { $0.kind == .typescriptClass }
             .map { .selfType($0.nameRange) }
+    }
+
+    /// The non-null members of the union an annotation spells, flattening
+    /// `A | B | C`; empty when it is not a union.
+    func unionMembers(_ node: Node) -> [Node] {
+        switch node.kind {
+        case "union_type":
+            return node.namedChildren.flatMap { member in
+                member.kind == "union_type" ? unionMembers(member)
+                    : ["undefined", "null"].contains(text(member, in: bytes) ?? "") ? [] : [member]
+            }
+        case "type_annotation", "parenthesized_type":
+            return node.namedChildren.count == 1 ? unionMembers(node.namedChildren[0]) : []
+        default:
+            return []
+        }
     }
 
     func tsTypeHead(_ node: Node) -> Node? {
@@ -494,7 +515,8 @@ private func buildIndex(
     }
 
     /// `interface`, `type` and `enum` at module level: a facet without a
-    /// scope or region of its own; the walk continues into the body.
+    /// scope or region of its own; the walk continues into the body. Enum
+    /// members and interface method signatures become its child facets.
     func emitTypeDeclaration(_ node: Node, kind: DeclarationKind) {
         guard shouldEmitTopLevelFacet(),
               let name = childField(node, "name"),
@@ -517,6 +539,34 @@ private func buildIndex(
             bodyFingerprint: body.flatMap { fingerprint(coreRange($0), bytes: bytes) }
         ))
         if kind == .typescriptInterface { recordSupertypes(of: node, facetIndex: index) }
+        for member in body?.namedChildren ?? [] {
+            let memberKind: DeclarationKind
+            let memberName: Node?
+            switch member.kind {
+            case "property_identifier" where kind == .typescriptEnum:
+                (memberKind, memberName) = (.typescriptEnumMember, member)
+            case "enum_assignment" where kind == .typescriptEnum:
+                (memberKind, memberName) = (.typescriptEnumMember, childField(member, "name"))
+            case "method_signature" where kind == .typescriptInterface:
+                (memberKind, memberName) = (.typescriptFunction, childField(member, "name"))
+            default:
+                continue
+            }
+            guard let memberName, memberName.kind == "property_identifier",
+                  let memberString = text(memberName, in: bytes)
+            else { continue }
+            symbols.append(DeclarationFacet(
+                symbolGroupID: SymbolGroupID(rawValue: UInt32(symbols.count)),
+                space: .value,
+                kind: memberKind,
+                nameID: names.intern(memberString),
+                range: coreRange(member),
+                nameRange: coreRange(memberName),
+                parentFacetIndex: index,
+                signatureFingerprint: fingerprint(coreRange(member), bytes: bytes),
+                bodyFingerprint: nil
+            ))
+        }
     }
 
     /// `extends`/`implements` names of a class or interface; `ns.Base<T>`

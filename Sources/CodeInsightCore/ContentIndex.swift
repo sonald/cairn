@@ -168,6 +168,8 @@ public enum DeclarationKind: UInt8, Codable, Sendable {
     case goConst = 26
     case goVar = 27
     case goField = 28
+    /// A member of a TypeScript `enum`; its parent is the enum.
+    case typescriptEnumMember = 29
 }
 
 /// The visibility modifier written at a declaration (`pub`, `export`, a

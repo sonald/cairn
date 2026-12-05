@@ -5,7 +5,7 @@ import TreeSitterKit
 
 public struct PythonExtractor: LanguageExtractor, Sendable {
     public static let grammarVersion: UInt32 = 1
-    public static let extractorVersion: UInt32 = 7
+    public static let extractorVersion: UInt32 = 8
 
     public init() {}
 
@@ -748,6 +748,15 @@ private func buildIndex(
     walk(root, directClassMember: false, moduleScope: moduleScope)
     popRegion(moduleRegionID)
     popScope(moduleScope)
+    // A literal `__all__` decides which module-level names are public;
+    // dunders stay public.
+    if let exported = literalDunderAll(root, bytes: bytes) {
+        for (offset, facet) in symbols.enumerated() where facet.parentFacetIndex == nil {
+            let name = names.resolve(facet.nameID)
+            guard !(name.hasPrefix("__") && name.hasSuffix("__") && name.count > 4) else { continue }
+            symbols[offset] = facet.with(visibility: exported.contains(name) ? .public : .private)
+        }
+    }
 
     return ContentIndex(
         key: key,
@@ -803,6 +812,32 @@ func pythonAnnotationTypeRef(_ annotation: Node, bytes: [UInt8]) -> TypeRef? {
         ))
     }
     return .named(coreRangeOf(head))
+}
+
+/// The names of a module-level `__all__ = [...]` (plus `+=` additions)
+/// written as string literals; nil when absent or computed.
+private func literalDunderAll(_ root: Node, bytes: [UInt8]) -> Set<String>? {
+    var names: Set<String>?
+    for statement in root.namedChildren where statement.kind == "expression_statement" {
+        guard let assignment = statement.namedChildren.first,
+              ["assignment", "augmented_assignment"].contains(assignment.kind),
+              let left = childField(assignment, "left"),
+              text(left, in: bytes) == "__all__"
+        else { continue }
+        guard let right = childField(assignment, "right"),
+              ["list", "tuple"].contains(right.kind)
+        else { return nil }
+        var listed = assignment.kind == "assignment" ? Set<String>() : names ?? []
+        for element in right.namedChildren {
+            guard element.kind == "string",
+                  let content = element.namedChildren.first(where: { $0.kind == "string_content" }),
+                  let name = text(content, in: bytes)
+            else { return nil }
+            listed.insert(name)
+        }
+        names = listed
+    }
+    return names
 }
 
 private func coreRangeOf(_ node: Node) -> CodeInsightCore.ByteRange {
