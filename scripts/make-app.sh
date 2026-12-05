@@ -59,6 +59,12 @@ if [[ "${CAIRN_LIBGIT2:-}" == "vendored" ]]; then
         echo "make-app: CAIRN_LIBGIT2=vendored requires Vendor/libgit2; run scripts/vendor-libgit2.sh" >&2
         exit 1
     fi
+    # An older vendoring bundled zlib without gzip, which broke remote gzip captures.
+    # grep without -q reads all of nm's output, so pipefail cannot see SIGPIPE.
+    if nm "$REPO_ROOT/Vendor/libgit2/lib/libgit2.a" 2>/dev/null | grep ' T _inflateInit2_$' >/dev/null; then
+        echo "make-app: Vendor/libgit2 bundles its own zlib; re-run scripts/vendor-libgit2.sh" >&2
+        exit 1
+    fi
     # Refresh the CLibGit2 C target's generated public headers and shim (self-healing
     # after git clean -x or a vendored version bump).
     VENDORED_STAGE="$REPO_ROOT/Sources/CLibGit2Vendored"

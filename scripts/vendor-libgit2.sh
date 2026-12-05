@@ -49,7 +49,7 @@ cmake -S "$SOURCE" -B "$BUILD" \
     -DUSE_HTTPS=OFF \
     -DUSE_NTLMCLIENT=OFF \
     -DUSE_GSSAPI=OFF \
-    -DUSE_BUNDLED_ZLIB=ON \
+    -DUSE_BUNDLED_ZLIB=OFF \
     -DREGEX_BACKEND=builtin
 cmake --build "$BUILD" --parallel
 cmake --install "$BUILD"
@@ -95,7 +95,10 @@ cat > "$TARGET/VENDORED.md" <<EOF
 - Deployment target: macOS \`${MACOSX_DEPLOYMENT_TARGET:-14.0}\`
 
 The build disables SSH, HTTP(S), NTLM, and GSSAPI transports. Cairn only reads
-local Git object databases.
+local Git object databases. It links the system zlib instead of libgit2's
+bundled copy: that copy is built without gzip support, and a static archive
+would win the link over \`libz\` for every target, breaking gzip decoding in
+the remote snapshot reader.
 EOF
 
 echo "vendored libgit2 ${LIBGIT2_TAG} -> $TARGET/lib/libgit2.a, headers -> $VENDORED_STAGE/include"
