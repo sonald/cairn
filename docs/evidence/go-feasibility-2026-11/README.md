@@ -113,6 +113,8 @@ ABI 15（运行时接受 13–15），没有外部 scanner，1.5 MB `parser.c`�
 
 `encoding/json/v2/arshal_test.go` 的错误节点从文件开头起，没有定位到具体构造。本机 gopls 0.19.1 对这两种写法同样报错（`42 is not a type`、`method must have no type parameters`）。
 
+2026-12-05 起仓库 vendored 的语法是 v0.25.0 加上游未合并的 PR #202、#198 的 `grammar.js` 改动（见 [VENDORED.md](../../../Sources/CTreeSitterGo/VENDORED.md)）：同一方法在 Go 1.27.4 标准库（6,828 个文件）上含 error 节点的文件为 0，其余文件的语法树与原版逐字节相同。上表是原版 v0.25.0 的结果。
+
 ## 复现
 
 ```sh

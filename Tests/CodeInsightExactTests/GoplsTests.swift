@@ -299,6 +299,44 @@ func goplsOutputMarksMissingModulesAndNamesTheToolchainGoNeeds() {
     #expect(goplsUnavailableReason(lookup) == nil)
 }
 
+/// gopls 0.19.1 words both cases the same (2026-12-05, `gopls check` with
+/// an empty module cache): only `go.mod` tells them apart.
+@Test
+func goplsKeepsAMissingPackageOnlyWhenTheNearestGoModRequiresItsModule() throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try """
+        module example.com/a
+
+        go 1.22
+
+        require rsc.io/quote v1.5.2 // indirect
+
+        require (
+        \tgolang.org/x/text v0.3.0
+        )
+
+        """.write(to: root.appendingPathComponent("go.mod"), atomically: true, encoding: .utf8)
+    try FileManager.default.createDirectory(
+        at: root.appendingPathComponent("cmd/tool"),
+        withIntermediateDirectories: true
+    )
+    let uri = root.appendingPathComponent("cmd/tool/main.go").absoluteString
+    func message(_ package: String) -> String {
+        "could not import \(package) (no required module provides package \"\(package)\")"
+    }
+    #expect(goplsMissingRequiredPackage(uri: uri, message: message("rsc.io/quote")))
+    #expect(goplsMissingRequiredPackage(uri: uri, message: message("golang.org/x/text/language")))
+    #expect(!goplsMissingRequiredPackage(uri: uri, message: message("github.com/nobody/undeclared")))
+    #expect(!goplsMissingRequiredPackage(uri: uri, message: message("rsc.io/quotex")))
+    #expect(!goplsMissingRequiredPackage(uri: uri, message: "undefined: x"))
+    // No go.mod up to `/`: kept, and the walk ends.
+    #expect(goplsMissingRequiredPackage(
+        uri: "file:///cairn-no-such-dir/main.go",
+        message: message("github.com/nobody/undeclared")
+    ))
+}
+
 @Test(.enabled(if: goTools != nil, "gopls or go is not installed"))
 func goplsLabelsAModuleWhoseRequirementIsNotInTheModuleCache() throws {
     // `go 1.15` has no pruned module graph: go list needs every required

@@ -396,7 +396,7 @@ public final class LSPClient: @unchecked Sendable {
     /// Published diagnostics the diagnostic text carries: per document,
     /// the first message `keepsPublishedDiagnostic` accepts in its latest
     /// publication, so one stays in the text while any document has one.
-    private var keepsPublishedDiagnostic: (@Sendable (String) -> Bool)?
+    private var keepsPublishedDiagnostic: (@Sendable (_ uri: String, _ message: String) -> Bool)?
     private var keptPublishedDiagnostics: [String: String] = [:]
     /// Readiness signals in arrival order (`$/progress` begin/end,
     /// `experimental/serverStatus`, `window/logMessage`) for confirming a
@@ -610,7 +610,7 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     /// Call before `initialize`.
-    func keepPublishedDiagnostics(matching keeps: @escaping @Sendable (String) -> Bool) {
+    func keepPublishedDiagnostics(matching keeps: @escaping @Sendable (_ uri: String, _ message: String) -> Bool) {
         condition.lock()
         keepsPublishedDiagnostic = keeps
         condition.unlock()
@@ -996,7 +996,7 @@ public final class LSPClient: @unchecked Sendable {
                     {
                         let kept = (params["diagnostics"] as? [[String: Any]] ?? [])
                             .lazy.compactMap { $0["message"] as? String }
-                            .first(where: keeps)
+                            .first(where: { keeps(uri, $0) })
                         if keptPublishedDiagnostics[uri] != kept {
                             keptPublishedDiagnostics[uri] = kept
                             diagnosticsChanged = true

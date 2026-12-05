@@ -256,21 +256,22 @@ func goDeeplyNestedExpressionsExtractWithoutRecursion() throws {
     #expect(ranges.count == 2)
 }
 
-/// tree-sitter-go 0.25 does not parse `new(expr)` or methods with their own
-/// type parameters; the rest of the file still indexes.
+/// Release v0.25.0 did not parse `new(expr)` (Go 1.26) or methods with their
+/// own type parameters (Go 1.27); the vendored grammar carries the upstream
+/// patches (see `Sources/CTreeSitterGo/VENDORED.md`).
 @Test
-func goGrammarGapsKeepTheRestOfTheFile() throws {
+func goParsesNewWithAValueAndMethodsWithTypeParameters() throws {
     let result = try extract("""
     package p
 
     func first() *int { return new(1 + 2) }
 
-    func (c *C) Map[T any](x T) {}
+    func (c *C) Map[T any](x T) T { return x }
 
     func last() { first() }
     """)
-    #expect(result.containsErrorNodes)
-    #expect(result.index.symbols.contains { result.name($0.nameID) == "first" })
+    #expect(!result.containsErrorNodes)
+    #expect(result.index.symbols.contains { result.name($0.nameID) == "Map" && $0.kind == .goMethod })
     #expect(result.index.symbols.contains { result.name($0.nameID) == "last" })
     #expect(result.index.calls.contains { result.name($0.nameID) == "first" })
 }

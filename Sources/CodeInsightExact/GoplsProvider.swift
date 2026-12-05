@@ -300,7 +300,7 @@ extension LSPLanguageSpec {
             languageID: { _ in "go" },
             onDiagnostic: goplsEnvironment,
             unavailableReason: goplsUnavailableReason,
-            keepsPublishedDiagnostic: { $0.contains(goplsMissingPackage) }
+            keepsPublishedDiagnostic: goplsMissingRequiredPackage
         )
     }
 }
@@ -309,7 +309,8 @@ extension LSPLanguageSpec {
 /// A module without a pruned graph (`go` < 1.17) fails `go list` as a
 /// whole and gopls logs the lookup failure (evidence §3). Newer modules
 /// load, and each import from a missing module gets a published diagnostic
-/// instead; an import that `go.mod` does not require reads the same.
+/// instead (`goplsMissingRequiredPackage` drops imports `go.mod` never
+/// requires).
 func goplsEnvironment(
     base: ExactAnalysisEnvironment,
     diagnostic: String
@@ -323,6 +324,52 @@ func goplsEnvironment(
 }
 
 let goplsMissingPackage = "(no required module provides package "
+
+/// gopls words an import that `go.mod` requires but the module cache lacks
+/// the same as one that `go.mod` never requires. Only the first is a missing
+/// local dependency; the second is the code's own error, which no download
+/// fixes. Unreadable `go.mod` keeps the diagnostic.
+func goplsMissingRequiredPackage(uri: String, message: String) -> Bool {
+    guard message.contains(goplsMissingPackage),
+          let match = message.firstMatch(of: #/no required module provides package "([^"]+)"/#),
+          let file = URL(string: uri), file.isFileURL
+    else { return false }
+    // ponytail: reads go.mod per kept diagnostic; cache by path if it shows up in profiles.
+    // `/` has one path component; `deletingLastPathComponent` of it is `/..`.
+    var directory = file.standardizedFileURL.deletingLastPathComponent()
+    while directory.pathComponents.count > 1 {
+        if let bytes = FileManager.default.contents(atPath: directory.appendingPathComponent("go.mod").path) {
+            let package = String(match.output.1)
+            return goModRequirements(String(decoding: bytes, as: UTF8.self)).contains {
+                package == $0 || package.hasPrefix($0 + "/")
+            }
+        }
+        directory = directory.deletingLastPathComponent()
+    }
+    return true
+}
+
+/// Module paths in `require` directives, single-line or in a block.
+func goModRequirements(_ goMod: String) -> [String] {
+    var modules: [String] = []
+    var inBlock = false
+    for rawLine in goMod.split(whereSeparator: \.isNewline) {
+        var line = Substring(rawLine)
+        if let comment = line.range(of: "//") { line = line[..<comment.lowerBound] }
+        var words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+        if inBlock {
+            if words.first == ")" { inBlock = false; continue }
+        } else {
+            guard words.first == "require" else { continue }
+            words.removeFirst()
+            if words.first == "(" { inBlock = true; continue }
+        }
+        if let module = words.first {
+            modules.append(module.trimmingCharacters(in: CharacterSet(charactersIn: "\"`")))
+        }
+    }
+    return modules
+}
 
 /// go's own words when `go.mod` (or a dependency) needs a newer Go than the
 /// local toolchain, e.g. "go.mod requires go >= 1.99 (running go 1.27.3;

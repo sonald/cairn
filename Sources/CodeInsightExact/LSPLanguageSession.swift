@@ -72,7 +72,7 @@ struct LSPLanguageSpec {
     var unavailableReason: (@Sendable (_ diagnostic: String) -> String?)?
     /// Published diagnostics `onDiagnostic` sees while a document has one
     /// (servers send them per document, replacing the last set).
-    var keepsPublishedDiagnostic: (@Sendable (_ message: String) -> Bool)?
+    var keepsPublishedDiagnostic: (@Sendable (_ uri: String, _ message: String) -> Bool)?
 
     /// Call on every client before `initialize`.
     func configure(_ client: LSPClient) {
