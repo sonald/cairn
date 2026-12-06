@@ -14,19 +14,23 @@ final class IndexCache: @unchecked Sendable {
     let metadata: Metadata
     private let fileURL: URL
     private let quotaBytes: Int64
+    private let sweepsSiblings: Bool
+    private var sweptSiblings = false
     private let queue: DispatchQueue
     private var database: OpaquePointer?
 
     convenience init(projectURL: URL) throws {
-        try self.init(fileURL: Self.fileURL(for: projectURL))
+        try self.init(fileURL: Self.fileURL(for: projectURL), sweepsSiblings: true)
     }
 
     init(
         fileURL: URL,
         quotaBytes: Int = IndexCache.defaultQuotaBytes,
-        schemaVersionOverride: UInt32? = nil
+        schemaVersionOverride: UInt32? = nil,
+        sweepsSiblings: Bool = false
     ) throws {
         self.fileURL = fileURL
+        self.sweepsSiblings = sweepsSiblings
         self.quotaBytes = Int64(max(0, quotaBytes))
         metadata = Metadata(
             schemaVersion: schemaVersionOverride ?? Self.schemaVersion
@@ -54,6 +58,11 @@ final class IndexCache: @unchecked Sendable {
 
     func payloads(for keys: [String]) -> [String: Data] {
         guard !keys.isEmpty else { return [:] }
+        // Touching a row rewrites its leaf page, so a warm load used to
+        // write every row it read (codex: about 50 ms of SQLite writes).
+        // A day is fine-grained enough for the eviction order.
+        let staleBefore = Self.now - 86_400
+        var staleKeys: [String] = []
         let result: [String: Data] = queue.sync {
             do {
                 var payloads: [String: Data] = [:]
@@ -62,7 +71,7 @@ final class IndexCache: @unchecked Sendable {
                     let placeholders = chunk.indices.map { "?\($0 - chunk.startIndex + 1)" }
                         .joined(separator: ",")
                     let statement = try prepare(
-                        "SELECT contentKey, payload FROM contents "
+                        "SELECT contentKey, payload, lastAccess FROM contents "
                             + "WHERE contentKey IN (\(placeholders))"
                     )
                     defer { sqlite3_finalize(statement) }
@@ -75,10 +84,14 @@ final class IndexCache: @unchecked Sendable {
                             throw IndexCacheError.sqlite(SQLITE_CORRUPT)
                         }
                         let count = Int(sqlite3_column_bytes(statement, 1))
-                        payloads[String(cString: keyBytes)] = sqlite3_column_blob(
+                        let key = String(cString: keyBytes)
+                        payloads[key] = sqlite3_column_blob(
                             statement,
                             1
                         ).map { Data(bytes: $0, count: count) } ?? Data()
+                        if sqlite3_column_int64(statement, 2) < staleBefore {
+                            staleKeys.append(key)
+                        }
                         code = sqlite3_step(statement)
                     }
                     guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
@@ -86,10 +99,11 @@ final class IndexCache: @unchecked Sendable {
                 return payloads
             } catch {
                 recover(from: error)
+                staleKeys = []
                 return [:]
             }
         }
-        let touchedKeys = Array(result.keys)
+        let touchedKeys = staleKeys
         if !touchedKeys.isEmpty {
             queue.async {
                 do {
@@ -228,11 +242,84 @@ final class IndexCache: @unchecked Sendable {
                 sqlite3_bind_int64(statement, 3, lastAccess)
                 try stepDone(statement)
             }
+            try pruneSuperseded(by: entries.map(\.0))
             try evictIfNeeded()
             try execute("COMMIT")
         } catch {
             try? execute("ROLLBACK")
             throw error
+        }
+        try reclaim()
+    }
+
+    /// Runs after every commit that may have deleted rows. Deleted rows only
+    /// free pages inside the file; hand them back once they are most of it.
+    /// The rebuilt file sits in the WAL until a checkpoint, which a small
+    /// one never reaches by itself.
+    private func reclaim() throws {
+        if try pragma("freelist_count") * 2 > pragma("page_count") {
+            try execute("VACUUM")
+            try execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        }
+        if sweepsSiblings, !sweptSiblings {
+            sweptSiblings = true
+            sweepSiblings()
+        }
+    }
+
+    /// A row another extractor or grammar version wrote is dead once this
+    /// build has stored or read its own. A release and a development build
+    /// may share the file, so only rows nobody has read for a week go.
+    private func pruneSuperseded(by keys: [String]) throws {
+        func versions(_ key: String) -> (language: Substring, versions: [Substring])? {
+            // algorithm:count#content:language:variant:grammar:extractor
+            let fields = key.split(separator: ":", omittingEmptySubsequences: false)
+            return fields.count == 6 ? (fields[2], Array(fields[4...])) : nil
+        }
+        var current: [Substring: [Substring]] = [:]
+        for key in keys {
+            if let parsed = versions(key) { current[parsed.language] = parsed.versions }
+        }
+        guard !current.isEmpty else { return }
+        var victims: [String] = []
+        let statement = try prepare("SELECT contentKey FROM contents WHERE lastAccess < ?1")
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_int64(statement, 1, Self.now - 7 * 86_400)
+        var code = sqlite3_step(statement)
+        while code == SQLITE_ROW {
+            guard let keyBytes = sqlite3_column_text(statement, 0) else {
+                throw IndexCacheError.sqlite(SQLITE_CORRUPT)
+            }
+            let key = String(cString: keyBytes)
+            if let parsed = versions(key), let kept = current[parsed.language],
+               kept != parsed.versions {
+                victims.append(key)
+            }
+            code = sqlite3_step(statement)
+        }
+        guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
+        try delete(victims)
+    }
+
+    /// The file name is a hash of the project path and nothing maps it back,
+    /// so a project that is gone is told by age: no write for 30 days. A
+    /// project in use is written every day or two (see `payloads`).
+    private func sweepSiblings() {
+        let directory = fileURL.deletingLastPathComponent().path
+        let cutoff = Date().addingTimeInterval(-30 * 86_400)
+        func modified(_ path: String) -> Date? {
+            (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [] {
+            guard name.count == 72, name.hasSuffix(".sqlite3"),
+                  name.dropLast(8).allSatisfy(\.isHexDigit)
+            else { continue }
+            let path = directory + "/" + name
+            // Not -shm: merely opening the file rewrites it.
+            guard let written = [path, path + "-wal"].compactMap(modified).max(),
+                  written < cutoff
+            else { continue }
+            Self.removeDatabase(atPath: path)
         }
     }
 
@@ -258,15 +345,28 @@ final class IndexCache: @unchecked Sendable {
             total -= sqlite3_column_int64(statement, 1)
         }
         sqlite3_reset(statement)
+        try delete(victims)
+    }
+
+    private func delete(_ keys: [String]) throws {
         let deletion = try prepare(
             "DELETE FROM contents WHERE contentKey = ?1"
         )
         defer { sqlite3_finalize(deletion) }
-        for key in victims {
+        for key in keys {
             sqlite3_reset(deletion)
             try bind(key, at: 1, to: deletion)
             try stepDone(deletion)
         }
+    }
+
+    private func pragma(_ name: String) throws -> Int64 {
+        let statement = try prepare("PRAGMA \(name)")
+        defer { sqlite3_finalize(statement) }
+        guard sqlite3_step(statement) == SQLITE_ROW else {
+            throw IndexCacheError.sqlite(sqlite3_errcode(database))
+        }
+        return sqlite3_column_int64(statement, 0)
     }
 
     private func payloadBytes() throws -> Int64 {
@@ -294,11 +394,15 @@ final class IndexCache: @unchecked Sendable {
                 sqlite3_bind_int64(statement, 2, lastAccess)
                 try stepDone(statement)
             }
+            // An unchanging project never stores again after an upgrade, so
+            // this write, every day or two, is what retires its old rows.
+            try pruneSuperseded(by: keys)
             try execute("COMMIT")
         } catch {
             try? execute("ROLLBACK")
             throw error
         }
+        try reclaim()
     }
 
     private func prepare(_ sql: String) throws -> OpaquePointer {
@@ -380,8 +484,12 @@ final class IndexCache: @unchecked Sendable {
             sqlite3_close_v2(database)
             self.database = nil
         }
+        Self.removeDatabase(atPath: fileURL.path)
+    }
+
+    private static func removeDatabase(atPath path: String) {
         for suffix in ["", "-wal", "-shm"] {
-            try? FileManager.default.removeItem(atPath: fileURL.path + suffix)
+            try? FileManager.default.removeItem(atPath: path + suffix)
         }
     }
 
@@ -428,11 +536,15 @@ final class IndexCache: @unchecked Sendable {
 }
 
 func cacheKey(for key: ContentIndexKey) -> String {
-    let content = key.contentID.bytes.map { String(format: "%02x", $0) }.joined()
+    func hex(_ bytes: [UInt8]) -> String {
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
+    }
+    let content = hex(key.contentID.bytes)
     let variant = key.languageMode.variant.map {
         let normalized = $0.precomposedStringWithCanonicalMapping
         let bytes = Array(normalized.utf8)
-        return "v\(bytes.count)#" + bytes.map { String(format: "%02x", $0) }.joined()
+        return "v\(bytes.count)#" + hex(bytes)
     } ?? "n"
     return "\(key.contentID.algorithm):\(key.contentID.bytes.count)#\(content):"
         + "\(key.languageMode.language.rawValue):"

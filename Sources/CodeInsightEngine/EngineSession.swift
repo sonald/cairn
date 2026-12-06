@@ -233,11 +233,12 @@ public final class EngineSession: Sendable {
         let resolver = Resolver(session: self)
         for callNameID in callNameIDs {
             for posting in namePosting.calls[callNameID] ?? [] {
-                guard let index = contentIndexes[posting.key],
+                let key = namePosting.keys[Int(posting.content)]
+                guard let index = contentIndexes[key],
                       index.calls.indices.contains(Int(posting.callIndex))
                 else { continue }
                 let call = index.calls[Int(posting.callIndex)]
-                for file in occurrences(of: posting.key) {
+                for file in occurrences(of: key) {
                     let callSite = SymbolOccurrenceID(
                         snapshotID: snapshotID,
                         pathID: file.pathID,
@@ -245,7 +246,7 @@ public final class EngineSession: Sendable {
                         localIndex: posting.callIndex
                     )
                     guard seen.insert(callSite).inserted,
-                          let regionOffset = callOwnershipByContent[posting.key]?.regionIndexByID[call.regionID]
+                          let regionOffset = callOwnershipByContent[key]?.regionIndexByID[call.regionID]
                     else { continue }
 
                     let region = index.executableRegions[regionOffset]
@@ -990,11 +991,12 @@ public final class EngineSession: Sendable {
     ) -> [(SymbolOccurrenceID, DeclarationFacet, PathID)] {
         var result: [(SymbolOccurrenceID, DeclarationFacet, PathID)] = []
         for posting in namePosting.definitions[nameID] ?? [] {
-            guard let index = contentIndexes[posting.key],
+            let key = namePosting.keys[Int(posting.content)]
+            guard let index = contentIndexes[key],
                   index.symbols.indices.contains(Int(posting.facetIndex))
             else { continue }
             let facet = index.symbols[Int(posting.facetIndex)]
-            for file in occurrences(of: posting.key) {
+            for file in occurrences(of: key) {
                 let occurrence = SymbolOccurrenceID(
                     snapshotID: snapshotID,
                     pathID: file.pathID,

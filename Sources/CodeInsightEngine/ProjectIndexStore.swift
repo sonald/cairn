@@ -5,7 +5,6 @@ import Foundation
 public final class ProjectIndexStore: @unchecked Sendable {
     struct State: Sendable {
         let contentIndexes: [ContentIndexKey: ContentIndex]
-        let namePosting: NamePosting
         let containsErrorNodes: [ContentIndexKey: Bool]
     }
 
@@ -20,7 +19,6 @@ public final class ProjectIndexStore: @unchecked Sendable {
     private var storedContentIndexes: [ContentIndexKey: ContentIndex] = [:]
     /// Contents this store serves as source or configuration bytes.
     private var storedSourceContentIDs: Set<ContentID> = []
-    private var storedNamePosting = NamePosting(indexes: [:])
     private var storedContainsErrorNodes: [ContentIndexKey: Bool] = [:]
 
     public init(sourceBytes: SourceByteCache = SourceByteCache()) {
@@ -43,7 +41,6 @@ public final class ProjectIndexStore: @unchecked Sendable {
         lock.withLock {
             State(
                 contentIndexes: storedContentIndexes,
-                namePosting: storedNamePosting,
                 containsErrorNodes: storedContainsErrorNodes
             )
         }
@@ -51,10 +48,6 @@ public final class ProjectIndexStore: @unchecked Sendable {
 
     package var contentIndexes: [ContentIndexKey: ContentIndex] {
         lock.withLock { storedContentIndexes }
-    }
-
-    var namePosting: NamePosting {
-        lock.withLock { storedNamePosting }
     }
 
     func registerSourceContentIDs(_ ids: some Sequence<ContentID>) {
@@ -80,7 +73,6 @@ public final class ProjectIndexStore: @unchecked Sendable {
                 guard storedContentIndexes[index.key] == nil else { continue }
                 storedContentIndexes[index.key] = index
                 storedSourceContentIDs.insert(index.key.contentID)
-                storedNamePosting.add(index, for: index.key)
                 storedContainsErrorNodes[index.key] = containsErrorNodes
             }
         }

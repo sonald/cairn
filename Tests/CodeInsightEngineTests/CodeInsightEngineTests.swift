@@ -699,12 +699,6 @@ func storeAndSnapshotViewPreserveFixtureFieldsAndQueries() throws {
     #expect(session.analysisProfile.id == view.analysisProfile.id)
     #expect(session.analysisProfile.projectRoot == view.analysisProfile.projectRoot)
 
-    let rebuiltPosting = NamePosting(indexes: store.contentIndexes)
-    #expect(store.namePosting.definitions.mapValues(\.count)
-        == rebuiltPosting.definitions.mapValues(\.count))
-    #expect(store.namePosting.calls.mapValues(\.count)
-        == rebuiltPosting.calls.mapValues(\.count))
-
     let context = queryContext(for: session)
     let mainPath = try #require(pathID("main.rs", in: session))
     let source = try String(
@@ -785,10 +779,10 @@ func engineSessionExposesOnlyTheClassifierSelectedLanguageMode() throws {
         let path = try #require(pathID("main.rs", in: rebuilt))
         #expect(rebuilt.content(at: path)?.0 == active.key)
         #expect(rebuilt.namePosting.definitions.values.flatMap { $0 }.allSatisfy {
-            activeKeys.contains($0.key)
+            activeKeys.contains(rebuilt.namePosting.keys[Int($0.content)])
         })
         #expect(rebuilt.namePosting.calls.values.flatMap { $0 }.allSatisfy {
-            activeKeys.contains($0.key)
+            activeKeys.contains(rebuilt.namePosting.keys[Int($0.content)])
         })
         #expect(try rebuilt.definitions(
             of: "active",

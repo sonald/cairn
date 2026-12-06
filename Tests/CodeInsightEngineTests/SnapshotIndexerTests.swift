@@ -1550,9 +1550,11 @@ func extractorVersionsCoexistInSchemaTwoCache() throws {
     }
 
     var cache: IndexCache? = try IndexCache(fileURL: cacheURL)
+    // Recent rows: only ones unread for a week yield to another version.
+    let now = Int64(Date().timeIntervalSince1970)
     cache?.storeSynchronously([
-        (key(extractorVersion: 40), Data([40]), 1),
-        (key(extractorVersion: 41), Data([41]), 2),
+        (key(extractorVersion: 40), Data([40]), now),
+        (key(extractorVersion: 41), Data([41]), now),
     ])
     cache?.flush()
     cache = nil
@@ -1608,6 +1610,125 @@ func persistentCacheEvictsLeastRecentlyUsedPayloads() throws {
 }
 
 @Test
+func writingDropsOtherExtractorVersionsUnreadForAWeekAndShrinksTheFile() throws {
+    // codex: 105 MB of extractor-13 rows stayed beside every later write.
+    let cacheURL = temporaryCacheURL()
+    defer { try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent()) }
+    let key = versionedCacheKey
+    let now = Int64(Date().timeIntervalSince1970)
+    let cache = try IndexCache(fileURL: cacheURL)
+    cache.storeSynchronously(
+        (0..<32).map { (key($0, .rust, 13), Data(repeating: 7, count: 64 * 1024), 1) } + [
+            (key(100, .rust, 13), Data([1]), now),
+            (key(101, .python, 13), Data([2]), 1),
+            ("opaque", Data([3]), 1),
+        ]
+    )
+    #expect(cacheDiskBytes(cacheURL) > 2 * 1024 * 1024)
+
+    cache.storeSynchronously([(key(200, .rust, 14), Data([4]), now)])
+
+    #expect(cache.payload(for: key(0, .rust, 13)) == nil)
+    #expect(cache.payload(for: key(100, .rust, 13)) == Data([1]))
+    #expect(cache.payload(for: key(101, .python, 13)) == Data([2]))
+    #expect(cache.payload(for: "opaque") == Data([3]))
+    #expect(cache.payload(for: key(200, .rust, 14)) == Data([4]))
+    #expect(cacheDiskBytes(cacheURL) < 256 * 1024)
+}
+
+@Test
+func readingAlsoDropsOtherExtractorVersionsUnreadForAWeek() throws {
+    // A project that never changes stores once after an upgrade, while the
+    // old rows are still fresh, and then only reads.
+    let cacheURL = temporaryCacheURL()
+    defer { try? FileManager.default.removeItem(at: cacheURL.deletingLastPathComponent()) }
+    let key = versionedCacheKey
+    let now = Int64(Date().timeIntervalSince1970)
+    let cache = try IndexCache(fileURL: cacheURL)
+    cache.storeSynchronously([(key(200, .rust, 14), Data([4]), now - 2 * 86_400)])
+    cache.storeSynchronously(
+        (0..<32).map { (key($0, .rust, 13), Data(repeating: 7, count: 64 * 1024), now - 8 * 86_400) }
+    )
+    #expect(cacheDiskBytes(cacheURL) > 2 * 1024 * 1024)
+
+    #expect(cache.payload(for: key(200, .rust, 14)) == Data([4]))
+    cache.flush()
+
+    #expect(cache.payload(for: key(0, .rust, 13)) == nil)
+    #expect(cache.payload(for: key(200, .rust, 14)) == Data([4]))
+    #expect(cacheDiskBytes(cacheURL) < 256 * 1024)
+}
+
+private func versionedCacheKey(
+    _ byte: UInt8,
+    _ language: LanguageID,
+    _ extractorVersion: UInt32
+) -> String {
+    cacheKey(for: ContentIndexKey(
+        contentID: ContentID(algorithm: 1, bytes: [byte]),
+        languageMode: LanguageMode(language: language),
+        grammarVersion: 1,
+        extractorVersion: extractorVersion
+    ))
+}
+
+private func cacheDiskBytes(_ cacheURL: URL) -> Int {
+    ["", "-wal"].reduce(0) { total, suffix in
+        let attributes = try? FileManager.default.attributesOfItem(atPath: cacheURL.path + suffix)
+        return total + ((attributes?[.size] as? Int) ?? 0)
+    }
+}
+
+@Test
+func projectCacheWriteRemovesSiblingsUnwrittenForThirtyDays() throws {
+    // A real cache directory held 80 files, 24 of them unwritten for 30 days.
+    let files = FileManager.default
+    let project = files.temporaryDirectory
+        .appendingPathComponent("CodeInsightSweep-\(UUID().uuidString)")
+    let root = IndexCache.fileURL(for: project).deletingLastPathComponent()
+    let elsewhere = temporaryCacheURL()
+    try files.createDirectory(at: root, withIntermediateDirectories: true)
+    var planted: [String] = []
+    defer {
+        planted.forEach { try? files.removeItem(atPath: $0) }
+        try? files.removeItem(at: IndexCache.fileURL(for: project))
+        try? files.removeItem(at: elsewhere.deletingLastPathComponent())
+    }
+    func plant(_ name: String, in directory: URL = root, daysOld: Double) throws -> String {
+        let path = directory.appendingPathComponent(name).path
+        #expect(files.createFile(atPath: path, contents: Data([0])))
+        try files.setAttributes(
+            [.modificationDate: Date().addingTimeInterval(-daysOld * 86_400)],
+            ofItemAtPath: path
+        )
+        planted.append(path)
+        return path
+    }
+    func hashName() -> String {
+        (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "")
+            .lowercased() + ".sqlite3"
+    }
+    let gone = hashName(), walFresh = hashName()
+    let removed = try [
+        plant(gone, daysOld: 31), plant(gone + "-wal", daysOld: 31), plant(gone + "-shm", daysOld: 0),
+    ]
+    let kept = try [
+        plant(hashName(), daysOld: 29),
+        plant(walFresh, daysOld: 31), plant(walFresh + "-wal", daysOld: 0),
+        plant("notes" + hashName().dropFirst(5), daysOld: 31),
+    ]
+    let unswept = try IndexCache(fileURL: elsewhere)
+    let outside = try plant(hashName(), in: elsewhere.deletingLastPathComponent(), daysOld: 31)
+    unswept.storeSynchronously([("k", Data([1]), 1)])
+
+    try IndexCache(projectURL: project).storeSynchronously([("k", Data([1]), 1)])
+
+    #expect(removed.filter(files.fileExists(atPath:)) == [])
+    #expect(kept.filter(files.fileExists(atPath:)) == kept)
+    #expect(files.fileExists(atPath: outside))
+}
+
+@Test
 func batchInsertMatchesSequentialInsert() throws {
     let fixture = try SnapshotGitFixture()
     defer { fixture.remove() }
@@ -1642,7 +1763,6 @@ func batchInsertMatchesSequentialInsert() throws {
         #expect(try encodedIndex(sequentialState.contentIndexes[key]!)
             == encodedIndex(batchState.contentIndexes[key]!))
     }
-    #expect(postingDump(sequentialState.namePosting) == postingDump(batchState.namePosting))
 }
 
 private func expectEquivalentContent(
@@ -1671,16 +1791,6 @@ private func encodedIndex(_ index: ContentIndex) throws -> Data {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
     return try encoder.encode(index)
-}
-
-private func postingDump(_ posting: NamePosting) -> [String] {
-    let definitions = posting.definitions.flatMap { name, values in
-        values.map { "d:\(name.rawValue):\(cacheKey(for: $0.key)):\($0.facetIndex)" }
-    }
-    let calls = posting.calls.flatMap { name, values in
-        values.map { "c:\(name.rawValue):\(cacheKey(for: $0.key)):\($0.callIndex)" }
-    }
-    return (definitions + calls).sorted()
 }
 
 private func temporaryCacheURL() -> URL {
