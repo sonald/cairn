@@ -13,10 +13,11 @@ import zlib
 /// reads. Bulk source capture is a separate command whose output the remote
 /// side compresses (`zstd -3 --long=27`, else `gzip -1`).
 ///
-/// Nothing is ever written on the remote host: the scripts arrive on the
+/// The transport writes nothing on the remote host: the scripts arrive on the
 /// command's standard input, and every value (the directory, each path)
 /// follows them there; the remote command line is only an interpreter and a
-/// constant, single-quoted bootstrap.
+/// constant, single-quoted bootstrap. Scripts run with `runScript` and
+/// `scriptLaunch` (exact analysis) write only what they write themselves.
 ///
 /// A loop that times out or goes away leaves the transport disconnected: every
 /// request throws `Failure.disconnected` (or `.timedOut`) until `connect()`
@@ -203,13 +204,64 @@ public final class SSHTransport: @unchecked Sendable {
     /// also take longer than 5 s and read as a lost link.
     public func readFile(_ path: String) throws -> [UInt8]? {
         try Self.checkRelative(path)
+        return try readAnswer(Self.field("R") + Self.field(path))
+    }
+
+    /// A file outside the remote directory by absolute path (a language
+    /// server's dependency): nil when it is gone, unreadable, or does not
+    /// lie under one of `roots` — checked here on the path as given and on
+    /// the remote side after following symbolic links. Same waits as
+    /// `readFile`.
+    public func readAbsolute(_ path: String, within roots: [String]) throws -> [UInt8]? {
+        try Self.checkAbsolute(path)
+        for root in roots { try Self.checkAbsolute(root) }
+        let components = path.split(separator: "/")
+        guard roots.contains(where: { components.starts(with: $0.split(separator: "/")) }) else { return nil }
+        return try readAnswer(
+            Self.field("A") + Self.field(String(roots.count)) + roots.flatMap(Self.field) + Self.field(path)
+        )
+    }
+
+    private func readAnswer(_ request: [UInt8]) throws -> [UInt8]? {
         let idle = min(timeout, 5)
-        return try request(Array("R\0".utf8) + Self.field(path)) { channel in
+        return try self.request(request) { channel in
             let header = try channel.readLine(idle: idle)
             if header == Array("gone".utf8) { return nil }
             guard let count = Self.okCount(header) else { throw Failure.remote("unexpected read answer") }
             return try channel.read(count: count, idle: idle)
         }
+    }
+
+    /// Runs `script` with bash on the remote host, each of `fields`
+    /// following it on standard input as a NUL-terminated value, and returns
+    /// what it printed and its exit status. The command line stays the
+    /// constant bootstrap; nothing is written on the remote host unless the
+    /// script writes it.
+    public func runScript(_ script: String, fields: [String]) throws -> (output: [UInt8], status: Int32) {
+        do {
+            return try exec(Interpreter.bash.bootstrap, input: Self.scriptInput(script, fields), cancellable: true)
+        } catch let failure as Failure where failure.isConnectionLoss {
+            reportConnectionLoss(failure)
+            throw failure
+        }
+    }
+
+    /// How to start `script` the same way as a long-running process the
+    /// caller owns (a language server): run `executable` with `arguments`
+    /// and write `preamble` to its standard input first; whatever follows
+    /// on standard input is the script's (bash reads the preamble one byte
+    /// at a time, so it never takes more). Ending the local process ends
+    /// the remote command.
+    public func scriptLaunch(_ script: String, fields: [String]) -> (executable: URL, arguments: [String], preamble: [UInt8]) {
+        (
+            URL(fileURLWithPath: commandPrefix[0]),
+            Array(commandPrefix.dropFirst()) + [Interpreter.bash.bootstrap],
+            Self.scriptInput(script, fields)
+        )
+    }
+
+    private static func scriptInput(_ script: String, _ fields: [String]) -> [UInt8] {
+        field(script) + fields.flatMap(field)
     }
 
     // MARK: Requests used by RemoteSnapshot
@@ -554,6 +606,13 @@ public final class SSHTransport: @unchecked Sendable {
             index = next
         }
         return result
+    }
+
+    private static func checkAbsolute(_ path: String) throws {
+        let components = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
+        guard path.hasPrefix("/"), path.count > 1, !path.contains("\0"),
+              !components.contains(where: { $0 == ".." || $0 == "." || $0.isEmpty })
+        else { throw Failure.invalidTarget("path \(path)") }
     }
 
     private static func checkRelative(_ path: String) throws {
@@ -1010,6 +1069,17 @@ def reading(p):
     except (OSError, TypeError):
         return b"gone\n"
 
+def inside(p, roots):
+    try:
+        r = os.path.realpath(p)
+        for q in roots:
+            q = os.path.realpath(q).rstrip(b"/")
+            if q and (r == q or r.startswith(q + b"/")):
+                return True
+    except (OSError, TypeError, ValueError):
+        pass
+    return False
+
 def mapped(fn, items, out):
     for k in range(0, len(items), 256):
         for r in POOL.map(fn, items[k:k + 256]):
@@ -1044,6 +1114,11 @@ while True:
         break
     if op == b"R":
         O.write(reading(field()))
+    elif op == b"A":
+        n = int(field())
+        roots = [field() for _ in range(n)]
+        p = field()
+        O.write(reading(p) if inside(p, roots) else b"gone\n")
     elif op in (b"L", b"H"):
         n = int(field())
         items = [field() for _ in range(n)]
@@ -1090,6 +1165,7 @@ reading() {
   printf 'ok %d\n' "$n"
   [ "$n" -gt 0 ] && { head -c "$n" "$1" 2>/dev/null; cat /dev/zero; } | head -c "$n"
 }
+resolved() { realpath -e -- "$1" 2>/dev/null || readlink -f -- "$1" 2>/dev/null; }
 IFS= read -r -d '' root || exit 3
 IFS= read -r -d '' mode || exit 3
 cd -- "$root" 2>/dev/null || { printf 'err\n'; exit 3; }
@@ -1108,6 +1184,18 @@ printf 'ready\n'
 while IFS= read -r -d '' op; do
   case $op in
     R) IFS= read -r -d '' p || exit 0; reading "./$p" ;;
+    A) IFS= read -r -d '' n || exit 0
+      roots=()
+      while [ "$n" -gt 0 ]; do IFS= read -r -d '' q || exit 0; roots+=("$q"); n=$((n - 1)); done
+      IFS= read -r -d '' p || exit 0
+      r=$(resolved "$p") || r=
+      ok=
+      for q in "${roots[@]}"; do
+        q=$(resolved "$q") || continue
+        q=${q%/}
+        [ -n "$q" ] && [ -n "$r" ] && case $r/ in "$q"/*) ok=1 ;; esac
+      done
+      if [ -n "$ok" ]; then reading "$r"; else printf 'gone\n'; fi ;;
     L|H) IFS= read -r -d '' n || exit 0
       while [ "$n" -gt 0 ]; do
         IFS= read -r -d '' p || exit 0

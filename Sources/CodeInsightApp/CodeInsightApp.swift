@@ -1068,6 +1068,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
                 await coordinator.stopAllWorkForCacheClear()
             }
             try sharedCheckoutStore.removeAll()
+            // Remote projects keep theirs on their hosts; only open ones are
+            // reachable, and one host that fails does not stop the others.
+            var remoteFailures: [String] = []
+            for controller in projectWindows {
+                do {
+                    try await controller.model.exactCoordinator.removeRemoteCache()
+                } catch {
+                    let name = controller.model.projectRoot.map(RemoteOrigin.displayName(for:)) ?? ""
+                    remoteFailures.append("\(name): \(AppModel.failureSummary(error))")
+                }
+            }
+            guard remoteFailures.isEmpty else {
+                return .failed(localizedFormat("app.cache.failed", remoteFailures.joined(separator: "; ")))
+            }
             return .cleared
         } catch {
             return .failed(

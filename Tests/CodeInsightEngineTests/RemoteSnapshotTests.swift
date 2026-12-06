@@ -461,3 +461,63 @@ func realHostCapturesAgreeAcrossScriptPaths() throws {
     #expect(manifests[0] == manifests[1])
     #expect(manifests[0] == manifests[2])
 }
+
+/// Dependency reads by absolute path stay under the roots given, after the
+/// remote side follows links, and a refused read leaves the loop in step.
+@Test(arguments: [false, true])
+func readAbsoluteStaysUnderAllowedRoots(shell: Bool) throws {
+    let project = try Fixture()
+    let outside = try Fixture()
+    try outside.write("dep/a.rs", "fn a() {}")
+    try outside.write("secret", "no")
+    try FileManager.default.createSymbolicLink(
+        at: outside.url("dep/escape"), withDestinationURL: outside.url("secret")
+    )
+    let link = try transport(project.root, shell: shell)
+    try link.connect()
+    defer { link.close() }
+    let dep = outside.url("dep").path
+    let source = outside.url("dep/a.rs").path
+    #expect(try link.readAbsolute(source, within: [dep]) == Array("fn a() {}".utf8))
+    #expect(try link.readAbsolute(outside.url("secret").path, within: [dep]) == nil)
+    #expect(try link.readAbsolute(outside.url("dep/escape").path, within: [dep]) == nil)
+    #expect(try link.readAbsolute(outside.url("dep/missing").path, within: [dep]) == nil)
+    #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute(dep + "/../secret", within: [dep]) }
+    #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute("dep/a.rs", within: [dep]) }
+    #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute(source, within: ["/"]) }
+    #expect(try link.readAbsolute(source, within: [dep]) == Array("fn a() {}".utf8))
+}
+
+@Test
+func runScriptReadsFieldsFromStandardInput() throws {
+    let project = try Fixture()
+    let link = try transport(project.root)
+    let result = try link.runScript(
+        #"IFS= read -r -d '' a; IFS= read -r -d '' b; printf '%s|%s' "$a" "$b"; exit 3"#,
+        fields: ["x y", "it's \"quoted\""]
+    )
+    #expect(String(decoding: result.output, as: UTF8.self) == #"x y|it's "quoted""#)
+    #expect(result.status == 3)
+}
+
+/// What a language server launch relies on: after the preamble, the rest of
+/// standard input reaches the process the script execs, byte for byte.
+@Test
+func scriptLaunchHandsTheRestOfStandardInputOn() throws {
+    let project = try Fixture()
+    let link = try transport(project.root)
+    let launch = link.scriptLaunch(#"IFS= read -r -d '' a; printf '%s:' "$a"; exec cat"#, fields: ["field"])
+    let process = Process()
+    let input = Pipe()
+    let output = Pipe()
+    process.executableURL = launch.executable
+    process.arguments = launch.arguments
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    input.fileHandleForWriting.write(Data(launch.preamble + Array("Content-Length: 2\r\n\r\n{}".utf8)))
+    try input.fileHandleForWriting.close()
+    let bytes = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    #expect(String(decoding: bytes, as: UTF8.self) == "field:Content-Length: 2\r\n\r\n{}")
+}

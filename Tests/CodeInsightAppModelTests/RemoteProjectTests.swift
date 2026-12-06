@@ -87,14 +87,22 @@ func remoteProjectOpensReadsReconnectsAndRestores() async throws {
     }
     #expect(model.remoteOrigin == origin)
     #expect(model.fileTree?.fileCount == 4)
-    #expect(!model.canTrustCurrentRepository)
+    // Remote trust is the local registry's, keyed by the placeholder.
+    #expect(model.canTrustCurrentRepository)
     let transport = try #require(made.all.first)
     #expect(made.all.count == 1)
     #expect(Set(transport.lastCapturedPaths) == ["src/main.rs", "src/lib.rs", "Cargo.toml"])
     #expect(transport.lastHashedPaths == ["notes.txt"])
 
-    // Exact never starts: the status names why.
-    #expect(model.exactCoordinator.readiness == .unavailable(localized("model.exact.remote")))
+    // Exact runs on the host in bwrap; this one has none, and the status
+    // names the host. Nothing is written there.
+    let noSandbox = ExactCoordinator.Readiness.unavailable(
+        localizedFormat("model.exact.remote.sandboxMissing", "test-host")
+    )
+    try #require(await testWaitUntil("exact refused") { model.exactCoordinator.readiness == noSandbox })
+    #expect(!FileManager.default.fileExists(
+        atPath: NSHomeDirectory() + "/.cache/cairn/" + RemoteExactConnection(transport).cacheDigest
+    ))
     // History falls into the not-a-repository branch.
     try #require(await testWaitUntil("commit list settled") { !model.commitPicker.isLoading })
     #expect(model.commitPicker.commits.isEmpty)

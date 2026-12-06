@@ -286,6 +286,9 @@ public final class ContextWindowModel {
     /// bytes an Exact reply was computed against, so the owner can surface a
     /// stale-index notice instead of silently mixing contents.
     package var onStaleIndexContent: (@MainActor (String) -> Void)?
+    /// How dependency files are read at the moment; nil reads this Mac's
+    /// disk (a remote project reads them on its host).
+    package var dependencySource: (@MainActor () -> DocumentLoader.ContentSource?)?
 
     private let resolver: Resolver
     private var typeHopResolver: TypeHopResolver?
@@ -2100,12 +2103,15 @@ public final class ContextWindowModel {
             documentRecency.append(key)
             return cached
         }
-        guard let loaded = await loader(
-            URL(fileURLWithPath: path),
-            languageMode
-        ) else {
-            return nil
+        let file = URL(fileURLWithPath: path)
+        let loaded: ReaderDocument? = if let source = dependencySource?() {
+            await Task.detached(priority: .userInitiated) {
+                try? DocumentLoader(source: source).load(file: file, languageMode: languageMode).document
+            }.value
+        } else {
+            await loader(file, languageMode)
         }
+        guard let loaded else { return nil }
         return remember(loaded, path: path)
     }
 

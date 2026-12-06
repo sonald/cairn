@@ -1,5 +1,6 @@
 import AppKit
 import CodeInsightAppModel
+import CodeInsightEngine
 import CodeInsightReaderCore
 import CodeInsightReaderUI
 import CodeInsightExact
@@ -734,7 +735,7 @@ struct TrustSettingsView: View {
                 List(trustModel.repositories) { repository in
                     HStack(spacing: 12) {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(repository.path)
+                            Text(trustedName(repository.path))
                                 .font(.system(.body, design: .monospaced))
                                 .lineLimit(2)
                             Text(repository.grantedAt, format: .dateTime
@@ -765,7 +766,7 @@ struct TrustSettingsView: View {
                             Button(localized("settings.cancel"), role: .cancel) {}
                         } message: {
                             Text(
-                                localizedFormat("settings.trust.warning", repository.path)
+                                localizedFormat("settings.trust.warning", trustedName(repository.path))
                             )
                         }
                     }
@@ -774,4 +775,10 @@ struct TrustSettingsView: View {
             }
         }
     }
+}
+
+/// A remote project's trust entry is keyed by its placeholder; show the
+/// `host:/path` it stands for.
+private func trustedName(_ path: String) -> String {
+    RemoteOrigin(placeholder: URL(fileURLWithPath: path, isDirectory: true))?.displayName ?? path
 }

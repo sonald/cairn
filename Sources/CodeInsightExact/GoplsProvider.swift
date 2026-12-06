@@ -330,6 +330,11 @@ let goplsMissingPackage = "(no required module provides package "
 /// local dependency; the second is the code's own error, which no download
 /// fixes. Unreadable `go.mod` keeps the diagnostic.
 func goplsMissingRequiredPackage(uri: String, message: String) -> Bool {
+    goplsMissingRequiredPackage(uri: uri, message: message) { FileManager.default.contents(atPath: $0.path) }
+}
+
+/// The same, reading `go.mod` with `read` (nil when there is none).
+func goplsMissingRequiredPackage(uri: String, message: String, read: (URL) -> Data?) -> Bool {
     guard message.contains(goplsMissingPackage),
           let match = message.firstMatch(of: #/no required module provides package "([^"]+)"/#),
           let file = URL(string: uri), file.isFileURL
@@ -338,7 +343,7 @@ func goplsMissingRequiredPackage(uri: String, message: String) -> Bool {
     // `/` has one path component; `deletingLastPathComponent` of it is `/..`.
     var directory = file.standardizedFileURL.deletingLastPathComponent()
     while directory.pathComponents.count > 1 {
-        if let bytes = FileManager.default.contents(atPath: directory.appendingPathComponent("go.mod").path) {
+        if let bytes = read(directory.appendingPathComponent("go.mod")) {
             let package = String(match.output.1)
             return goModRequirements(String(decoding: bytes, as: UTF8.self)).contains {
                 package == $0 || package.hasPrefix($0 + "/")

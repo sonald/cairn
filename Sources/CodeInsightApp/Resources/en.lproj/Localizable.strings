@@ -435,8 +435,8 @@
 "settings.cache.clear" = "Clear Checkout Directories";
 "settings.cache.cleared" = "Checkout directories cleared.";
 "settings.cache.confirm" = "Clear Checkout Directories?";
-"settings.cache.description" = "Exact analysis of a commit checks its source out into Cairn's own directory, one per window (%@ in use).";
-"settings.cache.warning" = "Stops Exact analysis in every window and deletes their checkout directories. They are checked out again on demand.";
+"settings.cache.description" = "Exact analysis of a commit checks its source out into Cairn's own directory, one per window (%@ in use). Exact analysis of a remote project keeps its caches on that host, in ~/.cache/cairn.";
+"settings.cache.warning" = "Stops Exact analysis in every window and deletes their checkout directories, and the remote caches of remote projects open in a window. They are created again on demand.";
 "settings.cancel" = "Cancel";
 "settings.clear" = "Clear";
 "settings.comments" = "Serif comment font";

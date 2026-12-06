@@ -107,7 +107,14 @@
 "model.exact.maintenance" = "cache maintenance";
 "model.exact.noProject" = "no project";
 "model.exact.profileOutdated" = "Project build settings (such as Cargo.toml, pyproject.toml, tsconfig.json, go.mod or a lock file) changed after indexing. Refresh Index to use them.";
-"model.exact.remote" = "not available for remote projects yet";
+"model.exact.remote" = "not available for commits of a remote project";
+"model.exact.remote.sandboxMissing" = "%@ has no bwrap, and Cairn runs no language server there without a sandbox.";
+"model.exact.remote.sandboxDenied" = "bwrap on %@ cannot create a sandbox (unprivileged user namespaces may be off): %@";
+"model.exact.remote.cacheUnwritable" = "cannot create %2$@ on %1$@";
+"model.exact.remote.toolsMissing" = "not found on %@: %@.";
+"model.exact.remote.typescriptInProject" = "TypeScript on %@ is only the project's own node_modules, which Cairn does not run.";
+"model.exact.remote.probeFailed" = "could not check the tools on %@: %@";
+"model.exact.remote.install" = "Install on %@: %@";
 "model.exact.pyrightMissing" = "pyright-langserver is not installed";
 "model.exact.restartExhausted" = "exact helper restart exhausted: %@";
 "model.exact.restartFailed" = "exact helper restart failed: %@";

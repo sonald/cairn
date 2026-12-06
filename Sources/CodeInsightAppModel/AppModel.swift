@@ -418,7 +418,7 @@ public final class AppModel {
     package var bookmarkModel = BookmarkModel()
 
     public var canTrustCurrentRepository: Bool {
-        guard case .ready = projectState, let projectRoot, remoteOrigin == nil else { return false }
+        guard case .ready = projectState, let projectRoot else { return false }
         return !exactCoordinator.isTrusted(projectRoot)
     }
 
@@ -539,6 +539,7 @@ public final class AppModel {
         self.compare = compare
         self.navigationSink = navigationSink
         contextWindow.attachExactCoordinator(exactCoordinator)
+        contextWindow.dependencySource = { [weak self] in self?.dependencySource }
         contextWindow.onStaleIndexContent = { [weak self] _ in
             self?.markStaleIndexContent()
         }
@@ -994,6 +995,7 @@ public final class AppModel {
         documentSource = nil
         indexService.closeRemoteConnection()
         remoteTransport = nil
+        exactCoordinator.remoteWorktree = nil
         remoteOrigin = nil
         remoteDisconnectedNotice = nil
         // A closing window bypasses the transition state machine: its
@@ -1045,6 +1047,7 @@ public final class AppModel {
             cancelDependencyFetch()
             indexService.closeRemoteConnection()
             remoteTransport = nil
+            exactCoordinator.remoteWorktree = nil
         }
         projectRoot = root
         remoteOrigin = RemoteOrigin(placeholder: root)
@@ -1312,7 +1315,7 @@ public final class AppModel {
                 let resolved = await Self.resolveSessionFile(
                     saved,
                     file: file,
-                    source: dependency ? nil : source,
+                    source: dependency ? dependencySource : source,
                     revision: currentRevision,
                     languageMode: languageMode
                 )
@@ -3108,6 +3111,7 @@ public final class AppModel {
         }
         if revision == nil, let remote = snapshot as? RemoteSnapshot {
             adoptRemoteTransport(remote.transport)
+            exactCoordinator.remoteWorktree = remote
         }
         documentSource = if revision == nil {
             Self.worktreeSource(of: snapshot, root: root)
@@ -3412,6 +3416,14 @@ public final class AppModel {
             .joined(separator: "/")
     }
 
+    /// How dependency files (named by the analysis, outside the snapshot)
+    /// are read: nil means this Mac's disk; a remote project reads them on
+    /// its host and never from this Mac, failing while no analysis is up.
+    public var dependencySource: DocumentLoader.ContentSource? {
+        guard remoteOrigin != nil else { return nil }
+        return exactCoordinator.remoteDependencySource ?? { _ in throw CocoaError(.fileReadNoSuchFile) }
+    }
+
     /// A file read from disk, not from the project snapshot, although it
     /// may lie under the project root: a borrowed `node_modules` or venv
     /// file the analysis names, or one a restored session reopened.
@@ -3473,10 +3485,8 @@ public final class AppModel {
             isDependency = false
         } else if exactLocationIsInDependency(file.path) {
             path = file.path
-            captured = (try? Data(contentsOf: file, options: .mappedIfSafe)).map {
-                let bytes = Array($0)
-                return (ContentID.sha256(of: bytes), bytes)
-            }
+            let read = dependencySource ?? { Array(try Data(contentsOf: $0, options: .mappedIfSafe)) }
+            captured = (try? read(file)).map { (ContentID.sha256(of: $0), $0) }
             isDependency = true
         } else {
             return nil
@@ -3668,7 +3678,7 @@ public final class AppModel {
         guard dependency || file.pathComponents.starts(with: root.pathComponents)
         else { return }
         let languageMode = languageMode(for: file)
-        let source = dependency ? nil : documentSource
+        let source = dependency ? dependencySource : documentSource
         let replayGeneration = generation
         navigationToken &+= 1
         let replayNavigationToken = navigationToken

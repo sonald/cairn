@@ -73,6 +73,8 @@ struct LSPLanguageSpec {
     /// Published diagnostics `onDiagnostic` sees while a document has one
     /// (servers send them per document, replacing the last set).
     var keepsPublishedDiagnostic: (@Sendable (_ uri: String, _ message: String) -> Bool)?
+    /// Reads files a response names outside the snapshot (dependencies).
+    var dependencyFile: LSPDependencyReader = localDependencyFile
 
     /// Call on every client before `initialize`.
     func configure(_ client: LSPClient) {
@@ -1227,7 +1229,8 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         try CodeInsightExact.parseCallHierarchyItems(
             value,
             projectURL: projectURL,
-            snapshot: snapshot
+            snapshot: snapshot,
+            dependencyFile: language.dependencyFile
         )
     }
 
@@ -1241,7 +1244,8 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             itemKey: itemKey,
             callSiteURI: callSiteURI,
             projectURL: projectURL,
-            snapshot: snapshot
+            snapshot: snapshot,
+            dependencyFile: language.dependencyFile
         )
     }
 
@@ -1256,12 +1260,14 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             "range": try exactLSPRange(
                 for: item.range,
                 projectURL: projectURL,
-                snapshot: snapshot
+                snapshot: snapshot,
+                dependencyFile: language.dependencyFile
             ),
             "selectionRange": try exactLSPRange(
                 for: item.selectionRange,
                 projectURL: projectURL,
-                snapshot: snapshot
+                snapshot: snapshot,
+                dependencyFile: language.dependencyFile
             ),
         ]
         if let data = item.data {
@@ -1278,7 +1284,9 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     }
 
     private func parseLocations(_ value: Any) throws -> [ExactLocation]? {
-        try exactLocations(value, projectURL: projectURL, snapshot: snapshot)
+        try exactLocations(
+            value, projectURL: projectURL, snapshot: snapshot, dependencyFile: language.dependencyFile
+        )
     }
 
     private func relativePath(_ input: String) throws -> String {

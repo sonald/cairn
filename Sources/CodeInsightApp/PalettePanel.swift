@@ -453,7 +453,11 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     /// no longer matches the index (the offset would point at the wrong code).
     private func previewLines(for row: Row) -> [PreviewLine]? {
         guard case let .location(url, offset, expectedContentID) = row.payload else { return nil }
-        let read = appModel.documentSource ?? { url in Array(try Data(contentsOf: url)) }
+        let inProject = appModel.projectRoot.map {
+            url.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents)
+        } == true && !appModel.isDependencyFile(url)
+        let read = (inProject ? appModel.documentSource : appModel.dependencySource)
+            ?? { url in Array(try Data(contentsOf: url)) }
         guard let bytes = try? read(url),
               bytes.count <= 4 * 1024 * 1024,
               Int(offset) <= bytes.count

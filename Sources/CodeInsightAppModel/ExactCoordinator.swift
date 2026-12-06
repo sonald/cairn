@@ -352,12 +352,41 @@ public final class ExactCoordinator {
     public var dependencySetup: DependencySetup? {
         guard let active else { return nil }
         let language = active.key.language
+        if let remote = active.provider as? RemoteExactProvider,
+           let origin = RemoteOrigin(placeholder: active.workspaceRoot)
+        {
+            // Judged by the capture; the command is for the user's terminal.
+            let paths = Set(active.snapshot.listFiles().map(\.path))
+            let rootComponents = active.workspaceRoot.pathComponents
+            let unit = profileRootURL(workspaceRoot: active.workspaceRoot, prefix: active.profilePrefix)
+            func relative(_ url: URL) -> String? {
+                let components = url.standardizedFileURL.pathComponents
+                guard components.starts(with: rootComponents) else { return nil }
+                return components.dropFirst(rootComponents.count).joined(separator: "/")
+            }
+            let setup = DependencySetup.suggestion(language: language, unitRoot: unit) { url, directory in
+                guard let path = relative(url) else { return false }
+                return directory ? paths.contains { $0.hasPrefix(path + "/") } : paths.contains(path)
+            }
+            return setup.flatMap { setup in
+                relative(setup.directory).map {
+                    setup.onRemote(host: origin.host, directory: $0.isEmpty ? remote.remoteRoot : remote.remoteRoot + "/" + $0)
+                }
+            }
+        }
         let root = language == .rust || language == .go
             ? active.serverDirectory : active.workspaceRoot
         return DependencySetup.suggestion(
             language: language,
             unitRoot: profileRootURL(workspaceRoot: root, prefix: active.profilePrefix)
         )
+    }
+
+    /// Reads the files a remote analysis names outside its capture, over
+    /// its connection; nil without an active remote analysis.
+    public var remoteDependencySource: (@Sendable (URL) throws -> [UInt8])? {
+        guard let provider = active?.provider as? RemoteExactProvider else { return nil }
+        return { try provider.readDependency($0) }
     }
 
     /// Where the provider finds dependencies: the interpreter Pyright is
@@ -377,6 +406,9 @@ public final class ExactCoordinator {
     /// them are dependency files even though they sit under the project.
     @ObservationIgnored private var dependencyRoots: [URL] = []
     @ObservationIgnored private let snapshotFactory: SnapshotFactory?
+    /// The open remote project's latest worktree capture, set by the
+    /// window; its transport is the analysis' link to the remote host.
+    @ObservationIgnored public var remoteWorktree: RemoteSnapshot?
     @ObservationIgnored private let sandboxAvailable: @Sendable () -> Bool
     /// The registry this coordinator consults; application-owned shared
     /// instance in production (§8.2).
@@ -765,12 +797,25 @@ public final class ExactCoordinator {
             readiness = .off(localized("model.exact.maintenance"))
             return
         }
-        // A remote project's root is an empty placeholder: no snapshot of it
-        // and no language server, which would analyze nothing here.
-        guard RemoteOrigin(placeholder: root) == nil else {
-            invalidate(generation: generation)
-            markUnavailable(localized("model.exact.remote"))
-            return
+        // A remote project's server runs on its host against the live
+        // capture; its commits have no checkout there.
+        let remote: (origin: RemoteOrigin, worktree: RemoteSnapshot)?
+        if let origin = RemoteOrigin(placeholder: root) {
+            guard revision == nil else {
+                invalidate(generation: generation)
+                markUnavailable(localized("model.exact.remote"))
+                return
+            }
+            guard let worktree = remoteWorktree,
+                  worktree.transport.remotePath == origin.path
+            else {
+                invalidate(generation: generation)
+                markUnavailable(localized("model.remote.disconnected"))
+                return
+            }
+            remote = (origin, worktree)
+        } else {
+            remote = nil
         }
         let language = analysisProfile.language
         let featureSelection = analysisProfile.featureSelection
@@ -805,7 +850,7 @@ public final class ExactCoordinator {
             else { return }
             self.trustedRepositories = trustedRepositories
             self.trustMode = trustMode
-            guard trustMode != .safe || sandboxAvailable() else {
+            guard trustMode != .safe || remote != nil || sandboxAvailable() else {
                 self.readiness = .off(localized("model.exact.sandboxMissing"))
                 self.prepareTask = nil
                 return
@@ -835,7 +880,9 @@ public final class ExactCoordinator {
             do {
                 let prepared = try await Task.detached(priority: .utility) {
                     for session in retired { session.close() }
-                    let snapshot: any Snapshot = if let snapshotFactory {
+                    let snapshot: any Snapshot = if let remote {
+                        remote.worktree
+                    } else if let snapshotFactory {
                         try snapshotFactory(root, revision)
                     } else {
                         try makeSnapshot(root: root, revision: revision)
@@ -1024,11 +1071,16 @@ public final class ExactCoordinator {
                     }
 
                     try checkOut()
-                    let provider = try providerFactory(
-                        providerRoot,
-                        language,
-                        dependencies()
-                    )
+                    let provider: any ExactProvider = if let remote {
+                        try RemoteExactProvider(
+                            language: language,
+                            connection: RemoteExactConnection(remote.worktree.transport),
+                            projectRoot: root,
+                            unitPrefix: profilePrefix
+                        )
+                    } else {
+                        try providerFactory(providerRoot, language, dependencies())
+                    }
                     guard provider.language == language else {
                         throw ExactError.unavailable(
                             "exact provider language "
@@ -1091,9 +1143,13 @@ public final class ExactCoordinator {
                     }
                     return
                 }
-                self.readiness = trustMode == .safe && isSandboxUnavailable(error)
-                    ? .off(localizedFormat("model.exact.safeDisabled", exactFailureReason(error)))
-                    : .unavailable(exactFailureReason(error))
+                self.readiness = if let remote {
+                    .unavailable(remoteExactFailureReason(error, host: remote.origin.host))
+                } else if trustMode == .safe && isSandboxUnavailable(error) {
+                    .off(localizedFormat("model.exact.safeDisabled", exactFailureReason(error)))
+                } else {
+                    .unavailable(exactFailureReason(error))
+                }
             }
             if self.epoch == currentEpoch {
                 self.prepareTask = nil
@@ -1254,6 +1310,15 @@ public final class ExactCoordinator {
     /// Stops and awaits every prepare/session this coordinator runs,
     /// regardless of project, and deletes its checkout directory — used by
     /// the app-level clear (§8.4).
+    /// Deletes the open remote project's cache directory on its host
+    /// (stopping any server still there); nothing for a local project.
+    public func removeRemoteCache() async throws {
+        guard let transport = remoteWorktree?.transport else { return }
+        try await Task.detached(priority: .utility) {
+            try RemoteExactConnection(transport).removeCache()
+        }.value
+    }
+
     public func stopAllWorkForCacheClear() async {
         let stoppedGeneration = expectedGeneration
         invalidate(generation: stoppedGeneration)
@@ -1299,9 +1364,19 @@ public final class ExactCoordinator {
     /// True for a file under a workspace directory the active analysis
     /// borrows dependencies from: it is read from disk, never from the
     /// project snapshot, although it lies under the project root.
+    /// A remote server that could not come back after its link was lost
+    /// says so, not what the dead pipe reported.
+    private func restartFailureText(_ key: String, _ error: Error) -> String {
+        if active?.provider is RemoteExactProvider, remoteWorktree?.transport.isConnected == false {
+            return localized("model.remote.disconnected")
+        }
+        return localizedFormat(key, exactFailureReason(error))
+    }
+
     public func isDependencyFile(_ file: URL) -> Bool {
         let components = file.standardizedFileURL.pathComponents
-        return dependencyRoots.contains {
+        let remote = (active?.provider as? RemoteExactProvider)?.projectDependencyDirectories ?? []
+        return (dependencyRoots + remote).contains {
             components.starts(with: $0.standardizedFileURL.pathComponents)
         }
     }
@@ -1549,8 +1624,8 @@ public final class ExactCoordinator {
             restarted = session
         } catch {
             guard isCurrent(previous) else { return nil }
-            readiness = .unavailable(localizedFormat("model.exact.restartFailed", exactFailureReason(error)))
-            return .unavailable(localizedFormat("model.exact.restartFailed", exactFailureReason(error)))
+            readiness = .unavailable(restartFailureText("model.exact.restartFailed", error))
+            return .unavailable(restartFailureText("model.exact.restartFailed", error))
         }
         guard batch?.isCurrent != false else { return .cancelled }
         do {
@@ -1572,9 +1647,9 @@ public final class ExactCoordinator {
                 return batch?.isCurrent == false ? .cancelled : nil
             }
             readiness = .unavailable(
-                localizedFormat("model.exact.restartExhausted", exactFailureReason(error))
+                restartFailureText("model.exact.restartExhausted", error)
             )
-            return .unavailable(localizedFormat("model.exact.restartExhausted", exactFailureReason(error)))
+            return .unavailable(restartFailureText("model.exact.restartExhausted", error))
         }
     }
 
@@ -1758,7 +1833,7 @@ public final class ExactCoordinator {
             restarted = session
         } catch {
             guard isCurrent(previous) else { return nil }
-            readiness = .unavailable(localizedFormat("model.exact.restartFailed", exactFailureReason(error)))
+            readiness = .unavailable(restartFailureText("model.exact.restartFailed", error))
             return nil
         }
         guard batch?.isCurrent != false else { return nil }
@@ -1778,7 +1853,7 @@ public final class ExactCoordinator {
                 return nil
             }
             readiness = .unavailable(
-                localizedFormat("model.exact.restartExhausted", exactFailureReason(error))
+                restartFailureText("model.exact.restartExhausted", error)
             )
             return nil
         }
@@ -2170,7 +2245,41 @@ private func validateProfile(
 /// go.mod and their lock files) changed after the index was built.
 struct ExactProfileOutdated: Error {}
 
+/// Why a remote project's analysis did not start, naming the host and,
+/// where one command fixes it, the command to run there.
+private func remoteExactFailureReason(_ error: Error, host: String) -> String {
+    if let failure = error as? SSHTransport.Failure {
+        return failure.isConnectionLoss ? localized("model.remote.disconnected")
+            : AppModel.remoteFailureText(failure)
+    }
+    guard let reason = error as? RemoteExactUnavailable else { return exactFailureReason(error) }
+    let text = switch reason {
+    case .sandboxMissing: localizedFormat("model.exact.remote.sandboxMissing", host)
+    case let .sandboxDenied(detail): localizedFormat("model.exact.remote.sandboxDenied", host, detail)
+    case let .cacheUnwritable(path): localizedFormat("model.exact.remote.cacheUnwritable", host, path)
+    case let .toolsMissing(tools, _):
+        localizedFormat("model.exact.remote.toolsMissing", host, tools.joined(separator: ", "))
+    case .typescriptOnlyInProject: localizedFormat("model.exact.remote.typescriptInProject", host)
+    case let .probeFailed(detail): localizedFormat("model.exact.remote.probeFailed", host, detail)
+    }
+    guard let command = reason.installCommand else { return text }
+    return text + " " + localizedFormat("model.exact.remote.install", host, command)
+}
+
 private func exactFailureReason(_ error: Error) -> String {
     if case ExactError.unavailable(let detail) = error { return detail }
     return (error as? LocalizedError)?.errorDescription ?? String(describing: error)
+}
+
+extension RemoteExactConnection {
+    /// Remote exact analysis over the window's own connection.
+    init(_ transport: SSHTransport) {
+        self.init(
+            remoteRoot: transport.remotePath,
+            runScript: { try transport.runScript($0, fields: $1) },
+            scriptLaunch: { transport.scriptLaunch($0, fields: $1) },
+            readFile: { try transport.readFile($0) },
+            readAbsolute: { try transport.readAbsolute($0, within: $1) }
+        )
+    }
 }

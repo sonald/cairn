@@ -11,18 +11,26 @@ public struct DependencySetup: Equatable, Sendable {
     /// Where the command runs.
     public let directory: URL
     public let runsInApp: Bool
+    /// The command runs on a remote project's host, over ssh.
+    public private(set) var isRemote = false
     let language: LanguageID
     let unitRoot: URL
 
     /// `unitRoot` is the directory the server analyzes: for a commit, the
     /// checkout (its `Cargo.lock` or `go.sum` is the commit's); TypeScript
     /// and Python pass the workspace unit, whose installs a commit borrows.
-    public static func suggestion(language: LanguageID, unitRoot: URL) -> DependencySetup? {
+    /// `exists` answers whether a file (or with `true`, a directory) is
+    /// there; a remote project passes its capture.
+    public static func suggestion(
+        language: LanguageID,
+        unitRoot: URL,
+        exists: (URL, _ directory: Bool) -> Bool = localItemExists
+    ) -> DependencySetup? {
         let unit = unitRoot.standardizedFileURL
         switch language {
         case .rust:
             // Without a lock file `cargo fetch` would write one into the repository.
-            let locked = nearestAncestor(of: unit, containing: ["Cargo.lock"]) != nil
+            let locked = nearestAncestor(of: unit, containing: ["Cargo.lock"], exists: exists) != nil
             return DependencySetup(
                 command: locked ? "cargo fetch --locked" : "cargo fetch",
                 directory: unit,
@@ -38,7 +46,7 @@ public struct DependencySetup: Equatable, Sendable {
                 ("bun.lockb", "bun install"),
                 ("package-lock.json", "npm install"),
             ]
-            if let (directory, lock) = nearestAncestor(of: unit, containing: managers.map(\.0)),
+            if let (directory, lock) = nearestAncestor(of: unit, containing: managers.map(\.0), exists: exists),
                let command = managers.first(where: { $0.0 == lock })?.1
             {
                 return DependencySetup(
@@ -51,10 +59,7 @@ public struct DependencySetup: Equatable, Sendable {
                 language: language, unitRoot: unit
             )
         case .python:
-            let fileManager = FileManager.default
-            func has(_ name: String) -> Bool {
-                fileManager.fileExists(atPath: unit.appendingPathComponent(name).path)
-            }
+            func has(_ name: String) -> Bool { exists(unit.appendingPathComponent(name), false) }
             // Pyright looks for `.venv`/`venv` in the unit root.
             let command = if has("uv.lock") {
                 "uv sync"
@@ -72,11 +77,10 @@ public struct DependencySetup: Equatable, Sendable {
         case .go:
             // A vendored unit has its dependencies; without `go.sum` the
             // download would not be pinned by the repository.
-            let fileManager = FileManager.default
-            let vendored = fileManager.fileExists(atPath: unit.appendingPathComponent("vendor").path)
+            let vendored = exists(unit.appendingPathComponent("vendor"), true)
             let modules = goModules(unitRoot: unit)
             let summed = !modules.isEmpty && modules.allSatisfy {
-                fileManager.fileExists(atPath: $0.appendingPathComponent("go.sum").path)
+                exists($0.appendingPathComponent("go.sum"), false)
             }
             return DependencySetup(
                 command: "go mod download", directory: unit, runsInApp: summed && !vendored,
@@ -85,6 +89,22 @@ public struct DependencySetup: Equatable, Sendable {
         default:
             return nil
         }
+    }
+
+    /// The same install for a remote project: a command to copy into a
+    /// terminal that runs it over ssh in `directory` on `host`. Cairn runs
+    /// nothing there itself.
+    public func onRemote(host: String, directory: String) -> DependencySetup {
+        func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        var setup = DependencySetup(
+            command: "ssh -t \(quoted(host)) \(quoted("cd \(quoted(directory)) && \(command)"))",
+            directory: URL(fileURLWithPath: directory, isDirectory: true),
+            runsInApp: false,
+            language: language,
+            unitRoot: unitRoot
+        )
+        setup.isRemote = true
+        return setup
     }
 
     /// Whether a user install has landed since analysis started. Rust has
@@ -265,23 +285,24 @@ func nodeModulesIsVisible(from unitRoot: URL) -> Bool {
     nearestAncestor(of: unitRoot.standardizedFileURL, containing: ["node_modules"], directory: true) != nil
 }
 
+public func localItemExists(_ url: URL, directory: Bool) -> Bool {
+    var isDirectory: ObjCBool = false
+    return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        && isDirectory.boolValue == directory
+}
+
 /// The closest of `directory` and its ancestors holding one of `names`
 /// (earlier names win in the same directory).
 private func nearestAncestor(
     of directory: URL,
     containing names: [String],
-    directory wantsDirectory: Bool = false
+    directory wantsDirectory: Bool = false,
+    exists: (URL, Bool) -> Bool = localItemExists
 ) -> (URL, String)? {
     var current = directory
     while true {
-        for name in names {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(
-                atPath: current.appendingPathComponent(name).path,
-                isDirectory: &isDirectory
-            ), isDirectory.boolValue == wantsDirectory {
-                return (current, name)
-            }
+        for name in names where exists(current.appendingPathComponent(name), wantsDirectory) {
+            return (current, name)
         }
         // `deletingLastPathComponent` of "/" is "/..", not "/".
         guard current.pathComponents.count > 1 else { return nil }

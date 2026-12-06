@@ -5131,10 +5131,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         for file: URL?
     ) -> DocumentLoader.ContentSource? {
         // A borrowed dependency (workspace `node_modules`, venv) lies under
-        // the project root but is no snapshot file: read it from disk.
-        guard let file, projectPath(for: file) != nil,
-              !model.isDependencyFile(file)
-        else { return nil }
+        // the project root but is no snapshot file: read it from disk, or
+        // for a remote project on its host.
+        guard let file else { return nil }
+        guard projectPath(for: file) != nil, !model.isDependencyFile(file) else { return model.dependencySource }
         return model.documentSource
     }
 }

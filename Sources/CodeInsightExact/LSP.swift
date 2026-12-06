@@ -105,13 +105,27 @@ public struct LSPFrameDecoder {
 /// URL named in errors, and its position map.
 typealias ExactLocationFiles = [String: (file: String?, url: URL, map: LSPPositionMap)]
 
+/// Reads a file a server names that the snapshot does not hold (a
+/// dependency): the URL to report for it and its bytes.
+typealias LSPDependencyReader = @Sendable (URL) throws -> (url: URL, bytes: [UInt8])
+
+/// A dependency on this Mac, reported by its real path: it may be reached
+/// through a link borrowed from the workspace.
+let localDependencyFile: LSPDependencyReader = { url in
+    let resolved = url.resolvingSymlinksInPath()
+    return (resolved, [UInt8](try Data(contentsOf: resolved, options: .mappedIfSafe)))
+}
+
 func parseExactLocation(
     _ object: [String: Any],
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> ExactLocation {
     var files: ExactLocationFiles = [:]
-    return try parseExactLocation(object, projectURL: projectURL, snapshot: snapshot, files: &files)
+    return try parseExactLocation(
+        object, projectURL: projectURL, snapshot: snapshot, files: &files, dependencyFile: dependencyFile
+    )
 }
 
 /// `files` keeps each file read and mapped once while one response with
@@ -120,7 +134,8 @@ func parseExactLocation(
     _ object: [String: Any],
     projectURL: URL,
     snapshot: any Snapshot,
-    files: inout ExactLocationFiles
+    files: inout ExactLocationFiles,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> ExactLocation {
     guard let uri = (object["targetUri"] ?? object["uri"]) as? String,
           let range = (object["targetSelectionRange"] ?? object["range"])
@@ -133,7 +148,9 @@ func parseExactLocation(
         throw ExactError.invalidDefinitionResponse(String(describing: object))
     }
     if files[uri] == nil {
-        files[uri] = try exactLocationFile(url, projectURL: projectURL, snapshot: snapshot)
+        files[uri] = try exactLocationFile(
+            url, projectURL: projectURL, snapshot: snapshot, dependencyFile: dependencyFile
+        )
     }
     let (relative, targetURL, map) = files[uri]!
     guard let byteOffset = map.byteOffset(
@@ -154,7 +171,8 @@ func parseExactLocation(
 private func exactLocationFile(
     _ url: URL,
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader
 ) throws -> (file: String?, url: URL, map: LSPPositionMap) {
     var targetURL = url.standardizedFileURL
     var relative = projectRelativePath(
@@ -165,12 +183,10 @@ private func exactLocationFile(
     if let path = relative, let captured = try snapshotBytesIfPresent(path: path, snapshot: snapshot) {
         bytes = captured
     } else {
-        // Not a snapshot file: a dependency, possibly reached through a
-        // link borrowed from the workspace. Report and read its real path,
-        // never a project-relative one the snapshot cannot serve.
+        // Not a snapshot file: a dependency. Report the path the reader
+        // gives, never a project-relative one the snapshot cannot serve.
         relative = nil
-        targetURL = targetURL.resolvingSymlinksInPath()
-        bytes = [UInt8](try Data(contentsOf: targetURL, options: .mappedIfSafe))
+        (targetURL, bytes) = try dependencyFile(targetURL)
     }
     guard let map = LSPPositionMap(utf8: bytes) else {
         throw ExactError.invalidUTF8(targetURL.path)
@@ -211,7 +227,8 @@ func relativeProjectPath(
 func parseCallHierarchyItems(
     _ value: Any,
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> [ExactCallHierarchyItem]? {
     if value is NSNull { return nil }
     guard let objects = value as? [[String: Any]] else {
@@ -223,7 +240,8 @@ func parseCallHierarchyItems(
             $0,
             projectURL: projectURL,
             snapshot: snapshot,
-            files: &files
+            files: &files,
+            dependencyFile: dependencyFile
         )
     }
 }
@@ -232,7 +250,8 @@ func parseCallHierarchyItem(
     _ object: [String: Any],
     projectURL: URL,
     snapshot: any Snapshot,
-    files: inout ExactLocationFiles
+    files: inout ExactLocationFiles,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> ExactCallHierarchyItem {
     guard let name = object["name"] as? String,
           let kind = (object["kind"] as? NSNumber)?.intValue,
@@ -259,13 +278,15 @@ func parseCallHierarchyItem(
             ["uri": uri, "range": range],
             projectURL: projectURL,
             snapshot: snapshot,
-            files: &files
+            files: &files,
+            dependencyFile: dependencyFile
         ),
         selectionRange: try parseExactLocation(
             ["uri": uri, "range": selectionRange],
             projectURL: projectURL,
             snapshot: snapshot,
-            files: &files
+            files: &files,
+            dependencyFile: dependencyFile
         ),
         data: data
     )
@@ -276,7 +297,8 @@ func parseCallRelations(
     itemKey: String,
     callSiteURI: (ExactCallHierarchyItem) -> String,
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> [ExactCallRelation]? {
     if value is NSNull { return nil }
     guard let objects = value as? [[String: Any]] else {
@@ -295,7 +317,8 @@ func parseCallRelations(
             itemObject,
             projectURL: projectURL,
             snapshot: snapshot,
-            files: &files
+            files: &files,
+            dependencyFile: dependencyFile
         )
         let uri = callSiteURI(item)
         return ExactCallRelation(
@@ -305,7 +328,8 @@ func parseCallRelations(
                     ["uri": uri, "range": $0],
                     projectURL: projectURL,
                     snapshot: snapshot,
-                    files: &files
+                    files: &files,
+                    dependencyFile: dependencyFile
                 )
             }
         )
@@ -315,14 +339,12 @@ func parseCallRelations(
 func exactLSPRange(
     for location: ExactLocation,
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> [String: Any] {
     let bytes: [UInt8]
     if location.file.hasPrefix("/") {
-        bytes = [UInt8](try Data(
-            contentsOf: URL(fileURLWithPath: location.file),
-            options: .mappedIfSafe
-        ))
+        bytes = try dependencyFile(URL(fileURLWithPath: location.file)).bytes
     } else {
         bytes = try snapshot.readBytes(
             path: try relativeProjectPath(
@@ -346,7 +368,8 @@ func exactLSPRange(
 func exactLocations(
     _ value: Any,
     projectURL: URL,
-    snapshot: any Snapshot
+    snapshot: any Snapshot,
+    dependencyFile: LSPDependencyReader = localDependencyFile
 ) throws -> [ExactLocation]? {
     if value is NSNull { return nil }
     let objects: [[String: Any]]
@@ -363,8 +386,55 @@ func exactLocations(
             $0,
             projectURL: projectURL,
             snapshot: snapshot,
-            files: &files
+            files: &files,
+            dependencyFile: dependencyFile
         )
+    }
+}
+
+/// Maps file URIs between the root a session reads and the root its server
+/// sees: a remote project's local placeholder and the remote directory.
+/// Outgoing messages go local → remote, incoming ones remote → local, so a
+/// path the rest of the app reads from disk by mistake lands in the empty
+/// placeholder. Paths compare by decoded components (`%40` and `%20`
+/// spellings agree, `/proj` never matches `/proj2`); URIs outside the root
+/// and call hierarchy `data` pass untouched.
+public struct LSPURIRewrite: Sendable {
+    let local: [String]
+    let remote: [String]
+
+    public init(local: URL, remote: String) {
+        self.local = local.standardizedFileURL.pathComponents
+        self.remote = URL(fileURLWithPath: remote, isDirectory: true).standardizedFileURL.pathComponents
+    }
+
+    func outgoing(_ message: [String: Any]) -> [String: Any] {
+        Self.rewrite(message, from: local, to: remote) as? [String: Any] ?? message
+    }
+
+    func incoming(_ message: [String: Any]) -> [String: Any] {
+        Self.rewrite(message, from: remote, to: local) as? [String: Any] ?? message
+    }
+
+    private static func rewrite(_ value: Any, from: [String], to: [String]) -> Any {
+        if let text = value as? String {
+            guard text.hasPrefix("file://"), let url = URL(string: text), url.isFileURL else { return text }
+            let components = url.standardizedFileURL.pathComponents
+            guard components.count > 1, from.count > 1, components.starts(with: from) else { return text }
+            let path = NSString.path(withComponents: to + components.dropFirst(from.count))
+            return URL(fileURLWithPath: path, isDirectory: text.hasSuffix("/")).absoluteString
+        }
+        if let object = value as? [String: Any] {
+            var result = object
+            for (key, item) in object where key != "data" {
+                result[key] = rewrite(item, from: from, to: to)
+            }
+            return result
+        }
+        if let array = value as? [Any] {
+            return array.map { rewrite($0, from: from, to: to) }
+        }
+        return value
     }
 }
 
@@ -412,6 +482,7 @@ public final class LSPClient: @unchecked Sendable {
     private var diagnosticObserver: (@Sendable (String) -> Void)?
     /// `workspace/configuration` answers by section; other sections get null.
     private let configuration: [String: Any]
+    private let uriRewrite: LSPURIRewrite?
 
     public private(set) var didForceKill = false
     public private(set) var didReap = false
@@ -455,14 +526,22 @@ public final class LSPClient: @unchecked Sendable {
             } ?? "")
     }
 
+    /// `preamble` goes to the process's standard input before any message
+    /// (the launch script of a remote server; at most 60 000 bytes, so the
+    /// pipe takes it before the process starts reading). `uriRewrite` maps
+    /// every message's file URIs.
     public init(
         executableURL: URL,
         arguments: [String] = [],
         workingDirectory: URL? = nil,
         environment: [String: String]? = nil,
-        configuration: [String: Any] = [:]
+        configuration: [String: Any] = [:],
+        preamble: [UInt8] = [],
+        uriRewrite: LSPURIRewrite? = nil
     ) throws {
+        guard preamble.count <= 60_000 else { throw LSPError.connectionClosed }
         self.configuration = configuration
+        self.uriRewrite = uriRewrite
         let process = Process()
         let input = Pipe()
         let output = Pipe()
@@ -479,6 +558,7 @@ public final class LSPClient: @unchecked Sendable {
         inputHandle = input.fileHandleForWriting
         outputHandle = output.fileHandleForReading
         errorHandle = errors.fileHandleForReading
+        if !preamble.isEmpty { inputHandle.write(Data(preamble)) }
         guard Self.configureWritePipe(inputHandle) else {
             let error = NSError(
                 domain: NSPOSIXErrorDomain,
@@ -521,9 +601,11 @@ public final class LSPClient: @unchecked Sendable {
         readHandle: FileHandle,
         writeHandle: FileHandle,
         errorReadHandle: FileHandle? = nil,
-        configuration: [String: Any] = [:]
+        configuration: [String: Any] = [:],
+        uriRewrite: LSPURIRewrite? = nil
     ) {
         self.configuration = configuration
+        self.uriRewrite = uriRewrite
         process = nil
         inputHandle = writeHandle
         outputHandle = readHandle
@@ -899,7 +981,7 @@ public final class LSPClient: @unchecked Sendable {
     private func send(
         _ message: [String: Any], method: String, deadline: TimeInterval, requestID: Int? = nil
     ) throws {
-        let data = try LSPFraming.encode(message)
+        let data = try LSPFraming.encode(uriRewrite?.outgoing(message) ?? message)
         condition.lock()
         defer { condition.unlock() }
         // A queued request can expire or be cancelled without touching the pipe.
@@ -974,7 +1056,8 @@ public final class LSPClient: @unchecked Sendable {
         condition.lock()
         let wasQuiescent = serverIsQuiescent
         do {
-            for message in try decoder.append(data) {
+            for received in try decoder.append(data) {
+                let message = uriRewrite?.incoming(received) ?? received
                 if let method = message["method"] as? String,
                    let id = message["id"]
                 {

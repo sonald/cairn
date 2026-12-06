@@ -435,8 +435,8 @@
 "settings.cache.clear" = "清除检出目录";
 "settings.cache.cleared" = "检出目录已清除。";
 "settings.cache.confirm" = "清除检出目录？";
-"settings.cache.description" = "commit 的精确分析把源码检出到 Cairn 自有目录，每个窗口一份（占用 %@）。";
-"settings.cache.warning" = "停止所有窗口的精确分析并删除它们的检出目录。需要时会重新检出。";
+"settings.cache.description" = "commit 的精确分析把源码检出到 Cairn 自有目录，每个窗口一份（占用 %@）。远端项目的精确分析把缓存放在远端主机的 ~/.cache/cairn 下。";
+"settings.cache.warning" = "停止所有窗口的精确分析，删除它们的检出目录，以及已打开窗口的远端项目在远端的缓存。需要时会重新创建。";
 "settings.cancel" = "取消";
 "settings.clear" = "清除";
 "settings.comments" = "注释使用衬线字体";

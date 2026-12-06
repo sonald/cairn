@@ -144,11 +144,16 @@ final class DependencySetupView: NSView {
             onFetch()
             return
         }
-        // The command is on the clipboard; Terminal opens in its directory.
+        // The command is on the clipboard; Terminal opens in its directory
+        // (a remote project's command carries its own `cd` over ssh).
         copyCommand(nil)
         guard let terminal = NSWorkspace.shared.urlForApplication(
             withBundleIdentifier: "com.apple.Terminal"
         ) else { return }
+        guard !setup.isRemote else {
+            NSWorkspace.shared.openApplication(at: terminal, configuration: NSWorkspace.OpenConfiguration())
+            return
+        }
         NSWorkspace.shared.open(
             [setup.directory],
             withApplicationAt: terminal,
