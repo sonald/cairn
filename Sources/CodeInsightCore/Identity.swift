@@ -56,7 +56,10 @@ public struct StringID: Codable, RawRepresentable, Hashable, Sendable {
 public final class Interner<ID>: @unchecked Sendable
 where ID: RawRepresentable & Hashable & Sendable, ID.RawValue == UInt32 {
     private let lock = NSLock()
-    private var idsByString: [String: ID] = [:]
+    // Keyed by raw value, not ID: callers in other modules run this body
+    // unspecialized, and a dictionary of a generic type costs a runtime
+    // metadata lookup on every access (codex: 311 of 892 ms of cache decode).
+    private var idsByString: [String: UInt32] = [:]
     private var stringsByID: [String] = []
 
     public init() {}
@@ -65,18 +68,20 @@ where ID: RawRepresentable & Hashable & Sendable, ID.RawValue == UInt32 {
         lock.lock()
         defer { lock.unlock() }
 
+        let rawValue: UInt32
         if let existing = idsByString[string] {
-            return existing
+            rawValue = existing
+        } else {
+            guard let next = UInt32(exactly: stringsByID.count) else {
+                preconditionFailure("Interner exhausted UInt32 IDs")
+            }
+            rawValue = next
+            idsByString[string] = next
+            stringsByID.append(string)
         }
-        guard
-            let rawValue = UInt32(exactly: stringsByID.count),
-            let id = ID(rawValue: rawValue)
-        else {
+        guard let id = ID(rawValue: rawValue) else {
             preconditionFailure("Interner exhausted UInt32 IDs")
         }
-
-        idsByString[string] = id
-        stringsByID.append(string)
         return id
     }
 

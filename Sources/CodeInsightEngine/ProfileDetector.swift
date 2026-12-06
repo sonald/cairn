@@ -133,9 +133,12 @@ enum ProfileDetector {
             guard !path.isEmpty,
                   !path.hasPrefix("/"),
                   !path.contains("//"),
-                  !path.components(separatedBy: "/").contains(where: {
-                      $0.isEmpty || $0 == "." || $0 == ".."
-                  })
+                  // UTF-8 slices: Foundation's `components(separatedBy:)`
+                  // on every path was 15 ms of each codex commit switch.
+                  !path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+                      .contains(where: {
+                          $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
+                      })
             else {
                 throw invalidUnitRoot(path)
             }

@@ -392,6 +392,15 @@ func unsafeRelativePathsAreRejectedBeforeRootSelection() throws {
             )[0]
         }
     }
+    // Each alone: together, the first bad path hides the rest.
+    for path in snapshot.visiblePaths + snapshot.configurationPaths {
+        #expect(throws: CocoaError.self, "\(path)") {
+            _ = try ProfileDetector.unitRoots(language: .rust, sourcePaths: [path], configurationPaths: [])
+        }
+    }
+    #expect(try ProfileDetector.unitRoots(
+        language: .rust, sourcePaths: ["a/.b/..c/d.rs"], configurationPaths: []
+    ) == ["."])
 }
 
 @Test
