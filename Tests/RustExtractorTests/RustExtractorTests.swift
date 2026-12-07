@@ -347,6 +347,17 @@ func procMacroFunctionsAlsoDeclareTheirMacro() throws {
     #expect(result.index.symbols.filter { $0.kind == .rustFn }.count == 4)
 }
 
+/// Listing the parent's children for every function made this take minutes
+/// (the reading self-test's 1,000 functions with 79 comment lines each never
+/// finished indexing).
+@Test(.timeLimit(.minutes(1)))
+func functionsAmongManySiblingsDoNotRescanThem() throws {
+    let source = (0..<400).map { index in
+        "fn f\(index)() {}\n" + String(repeating: "// padding\n", count: 80)
+    }.joined()
+    #expect(try extract(source).index.symbols.filter { $0.kind == .rustFn }.count == 400)
+}
+
 @Test
 func extractsBracedMacroItemsAtOriginalByteRanges() throws {
     let source = """

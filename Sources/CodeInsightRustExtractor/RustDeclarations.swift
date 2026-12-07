@@ -1,4 +1,5 @@
 import CodeInsightCore
+import Darwin
 import TreeSitterKit
 
 struct RustDeclarationSite {
@@ -30,10 +31,19 @@ struct RustDeclarations {
     private(set) var implRelations: [ImplRelation] = []
     private(set) var supertypes: [SupertypeRelation] = []
     private var containers: [Container] = []
+    // ponytail: spares every file that cannot export a proc macro. A file that
+    // does mention one still lists its parent's children for each free
+    // function, quadratic in siblings per call; walk previous siblings instead
+    // if such a file is ever slow.
+    private let mentionsProcMacro: Bool
 
     init(bytes: [UInt8], names: Interner<NameID>) {
         self.bytes = bytes
         self.names = names
+        let needle = Array("proc_macro".utf8)
+        mentionsProcMacro = bytes.withUnsafeBytes {
+            memmem($0.baseAddress, $0.count, needle, needle.count) != nil
+        }
     }
 
     mutating func enter(
@@ -257,6 +267,7 @@ struct RustDeclarations {
     /// `#[proc_macro]` / `#[proc_macro_attribute]` name the function itself;
     /// `#[proc_macro_derive(Name, …)]` names `Name`.
     private func procMacroName(of node: Node, parent: Node?, byteOffset: UInt32) -> Node? {
+        guard mentionsProcMacro else { return nil }
         for attribute in precedingAttributes(of: node, parent: parent) {
             guard let path = attribute.namedChildren.first(where: { $0.kind == "attribute" })?
                 .namedChildren.first,
