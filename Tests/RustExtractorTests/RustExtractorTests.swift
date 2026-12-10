@@ -339,12 +339,54 @@ func procMacroFunctionsAlsoDeclareTheirMacro() throws {
         #[proc_macro_attribute]
         pub fn route(attr: TokenStream, item: TokenStream) -> TokenStream { item }
         pub fn plain() {}
+        #[proc_macro_derive(Farther)]
+        #[proc_macro]
+        pub fn nearest(input: TokenStream) -> TokenStream { input }
         """
     )
     let macros = result.index.symbols.filter { $0.kind == .rustMacro }
         .map { result.names.resolve($0.nameID) }
-    #expect(macros == ["make", "Builder", "route"])
-    #expect(result.index.symbols.filter { $0.kind == .rustFn }.count == 4)
+    #expect(macros == ["make", "Builder", "route", "nearest"])
+    #expect(result.index.symbols.filter { $0.kind == .rustFn }.count == 5)
+}
+
+/// Existing behaviour, kept so cached entries stay valid: of a braced item
+/// macro's body only the items are entered, so the attribute beside a lifted
+/// function is not seen.
+@Test
+func procMacroLiftedOutOfAnItemMacroDeclaresNoMacro() throws {
+    let result = try extract(
+        """
+        wrap! {
+            #[proc_macro]
+            pub fn lifted(input: TokenStream) -> TokenStream { input }
+        }
+        """
+    )
+    #expect(result.index.symbols.map { result.names.resolve($0.nameID) } == ["lifted"])
+    #expect(result.index.symbols.map(\.kind) == [.rustFn])
+}
+
+/// `#[macro_export]` is a preceding sibling; comments and other attributes may
+/// sit in between, anything else ends the run, and so does the enclosing block.
+@Test
+func macroRulesAreInTheCrateRootOnlyWhenExported() throws {
+    let result = try extract(
+        """
+        #[macro_export]
+        // Why it is exported.
+        #[doc(hidden)]
+        macro_rules! exported { () => {}; }
+        #[macro_export]
+        fn between() {}
+        macro_rules! local { () => {}; }
+        mod dangling { #[macro_export] }
+        mod other { macro_rules! inner { () => {}; } }
+        """
+    )
+    let macros = result.index.symbols.filter { $0.kind == .rustMacro }
+    #expect(macros.map { result.names.resolve($0.nameID) } == ["exported", "local", "inner"])
+    #expect(macros.map(\.visibility) == [.public, .private, .private])
 }
 
 /// Listing the parent's children for every function made this take minutes

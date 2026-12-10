@@ -1,5 +1,4 @@
 import CodeInsightCore
-import Darwin
 import TreeSitterKit
 
 struct RustDeclarationSite {
@@ -31,19 +30,17 @@ struct RustDeclarations {
     private(set) var implRelations: [ImplRelation] = []
     private(set) var supertypes: [SupertypeRelation] = []
     private var containers: [Container] = []
-    // ponytail: spares every file that cannot export a proc macro. A file that
-    // does mention one still lists its parent's children for each free
-    // function, quadratic in siblings per call; walk previous siblings instead
-    // if such a file is ever slow.
-    private let mentionsProcMacro: Bool
+    /// How many entered nodes are still open.
+    private var depth = 0
+    /// The attribute items entered at `depth` since the last sibling there
+    /// that is not a comment. Attributes are an item's preceding siblings, not
+    /// its children, and looking back for them from each item rescans the
+    /// parent every time.
+    private var attributeRun: (depth: Int, attributes: [Node])?
 
     init(bytes: [UInt8], names: Interner<NameID>) {
         self.bytes = bytes
         self.names = names
-        let needle = Array("proc_macro".utf8)
-        mentionsProcMacro = bytes.withUnsafeBytes {
-            memmem($0.baseAddress, $0.count, needle, needle.count) != nil
-        }
     }
 
     mutating func enter(
@@ -53,9 +50,12 @@ struct RustDeclarations {
         byteOffset: UInt32
     ) -> RustDeclarationSite {
         _ = ancestors
+        let nodeKind = node.kind
+        let attributes = takeAttributes(before: node, kind: nodeKind)
+        depth += 1
 
         let declaration: (DeclarationKind, SymbolSpace, Node)?
-        switch node.kind {
+        switch nodeKind {
         case "function_item":
             let kind: DeclarationKind = isMember(parent: parent)
                 ? .rustMethod
@@ -135,12 +135,12 @@ struct RustDeclarations {
             signatureFingerprint: fingerprints.signature,
             bodyFingerprint: fingerprints.body,
             typeRef: fieldTypeRef,
-            visibility: visibility(of: node, parent: parent, kind: kind, byteOffset: byteOffset)
+            visibility: visibility(of: node, attributes: attributes, kind: kind, byteOffset: byteOffset)
         ))
 
         // A proc-macro function also declares the macro it exports: its own
         // name, or the derive's name in `#[proc_macro_derive(Name)]`.
-        if kind == .rustFn, let macroName = procMacroName(of: node, parent: parent, byteOffset: byteOffset),
+        if kind == .rustFn, let macroName = procMacroName(of: node, attributes: attributes, byteOffset: byteOffset),
            let macroString = macroName.text(in: bytes, byteOffset: byteOffset)
         {
             facets.append(DeclarationFacet(
@@ -232,6 +232,8 @@ struct RustDeclarations {
     }
 
     mutating func exit(_ node: Node, byteOffset: UInt32) {
+        depth -= 1
+        if let run = attributeRun, run.depth > depth { attributeRun = nil }
         if containers.last?.owner == RustNodeKey(node, byteOffset: byteOffset) {
             containers.removeLast()
         }
@@ -242,13 +244,16 @@ struct RustDeclarations {
     /// is public only under `#[macro_export]`.
     private func visibility(
         of node: Node,
-        parent: Node?,
+        attributes: [Node],
         kind: DeclarationKind,
         byteOffset: UInt32
     ) -> DeclarationVisibility? {
         if kind == .rustImpl || kind == .rustEnumVariant { return nil }
         if kind == .rustMacro {
-            return isMacroExported(node, parent: parent, byteOffset: byteOffset) ? .public : .private
+            let exported = attributes.contains {
+                $0.text(in: bytes, byteOffset: byteOffset)?.contains("macro_export") == true
+            }
+            return exported ? .public : .private
         }
         if kind != .rustField, let container = containers.last,
            container.kind == .rustTrait || container.implementsTrait
@@ -266,9 +271,8 @@ struct RustDeclarations {
 
     /// `#[proc_macro]` / `#[proc_macro_attribute]` name the function itself;
     /// `#[proc_macro_derive(Name, …)]` names `Name`.
-    private func procMacroName(of node: Node, parent: Node?, byteOffset: UInt32) -> Node? {
-        guard mentionsProcMacro else { return nil }
-        for attribute in precedingAttributes(of: node, parent: parent) {
+    private func procMacroName(of node: Node, attributes: [Node], byteOffset: UInt32) -> Node? {
+        for attribute in attributes {
             guard let path = attribute.namedChildren.first(where: { $0.kind == "attribute" })?
                 .namedChildren.first,
                 let name = path.text(in: bytes, byteOffset: byteOffset)
@@ -287,30 +291,20 @@ struct RustDeclarations {
         return nil
     }
 
-    private func precedingAttributes(of node: Node, parent: Node?) -> [Node] {
-        guard let siblings = parent?.namedChildren,
-              let index = siblings.firstIndex(where: { $0.byteRange == node.byteRange })
+    /// The attributes written before `node`, nearest first. Comments may sit
+    /// between them; any other named sibling ends the run. An item lifted out
+    /// of a macro body is entered under the macro call and has none.
+    private mutating func takeAttributes(before node: Node, kind: String) -> [Node] {
+        if kind == "attribute_item" {
+            if attributeRun?.depth != depth { attributeRun = (depth, []) }
+            attributeRun?.attributes.append(node)
+            return []
+        }
+        guard let run = attributeRun, run.depth == depth,
+              kind != "line_comment", kind != "block_comment", node.isNamed
         else { return [] }
-        var attributes: [Node] = []
-        for sibling in siblings[..<index].reversed() {
-            if sibling.kind == "line_comment" || sibling.kind == "block_comment" { continue }
-            guard sibling.kind == "attribute_item" else { break }
-            attributes.append(sibling)
-        }
-        return attributes
-    }
-
-    /// Attributes are the item's preceding siblings, not its children.
-    private func isMacroExported(_ node: Node, parent: Node?, byteOffset: UInt32) -> Bool {
-        guard let siblings = parent?.namedChildren,
-              let index = siblings.firstIndex(where: { $0.byteRange == node.byteRange })
-        else { return false }
-        for sibling in siblings[..<index].reversed() {
-            if sibling.kind == "line_comment" || sibling.kind == "block_comment" { continue }
-            guard sibling.kind == "attribute_item" else { return false }
-            if sibling.text(in: bytes, byteOffset: byteOffset)?.contains("macro_export") == true { return true }
-        }
-        return false
+        attributeRun = nil
+        return run.attributes.reversed()
     }
 
     private func isMember(parent: Node?) -> Bool {
