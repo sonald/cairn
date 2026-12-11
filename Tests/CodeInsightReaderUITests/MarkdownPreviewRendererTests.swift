@@ -273,3 +273,52 @@ struct MarkdownPreviewRendererTests {
     #expect(try attachments(true) >= 2)
     #expect(try attachments(false) == 0)
 }
+
+/// An animated GIF keeps its file for playback, a still image does not, and a
+/// preview that is not on screen does not decode frames.
+@MainActor
+@Test func animatedImageKeepsItsFileAndRestsOffScreen() async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent("anim-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    func write(_ name: String, type: String, colors: [NSColor]) throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        let destination = try #require(CGImageDestinationCreateWithURL(url as CFURL, type as CFString, colors.count, nil))
+        for color in colors {
+            let image = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+                color.setFill(); rect.fill(); return true
+            }
+            let frame = try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
+            let delay = [kCGImagePropertyGIFDictionary as String: [kCGImagePropertyGIFDelayTime as String: 0.02]]
+            CGImageDestinationAddImage(destination, frame, delay as CFDictionary)
+        }
+        #expect(CGImageDestinationFinalize(destination))
+        return url
+    }
+    let gif = try write("anim.gif", type: "com.compuserve.gif", colors: [.red, .blue])
+    let png = try write("still.png", type: "public.png", colors: [.red])
+    let output = try #require(MarkdownPreviewRenderer(theme: ReaderTheme(settings: ReaderSettings()), baseURL: nil)
+        .render("![anim](\(gif.absoluteString)) ![still](\(png.absoluteString))"))
+    var attachments: [PreviewImageAttachment] = []
+    output.enumerateAttribute(.attachment, in: NSRange(location: 0, length: output.length)) { value, _, _ in
+        if let attachment = value as? PreviewImageAttachment { attachments.append(attachment) }
+    }
+    try #require(attachments.count == 2)
+    #expect(attachments[0].animation != nil)
+    #expect(attachments[1].animation == nil)
+
+    // An ordered-out window is not visible, so nothing plays.
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300))
+    let view = MarkdownPreviewTextView()
+    view.frame = scroll.contentView.bounds
+    scroll.documentView = view
+    window.contentView = scroll
+    defer { window.close() }
+    view.show(output)
+    let first = attachments[0].image
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(attachments[0].image === first)
+}

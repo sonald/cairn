@@ -157,6 +157,85 @@ package final class MarkdownPreviewTextView: NSTextView {
         let ranges = selection.map { NSValue(range: shownRange(of: $0)) }
         if !ranges.isEmpty { setSelectedRanges(ranges, affinity: .downstream, stillSelecting: false) }
         needsDisplay = true
+        // Attachments moved: restart from their new places.
+        for token in playingImages.values { token.cancelled = true }
+        playingImages = [:]
+        updateAnimations()
+    }
+
+    // MARK: Animated images
+
+    private final class AnimationToken { var cancelled = false }
+    /// Animations playing, by attachment; a cancelled one stops at its next frame.
+    private var playingImages: [ObjectIdentifier: AnimationToken] = [:]
+
+    /// Plays the animated images on screen and stops the rest. ImageIO decodes
+    /// one frame at a time, so a long animation costs one frame of memory.
+    func updateAnimations() {
+        var wanted: [ObjectIdentifier: (attachment: PreviewImageAttachment, location: Int)] = [:]
+        if let window, window.occlusionState.contains(.visible), !isHiddenOrHasHiddenAncestor,
+           !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+           let layoutManager, let textContainer, let storage = textStorage {
+            let rect = visibleRect.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y)
+            let glyphs = layoutManager.glyphRange(forBoundingRect: rect, in: textContainer)
+            let characters = layoutManager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil)
+            storage.enumerateAttribute(.attachment, in: characters) { value, range, _ in
+                guard let attachment = value as? PreviewImageAttachment, attachment.animation != nil else { return }
+                wanted[ObjectIdentifier(attachment)] = (attachment, range.location)
+            }
+        }
+        for (key, token) in playingImages where wanted[key] == nil {
+            token.cancelled = true
+            playingImages[key] = nil
+        }
+        for (key, item) in wanted where playingImages[key] == nil {
+            playingImages[key] = play(item.attachment, at: item.location)
+        }
+    }
+
+    private func play(_ attachment: PreviewImageAttachment, at location: Int) -> AnimationToken {
+        let token = AnimationToken()
+        guard let data = attachment.animation else { return token }
+        let options = [kCGImageAnimationStartIndex as String: attachment.frameIndex] as CFDictionary
+        // ImageIO calls the block on the main queue, at the file's frame delays.
+        CGAnimateImageDataWithBlock(data as CFData, options) { [weak self] index, frame, stop in
+            guard !token.cancelled, let self else {
+                stop.pointee = true
+                return
+            }
+            attachment.show(frame: frame, at: index)
+            self.layoutManager?.invalidateDisplay(forCharacterRange: NSRange(location: location, length: 1))
+        }
+        return token
+    }
+
+    override package func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        let center = NotificationCenter.default
+        center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: nil)
+        center.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        if let window, let clipView = enclosingScrollView?.contentView {
+            clipView.postsBoundsChangedNotifications = true
+            center.addObserver(self, selector: #selector(animationVisibilityChanged),
+                               name: NSView.boundsDidChangeNotification, object: clipView)
+            center.addObserver(self, selector: #selector(animationVisibilityChanged),
+                               name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        }
+        updateAnimations()
+    }
+
+    override package func viewDidHide() {
+        super.viewDidHide()
+        updateAnimations()
+    }
+
+    override package func viewDidUnhide() {
+        super.viewDidUnhide()
+        updateAnimations()
+    }
+
+    @objc private func animationVisibilityChanged() {
+        updateAnimations()
     }
 
     /// Text after the heading's paragraph, up to the next heading of the
@@ -1169,35 +1248,40 @@ package struct MarkdownPreviewRenderer {
         _ url: URL, width: CGFloat?, percentage: CGFloat? = nil, inset: CGFloat = 0
     ) -> NSTextAttachment? {
         guard loadsImages else { return nil }
-        let image: NSImage?
+        let data: Data?
         if url.scheme == "data" {
             let string = url.absoluteString
-            image = string.utf8.count < 27_000_000
-                ? string.range(of: ";base64,")
-                    .flatMap { Data(base64Encoded: String(string[$0.upperBound...])) }
-                    .flatMap(NSImage.init(data:))
+            data = string.utf8.count < 27_000_000
+                ? string.range(of: ";base64,").flatMap { Data(base64Encoded: String(string[$0.upperBound...])) }
                 : nil
         } else {
             let file = url.absoluteURL
-            image = file.isFileURL
+            data = file.isFileURL
                 && ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? .max) < 20_000_000
-                ? NSImage(contentsOf: file) : nil
+                ? try? Data(contentsOf: file) : nil
         }
-        guard let image, image.size.width.isFinite, image.size.height.isFinite,
+        guard let data, let image = NSImage(data: data), image.size.width.isFinite, image.size.height.isFinite,
               image.size.width > 0, image.size.height > 0 else { return nil }
-        return PreviewImageAttachment(image: image, width: width, percentage: percentage, inset: inset)
+        let frames = CGImageSourceCreateWithData(data as CFData, nil).map(CGImageSourceGetCount) ?? 0
+        return PreviewImageAttachment(image: image, animation: frames > 1 ? data : nil,
+                                      width: width, percentage: percentage, inset: inset)
     }
 }
 
-private final class PreviewImageAttachment: NSTextAttachment, @unchecked Sendable {
+final class PreviewImageAttachment: NSTextAttachment, @unchecked Sendable {
     private let requestedWidth: CGFloat?
     private let widthFraction: CGFloat?
     private let inset: CGFloat
+    /// The encoded file of an animated image (GIF, APNG, WebP), which `MarkdownPreviewTextView` plays.
+    let animation: Data?
+    /// The frame shown last, where playback resumes.
+    var frameIndex = 0
 
-    init(image: NSImage, width: CGFloat?, percentage: CGFloat?, inset: CGFloat) {
+    init(image: NSImage, animation: Data?, width: CGFloat?, percentage: CGFloat?, inset: CGFloat) {
         requestedWidth = width.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         widthFraction = percentage.flatMap { $0.isFinite && $0 > 0 ? min($0 / 100, 1) : nil }
         self.inset = inset
+        self.animation = animation
         super.init(data: nil, ofType: nil)
         self.image = image
     }
@@ -1206,7 +1290,13 @@ private final class PreviewImageAttachment: NSTextAttachment, @unchecked Sendabl
         requestedWidth = nil
         widthFraction = nil
         inset = 0
+        animation = nil
         super.init(coder: coder)
+    }
+
+    func show(frame: CGImage, at index: Int) {
+        frameIndex = index
+        image = NSImage(cgImage: frame, size: image?.size ?? .zero)
     }
 
     /// AppKit asks for this on every mouse move inside a selection that holds the image (sharing-service
