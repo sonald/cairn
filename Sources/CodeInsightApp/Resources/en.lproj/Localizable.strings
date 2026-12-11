@@ -167,10 +167,10 @@
 "main.overview.distilling" = "Distilling the overview…";
 "main.overview.open.line" = "View This Line in Full";
 "main.overview.refining" = "Refining the overview…";
-"main.overview.refine.unauthorized" = "Jev did not accept the key; the overview keeps its local rules.";
-"main.overview.refine.network" = "Could not reach Jev; the overview keeps its local rules.";
-"main.overview.refine.busy" = "Jev is busy; the overview keeps its local rules.";
-"main.overview.refine.failed" = "Jev gave no usable answer; the overview keeps its local rules.";
+"main.overview.refine.unauthorized" = "The scoring service did not accept the key; the overview keeps its local rules.";
+"main.overview.refine.network" = "Could not reach the scoring service; the overview keeps its local rules.";
+"main.overview.refine.busy" = "The scoring service is busy; the overview keeps its local rules.";
+"main.overview.refine.failed" = "The scoring service gave no usable answer; the overview keeps its local rules.";
 "main.height.overview.help" = "Overview shows a Rust, Python, TypeScript, JavaScript or Go file as a skeleton in source order: functions on its main line keep their key statements, the others show only their signatures. Click a line number to read that line in Full. Other files keep only signatures and top-level items";
 "main.hide.definition.context" = "Hide definition context";
 "main.html.preview" = "HTML preview";
@@ -976,11 +976,16 @@
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";
 "settings.ai.check.timeout" = "No answer within 45 seconds.";
 "settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code through Cairn's read-only tools, and those excerpts, along with commit messages and past changes, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
-"settings.jev.section" = "Overview scoring (Jev)";
-"settings.jev.key" = "Jev key";
-"settings.jev.key.configured" = "A Jev key is saved.";
-"settings.jev.key.missing" = "No Jev key is saved.";
-"settings.jev.privacy" = "Once a key is saved, opening the Overview of a Rust, Python, TypeScript, JavaScript or Go file sends that file's code (comments, docstrings and blank lines removed) to TypeSafe's Jev service (api.typesafe.ai), which judges which functions and statements matter. Only the scores are stored on this Mac, not the code sent. Without a key, Overview uses local rules only and does not go online.";
+"settings.scoring.section" = "Overview scoring";
+"settings.scoring.service" = "Scoring service";
+"settings.scoring.service.jev" = "TypeSafe Jev";
+"settings.scoring.service.openai" = "OpenAI Decisions";
+"settings.scoring.service.cloudflare" = "Cloudflare Clef";
+"settings.scoring.cloudflare.account" = "Cloudflare account ID";
+"settings.scoring.key" = "Key";
+"settings.scoring.key.configured" = "A key for this service is saved.";
+"settings.scoring.key.missing" = "No key for this service is saved.";
+"settings.scoring.privacy" = "Once a key is saved, opening the Overview of a Rust, Python, TypeScript, JavaScript or Go file sends that file's code (comments, docstrings and blank lines removed) to %1$@ (%2$@), which judges which functions and statements matter. Only the scores are stored on this Mac, not the code sent. Only the selected service is sent to; without its key, Overview uses local rules only and does not go online.";
 
 /* File guide panel */
 "panel.guide" = "Guide";

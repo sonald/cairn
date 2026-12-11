@@ -1,3 +1,4 @@
+import CodeInsightReaderCore
 import Foundation
 import Security
 
@@ -83,6 +84,17 @@ public enum AIKeychain {
     private static let provider = KeychainKey(service: "Cairn AI provider")
     /// Used by Overview to score skeletons; never by questions or guides.
     public static let jev = KeychainKey(service: "Cairn Jev scoring")
+    private static let openAIScoring = KeychainKey(service: "Cairn OpenAI Decisions scoring")
+    private static let cloudflareScoring = KeychainKey(service: "Cairn Cloudflare scoring")
+
+    /// The key of a service that scores Overview skeletons.
+    public static func scoring(_ service: SkeletonQuestions.Service) -> KeychainKey {
+        switch service {
+        case .jev: jev
+        case .openAI: openAIScoring
+        case .cloudflare: cloudflareScoring
+        }
+    }
 
     public static func read() -> String? { provider.read() }
     public static func exists() -> Bool { provider.exists() }

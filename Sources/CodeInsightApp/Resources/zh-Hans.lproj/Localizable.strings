@@ -167,10 +167,10 @@
 "main.overview.distilling" = "正在提炼概览…";
 "main.overview.open.line" = "在完整视图中查看此行";
 "main.overview.refining" = "正在完善概览…";
-"main.overview.refine.unauthorized" = "Jev 未接受密钥，概览保持本地规则版本。";
-"main.overview.refine.network" = "无法连接 Jev，概览保持本地规则版本。";
-"main.overview.refine.busy" = "Jev 服务繁忙，概览保持本地规则版本。";
-"main.overview.refine.failed" = "Jev 没有给出可用的结果，概览保持本地规则版本。";
+"main.overview.refine.unauthorized" = "评分服务未接受密钥，概览保持本地规则版本。";
+"main.overview.refine.network" = "无法连接评分服务，概览保持本地规则版本。";
+"main.overview.refine.busy" = "评分服务繁忙，概览保持本地规则版本。";
+"main.overview.refine.failed" = "评分服务没有给出可用的结果，概览保持本地规则版本。";
 "main.height.overview.help" = "概览把 Rust、Python、TypeScript、JavaScript 和 Go 文件按源码顺序显示为骨架：主线上的函数保留关键语句，其余函数只列签名。点击行号可在完整视图中阅读该行。其他文件仅保留签名和顶层项";
 "main.hide.definition.context" = "隐藏定义上下文";
 "main.html.preview" = "HTML 预览";
@@ -976,11 +976,16 @@
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";
 "settings.ai.check.timeout" = "45 秒内没有回应。";
 "settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码，这些代码片段以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
-"settings.jev.section" = "概览评分（Jev）";
-"settings.jev.key" = "Jev 密钥";
-"settings.jev.key.configured" = "已保存 Jev 密钥。";
-"settings.jev.key.missing" = "尚未保存 Jev 密钥。";
-"settings.jev.privacy" = "填写后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的概览时，会把该文件的代码（已去掉注释、文档字符串和空行）发送到 TypeSafe 的 Jev 服务（api.typesafe.ai），由它判断哪些函数和语句重要；本机只保存评分，不保存发送的代码。不填写时，概览只用本地规则，不联网。";
+"settings.scoring.section" = "概览评分";
+"settings.scoring.service" = "评分服务";
+"settings.scoring.service.jev" = "TypeSafe Jev";
+"settings.scoring.service.openai" = "OpenAI Decisions";
+"settings.scoring.service.cloudflare" = "Cloudflare Clef";
+"settings.scoring.cloudflare.account" = "Cloudflare 账户 ID";
+"settings.scoring.key" = "密钥";
+"settings.scoring.key.configured" = "已保存这个服务的密钥。";
+"settings.scoring.key.missing" = "尚未保存这个服务的密钥。";
+"settings.scoring.privacy" = "保存密钥后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的概览时，会把该文件的代码（已去掉注释、文档字符串和空行）发送到 %1$@（%2$@），由它判断哪些函数和语句重要；本机只保存评分，不保存发送的代码。只发给选中的这一个服务；没有保存它的密钥时，概览只用本地规则，不联网。";
 
 /* File guide panel */
 "panel.guide" = "导读";

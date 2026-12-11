@@ -1,5 +1,6 @@
 import AppKit
 import CodeInsightAI
+import CodeInsightReaderCore
 import SwiftUI
 
 /// Settings → AI: the one provider profile. The key goes to the Keychain;
@@ -20,8 +21,10 @@ struct AISettingsView: View {
     @State private var loadingModels = false
     /// Bumped on every save, so replacing a saved key fetches the list again.
     @State private var keyRevision = 0
-    @State private var jevKeyDraft = ""
-    @State private var hasJevKey = AIKeychain.jev.exists()
+    @AppStorage(ScoringSettings.serviceKey) private var scoringService = SkeletonQuestions.Service.jev
+    @AppStorage(ScoringSettings.cloudflareAccountKey) private var cloudflareAccount = ""
+    @State private var scoringKeyDraft = ""
+    @State private var hasScoringKey = AIKeychain.scoring(ScoringSettings.service).exists()
     @State private var signedIn = ChatGPTAccount.isSignedIn()
     @State private var signingIn: Task<Void, Never>?
     @State private var signInError: String?
@@ -115,26 +118,40 @@ struct AISettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section(localized("settings.jev.section")) {
+            Section(localized("settings.scoring.section")) {
+                Picker(localized("settings.scoring.service"), selection: $scoringService) {
+                    Text(localized("settings.scoring.service.jev")).tag(SkeletonQuestions.Service.jev)
+                    Text(localized("settings.scoring.service.openai")).tag(SkeletonQuestions.Service.openAI)
+                    Text(localized("settings.scoring.service.cloudflare")).tag(SkeletonQuestions.Service.cloudflare)
+                }
+                .onChange(of: scoringService) { _, service in
+                    scoringKeyDraft = ""
+                    hasScoringKey = AIKeychain.scoring(service).exists()
+                }
+                if scoringService == .cloudflare {
+                    TextField(localized("settings.scoring.cloudflare.account"), text: $cloudflareAccount)
+                        .autocorrectionDisabled()
+                }
                 HStack {
-                    SecureField(localized("settings.jev.key"), text: $jevKeyDraft,
-                                prompt: Text(hasJevKey ? localized("settings.ai.key.saved") : ""))
-                        .onSubmit(saveJevKey)
-                    Button(localized("settings.ai.key.save"), action: saveJevKey)
-                        .disabled(jevKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if hasJevKey {
+                    SecureField(localized("settings.scoring.key"), text: $scoringKeyDraft,
+                                prompt: Text(hasScoringKey ? localized("settings.ai.key.saved") : ""))
+                        .onSubmit(saveScoringKey)
+                    Button(localized("settings.ai.key.save"), action: saveScoringKey)
+                        .disabled(scoringKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if hasScoringKey {
                         Button(localized("settings.ai.key.remove")) {
-                            guard AIKeychain.jev.write("") else {
+                            guard AIKeychain.scoring(scoringService).write("") else {
                                 keychainWriteFailed = true
                                 return
                             }
-                            hasJevKey = false
+                            hasScoringKey = false
                         }
                     }
                 }
-                Text(localized(hasJevKey ? "settings.jev.key.configured" : "settings.jev.key.missing"))
+                Text(localized(hasScoringKey ? "settings.scoring.key.configured" : "settings.scoring.key.missing"))
                     .foregroundStyle(.secondary)
-                Text(localized("settings.jev.privacy"))
+                Text(localizedFormat("settings.scoring.privacy", localized("settings.scoring.service.\(scoringService.rawValue)"),
+                                     scoringHost))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -303,15 +320,24 @@ struct AISettingsView: View {
         return true
     }
 
-    private func saveJevKey() {
-        let key = jevKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Where the chosen scoring service receives the code.
+    private var scoringHost: String {
+        switch scoringService {
+        case .jev: "api.typesafe.ai"
+        case .openAI: "api.openai.com"
+        case .cloudflare: "api.cloudflare.com"
+        }
+    }
+
+    private func saveScoringKey() {
+        let key = scoringKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return }
-        guard AIKeychain.jev.write(key) else {
+        guard AIKeychain.scoring(scoringService).write(key) else {
             keychainWriteFailed = true
             return
         }
-        hasJevKey = true
-        jevKeyDraft = ""
+        hasScoringKey = true
+        scoringKeyDraft = ""
     }
 
     private func check() async {

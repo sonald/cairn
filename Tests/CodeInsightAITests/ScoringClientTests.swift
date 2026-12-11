@@ -4,9 +4,9 @@ import CodeInsightReaderCore
 import Foundation
 import Testing
 
-/// The one Jev call against a stubbed URL loader: what is sent, how busy
+/// The one scoring call against a stubbed URL loader: what is sent, how busy
 /// and failed connections are retried, and that the key never shows.
-@Suite(.serialized) struct JevClientTests {
+@Suite(.serialized) struct ScoringClientTests {
     static let key = "test-only-jev-key-5c1e"
 
     let questions = SkeletonQuestions(bytes: Array("""
@@ -19,12 +19,14 @@ import Testing
         fn run(config: Config) { config.apply(); }
         """.utf8), language: .rust)!
 
-    func client(_ replies: [StubLoader.Reply], key: String? = JevClientTests.key) -> (JevClient, Pauses) {
+    func client(
+        _ replies: [StubLoader.Reply], key: String? = ScoringClientTests.key, account: String = "0a1b2c3d"
+    ) -> (ScoringClient, Pauses) {
         StubLoader.start(replies)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StubLoader.self]
         let pauses = Pauses()
-        let client = JevClient(session: URLSession(configuration: configuration), key: { key }) { seconds in
+        let client = ScoringClient(session: URLSession(configuration: configuration), key: { _ in key }, account: { account }) { seconds in
             pauses.append(seconds)
         }
         return (client, pauses)
@@ -75,7 +77,7 @@ import Testing
 
     @Test func aServiceStillBusyAfterThreeRetriesFails() async throws {
         let (client, pauses) = client(Array(repeating: .status(529, Data()), count: 5))
-        let error = await #expect(throws: JevClient.Failure.status(529)) { try await client.scores(for: questions) }
+        let error = await #expect(throws: ScoringClient.Failure.status(529)) { try await client.scores(for: questions) }
         #expect(StubLoader.requests().count == 4)
         #expect(pauses.values == [1, 2, 4])
         if let error { expectNoKey(error) }
@@ -87,14 +89,14 @@ import Testing
         #expect(StubLoader.requests().count == 2 && pauses.values == [1])
 
         let (failing, failingPauses) = self.client(Array(repeating: .drop, count: 5))
-        let error = await #expect(throws: JevClient.Failure.transport) { try await failing.scores(for: questions) }
+        let error = await #expect(throws: ScoringClient.Failure.transport) { try await failing.scores(for: questions) }
         #expect(StubLoader.requests().count == 4 && failingPauses.values == [1, 2, 4])
         if let error { expectNoKey(error) }
     }
 
     @Test func otherStatusesFailAtOnce() async throws {
         let (client, pauses) = client([.status(401, Data("{\"error\":\"bad key\"}".utf8))])
-        let error = await #expect(throws: JevClient.Failure.status(401)) { try await client.scores(for: questions) }
+        let error = await #expect(throws: ScoringClient.Failure.status(401)) { try await client.scores(for: questions) }
         #expect(StubLoader.requests().count == 1 && pauses.values.isEmpty)
         if let error { expectNoKey(error) }
     }
@@ -120,7 +122,7 @@ import Testing
                      try JSONSerialization.data(withJSONObject: ["answers": partial]),
                      try JSONSerialization.data(withJSONObject: ["answers": outOfRange])] {
             let (client, _) = client([.status(200, body)])
-            let error = await #expect(throws: JevClient.Failure.malformedResponse) { try await client.scores(for: questions) }
+            let error = await #expect(throws: ScoringClient.Failure.malformedResponse) { try await client.scores(for: questions) }
             if let error { expectNoKey(error) }
         }
     }
@@ -145,15 +147,72 @@ import Testing
         let split = Self.split
         let others = Array(repeating: StubLoader.Reply.echo(0.6), count: split.requestBodies.count - 1)
         let (refused, _) = client([.status(401, Data())] + others)
-        await #expect(throws: JevClient.Failure.status(401)) { try await refused.scores(for: split) }
+        await #expect(throws: ScoringClient.Failure.status(401)) { try await refused.scores(for: split) }
         let (unanswered, _) = client([.status(200, Data("{\"answers\":{}}".utf8))] + others)
-        await #expect(throws: JevClient.Failure.malformedResponse) { try await unanswered.scores(for: split) }
+        await #expect(throws: ScoringClient.Failure.malformedResponse) { try await unanswered.scores(for: split) }
+    }
+
+    func asked(_ service: SkeletonQuestions.Service) -> SkeletonQuestions {
+        SkeletonQuestions(bytes: Array("""
+            fn main() {
+                let config = load();
+                let name = config.name.clone();
+                run(config);
+            }
+            fn load() -> Config { Config::default() }
+            fn run(config: Config) { config.apply(); }
+            """.utf8), language: .rust, service: service)!
+    }
+
+    @Test func openAIIsAskedAtItsEndpointAndARefusedQuestionGetsNoScore() async throws {
+        let questions = asked(.openAI)
+        let ids = questions.questions.map(\.id)
+        #expect(ids.count >= 2)
+        // Answers match by name, whatever their order.
+        var list: [[String: Any]] = ids.dropFirst().reversed().map { ["type": "predicate", "name": $0, "probability": 0.8] }
+        list.append(["type": "refusal", "name": ids[0]])
+        let (answering, _) = client([.status(200, try JSONSerialization.data(withJSONObject: ["model": "gpt-6-luna", "answers": list]))])
+        let scores = try await answering.scores(for: questions)
+        #expect(scores == Dictionary(uniqueKeysWithValues: ids.dropFirst().map { ($0, 0.8) }))
+        let request = try #require(StubLoader.requests().first)
+        #expect(request.url == URL(string: "https://api.openai.com/v1/decisions"))
+        let authorized = request.authorization == "Bearer " + Self.key
+        #expect(authorized, "Authorization is not the bearer key")
+        #expect([request.body] == questions.requestBodies)
+
+        // A Jev-shaped reply, an answer without a name and a missing one are no answer.
+        let noul = ["answers": Dictionary(uniqueKeysWithValues: ids.map { ($0, ["noul": 0.8]) })]
+        let unnamed: [String: Any] = ["answers": ids.map { _ in ["type": "predicate", "probability": 0.8] }]
+        let short: [String: Any] = ["answers": ids.dropFirst().map { ["type": "predicate", "name": $0, "probability": 0.8] }]
+        for body in [noul, unnamed, short] as [[String: Any]] {
+            let (client, _) = client([.status(200, try JSONSerialization.data(withJSONObject: body))])
+            await #expect(throws: ScoringClient.Failure.malformedResponse) { try await client.scores(for: questions) }
+        }
+    }
+
+    @Test func cloudflareIsAskedUnderItsAccountAndAnswersBareOrWrapped() async throws {
+        let questions = asked(.cloudflare)
+        let answers = ["answers": Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, ["type": "noul", "noul": 0.3]) })]
+        for body in [answers, ["result": answers, "success": true]] as [[String: Any]] {
+            let (client, _) = client([.status(200, try JSONSerialization.data(withJSONObject: body))])
+            let scores = try await client.scores(for: questions)
+            #expect(scores == Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, 0.3) }))
+            let request = try #require(StubLoader.requests().first)
+            #expect(request.url?.absoluteString == "https://api.cloudflare.com/client/v4/accounts/0a1b2c3d/ai/run/@cf/cloudflare/clef")
+            #expect([request.body] == questions.requestBodies)
+        }
+        // No account, or one that would change the address: nothing is sent.
+        for account in ["", "0a1b/../x", "a b"] {
+            let (client, _) = client([.status(200, Data())], account: account)
+            await #expect(throws: ScoringClient.Failure.notConfigured) { try await client.scores(for: questions) }
+            #expect(StubLoader.requests().isEmpty)
+        }
     }
 
     @Test func withoutAKeyNothingIsSent() async throws {
         for key in [nil, "  "] {
             let (client, _) = client([answers()], key: key)
-            await #expect(throws: JevClient.Failure.notConfigured) { try await client.scores(for: questions) }
+            await #expect(throws: ScoringClient.Failure.notConfigured) { try await client.scores(for: questions) }
             #expect(StubLoader.requests().isEmpty)
         }
     }
@@ -161,18 +220,21 @@ import Testing
     @Test func cachedScoresComeBackOnlyForTheSameContentLanguageAndRuleVersion() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("jev-cache-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        let cache = JevScoreCache(directory: directory)
+        let cache = ScoreCache(directory: directory)
         let scores = Dictionary(uniqueKeysWithValues: questions.questions.map { ($0.id, 0.25) })
         #expect(cache.scores(contentHash: "abc", language: .rust) == nil)
         cache.save(scores, contentHash: "abc", language: .rust)
         #expect(cache.scores(contentHash: "abc", language: .rust) == scores)
-        #expect(JevScoreCache(directory: directory).scores(contentHash: "abc", language: .rust) == scores)
+        #expect(ScoreCache(directory: directory).scores(contentHash: "abc", language: .rust) == scores)
         #expect(cache.scores(contentHash: "abd", language: .rust) == nil)
         #expect(cache.scores(contentHash: "abc", language: .python) == nil)
         // `.tsx` parses the same bytes with another grammar, so its scores are its own.
         #expect(cache.scores(contentHash: "abc", language: .rust, variant: "tsx") == nil)
-        #expect(JevScoreCache(directory: directory, ruleVersion: SkeletonQuestions.ruleVersion + 1)
+        #expect(ScoreCache(directory: directory, ruleVersion: SkeletonQuestions.ruleVersion + 1)
             .scores(contentHash: "abc", language: .rust) == nil)
+        // Another service's model scored other things.
+        #expect(cache.scores(contentHash: "abc", language: .rust, service: .openAI) == nil)
+        #expect(cache.scores(contentHash: "abc", language: .rust, service: .cloudflare) == nil)
 
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         #expect(files.count == 1)

@@ -590,11 +590,11 @@ import Testing
         for index in 0..<4000 { source += "    let value_\(index) = compute_\(index % 7)(\(index));\n" }
         source += "    finish();\n}\nfn finish() {}\n"
         for index in 0..<7 { source += "fn compute_\(index)(n: u32) -> u32 { n }\n" }
-        #expect(source.utf8.count > SkeletonQuestions.maxRequestBytes / 2)
+        #expect(source.utf8.count > SkeletonQuestions.Service.jev.maxRequestBytes / 2)
         #expect(SkeletonQuestions(bytes: Array(source.utf8), language: .rust) == nil)
         for (label, bytes, language, variant) in try inputs() {
             let questions = try #require(SkeletonQuestions(bytes: bytes, language: language, variant: variant), "\(label)")
-            #expect(questions.requestBodies.allSatisfy { $0.count <= SkeletonQuestions.maxRequestBytes })
+            #expect(questions.requestBodies.allSatisfy { $0.count <= SkeletonQuestions.Service.jev.maxRequestBytes })
         }
     }
 
@@ -611,7 +611,7 @@ import Testing
         #expect((2...SkeletonQuestions.maxRequests).contains(questions.requestBodies.count))
         var asked: [String: [String: String]] = [:]
         for data in questions.requestBodies {
-            #expect(data.count <= SkeletonQuestions.maxRequestBytes)
+            #expect(data.count <= SkeletonQuestions.Service.jev.maxRequestBytes)
             let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(body["model"] as? String == "jev-latest" && body["state"] as? String == questions.state)
             let share = try #require(body["questions"] as? [String: [String: String]])
@@ -623,6 +623,48 @@ import Testing
         }))
         // More requests than the limit: nothing is asked.
         #expect(SkeletonQuestions(bytes: Self.manyQuestions(3200), language: .rust) == nil)
+    }
+
+    @Test func eachServiceIsAskedInItsOwnShapeWithinItsOwnLimits() throws {
+        let bytes = Self.manyQuestions(450)
+        let jev = try #require(SkeletonQuestions(bytes: bytes, language: .rust))
+        #expect(jev.service == .jev)
+
+        // OpenAI: `input`, and a list of named `predicate` questions, 400 at most.
+        let openAI = try #require(SkeletonQuestions(bytes: bytes, language: .rust, service: .openAI))
+        #expect(openAI.questions == jev.questions && openAI.state == jev.state)
+        var named: [[String: String]] = []
+        for data in openAI.requestBodies {
+            #expect(data.count <= SkeletonQuestions.Service.openAI.maxRequestBytes)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(body.keys) == ["model", "input", "questions"])
+            #expect(body["model"] as? String == "gpt-6-luna" && body["input"] as? String == openAI.state)
+            let share = try #require(body["questions"] as? [[String: String]])
+            #expect((1...400).contains(share.count))
+            named += share
+        }
+        #expect(openAI.requestBodies.count == 2)
+        #expect(named == openAI.questions.map { ["type": "predicate", "name": $0.id, "instructions": $0.instructions] })
+
+        // Clef: Jev's shape under its own model, 64 questions at most.
+        let clef = try #require(SkeletonQuestions(bytes: bytes, language: .rust, service: .cloudflare))
+        var asked: [String: [String: String]] = [:]
+        for data in clef.requestBodies {
+            #expect(data.count <= SkeletonQuestions.Service.cloudflare.maxRequestBytes)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(Set(body.keys) == ["model", "state", "questions"])
+            #expect(body["model"] as? String == "clef" && body["state"] as? String == clef.state)
+            let share = try #require(body["questions"] as? [String: [String: String]])
+            #expect((1...64).contains(share.count) && asked.keys.allSatisfy { share[$0] == nil })
+            asked.merge(share) { first, _ in first }
+        }
+        #expect(clef.requestBodies.count == (clef.questions.count + 63) / 64)
+        #expect(asked == Dictionary(uniqueKeysWithValues: clef.questions.map {
+            ($0.id, ["type": "noul", "instructions": $0.instructions])
+        }))
+        // Eight requests of 64 reach 512 questions and no further.
+        #expect(SkeletonQuestions(bytes: Self.manyQuestions(600), language: .rust, service: .cloudflare) == nil)
+        #expect(SkeletonQuestions(bytes: Self.manyQuestions(600), language: .rust, service: .openAI) != nil)
     }
 }
 

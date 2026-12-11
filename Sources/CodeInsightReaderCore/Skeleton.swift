@@ -77,16 +77,47 @@ public struct SkeletonQuestions: Sendable {
         public let instructions: String
     }
 
+    /// A service that scores yes/no questions about a `state`.
+    public enum Service: String, CaseIterable, Sendable {
+        /// TypeSafe's System One API.
+        case jev
+        /// OpenAI's Decisions API.
+        case openAI = "openai"
+        /// Clef on Cloudflare Workers AI.
+        case cloudflare
+
+        public var model: String {
+            switch self {
+            case .jev: "jev-latest"
+            case .openAI: "gpt-6-luna"
+            case .cloudflare: "clef"
+            }
+        }
+
+        /// A larger request is never sent.
+        // ponytail: OpenAI took 242 KB (109k tokens) on 2026-12-11 and documents no size
+        // limit; Clef cuts a `state` past its 65,536 tokens without saying, and 150 KB
+        // is taken to stay under that (not measured). Raise either from a measurement.
+        public var maxRequestBytes: Int { self == .openAI ? 400_000 : 150_000 }
+
+        /// The most questions one request takes.
+        public var maxQuestions: Int {
+            switch self {
+            case .jev: .max
+            case .openAI: 400
+            case .cloudflare: 64
+            }
+        }
+    }
+
     /// Goes into every score cache key: a change to the questions or to how
     /// scores select makes earlier scores useless.
     public static let ruleVersion = 2
-    public static let model = "jev-latest"
-    /// A larger request is never sent.
-    public static let maxRequestBytes = 150_000
     /// A file needing more requests keeps the rule-based skeleton.
     // ponytail: every request repeats `state`, so eight bound what one file costs.
     public static let maxRequests = 8
 
+    public let service: Service
     /// The file without blank lines, comments and Python docstrings; each
     /// line is its source line number, a space, and the code.
     public let state: String
@@ -97,35 +128,60 @@ public struct SkeletonQuestions: Sendable {
 
     /// Nil for other languages, unparsable source, nothing to ask, or a
     /// file too large: its questions need more than `maxRequests` requests
-    /// of `maxRequestBytes`.
-    public init?(bytes: [UInt8], language: LanguageID, variant: String? = nil) {
+    /// of the service's size.
+    public init?(bytes: [UInt8], language: LanguageID, variant: String? = nil, service: Service = .jev) {
         guard let (state, questions) = withDistiller(bytes: bytes, language: language, variant: variant, { distiller, root in
             distiller.questions(root: root)
         }), !questions.isEmpty else { return nil }
-        struct Ask: Encodable { let type = "noul"; let instructions: String }
-        struct Body: Encodable { let model: String; let state: String; let questions: [String: Ask] }
+        // Jev and Clef take `state` and a map of `noul` questions by id;
+        // OpenAI takes `input` and a list of `predicate` questions by name.
+        struct Ask: Encodable { let type: String; let name: String?; let instructions: String }
+        struct Body: Encodable {
+            let service: Service
+            let state: String
+            let asks: [(id: String, ask: Ask)]
+            enum Key: String, CodingKey { case model, state, input, questions }
+            func encode(to encoder: any Encoder) throws {
+                var container = encoder.container(keyedBy: Key.self)
+                try container.encode(service.model, forKey: .model)
+                if service == .openAI {
+                    try container.encode(state, forKey: .input)
+                    try container.encode(asks.map(\.ask), forKey: .questions)
+                } else {
+                    try container.encode(state, forKey: .state)
+                    try container.encode(Dictionary(asks.map { ($0.id, $0.ask) }) { first, _ in first }, forKey: .questions)
+                }
+            }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        func body(_ asks: [String: Ask]) -> Data? {
-            try? encoder.encode(Body(model: Self.model, state: state, questions: asks))
+        func body(_ asks: [(id: String, ask: Ask)]) -> Data? {
+            try? encoder.encode(Body(service: service, state: state, asks: asks))
         }
-        // A question adds its own encoding less the braces, and a comma.
-        guard let empty = body([:])?.count else { return nil }
-        var shares: [[String: Ask]] = [[:]]
+        guard let empty = body([])?.count else { return nil }
+        var shares: [[(id: String, ask: Ask)]] = [[]]
         var size = empty
         for question in questions {
-            let ask = Ask(instructions: question.instructions)
-            guard let added = (try? encoder.encode([question.id: ask]))?.count.advanced(by: -1) else { return nil }
-            if size + added > Self.maxRequestBytes, !shares[shares.count - 1].isEmpty {
-                shares.append([:])
+            let ask = service == .openAI
+                ? Ask(type: "predicate", name: question.id, instructions: question.instructions)
+                : Ask(type: "noul", name: nil, instructions: question.instructions)
+            // A question adds its own encoding and a comma; in a map, less the braces around it.
+            guard let added = service == .openAI
+                ? (try? encoder.encode(ask))?.count.advanced(by: 1)
+                : (try? encoder.encode([question.id: ask]))?.count.advanced(by: -1)
+            else { return nil }
+            let last = shares[shares.count - 1]
+            if size + added > service.maxRequestBytes || last.count == service.maxQuestions, !last.isEmpty {
+                shares.append([])
                 size = empty
             }
-            guard size + added <= Self.maxRequestBytes, shares.count <= Self.maxRequests else { return nil }
-            shares[shares.count - 1][question.id] = ask
+            guard size + added <= service.maxRequestBytes, shares.count <= Self.maxRequests else { return nil }
+            shares[shares.count - 1].append((question.id, ask))
             size += added
         }
         let bodies = shares.compactMap(body)
         guard bodies.count == shares.count else { return nil }
+        self.service = service
         self.state = state
         self.questions = questions
         requestBodies = bodies

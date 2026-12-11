@@ -269,12 +269,14 @@ struct ReaderSkeletonTests {
         let rules = ProjectPathRules(lines: ["excluded/"])
 
         let fake = FakeJev()
-        let cache = JevScoreCache(directory: base.appendingPathComponent("cache"))
+        let cache = ScoreCache(directory: base.appendingPathComponent("cache"))
         var configured = true
         var revision = 0
+        var service = SkeletonQuestions.Service.jev
         var notices: [String] = []
         let controller = ReaderViewController()
         controller.overviewScoring = OverviewScoring(
+            service: { service },
             keyRevision: { revision },
             isConfigured: { configured },
             allows: { MainWindowController.allowsOverviewScoring($0, root: root, rules: rules, appliesDefaults: true) },
@@ -361,7 +363,7 @@ struct ReaderSkeletonTests {
         // content is not sent again until the key changes.
         show(failing)
         #expect(await waitUntil { fake.callCount == 3 })
-        fake.answer(.failure(JevClient.Failure.status(529)))
+        fake.answer(.failure(ScoringClient.Failure.status(529)))
         #expect(await waitUntil { controller.selfTestScoringText == nil })
         #expect(controller.selfTestSkeleton?.text == (try ruled(failing)))
         #expect(notices == [localized("main.overview.refine.busy")])
@@ -373,7 +375,7 @@ struct ReaderSkeletonTests {
         controller.setReadingHeightLevel(.full)
         controller.setReadingHeightLevel(.overview)
         #expect(await waitUntil { fake.callCount == 4 })
-        fake.answer(.failure(JevClient.Failure.transport))
+        fake.answer(.failure(ScoringClient.Failure.transport))
         #expect(await waitUntil { notices.count == 2 })
         #expect(notices.last == localized("main.overview.refine.network"))
 
@@ -397,7 +399,7 @@ struct ReaderSkeletonTests {
         show(leaving)
         #expect(await waitUntil { fake.callCount == 7 })
         controller.setReadingHeightLevel(.full)
-        fake.answer(.failure(JevClient.Failure.status(500)))
+        fake.answer(.failure(ScoringClient.Failure.status(500)))
         try await Task.sleep(for: .milliseconds(300))
         #expect(!controller.isShowingSkeleton && controller.readingHeightLevel == .full)
         #expect(notices.count == 2, "a late failure was reported: \(notices)")
@@ -408,7 +410,7 @@ struct ReaderSkeletonTests {
         controller.setReadingHeightLevel(.overview)
         #expect(await waitUntil { fake.callCount == 8 })
         show(excluded)
-        fake.answer(.failure(JevClient.Failure.status(500)))
+        fake.answer(.failure(ScoringClient.Failure.status(500)))
         try await Task.sleep(for: .milliseconds(300))
         #expect(controller.selfTestSkeleton?.text == (try ruled(excluded)))
         #expect(controller.selfTestScoringText == nil)
@@ -424,6 +426,34 @@ struct ReaderSkeletonTests {
         #expect(controller.selfTestScoringText == nil)
         try await Task.sleep(for: .milliseconds(200))
         #expect(fake.callCount == 8)
+
+        // Another service: what the first one scored is neither shown nor
+        // read from disk as its own; the file is asked again, of that service.
+        func saved() throws -> Int {
+            try FileManager.default.contentsOfDirectory(atPath: cache.directory.path).count
+        }
+        let savedBefore = try saved()
+        // With the key back, a's saved scores show at once, and are in memory.
+        configured = true
+        revision += 1
+        show(b)
+        show(a)
+        #expect(controller.selfTestSkeleton?.text == scoredA)
+        service = .openAI
+        revision += 1
+        show(b)
+        #expect(await waitUntil { fake.lastService == .openAI })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(fake.callCount == 9, "the file being left was sent to the new service as well")
+        show(a)
+        #expect(controller.selfTestSkeleton?.text == (try ruled(a)))
+        #expect(await waitUntil { fake.callCount == 10 })
+        #expect(fake.lastService == .openAI)
+        // Earlier requests the reader cancelled still wait in the fake; the last is a's.
+        while fake.waitingCount > 1 { fake.answer(.failure(CancellationError())) }
+        fake.answer(try answerAll(a))
+        #expect(await waitUntil { controller.selfTestSkeleton?.text == scoredA })
+        #expect(try saved() == savedBefore + 1, "the other service's scores were not saved apart")
     }
 
     /// `.ts` and `.tsx` parse the same bytes with different grammars, so a
@@ -446,7 +476,7 @@ struct ReaderSkeletonTests {
         let controller = ReaderViewController()
         controller.overviewScoring = OverviewScoring(
             keyRevision: { 0 }, isConfigured: { true }, allows: { _ in true },
-            cache: JevScoreCache(directory: root.appendingPathComponent("cache")),
+            cache: ScoreCache(directory: root.appendingPathComponent("cache")),
             score: { try await fake.score($0) }
         )
         func text(variant: String?, scored: Bool) throws -> String {
@@ -480,14 +510,18 @@ struct ReaderSkeletonTests {
 private final class FakeJev: @unchecked Sendable {
     private let lock = NSLock()
     private var calls = 0
+    private var service: SkeletonQuestions.Service?
     private var waiting: [CheckedContinuation<[String: Double], any Error>] = []
 
     var callCount: Int { lock.withLock { calls } }
+    var lastService: SkeletonQuestions.Service? { lock.withLock { service } }
+    var waitingCount: Int { lock.withLock { waiting.count } }
 
     func score(_ questions: SkeletonQuestions) async throws -> [String: Double] {
         try await withCheckedThrowingContinuation { continuation in
             lock.withLock {
                 calls += 1
+                service = questions.service
                 waiting.append(continuation)
             }
         }

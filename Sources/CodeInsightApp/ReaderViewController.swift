@@ -3547,7 +3547,9 @@ extension ReaderViewController {
             return entry
         }
         if scoring, let entry = cached(scored: true) { return entry }
-        let scores = scoring ? overviewScoring?.cache.scores(contentHash: document.contentID.hex, language: language, variant: document.languageMode.variant) : nil
+        let scores = scoring ? overviewScoring.flatMap {
+            $0.cache.scores(contentHash: document.contentID.hex, language: language, variant: document.languageMode.variant, service: $0.service())
+        } : nil
         if scores == nil, let entry = cached(scored: false) { return entry }
         guard FileTier(lineCount: document.lineTable.lineStarts.count) == .regular else {
             awaitSkeleton(for: document, scores: scores, landingOn: sourceLine, marksLanding: marksLanding)
@@ -3578,9 +3580,11 @@ extension ReaderViewController {
         guard let scoring = overviewScoring else { return false }
         let revision = scoring.keyRevision()
         if scoringKey?.revision != revision {
-            // A new key: content that failed before is tried again.
+            // A new key or another service: content that failed before is tried
+            // again, and skeletons the earlier one scored are not shown as this one's.
             scoringKey = (revision, scoring.isConfigured())
             scoringSkipped = []
+            skeletonCache.removeAll { $0.scored }
         }
         return scoringKey?.configured == true && scoring.allows(file)
     }
@@ -3595,8 +3599,9 @@ extension ReaderViewController {
         scoringIndicator.isHidden = false
         scoringRuns += 1
         let run = scoringRuns
+        let service = scoring.service()
         scoringTask = (source, run, Task { [weak self] in
-            let outcome = await Self.score(document, with: scoring)
+            let outcome = await Self.score(document, with: scoring, service: service)
             self?.finishScoring(outcome, for: document, run: run)
         })
     }
@@ -3611,12 +3616,19 @@ extension ReaderViewController {
 
     /// Off the main thread: builds the questions, asks, saves the scores and
     /// distils with them.
-    private nonisolated static func score(_ document: ReaderDocument, with scoring: OverviewScoring) async -> ScoringOutcome {
+    private nonisolated static func score(
+        _ document: ReaderDocument, with scoring: OverviewScoring, service: SkeletonQuestions.Service
+    ) async -> ScoringOutcome {
+        // Switching files refreshes once more for the file being left; that
+        // request is cancelled before it runs and must not go out.
+        guard !Task.isCancelled else { return .cancelled }
         let language = document.languageMode.language
-        guard let questions = SkeletonQuestions(bytes: document.bytes, language: language, variant: document.languageMode.variant) else { return .notAsked }
+        guard let questions = SkeletonQuestions(
+            bytes: document.bytes, language: language, variant: document.languageMode.variant, service: service
+        ) else { return .notAsked }
         do {
             let scores = try await scoring.score(questions)
-            scoring.cache.save(scores, contentHash: document.contentID.hex, language: language, variant: document.languageMode.variant)
+            scoring.cache.save(scores, contentHash: document.contentID.hex, language: language, variant: document.languageMode.variant, service: service)
             return .scored(SkeletonOverview(source: document, scores: scores))
         } catch is CancellationError {
             return .cancelled
@@ -3647,7 +3659,7 @@ extension ReaderViewController {
     }
 
     private static func scoringFailure(_ error: any Error) -> String {
-        switch error as? JevClient.Failure {
+        switch error as? ScoringClient.Failure {
         case .notConfigured?, .status(401)?, .status(403)?: localized("main.overview.refine.unauthorized")
         case .transport?: localized("main.overview.refine.network")
         case .status(let status)? where status == 429 || status >= 500: localized("main.overview.refine.busy")
@@ -3979,16 +3991,27 @@ private struct SkeletonEntry {
     let overview: SkeletonOverview?
 }
 
-/// What Overview needs to score skeletons with Jev.
+/// What Overview needs to score skeletons with the service chosen in Settings.
 struct OverviewScoring: Sendable {
-    /// Changes whenever the key is saved or removed.
-    var keyRevision: @MainActor () -> Int = { AIKeychain.jev.revision }
-    /// Whether a key is saved; asks the Keychain without an access prompt.
-    var isConfigured: @MainActor () -> Bool = { AIKeychain.jev.exists() }
+    var service: @MainActor () -> SkeletonQuestions.Service = { ScoringSettings.service }
+    /// Changes whenever the key is saved or removed, or the service or its account changes.
+    var keyRevision: @MainActor () -> Int = {
+        var hasher = Hasher()
+        hasher.combine(ScoringSettings.service)
+        hasher.combine(AIKeychain.scoring(ScoringSettings.service).revision)
+        hasher.combine(ScoringSettings.cloudflareAccount)
+        return hasher.finalize()
+    }
+    /// Whether the service's key is saved (and Cloudflare's account id);
+    /// asks the Keychain without an access prompt.
+    var isConfigured: @MainActor () -> Bool = {
+        AIKeychain.scoring(ScoringSettings.service).exists()
+            && (ScoringSettings.service != .cloudflare || !ScoringSettings.cloudflareAccount.isEmpty)
+    }
     /// Inside the current project and not excluded by its rules.
     var allows: @MainActor (URL) -> Bool
-    var cache = JevScoreCache()
-    var score: @Sendable (SkeletonQuestions) async throws -> [String: Double] = { try await JevClient().scores(for: $0) }
+    var cache = ScoreCache()
+    var score: @Sendable (SkeletonQuestions) async throws -> [String: Double] = { try await ScoringClient().scores(for: $0) }
 }
 
 typealias ViewportAnchor = (byteOffset: UInt32, offsetIntoLine: CGFloat)
