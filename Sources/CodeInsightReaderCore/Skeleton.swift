@@ -65,8 +65,9 @@ private func withDistiller<T>(
     return body(&distiller, tree.rootNode)
 }
 
-/// What a scoring service is asked about one file, in one request: the code
-/// as `state`, and one yes/no question per choice the scores can change.
+/// What a scoring service is asked about one file: the code as `state`, and
+/// one yes/no question per choice the scores can change. Questions that do
+/// not fit one request go in several, each with the whole `state`.
 public struct SkeletonQuestions: Sendable {
     public struct Question: Equatable, Sendable {
         /// Stable for the same content: from the item's source position.
@@ -78,20 +79,25 @@ public struct SkeletonQuestions: Sendable {
 
     /// Goes into every score cache key: a change to the questions or to how
     /// scores select makes earlier scores useless.
-    public static let ruleVersion = 1
+    public static let ruleVersion = 2
     public static let model = "jev-latest"
-    /// A larger request is never sent; that file keeps the rule-based skeleton.
+    /// A larger request is never sent.
     public static let maxRequestBytes = 150_000
+    /// A file needing more requests keeps the rule-based skeleton.
+    // ponytail: every request repeats `state`, so eight bound what one file costs.
+    public static let maxRequests = 8
 
     /// The file without blank lines, comments and Python docstrings; each
     /// line is its source line number, a space, and the code.
     public let state: String
     public let questions: [Question]
-    /// The request body as sent: model, state and every question.
-    public let requestBody: Data
+    /// The request bodies as sent: model, state and a share of the
+    /// questions each, every question in exactly one.
+    public let requestBodies: [Data]
 
     /// Nil for other languages, unparsable source, nothing to ask, or a
-    /// request over `maxRequestBytes`.
+    /// file too large: its questions need more than `maxRequests` requests
+    /// of `maxRequestBytes`.
     public init?(bytes: [UInt8], language: LanguageID, variant: String? = nil) {
         guard let (state, questions) = withDistiller(bytes: bytes, language: language, variant: variant, { distiller, root in
             distiller.questions(root: root)
@@ -100,13 +106,29 @@ public struct SkeletonQuestions: Sendable {
         struct Body: Encodable { let model: String; let state: String; let questions: [String: Ask] }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let body = try? encoder.encode(Body(
-            model: Self.model, state: state,
-            questions: Dictionary(questions.map { ($0.id, Ask(instructions: $0.instructions)) }) { first, _ in first }
-        )), body.count <= Self.maxRequestBytes else { return nil }
+        func body(_ asks: [String: Ask]) -> Data? {
+            try? encoder.encode(Body(model: Self.model, state: state, questions: asks))
+        }
+        // A question adds its own encoding less the braces, and a comma.
+        guard let empty = body([:])?.count else { return nil }
+        var shares: [[String: Ask]] = [[:]]
+        var size = empty
+        for question in questions {
+            let ask = Ask(instructions: question.instructions)
+            guard let added = (try? encoder.encode([question.id: ask]))?.count.advanced(by: -1) else { return nil }
+            if size + added > Self.maxRequestBytes, !shares[shares.count - 1].isEmpty {
+                shares.append([:])
+                size = empty
+            }
+            guard size + added <= Self.maxRequestBytes, shares.count <= Self.maxRequests else { return nil }
+            shares[shares.count - 1][question.id] = ask
+            size += added
+        }
+        let bodies = shares.compactMap(body)
+        guard bodies.count == shares.count else { return nil }
         self.state = state
         self.questions = questions
-        requestBody = body
+        requestBodies = bodies
     }
 }
 
@@ -863,10 +885,11 @@ private struct SkeletonDistiller {
         var result = RenderedBody()
         let all = statements(of: body)
         result.holdsOnlyValue = all.count == 1 && all[0].isValue
-        let declarations = declarationsUsedByScore(all)
+        let ruled = all.map { $0.isValue || keeps($0.node) }
+        let declarations = declarationsRead(all, ruled: ruled)
         for (index, statement) in all.enumerated() {
-            guard statement.isValue || keeps(statement.node) || keptByScore(statement) || declarations.contains(index)
-            else { continue }
+            // A declaration the rules bring is no choice of a score: it is taken before one is asked for.
+            guard ruled[index] || declarations.contains(index) || keptByScore(statement) else { continue }
             let checked = index + 1 < all.count && errorCheck(all[index + 1].node) != nil
             let (rows, compound) = renderStatement(statement, depth: depth, extra: checked ? errorBinding(statement.node) : [])
             result.rows += rows
@@ -876,55 +899,76 @@ private struct SkeletonDistiller {
         return result
     }
 
-    /// The dropped statements that declare a name a statement kept only by
-    /// its score uses, and in turn the names those use, so a kept line
-    /// never reads a variable the skeleton does not show.
-    // ponytail: siblings in one body only; a use in a nested block does not reach out.
-    func declarationsUsedByScore(_ all: [SkeletonStatement]) -> Set<Int> {
-        guard asked == nil, !scores.isEmpty else { return [] }
-        var uses = Set<String>()
+    /// The dropped statements that declare a name a kept statement reads,
+    /// and in turn the names those read, so a kept line never reads a
+    /// variable the skeleton does not show. The ones the rules' statements
+    /// bring are the same whatever the scores.
+    // ponytail: siblings in one body only, so a declaration inside a nested block is not
+    // brought out; and a kept compound statement reads every name written in it, also in
+    // the statements it drops. Narrow that to its kept rows if stray declarations show.
+    func declarationsRead(_ all: [SkeletonStatement], ruled: [Bool]) -> Set<Int> {
+        var reads = Set<String>()
         var found = Set<Int>()
         for index in all.indices.reversed() {
             let statement = all[index]
-            if statement.isValue || keeps(statement.node) { continue }
-            let scored = keptByScore(statement)
-            let declared = declaredNames(statement.node)
-            guard scored || !declared.isDisjoint(with: uses) else { continue }
-            if !scored { found.insert(index) }
-            // The nearest declaration answers a use; earlier ones of the same name stay dropped.
-            uses = uses.subtracting(declared).union(names(in: statement.node).subtracting(declared))
+            let targets = declarationTargets(statement.node)
+            let declared = targets.reduce(into: Set<String>()) { $0.formUnion(names(in: $1)) }
+            // While questions are built every score keeps, which says nothing of what the rules bring.
+            let kept = ruled[index] || asked == nil && keptByScore(statement)
+            guard kept || !declared.isDisjoint(with: reads) else { continue }
+            if !kept { found.insert(index) }
+            // The nearest declaration answers a read; earlier ones of the same name stay
+            // dropped, unless this one reads the name itself (`x = f(x)`).
+            reads = reads.subtracting(declared).union(names(in: statement.node, outside: targets))
         }
         return found
     }
 
-    /// The local names a statement declares: `let`, `const`, `x :=`, `x = …` in Python.
-    func declaredNames(_ node: Node) -> Set<String> {
-        var targets: [Node] = []
+    /// Where a statement binds local names: `let`, `const`, `x :=`, `x = …` in Python.
+    func declarationTargets(_ node: Node) -> [Node] {
         switch language {
         case .rust:
-            if node.kind == "let_declaration", let pattern = node.field("pattern") { targets = [pattern] }
+            if node.kind == "let_declaration", let pattern = node.field("pattern") { return [pattern] }
         case .python:
             if node.kind == "expression_statement", let assignment = node.namedChildren.first,
-               assignment.kind == "assignment", let left = assignment.field("left") { targets = [left] }
+               assignment.kind == "assignment", let left = assignment.field("left") {
+                // `a.b = …` and `a[i] = …` change `a`; they do not bind it.
+                var bound: [Node] = []
+                forEachNode(in: left) { target in
+                    if target.kind == "identifier" { bound.append(target) }
+                    return target.kind != "attribute" && target.kind != "subscript"
+                }
+                return bound
+            }
         case .typescript:
             if node.kind == "lexical_declaration" || node.kind == "variable_declaration" {
-                targets = node.namedChildren.filter { $0.kind == "variable_declarator" }.compactMap { $0.field("name") }
+                return node.namedChildren.filter { $0.kind == "variable_declarator" }.compactMap { $0.field("name") }
             }
         case .go:
-            if node.kind == "short_var_declaration", let left = node.field("left") { targets = [left] }
+            if node.kind == "short_var_declaration", let left = node.field("left") { return [left] }
             if node.kind == "var_declaration" {
-                targets = node.namedChildren.filter { $0.kind == "var_spec" }.compactMap { $0.field("name") }
+                return node.namedChildren.filter { $0.kind == "var_spec" }.compactMap { $0.field("name") }
             }
         }
-        return targets.reduce(into: Set<String>()) { $0.formUnion(names(in: $1)) }
+        return []
     }
 
-    /// Every identifier written in a node.
-    func names(in node: Node) -> Set<String> {
+    /// Every identifier written in a node, but for the nodes in `outside`.
+    /// A Python attribute or keyword argument name is not one.
+    func names(in node: Node, outside: [Node] = []) -> Set<String> {
         var found = Set<String>()
         forEachNode(in: node) { child in
+            if outside.contains(where: { $0.start == child.start && $0.end == child.end && $0.kind == child.kind }) {
+                return false
+            }
             if ["identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"]
                 .contains(child.kind) { found.insert(text(child)) }
+            if language == .python,
+               let part = child.kind == "attribute" ? child.field("object")
+                   : child.kind == "keyword_argument" ? child.field("value") : nil {
+                found.formUnion(names(in: part, outside: outside))
+                return false
+            }
             return true
         }
         return found

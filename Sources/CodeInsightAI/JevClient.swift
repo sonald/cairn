@@ -3,7 +3,7 @@ import CodeInsightReaderCore
 import CryptoKit
 import Foundation
 
-/// TypeSafe's Jev service, for its one call: score a file's skeleton
+/// TypeSafe's Jev service, for its one use: score a file's skeleton
 /// questions. Nothing it throws or describes carries the key.
 public struct JevClient: Sendable {
     public enum Failure: Error, Equatable, Sendable {
@@ -30,17 +30,26 @@ public struct JevClient: Sendable {
         self.pause = pause
     }
 
-    /// A score from 0 to 1 for every question. A busy service (429, 529) and
-    /// a failed connection are each tried again up to three times, after
+    /// A score from 0 to 1 for every question, from all its requests at
+    /// once; one that fails fails them all. A busy service (429, 529) and a
+    /// failed connection are each tried again up to three times, after
     /// 1, 2 and 4 seconds. Cancelling throws `CancellationError`.
     public func scores(for questions: SkeletonQuestions) async throws -> [String: Double] {
         guard let key = key()?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty
         else { throw Failure.notConfigured }
+        let replies = try await withThrowingTaskGroup(of: Data.self) { group in
+            for body in questions.requestBodies { group.addTask { try await send(body, key: key) } }
+            return try await group.reduce(into: [Data]()) { $0.append($1) }
+        }
+        return try Self.scores(in: replies, for: questions.questions.map(\.id))
+    }
+
+    private func send(_ body: Data, key: String) async throws -> Data {
         var request = URLRequest(url: Self.endpoint, timeoutInterval: 30)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = questions.requestBody
+        request.httpBody = body
 
         var busy = 0
         var failed = 0
@@ -67,15 +76,20 @@ public struct JevClient: Sendable {
                 continue
             }
             guard (200..<300).contains(status) else { throw Failure.status(status) }
-            return try Self.scores(in: data, for: questions.questions.map(\.id))
+            return data
         }
     }
 
-    /// `{"answers": {id: {"noul": score}}}`, with a score in 0...1 for every id.
-    static func scores(in data: Data, for ids: [String]) throws -> [String: Double] {
-        guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let answers = body["answers"] as? [String: Any]
-        else { throw Failure.malformedResponse }
+    /// Each reply is `{"answers": {id: {"noul": score}}}`; together they
+    /// hold a score in 0...1 for every id.
+    static func scores(in replies: [Data], for ids: [String]) throws -> [String: Double] {
+        var answers: [String: Any] = [:]
+        for data in replies {
+            guard let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let part = body["answers"] as? [String: Any]
+            else { throw Failure.malformedResponse }
+            answers.merge(part) { first, _ in first }
+        }
         var scores: [String: Double] = [:]
         for id in ids {
             guard let answer = answers[id] as? [String: Any], let number = answer["noul"] as? NSNumber,

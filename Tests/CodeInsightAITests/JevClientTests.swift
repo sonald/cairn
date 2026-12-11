@@ -56,7 +56,7 @@ import Testing
         let authorized = request.authorization == "Bearer " + Self.key
         #expect(authorized, "Authorization is not the bearer key")
         #expect(request.timeout == 30)
-        #expect(request.body == questions.requestBody)
+        #expect([request.body] == questions.requestBodies)
         let body = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
         #expect(body["model"] as? String == "jev-latest" && body["state"] as? String == questions.state)
         let asked = try #require(body["questions"] as? [String: [String: String]])
@@ -125,6 +125,31 @@ import Testing
         }
     }
 
+    /// Enough statements the rules drop that the questions need several requests.
+    static let split: SkeletonQuestions = {
+        var source = "fn main() {\n"
+        for index in 0..<600 { source += "    let value_\(index) = other::load(\(index));\n" }
+        return SkeletonQuestions(bytes: Array((source + "    finish();\n}\nfn finish() {}\n").utf8), language: .rust)!
+    }()
+
+    @Test func questionsInSeveralRequestsAreSentTogetherAndScoredAsOne() async throws {
+        let split = Self.split
+        #expect(split.requestBodies.count > 1)
+        let (client, _) = client(Array(repeating: .echo(0.6), count: split.requestBodies.count))
+        let scores = try await client.scores(for: split)
+        #expect(scores == Dictionary(uniqueKeysWithValues: split.questions.map { ($0.id, 0.6) }))
+        #expect(Set(StubLoader.requests().map(\.body)) == Set(split.requestBodies))
+    }
+
+    @Test func oneRequestFailingOrUnansweredFailsThemAll() async throws {
+        let split = Self.split
+        let others = Array(repeating: StubLoader.Reply.echo(0.6), count: split.requestBodies.count - 1)
+        let (refused, _) = client([.status(401, Data())] + others)
+        await #expect(throws: JevClient.Failure.status(401)) { try await refused.scores(for: split) }
+        let (unanswered, _) = client([.status(200, Data("{\"answers\":{}}".utf8))] + others)
+        await #expect(throws: JevClient.Failure.malformedResponse) { try await unanswered.scores(for: split) }
+    }
+
     @Test func withoutAKeyNothingIsSent() async throws {
         for key in [nil, "  "] {
             let (client, _) = client([answers()], key: key)
@@ -170,6 +195,8 @@ final class Pauses: @unchecked Sendable {
 final class StubLoader: URLProtocol, @unchecked Sendable {
     enum Reply {
         case status(Int, Data)
+        /// 200, with this score for every question of the request it answers.
+        case echo(Double)
         case drop
         case hang
     }
@@ -208,7 +235,7 @@ final class StubLoader: URLProtocol, @unchecked Sendable {
         } else if let data = request.httpBody {
             body = data
         }
-        let reply: Reply = Self.lock.withLock {
+        var reply: Reply = Self.lock.withLock {
             Self.sent.append(Sent(
                 url: request.url, method: request.httpMethod,
                 authorization: request.value(forHTTPHeaderField: "Authorization"),
@@ -216,6 +243,10 @@ final class StubLoader: URLProtocol, @unchecked Sendable {
                 timeout: request.timeoutInterval, body: body
             ))
             return Self.replies.isEmpty ? .drop : Self.replies.removeFirst()
+        }
+        if case .echo(let score) = reply {
+            let asked = (try? JSONSerialization.jsonObject(with: body) as? [String: Any])?["questions"] as? [String: Any] ?? [:]
+            reply = .status(200, try! JSONSerialization.data(withJSONObject: ["answers": asked.mapValues { _ in ["noul": score] }]))
         }
         switch reply {
         case .status(let code, let data):
@@ -225,7 +256,7 @@ final class StubLoader: URLProtocol, @unchecked Sendable {
             client?.urlProtocolDidFinishLoading(self)
         case .drop:
             client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
-        case .hang:
+        case .hang, .echo:
             break
         }
     }

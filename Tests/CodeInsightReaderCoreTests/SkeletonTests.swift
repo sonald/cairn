@@ -251,6 +251,34 @@ import Testing
         }
     }
 
+    @Test func aStatementTheRulesKeepBringsTheDeclarationsItReads() throws {
+        // Each returns `total`: its nearest declaration reads the name itself, so the one before
+        // comes too, and what that reads. `unused` is all that is left to a score.
+        let samples: [(String, LanguageID, [Int], Int)] = [
+            ("fn main() -> usize {\n    let seen = other::load();\n    let total = seen.len();\n"
+                + "    let unused = 2;\n    let total = total + 1;\n    total\n}\n",
+             .rust, [1, 2, 3, 5, 6, 7], 4),
+            // An attribute's name is not a read of the local `unused`.
+            ("def main(events):\n    seen = set(events)\n    total = len(seen)\n    unused = 2\n"
+                + "    total = total + 1\n    return total.unused\n",
+             .python, [1, 2, 3, 5, 6], 4),
+            ("function main(events) {\n    const seen = new Set(events);\n    let total = seen.size;\n"
+                + "    const unused = 2;\n    const next = total + 1;\n    return next;\n}\n",
+             .typescript, [1, 2, 3, 5, 6, 7], 4),
+            ("package p\n\nfunc main() int {\n\tseen := len(os.Args)\n\ttotal := seen\n"
+                + "\tunused := 2\n\ttotal := total + 1\n\treturn total\n}\n",
+             .go, [3, 4, 5, 7, 8, 9], 6),
+        ]
+        for (source, language, expected, unused) in samples {
+            let bytes = Array(source.utf8)
+            let lines = try #require(distillSkeleton(bytes: bytes, language: language))
+            #expect(lines.compactMap(\.sourceLines?.lowerBound) == expected, "\(language): \(lines.map(\.text))")
+            // What the rules bring is no choice of a score, so nothing is asked about it.
+            let questions = try #require(SkeletonQuestions(bytes: bytes, language: language), "\(language)")
+            #expect(questions.questions.map(\.lines) == [unused...unused], "\(language)")
+        }
+    }
+
     @Test func typeScriptReadsAsSignaturesAndKeyStatementsWithoutTypes() throws {
         let bytes = Array(typeScriptSample.utf8)
         let lines = try #require(distillSkeleton(bytes: bytes, language: .typescript))
@@ -455,7 +483,7 @@ import Testing
             let first = try #require(SkeletonQuestions(bytes: bytes, language: language, variant: variant))
             let second = try #require(SkeletonQuestions(bytes: bytes, language: language, variant: variant))
             #expect(first.questions == second.questions && first.state == second.state
-                && first.requestBody == second.requestBody, "\(label)")
+                && first.requestBodies == second.requestBodies, "\(label)")
             #expect(Set(first.questions.map(\.id)).count == first.questions.count, "\(label)")
             let lineCount = sourceLines(bytes).count - (bytes.last == 0x0A ? 1 : 0)
             let stateLines = Set(first.state.split(separator: "\n").compactMap { Int($0.prefix { $0 != " " }) })
@@ -471,7 +499,8 @@ import Testing
                         && question.instructions.hasSuffix("`: it calls a function of this file, changes state, produces the result, or decides the main control flow? Logging, error reporting, early exits on failure, value conversion and setup of minor values are not main work.")
                 #expect(shaped, "\(label): \(question.instructions)")
             }
-            let body = try #require(JSONSerialization.jsonObject(with: first.requestBody) as? [String: Any])
+            #expect(first.requestBodies.count == 1, "\(label)")
+            let body = try #require(JSONSerialization.jsonObject(with: first.requestBodies[0]) as? [String: Any])
             #expect(body["model"] as? String == "jev-latest" && body["state"] as? String == first.state)
             let asked = try #require(body["questions"] as? [String: [String: String]])
             #expect(asked.count == first.questions.count)
@@ -488,6 +517,7 @@ import Testing
         fn main() {
             // SENTINEL line comment
             let url = "https://example.com/#x"; // SENTINEL trailing
+            eprintln!("start");
             step(url /* SENTINEL inline */, 2);
             /* SENTINEL
                block */
@@ -510,6 +540,7 @@ import Testing
         export function main(): void {
             // SENTINEL line comment
             const url = "https://example.com/#x"; // SENTINEL trailing
+            console.log("start");
             step(url /* SENTINEL inline */, 2);
             log(url);
         }
@@ -523,6 +554,7 @@ import Testing
         func main() {
             // SENTINEL line comment
             url := "https://example.com/#x" // SENTINEL trailing
+            println("start")
             step(url /* SENTINEL inline */, 2)
             log(url)
         }
@@ -562,8 +594,35 @@ import Testing
         #expect(SkeletonQuestions(bytes: Array(source.utf8), language: .rust) == nil)
         for (label, bytes, language, variant) in try inputs() {
             let questions = try #require(SkeletonQuestions(bytes: bytes, language: language, variant: variant), "\(label)")
-            #expect(questions.requestBody.count <= SkeletonQuestions.maxRequestBytes)
+            #expect(questions.requestBodies.allSatisfy { $0.count <= SkeletonQuestions.maxRequestBytes })
         }
+    }
+
+    /// `count` statements the rules drop, so each is a question.
+    static func manyQuestions(_ count: Int) -> [UInt8] {
+        var source = "fn main() {\n"
+        for index in 0..<count { source += "    let value_\(index) = other::load(\(index));\n" }
+        return Array((source + "    finish();\n}\nfn finish() {}\n").utf8)
+    }
+
+    @Test func questionsOverOneRequestGoInSeveralEachWithTheWholeState() throws {
+        let questions = try #require(SkeletonQuestions(bytes: Self.manyQuestions(600), language: .rust))
+        #expect(questions.questions.count >= 600)
+        #expect((2...SkeletonQuestions.maxRequests).contains(questions.requestBodies.count))
+        var asked: [String: [String: String]] = [:]
+        for data in questions.requestBodies {
+            #expect(data.count <= SkeletonQuestions.maxRequestBytes)
+            let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(body["model"] as? String == "jev-latest" && body["state"] as? String == questions.state)
+            let share = try #require(body["questions"] as? [String: [String: String]])
+            #expect(!share.isEmpty && asked.keys.allSatisfy { share[$0] == nil })
+            asked.merge(share) { first, _ in first }
+        }
+        #expect(asked == Dictionary(uniqueKeysWithValues: questions.questions.map {
+            ($0.id, ["type": "noul", "instructions": $0.instructions])
+        }))
+        // More requests than the limit: nothing is asked.
+        #expect(SkeletonQuestions(bytes: Self.manyQuestions(3200), language: .rust) == nil)
     }
 }
 
