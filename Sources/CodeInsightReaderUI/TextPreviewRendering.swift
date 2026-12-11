@@ -1209,6 +1209,15 @@ private final class PreviewImageAttachment: NSTextAttachment, @unchecked Sendabl
         super.init(coder: coder)
     }
 
+    /// AppKit asks for this on every mouse move inside a selection that holds the image (sharing-service
+    /// items) and builds it by re-encoding `image` as PNG, uncached: an animated 7 MB WebP took 16 s and
+    /// 4 GB each time on the main thread.
+    /// ponytail: images drop out of copied RTFD; return the source bytes here if that is ever wanted.
+    override var fileWrapper: FileWrapper? {
+        get { nil }
+        set {}
+    }
+
     override func attachmentBounds(
         for textContainer: NSTextContainer?,
         proposedLineFragment line: NSRect,
