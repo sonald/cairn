@@ -913,7 +913,6 @@
 "ai.snapshot.worktree" = "Working tree";
 "ai.empty.noProject" = "Open a project to ask about its code.";
 "ai.empty.needsSettings" = "Choose a provider and model in Settings → AI, and add an API key or sign in with ChatGPT, first.";
-"ai.empty.ready" = "Ask about this project's code. The model reads the current snapshot with Cairn's read-only tools; the line above each answer lists what it read, and each piece of code opens in the reader.";
 "ai.helper.missing" = "Cairn's AI helper is missing. In a development build, run scripts/build-ai-helper.sh.";
 "ai.step.list" = "List %@";
 "ai.step.read" = "Read %@";

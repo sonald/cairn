@@ -913,7 +913,6 @@
 "ai.snapshot.worktree" = "工作区";
 "ai.empty.noProject" = "打开项目后可以就它的代码提问。";
 "ai.empty.needsSettings" = "请先在“设置 → AI”中选择服务商和模型，并填写 API 密钥或登录 ChatGPT。";
-"ai.empty.ready" = "就这个项目的代码提问。模型通过 Cairn 的只读工具阅读当前快照；回答上方的一行列出它读过什么，读过的代码点击即可打开。";
 "ai.helper.missing" = "找不到 Cairn 的 AI 辅助程序。开发构建请先运行 scripts/build-ai-helper.sh。";
 "ai.step.list" = "列出 %@";
 "ai.step.read" = "读取 %@";

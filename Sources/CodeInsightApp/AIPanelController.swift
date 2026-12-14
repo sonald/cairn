@@ -280,7 +280,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     private func updatePlaceholder(isEmpty: Bool) {
         let blocker = conversation.blocker(project: appModel.projectRoot)
-        let text: String
+        // A ready, empty panel says nothing: the question field is enough.
+        let text: String?
         var showsSettings = false
         switch blocker {
         case .noProject: text = localized("ai.empty.noProject")
@@ -288,9 +289,9 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             text = localized("ai.empty.needsSettings")
             showsSettings = true
         case .helperMissing: text = localized("ai.helper.missing")
-        case nil: text = localized("ai.empty.ready")
+        case nil: text = nil
         }
-        if isEmpty {
+        if isEmpty, let text {
             placeholder.stringValue = text
             if placeholder.superview == nil { turnsStack.insertArrangedSubview(placeholder, at: 0) }
             if showsSettings, placeholderButton.superview == nil {
