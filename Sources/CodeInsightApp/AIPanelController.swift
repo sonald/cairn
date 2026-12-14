@@ -370,13 +370,29 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     }
 
     /// Links in the answer are the model's text: only snapshot files open.
-    private func open(path: String, line: Int) {
+    private func open(path: String, line: Int?) {
         guard let snapshot = conversation.snapshot, let path = snapshot.resolve(cited: path) else { return }
-        onOpen?(snapshot.url(of: path), offsetsApply ? snapshot.byteOffset(of: path, line: line) : nil)
+        let offset = line.flatMap { offsetsApply ? snapshot.byteOffset(of: path, line: $0) : nil }
+        onOpen?(snapshot.url(of: path), offset)
     }
 
     private func openLink(_ url: URL) {
-        if url.scheme == "https" || url.scheme == "http" { NSWorkspace.shared.open(url) }
+        if url.scheme == "https" || url.scheme == "http" {
+            NSWorkspace.shared.open(url)
+        } else if let cited = Self.citation(in: url) {
+            open(path: cited.path, line: cited.line)
+        }
+    }
+
+    /// Models also cite as Markdown links: `[a.py:12](a.py:12)`,
+    /// `(a.py#L12)` or `(a.py)`. A path that no snapshot file has is
+    /// dropped when opened.
+    static func citation(in url: URL) -> (path: String, line: Int?)? {
+        guard let text = url.relativeString.removingPercentEncoding else { return nil }
+        let parts = text.split(separator: "#", maxSplits: 1).map(String.init)
+        guard let match = parts[0].wholeMatch(of: /(.+?)(?::(\d+)(?:\s*[-–]\s*\d+)?)?/) else { return nil }
+        let fragmentLine = parts.count > 1 ? parts[1].wholeMatch(of: /L(\d+)(?:-L?\d+)?/).flatMap { Int($0.1) } : nil
+        return (String(match.1), match.2.flatMap { Int($0) } ?? fragmentLine)
     }
 }
 
