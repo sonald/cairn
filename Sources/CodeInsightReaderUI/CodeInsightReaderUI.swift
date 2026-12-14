@@ -107,6 +107,10 @@ public final class ReaderTextView {
     /// Activating a block-end label: the header's byte offset. The host
     /// records the jump so Back returns to the brace.
     package var onBlockEndAnnotationActivate: ((UInt32) -> Void)?
+    /// Guides for the displayed document at the tab width they were measured with.
+    private var indentGuideCache: (tabWidth: Int, guides: [IndentGuide])?
+    /// Guide segments from the last background pass, for click and hover hits.
+    private var drawnIndentGuides: [(rect: NSRect, guide: IndentGuide)] = []
     /// A derived text (the Overview skeleton) shows, per line, the number
     /// given here instead of its own; nil draws no number on that line.
     package var gutterLabels: [Int?]? {
@@ -304,9 +308,10 @@ public final class ReaderTextView {
         textView.hoverHandler = { [weak self] point in
             guard let self else { return }
             let annotation = point.flatMap { self.blockEndAnnotation(at: $0) }
-            let tip = annotation?.header
+            let guide = annotation == nil ? point.flatMap { self.indentGuide(at: $0) } : nil
+            let tip = annotation?.header ?? guide.map(self.indentGuideHeader)
             if self.view.toolTip != tip { self.view.toolTip = tip }
-            self.handleHover(at: annotation == nil ? point : nil)
+            self.handleHover(at: annotation == nil && guide == nil ? point : nil)
         }
         textView.escapeHandler = { [weak self] in
             guard let self else { return false }
@@ -324,11 +329,15 @@ public final class ReaderTextView {
             self.drawHighlightRings(in: textView, dirtyRect: rect)
             self.drawQueryHitUnderlines(in: textView, dirtyRect: rect)
             self.drawBracketMatch(in: textView, dirtyRect: rect)
+            self.drawIndentGuides(in: textView, dirtyRect: rect)
             self.drawBlockEndAnnotations(in: textView, dirtyRect: rect)
         }
         textView.annotationClickHandler = { [weak self] point in
-            guard let self, let hit = self.blockEndAnnotation(at: point) else { return false }
-            self.onBlockEndAnnotationActivate?(hit.headerOffset)
+            guard let self,
+                  let offset = self.blockEndAnnotation(at: point)?.headerOffset
+                    ?? self.indentGuide(at: point)?.headerRange.lowerBound
+            else { return false }
+            self.onBlockEndAnnotationActivate?(offset)
             return true
         }
         textView.layoutCompleted = { [weak self] in
@@ -956,6 +965,82 @@ public final class ReaderTextView {
         drawnBlockEndAnnotations.first { $0.rect.insetBy(dx: -2, dy: -2).contains(point) }?.annotation
     }
 
+    // MARK: Indent guides
+
+    private func drawIndentGuides(in textView: NSTextView, dirtyRect: NSRect) {
+        drawnIndentGuides = []
+        guard theme.indentGuides, let document = displayedDocument else { return }
+        let tabWidth = theme.tabWidth
+        if indentGuideCache?.tabWidth != tabWidth {
+            indentGuideCache = (tabWidth, IndentGuides.compute(for: document, tabWidth: tabWidth))
+        }
+        guard let guides = indentGuideCache?.guides, !guides.isEmpty else { return }
+        // One fragment per source line: its band, and where column 0 starts.
+        var rows: [(line: Int, minY: CGFloat, maxY: CGFloat, originX: CGFloat)] = []
+        enumerateVisibleLayoutFragments { fragment, line in
+            let rect = fragmentRectInTextView(fragment)
+            let lines = fragment.textLineFragments
+            let origin = lines.first?.locationForCharacter(at: 0).x ?? 0
+            // The last paragraph also holds the empty line after a final newline.
+            var maxY = rect.maxY
+            if lines.count > 1, let extra = lines.last, extra.characterRange.length == 0 {
+                maxY = rect.minY + extra.typographicBounds.minY
+            }
+            rows.append((line, rect.minY, maxY, rect.minX + origin))
+        }
+        guard let first = rows.first?.line, let last = rows.last?.line else { return }
+        let attributes = baseAttributes
+        let space = (" " as NSString).size(withAttributes: attributes).width
+        let starts = document.lineTable.lineStarts
+        let indents = rows.map {
+            IndentGuides.indent(ofLine: $0.line, starts: starts, bytes: document.bytes, tabWidth: tabWidth)
+        }
+        let active = currentLineNumber.flatMap { IndentGuides.active(in: guides, line: $0) }
+        let color = theme.chromeTertiaryColor
+        for guide in guides where guide.headerLine < last && guide.lastLine >= first {
+            // Merge the rows it passes through into runs, one stroke each.
+            var runs: [(x: CGFloat, minY: CGFloat, maxY: CGFloat)] = []
+            for (index, row) in rows.enumerated()
+            where row.line > guide.headerLine && row.line <= guide.lastLine
+                && IndentGuides.passes(column: guide.column, lineIndent: indents[index]) {
+                let x = (row.originX + CGFloat(guide.column) * space).rounded(.down) + 0.5
+                if let previous = runs.last, previous.x == x, abs(previous.maxY - row.minY) < 0.5 {
+                    runs[runs.count - 1].maxY = row.maxY
+                } else {
+                    runs.append((x, row.minY, row.maxY))
+                }
+            }
+            let isActive = guide == active
+            for run in runs {
+                let rect = NSRect(x: run.x - 3, y: run.minY, width: 6, height: run.maxY - run.minY)
+                drawnIndentGuides.append((rect, guide))
+                guard rect.intersects(dirtyRect) else { continue }
+                let path = NSBezierPath()
+                path.move(to: NSPoint(x: run.x, y: run.minY))
+                path.line(to: NSPoint(x: run.x, y: run.maxY))
+                path.lineWidth = 1
+                // The phase follows absolute y so runs split by a redraw stay in step.
+                path.setLineDash([1, 2], count: 2, phase: run.minY.truncatingRemainder(dividingBy: 3))
+                color.withAlphaComponent(isActive ? 0.9 : 0.4).setStroke()
+                path.stroke()
+            }
+        }
+    }
+
+    private func indentGuide(at point: NSPoint) -> IndentGuide? {
+        // The innermost (last drawn) guide wins where two lie close together.
+        drawnIndentGuides.last { $0.rect.contains(point) }?.guide
+    }
+
+    private func indentGuideHeader(_ guide: IndentGuide) -> String {
+        guard let document = displayedDocument,
+              Int(guide.headerRange.upperBound) <= document.bytes.count
+        else { return "" }
+        return BlockEndAnnotations.normalizedHeader(String(decoding: document.bytes[
+            Int(guide.headerRange.lowerBound)..<Int(guide.headerRange.upperBound)
+        ], as: UTF8.self))
+    }
+
     package static func projectorSelfTestChecks() -> [String: Bool] {
         do {
             let source = "fn outer() {\n    let emoji = \"😀\";\n}\n"
@@ -1187,6 +1272,8 @@ public final class ReaderTextView {
         caretByteOffset = nil
         blockEndAnnotations = BlockEndAnnotations.compute(for: document)
         drawnBlockEndAnnotations = []
+        indentGuideCache = nil
+        drawnIndentGuides = []
         refreshVisibleFoldRegions()
         declarationKindsByLine = Self.declarationKindsByLine(in: document)
         occurrenceSelectionByteOffset = nil
@@ -4393,6 +4480,11 @@ public final class ReaderTextView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = theme.lineHeightMultiple
         var attributes = ReaderFontResolver.shared.resolve(theme: theme).attributes
+        // Tabs land on the character grid, `tabWidth` spaces apart, so indent
+        // guides and the hanging indent line up with tab-indented code (Go).
+        paragraph.tabStops = []
+        paragraph.defaultTabInterval = CGFloat(theme.tabWidth)
+            * (" " as NSString).size(withAttributes: attributes).width
         attributes[.foregroundColor] = theme.foregroundColor
         attributes[.paragraphStyle] = paragraph
         return attributes

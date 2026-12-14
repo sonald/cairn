@@ -103,6 +103,8 @@ func readerSettingsPersistRoundTripThroughInjectedUserDefaults() throws {
     #expect(missingKeys.syntaxFormatting)
     #expect(missingKeys.lineNumbers)
     #expect(!missingKeys.wrapLines)
+    #expect(missingKeys.indentGuides)
+    #expect(missingKeys.tabWidth == 4)
     var expected = ReaderSettings(
         lineHeightMultiple: 1.6,
         fontSize: 17,
@@ -117,6 +119,10 @@ func readerSettingsPersistRoundTripThroughInjectedUserDefaults() throws {
         lineNumbers: false
     )
     expected.wrapLines = true
+    expected.indentGuides = false
+    expected.tabWidth = 8
+    expected.tabWidth = 99
+    #expect(expected.tabWidth == 8, "tab width clamps to its range")
 
     expected.save(to: defaults)
 

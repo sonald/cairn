@@ -683,6 +683,10 @@
 "settings.overviewChangeAge.help" = "A thin column at the strip’s right edge colors lines by their last Git change: darker is more recent, orange is uncommitted. Changes older than a year are left blank.";
 "settings.blockEndAnnotations" = "Label the end of long blocks";
 "settings.blockEndAnnotations.help" = "Rust and TypeScript: after the closing brace of a block of 12 lines or more, show which block it ends. Click the label to go to the block's start.";
+"settings.indentGuides" = "Indent guides";
+"settings.indentGuides.help" = "Dotted lines down each block at its header's indent; the caret's block is darker. Point at a line to see its header, click to go there.";
+"settings.tabWidth" = "Tab width: %lld";
+"settings.tabWidth.help" = "Columns a tab character advances to.";
 "panel.search.word" = "Whole word";
 "panel.search.scope" = "Searched %lld files";
 "main.match.word" = "Whole word";

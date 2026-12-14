@@ -77,7 +77,7 @@ package enum BlockEndAnnotations {
 
     /// One line: leading attribute/decorator/comment lines dropped, runs of
     /// whitespace collapsed to one space.
-    static func normalizedHeader(_ raw: String) -> String {
+    package static func normalizedHeader(_ raw: String) -> String {
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .drop { line in

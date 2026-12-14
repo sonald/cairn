@@ -30,6 +30,7 @@ public struct ReaderTypographyKey: Hashable, Sendable {
     public let lineHeightMultiple: Double
     public let syntaxFormatting: Bool
     public let humanistComments: Bool
+    public let tabWidth: Int
 
     public init(settings: ReaderSettings) {
         codeFont = settings.codeFont
@@ -42,6 +43,7 @@ public struct ReaderTypographyKey: Hashable, Sendable {
         lineHeightMultiple = settings.lineHeightMultiple
         syntaxFormatting = settings.syntaxFormatting
         humanistComments = settings.humanistComments
+        tabWidth = settings.tabWidth
     }
 }
 
@@ -70,6 +72,7 @@ public struct ReaderSettings: Equatable, Sendable {
     }
 
     public static let lineHeightRange = 1.0...2.0
+    public static let tabWidthRange = 1...8
     public static let fontSizeRange = 10.0...24.0
     public static let functionNameDeltaRange = 0.0...8.0
     public static let typeNameDeltaRange = 0.0...6.0
@@ -147,6 +150,14 @@ public struct ReaderSettings: Equatable, Sendable {
     public var hoverDocs: Bool
     /// Name long blocks after their closing `}` (Rust, TypeScript).
     public var blockEndAnnotations: Bool
+    /// Dotted lines down each block's body at its header's indent.
+    public var indentGuides: Bool
+    /// Columns a tab advances to; clamped to `tabWidthRange`.
+    public var tabWidth: Int {
+        get { storedTabWidth }
+        set { storedTabWidth = newValue.clamped(to: Self.tabWidthRange) }
+    }
+    private var storedTabWidth = 4
     /// Show the overview ruler beside the reader's scroller.
     public var overviewRuler: Bool
     /// Color the overview ruler's right edge by when each line last changed (Git).
@@ -197,6 +208,7 @@ public struct ReaderSettings: Equatable, Sendable {
         relativeLineNumbers = false
         hoverDocs = true
         blockEndAnnotations = true
+        indentGuides = true
         overviewRuler = true
         overviewChangeAge = false
         showQuerySuggestions = true
@@ -265,6 +277,10 @@ public struct ReaderSettings: Equatable, Sendable {
         blockEndAnnotations = (defaults.object(forKey: Keys.blockEndAnnotations) as? NSNumber)?
             .boolValue
             ?? true
+        indentGuides = (defaults.object(forKey: Keys.indentGuides) as? NSNumber)?
+            .boolValue
+            ?? true
+        tabWidth = (defaults.object(forKey: Keys.tabWidth) as? NSNumber)?.intValue ?? 4
         overviewRuler = (defaults.object(forKey: Keys.overviewRuler) as? NSNumber)?
             .boolValue
             ?? true
@@ -311,6 +327,8 @@ public struct ReaderSettings: Equatable, Sendable {
         validated.relativeLineNumbers = relativeLineNumbers
         validated.hoverDocs = hoverDocs
         validated.blockEndAnnotations = blockEndAnnotations
+        validated.indentGuides = indentGuides
+        validated.tabWidth = tabWidth
         validated.overviewRuler = overviewRuler
         validated.overviewChangeAge = overviewChangeAge
         validated.showQuerySuggestions = showQuerySuggestions
@@ -359,6 +377,8 @@ public struct ReaderSettings: Equatable, Sendable {
         defaults.set(validated.relativeLineNumbers, forKey: Keys.relativeLineNumbers)
         defaults.set(validated.hoverDocs, forKey: Keys.hoverDocs)
         defaults.set(validated.blockEndAnnotations, forKey: Keys.blockEndAnnotations)
+        defaults.set(validated.indentGuides, forKey: Keys.indentGuides)
+        defaults.set(validated.tabWidth, forKey: Keys.tabWidth)
         defaults.set(validated.overviewRuler, forKey: Keys.overviewRuler)
         defaults.set(validated.overviewChangeAge, forKey: Keys.overviewChangeAge)
         defaults.set(validated.showQuerySuggestions, forKey: Keys.showQuerySuggestions)
@@ -405,6 +425,8 @@ public struct ReaderSettings: Equatable, Sendable {
         static let relativeLineNumbers = "reader.relativeLineNumbers"
         static let hoverDocs = "reader.hoverDocs"
         static let blockEndAnnotations = "reader.blockEndAnnotations"
+        static let indentGuides = "reader.indentGuides"
+        static let tabWidth = "reader.tabWidth"
         static let overviewRuler = "reader.overviewRuler"
         static let overviewChangeAge = "reader.overviewChangeAge"
         static let showQuerySuggestions = "reader.showQuerySuggestions"
@@ -426,6 +448,8 @@ public struct ReaderTheme: Equatable, Sendable {
     public let syntaxFormatting: Bool
     public let humanistComments: Bool
     public let blockEndAnnotations: Bool
+    public let indentGuides: Bool
+    public let tabWidth: Int
     /// The palettes used under a light and a dark system appearance; a fixed
     /// theme uses the same palette for both.
     private let lightPalette: ThemePalette
@@ -448,6 +472,8 @@ public struct ReaderTheme: Equatable, Sendable {
         syntaxFormatting = settings.syntaxFormatting
         humanistComments = settings.humanistComments
         blockEndAnnotations = settings.blockEndAnnotations
+        indentGuides = settings.indentGuides
+        tabWidth = settings.tabWidth
         let quiet = settings.quietSyntax
         if let fixed = ThemeCatalog.entry(for: settings.theme)?.palette(quiet: quiet) {
             lightPalette = fixed

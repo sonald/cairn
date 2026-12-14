@@ -405,6 +405,14 @@ private struct ReaderSettingsView: View {
                         .help(localized("settings.hoverDocs.help"))
                     Toggle(localized("settings.blockEndAnnotations"), isOn: $settings.blockEndAnnotations)
                         .help(localized("settings.blockEndAnnotations.help"))
+                    Toggle(localized("settings.indentGuides"), isOn: $settings.indentGuides)
+                        .help(localized("settings.indentGuides.help"))
+                    Stepper(
+                        localizedFormat("settings.tabWidth", Int64(settings.tabWidth)),
+                        value: $settings.tabWidth,
+                        in: ReaderSettings.tabWidthRange
+                    )
+                    .help(localized("settings.tabWidth.help"))
                     Toggle(localized("settings.overviewRuler"), isOn: $settings.overviewRuler)
                         .help(localized("settings.overviewRuler.help"))
                     Toggle(localized("settings.overviewChangeAge"), isOn: $settings.overviewChangeAge)
