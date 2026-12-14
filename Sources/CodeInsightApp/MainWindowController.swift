@@ -2405,8 +2405,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard chromes[id] != nil else { return false }
         switch contentSurfaceMode {
         case .noProject: return false
-        // Project symbols stay through a non-source preview (B5.4).
-        case .nonSource: if id != .files && id != .symbols { return false }
+        // Project symbols stay through a non-source preview (B5.4); so does
+        // AI, whose answers open Markdown and other non-source files.
+        case .nonSource: if id != .files && id != .symbols && id != .ai { return false }
         case .source, nil: break
         }
         // The split needs width; the bottom zone shares the reader's.
