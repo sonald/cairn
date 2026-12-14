@@ -171,6 +171,9 @@
 "main.overview.refine.network" = "Could not reach the scoring service; the overview keeps its local rules.";
 "main.overview.refine.busy" = "The scoring service is busy; the overview keeps its local rules.";
 "main.overview.refine.failed" = "The scoring service gave no usable answer; the overview keeps its local rules.";
+"main.overview.source.rules" = "This overview follows the local rules; no scoring service was used.";
+"main.overview.source.rules.unscored" = "This overview follows the local rules; the scoring service gave no scores this time.";
+"main.overview.source.scored" = "This overview follows the local rules and scores from %@.";
 "main.height.overview.help" = "Overview shows a Rust, Python, TypeScript, JavaScript or Go file as a skeleton in source order: functions on its main line keep their key statements, the others show only their signatures. Click a line number to read that line in Full. Other files keep only signatures and top-level items";
 "main.hide.definition.context" = "Hide definition context";
 "main.html.preview" = "HTML preview";

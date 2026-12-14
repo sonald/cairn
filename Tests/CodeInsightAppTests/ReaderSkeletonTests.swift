@@ -312,6 +312,7 @@ struct ReaderSkeletonTests {
         controller.setReadingHeightLevel(.overview)
         #expect(controller.selfTestSkeleton?.text == (try ruled(a)))
         #expect(controller.selfTestScoringText == refining)
+        #expect(controller.selfTestSkeletonSourceTip == nil)
         #expect(await waitUntil { fake.callCount == 1 })
         let lines = String(decoding: sources[a]!, as: UTF8.self).components(separatedBy: "\n")
         let helper = try #require(lines.firstIndex { $0.hasPrefix("fn alpha_30(") }) + 1
@@ -324,6 +325,9 @@ struct ReaderSkeletonTests {
         let scoredA = try scored(a)
         #expect(await waitUntil { controller.selfTestSkeleton?.text == scoredA })
         #expect(controller.selfTestScoringText == nil)
+        // The corner icon then says what made it.
+        let byJev = localizedFormat("main.overview.source.scored", localized("settings.scoring.service.jev"))
+        #expect(controller.selfTestSkeletonSourceTip == byJev)
         #expect(controller.selfTestSourceTop.belowHeader == Int(top))
         #expect(notices.isEmpty)
 
@@ -342,6 +346,7 @@ struct ReaderSkeletonTests {
         fake.answer(try answerAll(b))
         try await Task.sleep(for: .milliseconds(300))
         #expect(controller.selfTestSkeleton?.text == (try ruled(outside)))
+        #expect(controller.selfTestSkeletonSourceTip == localized("main.overview.source.rules"))
         #expect(fake.callCount == 2, "a file outside the project was sent")
 
         // Saved scores give the scored skeleton directly, with no request,
@@ -357,6 +362,7 @@ struct ReaderSkeletonTests {
         fresh.setReadingHeightLevel(.overview)
         #expect(fresh.selfTestSkeleton?.text == (try scored(a)))
         #expect(fresh.selfTestScoringText == nil)
+        #expect(fresh.selfTestSkeletonSourceTip == byJev)
         #expect(fake.callCount == 2)
 
         // A failure keeps the rule skeleton and says why once; the same
@@ -366,6 +372,7 @@ struct ReaderSkeletonTests {
         fake.answer(.failure(ScoringClient.Failure.status(529)))
         #expect(await waitUntil { controller.selfTestScoringText == nil })
         #expect(controller.selfTestSkeleton?.text == (try ruled(failing)))
+        #expect(controller.selfTestSkeletonSourceTip == localized("main.overview.source.rules.unscored"))
         #expect(notices == [localized("main.overview.refine.busy")])
         controller.setReadingHeightLevel(.full)
         controller.setReadingHeightLevel(.overview)

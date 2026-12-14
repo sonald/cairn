@@ -482,6 +482,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var scoringSkipped: Set<SkeletonSource> = []
     /// "Refining the overview…", in the skeleton's top trailing corner.
     private let scoringIndicator = NSStackView()
+    /// Says in the same corner what made the shown skeleton; hovering gives the details.
+    private let skeletonSourceIcon = NSImageView()
+    /// The service that scored the shown skeleton; nil when the rules alone made it.
+    private var shownSkeletonScorer: SkeletonQuestions.Service?
     /// Where to land once a pending skeleton arrives.
     private var pendingSkeletonLanding: (line: Int, marks: Bool)?
     /// Shown over the overlay while a large file's skeleton distils.
@@ -1686,6 +1690,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         skeletonReader?.apply(settings: settings)
         skeletonScrollView.backgroundColor = readerTheme.backgroundColor
         scoringIndicator.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
+        skeletonSourceIcon.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
         showsOverviewRuler = settings.overviewRuler
         updateOverviewRulerVisibility()
         readingSetView.apply(settings: settings)
@@ -3534,10 +3539,12 @@ extension ReaderViewController {
             reader.gutterLabels = overview.map.ranges.map { $0?.lowerBound }
             reader.display(document: overview.document)
             shownSkeleton = (document.contentID, overview)
+            shownSkeletonScorer = entry.scored ? overviewScoring?.service() : nil
         }
         skeletonPendingLabel.isHidden = true
         showSkeletonOverlay()
         if scoring, !entry.scored { startScoring(document) }
+        updateSkeletonSourceIcon()
         let lineStarts = overview.document.lineTable.lineStarts
         guard let row = sourceLine.flatMap(overview.map.row(forSourceLine:)) ?? (replaced ? 0 : nil),
               lineStarts.indices.contains(row)
@@ -3673,6 +3680,26 @@ extension ReaderViewController {
         case .cancelled:
             break
         }
+        updateSkeletonSourceIcon()
+    }
+
+    /// Sparkles for a scored skeleton, a list for the rules alone; hidden
+    /// while the request runs, whose indicator takes the corner.
+    private func updateSkeletonSourceIcon() {
+        guard isShowingSkeleton, let shown = shownSkeleton, scoringIndicator.isHidden
+        else { return skeletonSourceIcon.isHidden = true }
+        let tip = if let scorer = shownSkeletonScorer {
+            localizedFormat("main.overview.source.scored", localized("settings.scoring.service.\(scorer.rawValue)"))
+        } else if scoringSkipped.contains(where: { $0.contentID == shown.source }) {
+            localized("main.overview.source.rules.unscored")
+        } else {
+            localized("main.overview.source.rules")
+        }
+        skeletonSourceIcon.image = NSImage(
+            systemSymbolName: shownSkeletonScorer == nil ? "list.bullet.indent" : "sparkles", accessibilityDescription: tip
+        )
+        skeletonSourceIcon.toolTip = tip
+        skeletonSourceIcon.isHidden = false
     }
 
     private static func scoringFailure(_ error: any Error) -> String {
@@ -3759,6 +3786,20 @@ extension ReaderViewController {
             scoringIndicator.topAnchor.constraint(equalTo: readerArea.topAnchor, constant: 8),
             scoringIndicator.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor, constant: -24),
         ])
+        skeletonSourceIcon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
+        skeletonSourceIcon.contentTintColor = .secondaryLabelColor
+        skeletonSourceIcon.wantsLayer = true
+        skeletonSourceIcon.layer?.cornerRadius = 6
+        skeletonSourceIcon.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
+        skeletonSourceIcon.isHidden = true
+        skeletonSourceIcon.translatesAutoresizingMaskIntoConstraints = false
+        readerArea.addSubview(skeletonSourceIcon)
+        NSLayoutConstraint.activate([
+            skeletonSourceIcon.topAnchor.constraint(equalTo: readerArea.topAnchor, constant: 8),
+            skeletonSourceIcon.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor, constant: -24),
+            skeletonSourceIcon.widthAnchor.constraint(equalToConstant: 22),
+            skeletonSourceIcon.heightAnchor.constraint(equalToConstant: 22),
+        ])
         skeletonReader = reader
     }
 
@@ -3793,6 +3834,7 @@ extension ReaderViewController {
         }
         skeletonPendingLabel.isHidden = shownSkeleton != nil
         showSkeletonOverlay()
+        updateSkeletonSourceIcon()
     }
 
     private func finishSkeleton(_ overview: SkeletonOverview?, for document: ReaderDocument, scored: Bool) {
@@ -3838,6 +3880,7 @@ extension ReaderViewController {
         pendingSkeletonLanding = nil
         skeletonReturn = nil
         cancelScoring()
+        skeletonSourceIcon.isHidden = true
         skeletonPendingLabel.isHidden = true
         guard !skeletonScrollView.isHidden else { return }
         skeletonScrollView.isHidden = true
@@ -3920,6 +3963,11 @@ extension ReaderViewController {
     var selfTestScoringText: String? {
         guard isShowingSkeleton, !scoringIndicator.isHidden else { return nil }
         return scoringIndicator.views.compactMap { ($0 as? NSTextField)?.stringValue }.first
+    }
+
+    /// The source icon's hover text while it shows over the skeleton.
+    var selfTestSkeletonSourceTip: String? {
+        isShowingSkeleton && !skeletonSourceIcon.isHidden ? skeletonSourceIcon.toolTip : nil
     }
 
     /// Opens the skeleton's context menu on a line: titles and enabled states.

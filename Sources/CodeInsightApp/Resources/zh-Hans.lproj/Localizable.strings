@@ -171,6 +171,9 @@
 "main.overview.refine.network" = "无法连接评分服务，概览保持本地规则版本。";
 "main.overview.refine.busy" = "评分服务繁忙，概览保持本地规则版本。";
 "main.overview.refine.failed" = "评分服务没有给出可用的结果，概览保持本地规则版本。";
+"main.overview.source.rules" = "概览由本地规则生成，没有使用评分服务。";
+"main.overview.source.rules.unscored" = "概览由本地规则生成；评分服务这次没有给出评分。";
+"main.overview.source.scored" = "概览由本地规则加 %@ 的评分生成。";
 "main.height.overview.help" = "概览把 Rust、Python、TypeScript、JavaScript 和 Go 文件按源码顺序显示为骨架：主线上的函数保留关键语句，其余函数只列签名。点击行号可在完整视图中阅读该行。其他文件仅保留签名和顶层项";
 "main.hide.definition.context" = "隐藏定义上下文";
 "main.html.preview" = "HTML 预览";
