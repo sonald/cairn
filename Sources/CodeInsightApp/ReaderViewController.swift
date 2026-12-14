@@ -534,6 +534,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var readerTheme = ReaderTheme(settings: ReaderSettings())
     private var scopeHeaderByteOffset: UInt32?
     nonisolated(unsafe) private var liveScrollObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var remoteImageObserver: NSObjectProtocol?
 
     init(showsCompareControls: Bool = false, derivedDataStore: ReaderDerivedDataStore = ReaderDerivedDataStore()) {
         textView = ReaderTextView(derivedDataStore: derivedDataStore)
@@ -618,6 +619,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         if let liveScrollObserver {
             NotificationCenter.default.removeObserver(liveScrollObserver)
         }
+        if let remoteImageObserver {
+            NotificationCenter.default.removeObserver(remoteImageObserver)
+        }
     }
 
     override func loadView() {
@@ -637,6 +641,19 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             Task { @MainActor [weak self] in
                 self?.textView.didLiveScrollWhileFocused()
                 self?.onLiveScroll?()
+            }
+        }
+        // Remote images in a Markdown preview arrive after it renders; the placeholders keep the text, so restyle.
+        remoteImageObserver = NotificationCenter.default.addObserver(
+            forName: RemotePreviewImages.didLoad,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.previewReader == nil,
+                      let textView = (self.previewView as? NSScrollView)?.documentView as? MarkdownPreviewTextView
+                else { return }
+                _ = self.restylePreviewText(textView)
             }
         }
 

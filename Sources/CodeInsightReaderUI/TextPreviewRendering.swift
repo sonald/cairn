@@ -400,7 +400,7 @@ package extension NSAttributedString.Key {
 
 /// Renders CommonMark/GFM (via Foundation's parser) into a native reading
 /// layout: typographic hierarchy, highlighted fenced code, quote bars, real
-/// tables, task lists, front matter and local images.
+/// tables, task lists, front matter and images (remote ones fetched in the background).
 @MainActor
 package struct MarkdownPreviewRenderer {
     package let theme: ReaderTheme
@@ -838,11 +838,19 @@ package struct MarkdownPreviewRenderer {
             text = "\u{2028}"
         }
         if let imageURL = run?.imageURL {
-            if let attachment = imageAttachment(imageURL, width: nil, inset: imageInset) {
-                paragraph.append(NSAttributedString(attachment: attachment))
+            text = "🖼 " + text
+            let alt = NSAttributedString(string: text, attributes: [
+                .font: NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask),
+                .foregroundColor: theme.chromeSecondaryColor,
+            ])
+            if let attachment = imageAttachment(imageURL, width: nil, inset: imageInset, alt: alt) {
+                let image = NSMutableAttributedString(attachment: attachment)
+                if let link = run?.link {
+                    image.addAttribute(.link, value: link, range: NSRange(location: 0, length: image.length))
+                }
+                paragraph.append(image)
                 return
             }
-            text = "🖼 " + text
         }
         var font = baseFont
         var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: color]
@@ -1145,10 +1153,14 @@ package struct MarkdownPreviewRenderer {
             return
         case "img":
             let width = Self.htmlAttribute("width", node)
+            var altAttributes = attributes
+            altAttributes[.foregroundColor] = theme.chromeSecondaryColor
+            altAttributes[.link] = nil
+            let alt = NSAttributedString(string: Self.htmlAttribute("alt", node) ?? "", attributes: altAttributes)
             if let source = Self.htmlAttribute("src", node), !source.isEmpty,
                let url = URL(string: source, relativeTo: baseURL),
                let attachment = imageAttachment(url, width: width.flatMap(Double.init).map { CGFloat($0) },
-                                                percentage: Self.htmlPercentage(width)) {
+                                                percentage: Self.htmlPercentage(width), alt: alt) {
                 let image = NSMutableAttributedString(attachment: attachment)
                 if let link = attributes[.link] {
                     image.addAttribute(.link, value: link, range: NSRange(location: 0, length: image.length))
@@ -1243,13 +1255,27 @@ package struct MarkdownPreviewRenderer {
         return CGFloat(min(100, number))
     }
 
-    /// Local images and base64 data URLs only: previews never reach the network.
+    /// Local images, base64 data URLs and remote images. A remote image not fetched yet, or that
+    /// failed, shows `alt` drawn as an image, so the text stays the same when the bytes arrive and
+    /// hosts can restyle in place (folds and selection kept).
     private func imageAttachment(
-        _ url: URL, width: CGFloat?, percentage: CGFloat? = nil, inset: CGFloat = 0
+        _ url: URL, width: CGFloat?, percentage: CGFloat? = nil, inset: CGFloat = 0, alt: NSAttributedString
     ) -> NSTextAttachment? {
         guard loadsImages else { return nil }
         let data: Data?
-        if url.scheme == "data" {
+        if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
+            guard let remote = RemotePreviewImages.data(for: url), let image = NSImage(data: remote),
+                  image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0
+            else {
+                let placeholder = NSImage(size: alt.size(), flipped: false) { rect in
+                    alt.draw(in: rect)
+                    return true
+                }
+                return PreviewImageAttachment(image: placeholder, animation: nil, width: nil, percentage: nil,
+                                              inset: inset)
+            }
+            data = remote
+        } else if url.scheme == "data" {
             let string = url.absoluteString
             data = string.utf8.count < 27_000_000
                 ? string.range(of: ";base64,").flatMap { Data(base64Encoded: String(string[$0.upperBound...])) }
@@ -1265,6 +1291,38 @@ package struct MarkdownPreviewRenderer {
         let frames = CGImageSourceCreateWithData(data as CFData, nil).map(CGImageSourceGetCount) ?? 0
         return PreviewImageAttachment(image: image, animation: frames > 1 ? data : nil,
                                       width: width, percentage: percentage, inset: inset)
+    }
+}
+
+/// Remote images in previews, fetched once per launch (and through `URLCache`). Until the bytes
+/// arrive previews show the alt text; then `didLoad` asks hosts to render again.
+@MainActor
+package enum RemotePreviewImages {
+    package static let didLoad = Notification.Name("CairnRemotePreviewImageDidLoad")
+    // ponytail: a failed fetch is cached empty and not retried until the cache evicts it or the app relaunches.
+    private static let cache = NSCache<NSURL, NSData>()
+    private static var pending: Set<URL> = []
+    private static var notifyScheduled = false
+
+    /// The bytes if they arrived (empty after a failure); otherwise starts the fetch and returns nil.
+    static func data(for url: URL) -> Data? {
+        if let data = cache.object(forKey: url as NSURL) { return data as Data }
+        guard pending.insert(url).inserted else { return nil }
+        Task {
+            let request = URLRequest(url: url, timeoutInterval: 15)
+            let data = try? await URLSession.shared.data(for: request)
+            let ok = (data?.1 as? HTTPURLResponse).map { (200..<300).contains($0.statusCode) } ?? false
+            let bytes = ok && (data?.0.count ?? .max) < 20_000_000 ? data?.0 : nil
+            pending.remove(url)
+            cache.setObject((bytes ?? Data()) as NSData, forKey: url as NSURL)
+            // One re-render for images that arrive together, not one each.
+            guard bytes != nil, !notifyScheduled else { return }
+            notifyScheduled = true
+            try? await Task.sleep(for: .milliseconds(150))
+            notifyScheduled = false
+            NotificationCenter.default.post(name: didLoad, object: nil)
+        }
+        return nil
     }
 }
 

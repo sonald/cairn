@@ -64,7 +64,7 @@ struct MarkdownPreviewRendererTests {
         #expect(anchored("missing") == nil)
     }
 
-    @Test func readmeHTMLPreservesHeadingParagraphsAndOfflineBadgeText() throws {
+    @Test func readmeHTMLPreservesHeadingParagraphsAndLinksRemoteBadges() throws {
         let file = URL(fileURLWithPath: "/project/README.md")
         let renderer = MarkdownPreviewRenderer(theme: ReaderTheme(settings: ReaderSettings()), baseURL: file)
         let output = try #require(renderer.render("""
@@ -89,7 +89,7 @@ struct MarkdownPreviewRendererTests {
         #expect(title.location < markdownHeading.location)
         #expect(output.attribute(.markdownHeadingLevel, at: title.location, effectiveRange: nil) as? Int == 1)
         #expect(output.attribute(.markdownHeadingLevel, at: markdownHeading.location, effectiveRange: nil) as? Int == 2)
-        for paragraph in ["A short introduction.", "See details.", "Offline badge"] {
+        for paragraph in ["A short introduction.", "See details.", "\u{FFFC}"] {
             let range = text.range(of: paragraph)
             try #require(range.location != NSNotFound)
             #expect(output.attribute(.markdownHeadingLevel, at: range.location, effectiveRange: nil) == nil)
@@ -98,7 +98,11 @@ struct MarkdownPreviewRendererTests {
         }
         let link = output.attribute(.link, at: text.range(of: "details").location, effectiveRange: nil) as? URL
         #expect(link?.fragment == "demo-1")
-        #expect(!output.string.contains("\u{FFFC}"))
+        // The remote badge is an image (its alt text until the bytes arrive) that keeps its link.
+        let badge = text.range(of: "\u{FFFC}").location
+        #expect(output.attribute(.attachment, at: badge, effectiveRange: nil) is PreviewImageAttachment)
+        #expect((output.attribute(.link, at: badge, effectiveRange: nil) as? URL)?.host == "example.invalid")
+        #expect(!output.string.contains("Offline badge"))
         #expect(!output.string.contains("hiddenScriptContent"))
     }
 
@@ -321,4 +325,45 @@ struct MarkdownPreviewRendererTests {
     let first = attachments[0].image
     try await Task.sleep(for: .milliseconds(300))
     #expect(attachments[0].image === first)
+}
+
+/// Serves a 6×3 PNG for `https://stub.invalid/…`.
+private final class StubImageProtocol: URLProtocol {
+    nonisolated(unsafe) static var png = Data()
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "stub.invalid" }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Self.png)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+/// A remote image renders as its alt text first, then, once fetched, as the image at the same
+/// place: the text is unchanged, so the preview restyles in place.
+@MainActor
+@Test func remoteImageReplacesItsPlaceholderWithoutChangingTheText() async throws {
+    let image = NSImage(size: NSSize(width: 6, height: 3), flipped: false) { rect in
+        NSColor.red.setFill(); rect.fill(); return true
+    }
+    let tiff = try #require(image.tiffRepresentation)
+    StubImageProtocol.png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+    URLProtocol.registerClass(StubImageProtocol.self)
+    defer { URLProtocol.unregisterClass(StubImageProtocol.self) }
+    let source = "A ![badge](https://stub.invalid/\(UUID().uuidString).png) B"
+    let renderer = MarkdownPreviewRenderer(theme: ReaderTheme(settings: ReaderSettings()), baseURL: nil)
+    func imageSize(_ output: NSAttributedString) -> NSSize? {
+        let index = (output.string as NSString).range(of: "\u{FFFC}").location
+        guard index != NSNotFound else { return nil }
+        return (output.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment)?.image?.size
+    }
+    let loaded = NotificationCenter.default.notifications(named: RemotePreviewImages.didLoad)
+    let before = try #require(renderer.render(source))
+    #expect(imageSize(before) != NSSize(width: 6, height: 3))
+    for await _ in loaded { break }
+    let after = try #require(renderer.render(source))
+    #expect(after.string == before.string)
+    #expect(imageSize(after) == NSSize(width: 6, height: 3))
 }
