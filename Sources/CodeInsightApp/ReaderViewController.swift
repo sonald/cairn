@@ -301,9 +301,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     /// R4: USER caret movement (mouse selection, arrow keys) drives the lens;
     /// programmatic navigation/restores do not (the owner debounces).
     var onCaretFollow: ((UInt32) -> Void)?
-    /// The user moved the caret in the Overview skeleton. It carries no
-    /// offset: skeleton offsets are not source offsets.
-    var onSkeletonCaret: (() -> Void)?
+    /// The user clicked or moved the caret in the Overview skeleton. Skeleton
+    /// offsets are not source offsets, so it carries the source offsets the
+    /// caret stands for: the identifier under it, and the start of its row's code.
+    var onSkeletonCaret: ((_ symbol: UInt32?, _ line: UInt32?, _ click: Bool) -> Void)?
     /// The identifier under the pointer, or `nil` over anything else.
     var onHover: ((ReaderHoverRequest?) -> Void)?
     /// ⌥-click: show documentation now.
@@ -3726,7 +3727,19 @@ extension ReaderViewController {
         reader.configureGutter(in: skeletonScrollView, lineNumbers: previewSettings.lineNumbers)
         reader.onGutterLineClick = { [weak self] line in self?.openSourceLine(fromSkeletonLine: line) }
         reader.onViewportChange = { [weak self] in self?.scheduleReadingPositionChange() }
-        reader.onUserCaretChange = { [weak self] _ in self?.onSkeletonCaret?() }
+        reader.onUserCaretChange = { [weak self] offset in
+            guard let self else { return }
+            let source = skeletonSourceOffsets(at: offset)
+            onSkeletonCaret?(source.symbol, source.line, false)
+        }
+        // A plain click reports no caret change, as in the source reader.
+        reader.onClick = { [weak self, weak reader] index, modifiers in
+            guard let self, modifiers.intersection([.command, .option, .control, .shift]).isEmpty,
+                  let offset = reader?.byteOffset(forCharacterIndex: index)
+            else { return }
+            let source = skeletonSourceOffsets(at: offset)
+            onSkeletonCaret?(source.symbol, source.line, true)
+        }
         let menu = NSMenu()
         menu.autoenablesItems = false
         let copy = NSMenuItem(title: localized("app.menu.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "")
@@ -4018,6 +4031,26 @@ extension ReaderViewController {
               let line = skeletonReader?.displayedLineTable?.lineColumn(at: skeletonOffset)?.line
         else { return nil }
         return map.sourceLine(ofRow: Int(line) - 1)
+    }
+
+    /// The source offsets a skeleton caret stands for: where the identifier
+    /// under it first occurs in its row's source lines, and where that row's
+    /// code starts. A blank row stands for neither.
+    // ponytail: first occurrence in the row's lines; a shadowed name can pick the other binding.
+    private func skeletonSourceOffsets(at skeletonOffset: UInt32) -> (symbol: UInt32?, line: UInt32?) {
+        guard let map = shownSkeleton?.overview.map, let reader = skeletonReader,
+              let row = reader.displayedLineTable?.lineColumn(at: skeletonOffset).map({ Int($0.line) - 1 }),
+              map.ranges.indices.contains(row), let lines = map.ranges[row],
+              let start = sourceLineStart(lines.lowerBound), let document = displayedDocument
+        else { return (nil, nil) }
+        let end = sourceLineStart(lines.upperBound + 1) ?? UInt32(document.bytes.count)
+        // A caret at a name's trailing edge still stands for that name.
+        let name = reader.identifier(atByteOffset: skeletonOffset)
+            ?? (skeletonOffset > 0 ? reader.identifier(atByteOffset: skeletonOffset - 1) : nil)
+        let symbol = name.flatMap {
+            textView.firstOccurrence(ofName: $0, in: start..<max(start, end))
+        }
+        return (symbol, sourceLineStart(lines.lowerBound, skippingIndent: true))
     }
 
     private func sourceLineNumber(at byteOffset: UInt32) -> Int? {

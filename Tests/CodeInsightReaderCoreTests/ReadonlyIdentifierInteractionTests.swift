@@ -212,3 +212,15 @@ func readonlyIdentifierDroppedReaderCancelsUnpublishedSubscription() async {
     #expect(await store.statistics.subscriptionCount == 0)
     #expect(await store.statistics.entryCount == 0)
 }
+
+@MainActor
+@Test
+func firstOccurrenceOfANameStaysInsideTheGivenRange() async {
+    let reader = ReaderTextView()
+    reader.display(document: ReaderDocument(bytes: Array("alpha beta\nalpha beta\n".utf8)))
+    await reader.waitForIdentifierPreparation()
+    #expect(reader.firstOccurrence(ofName: "beta", in: 0..<11) == 6)
+    #expect(reader.firstOccurrence(ofName: "alpha", in: 11..<22) == 11)
+    #expect(reader.firstOccurrence(ofName: "alpha", in: 1..<11) == nil)
+    #expect(reader.firstOccurrence(ofName: "gamma", in: 0..<22) == nil)
+}

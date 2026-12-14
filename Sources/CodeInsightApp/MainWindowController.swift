@@ -590,7 +590,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 handleReaderCaret(offset: offset, from: reader)
             }
         }
-        readerController.onSkeletonCaret = { [weak self] in self?.noteFocus(.primary) }
+        readerController.onSkeletonCaret = { [weak self] symbol, line, click in
+            guard let self else { return }
+            noteFocus(.primary)
+            // The lens follows the skeleton as it follows the source: the
+            // identifier in symbol mode, the row's scope in enclosing mode.
+            guard let offset = model.contextWindow.tracking == .enclosing ? line : symbol else { return }
+            if click {
+                handleReaderClick(offset: offset, commandClick: false, from: readerController)
+            } else {
+                handleReaderCaret(offset: offset, from: readerController)
+            }
+        }
         // Only the primary reader scores Overview skeletons; split and compare panes never send.
         readerController.overviewScoring = OverviewScoring(allows: { [weak self] url in
             self?.allowsOverviewScoring(url) ?? false

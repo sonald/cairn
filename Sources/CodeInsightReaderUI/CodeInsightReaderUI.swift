@@ -710,6 +710,11 @@ public final class ReaderTextView {
         preparedIdentifierIndex?.occurrences(named: name).count
     }
 
+    /// Where `name` first occurs starting inside `range`; nil until prepared.
+    public func firstOccurrence(ofName name: String, in range: Range<UInt32>) -> UInt32? {
+        preparedIdentifierIndex?.occurrences(named: name).first { range.contains($0.lowerBound) }?.lowerBound
+    }
+
     /// Moves to the next (or previous) occurrence of `name`, wrapping around.
     @discardableResult
     public func revealOccurrence(ofName name: String, backwards: Bool) -> Bool {
