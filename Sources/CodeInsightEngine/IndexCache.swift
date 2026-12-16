@@ -525,7 +525,7 @@ final class IndexCache: @unchecked Sendable {
                 for: .applicationSupportDirectory,
                 in: .userDomainMask
             ).first?.appendingPathComponent("CodeInsight/index-cache", isDirectory: true)
-            ?? FileManager.default.homeDirectoryForCurrentUser
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
                 .appendingPathComponent(
                     "Library/Application Support/CodeInsight/index-cache",
                     isDirectory: true

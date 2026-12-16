@@ -1,3 +1,4 @@
+#if os(macOS)
 import CodeInsightCore
 import CodeInsightGit
 import Foundation
@@ -279,3 +280,4 @@ public struct RemoteOrigin: Encodable, Equatable, Hashable, Sendable {
         let path: String
     }
 }
+#endif

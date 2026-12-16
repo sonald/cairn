@@ -77,13 +77,18 @@ public struct DependencySetup: Equatable, Sendable {
         case .go:
             // A vendored unit has its dependencies; without `go.sum` the
             // download would not be pinned by the repository.
+            #if os(macOS)
             let vendored = exists(unit.appendingPathComponent("vendor"), true)
             let modules = goModules(unitRoot: unit)
             let summed = !modules.isEmpty && modules.allSatisfy {
                 exists($0.appendingPathComponent("go.sum"), false)
             }
+            let canDownload = summed && !vendored
+            #else
+            let canDownload = false
+            #endif
             return DependencySetup(
-                command: "go mod download", directory: unit, runsInApp: summed && !vendored,
+                command: "go mod download", directory: unit, runsInApp: canDownload,
                 language: language, unitRoot: unit
             )
         default:
@@ -94,10 +99,11 @@ public struct DependencySetup: Equatable, Sendable {
     /// The same install for a remote project: a command to copy into a
     /// terminal that runs it over ssh in `directory` on `host`. Cairn runs
     /// nothing there itself.
-    public func onRemote(host: String, directory: String) -> DependencySetup {
+    public func onRemote(host: String, directory: String, port: UInt16 = 22) -> DependencySetup {
         func quoted(_ text: String) -> String { "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+        let ssh = port == 22 ? "ssh -t" : "ssh -t -p \(port)"
         var setup = DependencySetup(
-            command: "ssh -t \(quoted(host)) \(quoted("cd \(quoted(directory)) && \(command)"))",
+            command: "\(ssh) \(quoted(host)) \(quoted("cd \(quoted(directory)) && \(command)"))",
             directory: URL(fileURLWithPath: directory, isDirectory: true),
             runsInApp: false,
             language: language,
@@ -107,6 +113,7 @@ public struct DependencySetup: Equatable, Sendable {
         return setup
     }
 
+    #if os(macOS)
     /// Whether a user install has landed since analysis started. Rust has
     /// no cheap marker; its download restarts analysis itself.
     public var isInstalled: Bool {
@@ -246,6 +253,7 @@ public struct DependencySetup: Equatable, Sendable {
             )
         }
     }
+    #endif
 }
 
 /// The modules a Go unit downloads for: each `use` directory of its

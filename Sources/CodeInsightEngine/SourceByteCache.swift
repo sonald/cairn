@@ -65,7 +65,7 @@ public final class SourceByteCache: @unchecked Sendable {
         }
     }
 
-    func cachedBytes(_ contentID: ContentID) -> [UInt8]? {
+    package func cachedBytes(_ contentID: ContentID) -> [UInt8]? {
         lock.withLock {
             guard let entry = entries[contentID] else { return nil }
             clock += 1
@@ -86,11 +86,12 @@ public final class SourceByteCache: @unchecked Sendable {
         let bytes: [UInt8]
         do {
             bytes = try read()
-        } catch let failure as SSHTransport.Failure where failure.isConnectionLoss {
+        } catch {
+            #if os(macOS)
             // A lost link is not a missing source: callers that would record
             // the file as unavailable must fail (and say so) instead.
-            throw failure
-        } catch {
+            if let failure = error as? SSHTransport.Failure, failure.isConnectionLoss { throw failure }
+            #endif
             throw Unavailable(contentID: contentID, reason: error.localizedDescription)
         }
         guard !verifying || ContentID.sha256(of: bytes) == contentID else {
@@ -102,7 +103,7 @@ public final class SourceByteCache: @unchecked Sendable {
 
     /// The caller vouches that `bytes` hash to `contentID`. An entry larger
     /// than the whole budget is not kept.
-    func insert(_ bytes: [UInt8], for contentID: ContentID) {
+    package func insert(_ bytes: [UInt8], for contentID: ContentID) {
         guard bytes.count <= budget else { return }
         lock.withLock {
             clock += 1

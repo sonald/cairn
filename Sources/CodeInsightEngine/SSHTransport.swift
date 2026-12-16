@@ -1,3 +1,4 @@
+#if os(macOS)
 import CProcessGuard
 import CZstd
 import CodeInsightCore
@@ -1206,3 +1207,4 @@ while IFS= read -r -d '' op; do
   esac
 done
 """#
+#endif

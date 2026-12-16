@@ -423,7 +423,7 @@ public final class CheckoutStore: @unchecked Sendable {
         let applicationSupport = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        ).first ?? URL.homeDirectory
             .appendingPathComponent("Library/Application Support", isDirectory: true)
         return applicationSupport.appendingPathComponent(
             "CodeInsight/checkouts",

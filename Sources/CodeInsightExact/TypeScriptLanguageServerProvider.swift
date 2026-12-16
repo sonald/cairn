@@ -2,7 +2,7 @@ import CodeInsightCore
 import CodeInsightGit
 import Foundation
 
-public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked Sendable {
+public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
     public static let supportedCapabilities: ExactCapabilities = [
         .definition,
         .implementations,
@@ -12,6 +12,7 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
         .typeDefinition,
     ]
 
+    #if os(macOS)
     public let language: LanguageID = .typescript
     public let capabilities: ExactCapabilities =
         TypeScriptLanguageServerProvider.supportedCapabilities
@@ -305,6 +306,7 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
         Self.initializationOptions(tsserverPath: tsserverURL)
     }
 
+    #endif
     static func initializationOptions(
         tsserverPath: URL
     ) -> [String: Any] {
@@ -320,6 +322,7 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
         ]
     }
 
+    #if os(macOS)
     /// A commit's borrowed `node_modules` is labelled as borrowed; otherwise
     /// packages count as missing unless `node_modules` sits in the unit
     /// root or one of its ancestors, as Node resolves them.
@@ -386,6 +389,7 @@ public final class TypeScriptLanguageServerProvider: ExactProvider, @unchecked S
             throw error
         }
     }
+    #endif
 }
 
 extension LSPLanguageSpec {
@@ -426,3 +430,7 @@ extension LSPLanguageSpec {
         )
     }
 }
+
+#if os(macOS)
+extension TypeScriptLanguageServerProvider: ExactProvider {}
+#endif

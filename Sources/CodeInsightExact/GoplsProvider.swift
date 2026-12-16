@@ -2,7 +2,7 @@ import CodeInsightCore
 import CodeInsightGit
 import Foundation
 
-public final class GoplsProvider: ExactProvider, @unchecked Sendable {
+public final class GoplsProvider: @unchecked Sendable {
     public static let supportedCapabilities: ExactCapabilities = [
         .definition,
         .references,
@@ -12,6 +12,7 @@ public final class GoplsProvider: ExactProvider, @unchecked Sendable {
         .typeDefinition,
     ]
 
+    #if os(macOS)
     public let language: LanguageID = .go
     public let capabilities: ExactCapabilities = GoplsProvider.supportedCapabilities
     public let toolVersion: String
@@ -276,6 +277,7 @@ public final class GoplsProvider: ExactProvider, @unchecked Sendable {
             throw error
         }
     }
+    #endif
 }
 
 extension LSPLanguageSpec {
@@ -383,3 +385,7 @@ func goplsUnavailableReason(_ diagnostic: String) -> String? {
     diagnostic.firstMatch(of: #/\S+ requires go >= \S+ \(running go [^)]*\)/#)
         .map { String($0.output) }
 }
+
+#if os(macOS)
+extension GoplsProvider: ExactProvider {}
+#endif

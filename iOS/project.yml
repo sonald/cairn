@@ -1,0 +1,154 @@
+name: Cairn
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  developmentLanguage: en
+settings:
+  SWIFT_VERSION: "5.0"
+  ARCHS: arm64
+  OTHER_SWIFT_FLAGS: "$(inherited) -package-name Cairn"
+  SWIFT_INCLUDE_PATHS: "$(SRCROOT)/Modules $(SRCROOT)/../Sources/CLibGit2"
+  HEADER_SEARCH_PATHS:
+    - "$(SRCROOT)/../Sources/CTreeSitter/include"
+    - "$(SRCROOT)/../Sources/CTreeSitterTypeScript/typescript/src"
+    - "$(SRCROOT)/.build/git2/$(PLATFORM_NAME)/include"
+  USE_HEADERMAP: NO
+  ENABLE_USER_SCRIPT_SANDBOXING: YES
+targetTemplates:
+  library:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ../Sources/${target_name}
+        includes: ["**/*.swift"]
+  extractor:
+    templates: [library]
+    dependencies:
+      - target: CodeInsightCore
+      - target: TreeSitterKit
+targets:
+  CSSH2:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: .build/libssh2/src
+        includes: ["*.c"]
+    dependencies:
+      - framework: .build/OpenSSL.Package.xcframework
+        embed: false
+    settings:
+      HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/.build/libssh2/include"
+      GCC_PREPROCESSOR_DEFINITIONS: >-
+        $(inherited) HAVE_LIBSSL LIBSSH2_OPENSSL HAVE_LIBZ LIBSSH2_HAVE_ZLIB
+        STDC_HEADERS HAVE_STDLIB_H HAVE_STDIO_H HAVE_INTTYPES_H HAVE_UNISTD_H
+        HAVE_ALLOCA HAVE_ALLOCA_H HAVE_ARPA_INET_H HAVE_NETINET_IN_H HAVE_SYS_SOCKET_H
+        HAVE_SYS_UN_H HAVE_SYS_IOCTL_H HAVE_SYS_PARAM_H HAVE_SYS_SELECT_H HAVE_SYS_TIME_H
+        HAVE_SYS_UIO_H HAVE_GETTIMEOFDAY HAVE_SELECT HAVE_SNPRINTF HAVE_STRTOLL HAVE_O_NONBLOCK HAVE_FIONBIO
+  CodeInsightCore:
+    templates: [library]
+  TreeSitterKit:
+    templates: [library]
+    dependencies:
+      - target: CodeInsightCore
+  CodeInsightGit:
+    templates: [library]
+    dependencies:
+      - target: CodeInsightCore
+  CodeInsightGoExtractor:
+    templates: [extractor]
+  CodeInsightRustExtractor:
+    templates: [extractor]
+  CodeInsightPythonExtractor:
+    templates: [extractor]
+  CodeInsightTypeScriptExtractor:
+    templates: [extractor]
+  CodeInsightExact:
+    type: library.static
+    platform: iOS
+    sources:
+      - path: ../Sources/CodeInsightExact
+        excludes: [DependencyBorrowing.swift, Sandbox.swift, TrustRegistry.swift]
+    dependencies:
+      - target: CodeInsightCore
+      - target: CodeInsightGit
+  CodeInsightEngine:
+    templates: [library]
+    dependencies: &core
+      - target: CodeInsightCore
+      - target: CodeInsightGit
+      - target: TreeSitterKit
+      - target: CodeInsightGoExtractor
+      - target: CodeInsightRustExtractor
+      - target: CodeInsightPythonExtractor
+      - target: CodeInsightTypeScriptExtractor
+  CodeInsightReaderCore:
+    templates: [library]
+    dependencies: *core
+  Cairn:
+    type: application
+    platform: iOS
+    sources:
+      - Cairn
+      - path: ../goldset/fixtures
+        type: folder
+      - path: ../Sources/CodeInsightReaderCore/Themes
+        type: folder
+      - path: ../Sources/CodeInsightAppModel
+        includes: [KeyBindings.swift, ProjectState.swift, ProjectSymbolsPanelModel.swift, SearchPanelModel.swift, QuerySuggestion.swift]
+      - path: ../Sources/CodeInsightAI
+        includes: [AIConfiguration.swift, ChatGPTAccount.swift, AIGuide.swift, ScoringClient.swift, AITools.swift]
+      - path: ../Sources/CTreeSitter/src/lib.c
+      - path: ../Sources/CTreeSitterRust
+        includes: ["**/*.c"]
+      - path: ../Sources/CTreeSitterPython
+        includes: ["**/*.c"]
+      - path: ../Sources/CTreeSitterGo
+        includes: ["**/*.c"]
+      - path: ../Sources/CTreeSitterTypeScript
+        includes: ["**/*.c"]
+      - path: .build/git2/libgit2-LICENSE.txt
+      - path: .build
+        includes: ["*-LICENSE.txt"]
+    dependencies:
+      - target: CodeInsightEngine
+      - target: CodeInsightExact
+      - target: CSSH2
+      - framework: .build/OpenSSL.Package.xcframework
+        embed: false
+      - target: CodeInsightReaderCore
+      - target: CodeInsightCore
+      - target: CodeInsightGit
+      - target: TreeSitterKit
+      - target: CodeInsightGoExtractor
+      - target: CodeInsightRustExtractor
+      - target: CodeInsightPythonExtractor
+      - target: CodeInsightTypeScriptExtractor
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: me.sonald.cairn.ios
+      CURRENT_PROJECT_VERSION: 1
+      MARKETING_VERSION: "0.1.0"
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Connect to the SSH server you choose to read project files."
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      INFOPLIST_KEY_UIApplicationSupportsMultipleScenes: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown"
+      TARGETED_DEVICE_FAMILY: "1,2"
+      SUPPORTS_MACCATALYST: NO
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+      LIBRARY_SEARCH_PATHS: "$(SRCROOT)/.build/git2/$(PLATFORM_NAME)/lib"
+      OTHER_LDFLAGS: "$(inherited) -lgit2 -lsqlite3 -lz -liconv"
+    scheme:
+      gatherCoverageData: false
+      testTargets:
+        - CairnUITests
+  CairnUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Cairn
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: me.sonald.cairn.ios.uitests
+      TEST_TARGET_NAME: Cairn

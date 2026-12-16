@@ -127,6 +127,20 @@ public struct CommitLog: Sendable {
         }
     }
 
+    /// Include tips outside HEAD's first-parent history. A branch and tag
+    /// with the same shorthand can point at different commits.
+    public static func references(repositoryURL: URL) throws -> [(name: String, sha: String, isTag: Bool)] {
+        try LibGit2Executor.sync {
+            let repository = try GitRepository(url: repositoryURL)
+            var refs: [(name: String, sha: String, isTag: Bool)] = []
+            for (sha, labels) in try referencesByCommit(in: repository) {
+                refs += labels.branches.map { ($0, sha, false) }
+                refs += labels.tags.map { ($0, sha, true) }
+            }
+            return refs.sorted { $0.isTag == $1.isTag ? $0.name < $1.name : !$0.isTag }
+        }
+    }
+
     private static func peelCommit(
         _ revision: String, in repository: GitRepository
     ) throws -> OpaquePointer? {

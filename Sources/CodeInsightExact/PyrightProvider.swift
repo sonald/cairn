@@ -2,7 +2,7 @@ import CodeInsightCore
 import CodeInsightGit
 import Foundation
 
-public final class PyrightProvider: ExactProvider, @unchecked Sendable {
+public final class PyrightProvider: @unchecked Sendable {
     public static let supportedCapabilities: ExactCapabilities = [
         .definition,
         .references,
@@ -11,6 +11,7 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
         .typeDefinition,
     ]
 
+    #if os(macOS)
     public let language: LanguageID = .python
     public let capabilities: ExactCapabilities = PyrightProvider.supportedCapabilities
     public let toolVersion: String
@@ -249,6 +250,7 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
             isDirectory: true
         )
     }
+    #endif
 
     /// Without an interpreter or a borrowed environment the server sees
     /// no installed packages.
@@ -265,6 +267,7 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
         )
     }
 
+    #if os(macOS)
     private var serverConfiguration: [String: Any] {
         pythonPath.map { ["python": ["pythonPath": $0.path]] } ?? [:]
     }
@@ -339,6 +342,7 @@ public final class PyrightProvider: ExactProvider, @unchecked Sendable {
         }
     }
 
+    #endif
 }
 
 extension LSPLanguageSpec {
@@ -359,3 +363,7 @@ extension LSPLanguageSpec {
         )
     }
 }
+
+#if os(macOS)
+extension PyrightProvider: ExactProvider {}
+#endif

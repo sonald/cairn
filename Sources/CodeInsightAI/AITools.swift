@@ -1,4 +1,6 @@
+#if os(macOS)
 import CodeInsightAppModel
+#endif
 import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightExact
@@ -6,6 +8,12 @@ import CodeInsightGit
 import CodeInsightReaderCore
 import Darwin
 import Foundation
+
+#if os(macOS)
+typealias AIAnalysis = ExactCoordinator
+#else
+typealias AIAnalysis = RemoteAnalysis
+#endif
 
 /// The snapshot a conversation reads: the one showing when it started. Every
 /// tool reads only files in its file list; there are no write, run or
@@ -21,7 +29,7 @@ public struct AISnapshot: Sendable {
     private let sessions: [(EngineSession, QueryContext)]
     /// The window's exact analysis. It follows the reader, not the
     /// conversation, so every use checks what it covers now.
-    let exact: ExactCoordinator?
+    let exact: AIAnalysis?
 
     init(
         root: URL,
@@ -30,7 +38,7 @@ public struct AISnapshot: Sendable {
         files: [String],
         source: DocumentLoader.ContentSource?,
         sessions: [(EngineSession, QueryContext)],
-        exact: ExactCoordinator? = nil
+        exact: AIAnalysis? = nil
     ) {
         self.root = root.standardizedFileURL
         self.revision = revision
@@ -42,6 +50,7 @@ public struct AISnapshot: Sendable {
         self.exact = exact
     }
 
+    #if os(macOS)
     /// nil until a project's file tree is showing.
     @MainActor
     public init?(model: AppModel) {
@@ -66,6 +75,7 @@ public struct AISnapshot: Sendable {
             exact: model.exactCoordinator
         )
     }
+    #endif
 
     public func url(of path: String) -> URL { root.appendingPathComponent(path) }
 
@@ -110,7 +120,7 @@ public struct AISnapshot: Sendable {
 
     var querySessions: [(EngineSession, QueryContext)] { sessions }
 
-    var hasGit: Bool { FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) }
+    var hasGit: Bool { root.isFileURL && FileManager.default.fileExists(atPath: root.appendingPathComponent(".git").path) }
 
     /// The index of `path` and the session that holds it.
     func indexed(_ path: String) -> (session: EngineSession, context: QueryContext, pathID: PathID, index: ContentIndex)? {
@@ -129,7 +139,12 @@ public struct AISnapshot: Sendable {
     @MainActor
     func overview() -> String {
         let place = revision.map { "commit \($0.prefix(12))" } ?? "the working tree"
-        var lines = ["Project \(RemoteOrigin.displayName(for: root)), \(place), \(files.count) files. Git history: \(hasGit ? "available (history tool)" : "none, not a Git repository")."]
+        #if os(macOS)
+        let name = RemoteOrigin.displayName(for: root)
+        #else
+        let name = root.lastPathComponent
+        #endif
+        var lines = ["Project \(name), \(place), \(files.count) files. Git history: \(hasGit ? "available (history tool)" : "none, not a Git repository")."]
         let units = sessions.map { session, _ in
             let profile = session.analysisProfile
             let dir = session.paths.resolve(profile.projectRoot)
@@ -594,6 +609,9 @@ enum AITools {
 
     // MARK: Exact analysis
 
+    #if os(macOS)
+    typealias AIRelation = ExactCoordinator.Relation
+
     /// Why exact analysis cannot answer for `path` in this conversation's
     /// snapshot, or what it covers when it can.
     enum ExactScope {
@@ -634,6 +652,7 @@ enum AITools {
             return reason.replacingOccurrences(of: "exact analysis ", with: "") + "; symbol answers from the index"
         }
     }
+    #endif
 
     /// `work`, or nil after `seconds`. The work is not awaited past that:
     /// a language server or a blame cannot be interrupted midway.
@@ -668,8 +687,12 @@ enum AITools {
                 if !rest.isEmpty { return rest.joined(separator: "/") }
             }
         }
+        #if os(iOS)
+        return (file as NSString).lastPathComponent
+        #else
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return file.hasPrefix(home + "/") ? "~" + file.dropFirst(home.count) : (file as NSString).lastPathComponent
+        #endif
     }
 
     // MARK: symbol
@@ -729,7 +752,11 @@ enum AITools {
         if definition == nil, let query, case .covered(let exact, let coverage) = scope {
             // A use: ask the server what it refers to.
             let result = await withTimeout(exactTimeout) {
+                #if os(iOS)
+                exact.definition(file: query.path, offset: query.offset)
+                #else
                 await exact.definition(file: query.path, byteOffset: query.offset, generation: coverage.generation)
+                #endif
             }
             if case .some(.some(.completed(let entries))) = result, entries.isEmpty {
                 notes.append("the language server found no definition for this use")
@@ -785,6 +812,16 @@ enum AITools {
         var evidence: [AIEvidence] = []
         var signature: String?
         if case .covered(let exact, let coverage) = scope {
+            #if os(iOS)
+            let limits = coverage.environment.limitations.map(\.displayName).sorted()
+            lines.append("[exact · " + ([coverage.provider] + limits).joined(separator: " · ") + "]")
+            let batch = ExactRequestBatch()
+            let hover = await withTimeout(exactTimeout) {
+                exact.hover(file: target.0, offset: target.1, batch: batch)
+            }
+            if hover == nil { batch.cancel() }
+            if case .some(.some(let markdown)) = hover { signature = signatureText(markdown) }
+            #else
             let limits = (await exact.analysisEnvironment?.limitations ?? []).map(\.displayName).sorted()
             lines.append("[exact · \(coverage.provider)\(coverage.unitPrefix.isEmpty ? "" : " · unit \(coverage.unitName)")"
                 + (limits.isEmpty ? "" : " · " + limits.joined(separator: ", ") + "; answers that go through dependencies may be missing") + "]")
@@ -794,6 +831,7 @@ enum AITools {
             }
             if hover == nil { batch.cancel() }
             if case .some(.some(.completed(.some(let markdown), _))) = hover { signature = signatureText(markdown) }
+            #endif
         } else {
             lines.append("[index]" + notesText([], scope))
         }
@@ -817,6 +855,18 @@ enum AITools {
         var count = 0
         var related: [String]?
         if case .covered(let exact, let coverage) = scope {
+            #if os(iOS)
+            let batch = ExactRequestBatch()
+            let result = await withTimeout(exactTimeout) {
+                exact.relations(file: target.0, offset: target.1, relation: relation, batch: batch)
+            }
+            if case .some(.some(let found)) = result {
+                (related, count) = exactRelations(found, relation: relation, in: snapshot)
+            } else {
+                batch.cancel()
+                lines.append("note: \(coverage.provider) gave no usable answer for \(relation); from the index:")
+            }
+            #else
             let direction: RelationTreeModel.Direction = switch relation {
             case "callees": .calls
             case "references": .references
@@ -841,6 +891,7 @@ enum AITools {
                 batch.cancel()
                 lines.append("note: exact analysis did not answer within \(Int(exactTimeout)) s; from the index:")
             }
+            #endif
         }
         if related == nil {
             (related, count) = indexRelations(name, definition: definition, relation: relation, in: snapshot)
@@ -972,7 +1023,7 @@ enum AITools {
     }
 
     static func exactRelations(
-        _ found: [ExactCoordinator.Relation], relation: String, in snapshot: AISnapshot
+        _ found: [AIRelation], relation: String, in snapshot: AISnapshot
     ) -> ([String], Int) {
         func place(_ location: ExactLocation) -> String {
             exactLocationIsInDependency(location.file) ? outsidePath(location.file) : location.file

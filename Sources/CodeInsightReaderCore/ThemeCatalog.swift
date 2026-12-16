@@ -59,7 +59,12 @@ public enum ThemeCatalog {
     }
 
     private static var bundledEntries: [ThemeEntry] {
-        guard let folder = Bundle.module.url(forResource: "Themes", withExtension: nil) else {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        guard let folder = bundle.url(forResource: "Themes", withExtension: nil) else {
             return []
         }
         return entries(in: folder, source: .bundled)

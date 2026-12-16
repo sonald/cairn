@@ -18,6 +18,11 @@ private struct MakeIcon {
             fileURLWithPath: FileManager.default.currentDirectoryPath,
             isDirectory: true
         )
+        if CommandLine.arguments.dropFirst().first == "--ios" {
+            let icon = root.appendingPathComponent("iOS/Cairn/Assets.xcassets/AppIcon.appiconset/Icon.png")
+            try writePNG(pixels: 1024, logicalSize: 512, to: icon, opaque: true)
+            return
+        }
         let iconset = root.appendingPathComponent(".build/AppIcon.iconset")
         let resources = root.appendingPathComponent("Resources")
         let output = resources.appendingPathComponent("AppIcon.icns")
@@ -88,7 +93,8 @@ private struct MakeIcon {
     private static func writePNG(
         pixels: Int,
         logicalSize: Int,
-        to url: URL
+        to url: URL,
+        opaque: Bool = false
     ) throws {
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
         var bytes = [UInt8](repeating: 0, count: pixels * pixels * 4)
@@ -100,14 +106,17 @@ private struct MakeIcon {
                 bitsPerComponent: 8,
                 bytesPerRow: pixels * 4,
                 space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                bitmapInfo: (opaque ? CGImageAlphaInfo.noneSkipLast : .premultipliedLast).rawValue
                     | CGBitmapInfo.byteOrder32Big.rawValue
             ) else { return nil }
-            context.clear(CGRect(x: 0, y: 0, width: pixels, height: pixels))
-            drawBackground(
-                in: CGRect(x: 0, y: 0, width: pixels, height: pixels),
-                context: context
-            )
+            let rect = CGRect(x: 0, y: 0, width: pixels, height: pixels)
+            if opaque {
+                context.setFillColor(backgroundColor)
+                context.fill(rect)
+            } else {
+                context.clear(rect)
+                drawBackground(in: rect, context: context)
+            }
             drawCairnMark(
                 in: CGRect(x: 0, y: 0, width: pixels, height: pixels),
                 logicalSize: CGFloat(logicalSize),

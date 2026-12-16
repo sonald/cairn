@@ -9,6 +9,8 @@
 
 **Cairn** 是 macOS 原生只读代码阅读器，用来理解陌生项目。CodeInsight 保留为 Swift package 和模块名。可以阅读源码、追踪符号与关系、比较 Git 快照，不编辑文件，也不改动你的工作区与仓库。
 
+原生 [iPhone 和 iPad 版](iOS/README.md) 支持 iOS 17 及以上版本。构建步骤、触控操作与 Mac 版功能差异见链接。
+
 - Rust、Python、TypeScript/TSX、Go 语法索引、符号与可组合项目查询。
 - 跟随符号或所在函数的 Context 窗口，支持值绑定的类型预览与固定。
 - 可选 rust-analyzer、Pyright、typescript-language-server、gopls 分析，明确显示来源和限制。

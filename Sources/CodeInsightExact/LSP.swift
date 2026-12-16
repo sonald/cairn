@@ -1,4 +1,6 @@
+#if os(macOS)
 import CProcessGuard
+#endif
 import CodeInsightGit
 import Darwin
 import Foundation
@@ -439,7 +441,9 @@ public struct LSPURIRewrite: Sendable {
 }
 
 public final class LSPClient: @unchecked Sendable {
+    #if os(macOS)
     private let process: Process?
+    #endif
     private let inputHandle: FileHandle
     private let outputHandle: FileHandle
     private let errorHandle: FileHandle?
@@ -488,11 +492,17 @@ public final class LSPClient: @unchecked Sendable {
     public private(set) var didReap = false
 
     public var isRunning: Bool {
-        process?.isRunning ?? (!reachedEOF && !closed)
+        condition.lock()
+        defer { condition.unlock() }
+        return transportIsOpen
     }
 
     public var processIdentifier: Int32? {
+        #if os(macOS)
         process?.processIdentifier
+        #else
+        nil
+        #endif
     }
 
     var diagnosticText: String {
@@ -526,6 +536,7 @@ public final class LSPClient: @unchecked Sendable {
             } ?? "")
     }
 
+    #if os(macOS)
     /// `preamble` goes to the process's standard input before any message
     /// (the launch script of a remote server; at most 60 000 bytes, so the
     /// pipe takes it before the process starts reading). `uriRewrite` maps
@@ -595,6 +606,7 @@ public final class LSPClient: @unchecked Sendable {
             ci_process_guard_unregister(process.processIdentifier)
         }
     }
+    #endif
 
     /// Takes ownership of the client endpoints. Simulate peer EOF by closing the server endpoint.
     init(
@@ -606,7 +618,9 @@ public final class LSPClient: @unchecked Sendable {
     ) {
         self.configuration = configuration
         self.uriRewrite = uriRewrite
+        #if os(macOS)
         process = nil
+        #endif
         inputHandle = writeHandle
         outputHandle = readHandle
         errorHandle = errorReadHandle
@@ -628,12 +642,21 @@ public final class LSPClient: @unchecked Sendable {
         _ observer: @escaping @Sendable (Int32) -> Void
     ) {
         condition.lock()
+        #if os(macOS)
         if let process, !process.isRunning {
             let status = process.terminationStatus
             condition.unlock()
             observer(status)
             return
         }
+        #endif
+        #if os(iOS)
+        if reachedEOF {
+            condition.unlock()
+            observer(-1)
+            return
+        }
+        #endif
         terminationObserver = observer
         condition.unlock()
     }
@@ -781,10 +804,12 @@ public final class LSPClient: @unchecked Sendable {
             return response["result"] ?? NSNull()
         }
         if let readError { throw readError }
+        #if os(macOS)
         if let process, !process.isRunning {
             let detail = String(decoding: stderr, as: UTF8.self)
             throw LSPError.processExited(process.terminationStatus, detail)
         }
+        #endif
         if reachedEOF { throw LSPError.connectionClosed }
         throw LSPError.timeout(method)
     }
@@ -811,10 +836,12 @@ public final class LSPClient: @unchecked Sendable {
         if serverIsQuiescent { return }
         if !shouldContinue() { throw LSPError.cancelled(method) }
         if let readError { throw readError }
+        #if os(macOS)
         if let process, !process.isRunning {
             let detail = String(decoding: stderr, as: UTF8.self)
             throw LSPError.processExited(process.terminationStatus, detail)
         }
+        #endif
         if reachedEOF || closed { throw LSPError.connectionClosed }
         throw LSPError.timeout(method)
     }
@@ -850,10 +877,12 @@ public final class LSPClient: @unchecked Sendable {
                 }
             }
             if let readError { throw readError }
+            #if os(macOS)
             if let process, !process.isRunning {
                 let detail = String(decoding: stderr, as: UTF8.self)
                 throw LSPError.processExited(process.terminationStatus, detail)
             }
+            #endif
             if reachedEOF || closed { throw LSPError.connectionClosed }
             if !shouldContinue() { throw LSPError.cancelled("readiness signal") }
             guard Date() < deadline else { return nil }
@@ -891,11 +920,12 @@ public final class LSPClient: @unchecked Sendable {
 
         cancelOutstandingRequests()
         let grace = max(0.01, grace)
-        if process?.isRunning != false {
+        if isRunning {
             _ = try? request("shutdown", timeout: grace)
             try? notify("exit", timeout: grace)
         }
 
+        #if os(macOS)
         if let process {
             if !waitForExit(grace) {
                 process.terminate()
@@ -908,12 +938,14 @@ public final class LSPClient: @unchecked Sendable {
             }
             ci_process_guard_unregister(process.processIdentifier)
         }
+        #endif
         finishClose()
     }
 
     deinit {
         outputHandle.readabilityHandler = nil
         errorHandle?.readabilityHandler = nil
+        #if os(macOS)
         if let process, process.isRunning {
             Darwin.kill(process.processIdentifier, SIGKILL)
             process.waitUntilExit()
@@ -921,11 +953,14 @@ public final class LSPClient: @unchecked Sendable {
         if let process {
             ci_process_guard_unregister(process.processIdentifier)
         }
+        #endif
         releaseHandles()
     }
 
     private var transportIsOpen: Bool {
+        #if os(macOS)
         if let process { return process.isRunning }
+        #endif
         return !reachedEOF && !closed
     }
 
@@ -943,8 +978,14 @@ public final class LSPClient: @unchecked Sendable {
                 handle.readabilityHandler = nil
                 condition.lock()
                 reachedEOF = true
+                #if os(iOS)
+                let observer = closing ? nil : terminationObserver
+                #endif
                 condition.broadcast()
                 condition.unlock()
+                #if os(iOS)
+                observer?(-1)
+                #endif
                 return
             }
             receive(data)
@@ -967,6 +1008,7 @@ public final class LSPClient: @unchecked Sendable {
             condition.unlock()
             observer?(diagnostic)
         }
+        #if os(macOS)
         process?.terminationHandler = { [weak self] process in
             ci_process_guard_unregister(process.processIdentifier)
             guard let self else { return }
@@ -976,6 +1018,7 @@ public final class LSPClient: @unchecked Sendable {
             condition.unlock()
             observer?(process.terminationStatus)
         }
+        #endif
     }
 
     private func send(
@@ -1044,10 +1087,12 @@ public final class LSPClient: @unchecked Sendable {
     private func discardWriteStreamLocked() {
         readError = LSPError.connectionClosed
         condition.broadcast()
+        #if os(macOS)
         if let process, process.isRunning {
             didForceKill = true
             Darwin.kill(process.processIdentifier, SIGKILL)
         }
+        #endif
     }
 
     private func receive(_ data: Data) {
@@ -1189,6 +1234,7 @@ public final class LSPClient: @unchecked Sendable {
         }
     }
 
+    #if os(macOS)
     private func waitForExit(_ seconds: TimeInterval) -> Bool {
         guard let process else { return true }
         let deadline = Date().addingTimeInterval(seconds)
@@ -1200,6 +1246,7 @@ public final class LSPClient: @unchecked Sendable {
         didReap = true
         return true
     }
+    #endif
 
     private func finishClose() {
         condition.lock()

@@ -20,7 +20,12 @@ public struct QueryState: Codable, Equatable, Sendable {
 @MainActor
 @Observable
 public final class SearchPanelModel {
+    #if os(iOS)
+    // The mobile list materializes rows lazily. Keep every match returned by the engine.
+    public static let displayLimit = Int.max
+    #else
     public static let displayLimit = 2_000
+    #endif
 
     public final class Match: Sendable {
         public let value: SearchMatch

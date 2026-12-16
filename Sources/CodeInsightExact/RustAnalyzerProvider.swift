@@ -2,7 +2,8 @@ import CodeInsightCore
 import CodeInsightGit
 import Foundation
 
-public final class RustAnalyzerProvider: ExactProvider, @unchecked Sendable {
+public final class RustAnalyzerProvider: @unchecked Sendable {
+    #if os(macOS)
     public let language: LanguageID = .rust
     public let capabilities: ExactCapabilities = [
         .definition, .implementations, .callHierarchy, .references, .hover,
@@ -132,6 +133,7 @@ public final class RustAnalyzerProvider: ExactProvider, @unchecked Sendable {
             throw error
         }
     }
+    #endif
 
     static func initializationOptions(
         trustMode: TrustMode,
@@ -162,6 +164,7 @@ public final class RustAnalyzerProvider: ExactProvider, @unchecked Sendable {
         return options
     }
 
+    #if os(macOS)
     private static var defaultCacheURL: URL {
         let root = FileManager.default.urls(
             for: .cachesDirectory,
@@ -206,8 +209,10 @@ public final class RustAnalyzerProvider: ExactProvider, @unchecked Sendable {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return version.isEmpty ? "unknown" : version
     }
+    #endif
 }
 
+#if os(macOS)
 func findExecutable(
     named name: String,
     environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -285,6 +290,7 @@ func sanitizedChildEnvironment(
     clean["PYTHONSAFEPATH"] = "1"
     return clean
 }
+#endif
 
 
 extension LSPLanguageSpec {
@@ -340,3 +346,7 @@ func rustAnalyzerEnvironment(
         limitations: limitations
     )
 }
+
+#if os(macOS)
+extension RustAnalyzerProvider: ExactProvider {}
+#endif

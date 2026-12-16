@@ -99,7 +99,9 @@ public struct ProjectSearchQuery: Equatable, Sendable, Codable {
             && includedAreas.isEmpty && excludedAreas.isEmpty && near == nil && !sameFunction
     }
 
-    public var serialized: String {
+    public var serialized: String { serializedConditions.joined(separator: " ") }
+
+    package var serializedConditions: [String] {
         var parts = includes.map { $0.map(\.serialized).joined(separator: " OR ") }
         parts += excludes.map { "-" + Self.exclusionTerm($0).serialized }
         parts += includeGlobs.map { "path:" + Self.quoted($0) }
@@ -108,7 +110,7 @@ public struct ProjectSearchQuery: Equatable, Sendable, Codable {
         parts += Area.allCases.filter { excludedAreas.contains($0) }.map { "-in:" + $0.rawValue }
         if let near { parts.append("near:\(near)") }
         if sameFunction { parts.append("same:fn") }
-        return parts.joined(separator: " ")
+        return parts
     }
 
     /// Used when a selection or a paste into an empty field should stay one literal phrase.

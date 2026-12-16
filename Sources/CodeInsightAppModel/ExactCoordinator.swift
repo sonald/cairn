@@ -263,55 +263,6 @@ public final class ExactCoordinator {
         var serverDirectory: URL { checkoutRoot ?? workspaceRoot }
     }
 
-    private struct ProfileSnapshot: Snapshot {
-        let snapshotID: SnapshotID
-        let objectFormat: GitObjectFormat
-        let sourceKind: SourceKind
-        let projectRootName: String
-        let configurationPaths: [String]
-        let languages: [LanguageID]
-        let wrapped: any Snapshot
-        private let prefix: String
-
-        init?(_ wrapped: any Snapshot, prefix: String) {
-            guard !prefix.isEmpty else { return nil }
-            self.wrapped = wrapped
-            self.prefix = prefix
-            snapshotID = wrapped.snapshotID
-            objectFormat = wrapped.objectFormat
-            sourceKind = wrapped.sourceKind
-            projectRootName = wrapped.projectRootName
-            languages = wrapped.languages
-            configurationPaths = wrapped.configurationPaths.filter {
-                $0.hasPrefix("\(prefix)/")
-            }.map { String($0.dropFirst(prefix.count + 1)) }
-        }
-
-        func listFiles() -> [(
-            path: String,
-            contentID: ContentID,
-            fileMode: FileMode
-        )] {
-            wrapped.listFiles().filter { file in
-                file.path.hasPrefix("\(prefix)/")
-            }.map { file in
-                (
-                    String(file.path.dropFirst(prefix.count + 1)),
-                    file.contentID,
-                    file.fileMode
-                )
-            }
-        }
-
-        func readBytes(path: String) throws -> [UInt8] {
-            try wrapped.readBytes(path: "\(prefix)/\(path)")
-        }
-
-        func fileSize(path: String) throws -> UInt64 {
-            try wrapped.fileSize(path: "\(prefix)/\(path)")
-        }
-    }
-
     private struct Prepared: Sendable {
         let dependencyRoots: [URL]
         let active: Active

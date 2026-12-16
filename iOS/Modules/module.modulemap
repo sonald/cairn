@@ -1,0 +1,10 @@
+module CTreeSitter { header "../../Sources/CTreeSitter/include/tree_sitter/api.h" export * }
+module CTreeSitterRust { header "../../Sources/CTreeSitterRust/include/tree_sitter_rust.h" export * }
+module CTreeSitterGo { header "../../Sources/CTreeSitterGo/include/tree_sitter_go.h" export * }
+module CTreeSitterPython { header "../../Sources/CTreeSitterPython/include/tree_sitter_python.h" export * }
+module CTreeSitterTypeScript {
+    header "../../Sources/CTreeSitterTypeScript/include/tree_sitter_typescript.h"
+    header "../../Sources/CTreeSitterTypeScript/include/tree_sitter_tsx.h"
+    export *
+}
+module CSSH2 [system] { umbrella "../.build/libssh2/include" export * }

@@ -863,3 +863,52 @@ public func exactHoverMarkdown(_ value: Any) -> String? {
     else { return nil }
     return markdown
 }
+
+package struct ProfileSnapshot: Snapshot {
+    package let snapshotID: SnapshotID
+    package let objectFormat: GitObjectFormat
+    package let sourceKind: SourceKind
+    package let projectRootName: String
+    package let configurationPaths: [String]
+    package let languages: [LanguageID]
+    package let wrapped: any Snapshot
+    private let prefix: String
+
+    package init?(_ wrapped: any Snapshot, prefix: String) {
+        guard !prefix.isEmpty else { return nil }
+        self.wrapped = wrapped
+        self.prefix = prefix
+        snapshotID = wrapped.snapshotID
+        objectFormat = wrapped.objectFormat
+        sourceKind = wrapped.sourceKind
+        projectRootName = wrapped.projectRootName
+        languages = wrapped.languages
+        configurationPaths = wrapped.configurationPaths.filter {
+            $0.hasPrefix("\(prefix)/")
+        }.map { String($0.dropFirst(prefix.count + 1)) }
+    }
+
+    package func listFiles() -> [(
+        path: String,
+        contentID: ContentID,
+        fileMode: FileMode
+    )] {
+        wrapped.listFiles().filter { file in
+            file.path.hasPrefix("\(prefix)/")
+        }.map { file in
+            (
+                String(file.path.dropFirst(prefix.count + 1)),
+                file.contentID,
+                file.fileMode
+            )
+        }
+    }
+
+    package func readBytes(path: String) throws -> [UInt8] {
+        try wrapped.readBytes(path: "\(prefix)/\(path)")
+    }
+
+    package func fileSize(path: String) throws -> UInt64 {
+        try wrapped.fileSize(path: "\(prefix)/\(path)")
+    }
+}

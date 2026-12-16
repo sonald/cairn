@@ -413,6 +413,7 @@ public final class ProjectSymbolsPanelModel {
         load { try captured.map { session, context in try session.projectSymbols(context: context) } }
     }
 
+    #if os(macOS)
     /// The window's state: its query sessions once cached or full; while a
     /// project indexes (or shows its first paint) the old list stays, stale.
     public func update(from appModel: AppModel) {
@@ -429,6 +430,8 @@ public final class ProjectSymbolsPanelModel {
         if unavailableReason != reason { unavailableReason = reason }
         update(sessions: sessions, indexing: indexing)
     }
+
+    #endif
 
     /// Loads listings directly (tests).
     package func load(listings: [ProjectSymbolListing]) {
