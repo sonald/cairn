@@ -154,9 +154,11 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     private let requestTimeout: TimeInterval
     private let closeGrace: TimeInterval
     private var client: LSPClient
+    private var initializingClient: LSPClient?
     private var state: ExactReadiness = .preparing
     private var openedFiles: Set<String> = []
     private var cancelled = false
+    private var cancelGeneration: UInt64 = 0
     private var activeBatch: ExactRequestBatch?
     private var didRestart = false
     private var baseAttribution: ExactAttribution
@@ -529,9 +531,12 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     func cancel() {
         stateLock.lock()
         cancelled = true
+        cancelGeneration &+= 1
         let activeClient = client
+        let pendingClient = initializingClient
         stateLock.unlock()
         activeClient.cancelOutstandingRequests()
+        pendingClient?.cancelOutstandingRequests()
     }
 
     func close() {
@@ -542,10 +547,17 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         }
         state = .closed
         cancelled = true
+        cancelGeneration &+= 1
         let activeClient = client
+        let pendingClient = initializingClient
+        initializingClient = nil
         stateLock.unlock()
         activeClient.cancelOutstandingRequests()
         activeClient.close(grace: closeGrace)
+        if let pendingClient, pendingClient !== activeClient {
+            pendingClient.cancelOutstandingRequests()
+            pendingClient.close(grace: closeGrace)
+        }
     }
 
     deinit {
@@ -590,8 +602,16 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         }
         do {
             stateLock.lock()
+            let currentState = state
+            let wasCancelled = cancelled
             let activeClient = client
             stateLock.unlock()
+            guard currentState != .closed else {
+                throw ExactError.unavailable("session is closed")
+            }
+            guard !wasCancelled else {
+                throw LSPError.cancelled("switchSnapshot")
+            }
             for path in openedFiles.sorted() {
                 try activeClient.notify("textDocument/didClose", params: [
                     "textDocument": [
@@ -730,20 +750,26 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     /// no longer current.
     private func currentView(
         batch: ExactRequestBatch?
-    ) -> (snapshot: any Snapshot, generation: UInt64)? {
+    ) -> (snapshot: any Snapshot, generation: UInt64, cancelGeneration: UInt64)? {
         stateLock.lock()
         defer { stateLock.unlock() }
         while switching {
             guard batch?.isCurrent != false else { return nil }
             _ = stateLock.wait(until: Date().addingTimeInterval(0.01))
         }
-        return (snapshot, switchGeneration)
+        return (snapshot, switchGeneration, cancelGeneration)
     }
 
     private func isSwitchGeneration(_ generation: UInt64) -> Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
         return switchGeneration == generation
+    }
+
+    private func isCancelledFor(_ expectedCancel: UInt64) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return state == .closed || cancelGeneration != expectedCancel
     }
 
     private func requestLocations<Result>(
@@ -784,6 +810,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             method: method,
             params: params,
             switchGeneration: view.generation,
+            cancelGeneration: view.cancelGeneration,
             beforeRequest: { client in
                 try self.open(path: path, bytes: bytes, client: client)
             },
@@ -802,6 +829,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         method: String,
         params: Any,
         switchGeneration expectedSwitch: UInt64,
+        cancelGeneration expectedCancel: UInt64,
         beforeRequest: (LSPClient) throws -> Void,
         batch: ExactRequestBatch? = nil,
         parse: (Any) throws -> Result?
@@ -820,10 +848,14 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                     cancelledResult: nil
                 ) {
                     stateLock.lock()
-                    cancelled = false
-                    activeBatch = batch
+                    let isRequestCancelled = state == .closed || cancelGeneration != expectedCancel
+                    if !isRequestCancelled {
+                        cancelled = false
+                        activeBatch = batch
+                    }
                     stateLock.unlock()
-                    guard batch?.isCurrent != false,
+                    guard !isRequestCancelled,
+                          batch?.isCurrent != false,
                           isSwitchGeneration(expectedSwitch)
                     else {
                         throw LSPError.cancelled(method)
@@ -835,7 +867,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                         throw LSPError.cancelled(method)
                     }
                     try beforeRequest(currentClient)
-                    try throwIfCancelled(method)
+                    try throwIfCancelled(method, expectedCancel: expectedCancel)
                     return currentClient
                 }
                 guard let readyClient = prepared else { return nil }
@@ -845,7 +877,8 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                         timeout: language.workspaceLoad?.limit ?? requestTimeout,
                         shouldContinue: { [weak self] in
                             guard let self else { return false }
-                            return batch?.isCurrent != false && !self.isCancelled
+                            return batch?.isCurrent != false
+                                && !self.isCancelledFor(expectedCancel)
                                 && self.isSwitchGeneration(expectedSwitch)
                         }
                     )
@@ -898,7 +931,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                     return (nil, false, false, false)
                 }
                 do {
-                    try throwIfCancelled(method)
+                    try throwIfCancelled(method, expectedCancel: expectedCancel)
                     guard isSwitchGeneration(expectedSwitch) else {
                         throw LSPError.cancelled(method)
                     }
@@ -909,7 +942,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                         params: params,
                         timeout: requestTimeout,
                         shouldStart: {
-                            batch?.isCurrent != false && !self.isCancelled
+                            batch?.isCurrent != false && !self.isCancelledFor(expectedCancel)
                         }
                     )
                     if let result = try parse(response) {
@@ -1051,13 +1084,15 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             newClient.close(grace: closeGrace)
             throw ExactError.unavailable("session is closed")
         }
-        client = newClient
-        // The old client's termination callback may have fired since the
-        // first `.preparing`; it no longer describes this session.
-        state = .preparing
-        openedFiles.removeAll()
+        initializingClient = newClient
         stateLock.unlock()
-        observe(newClient)
+        defer {
+            stateLock.lock()
+            if initializingClient === newClient {
+                initializingClient = nil
+            }
+            stateLock.unlock()
+        }
         language.configure(newClient)
         do {
             _ = try newClient.initialize(
@@ -1082,7 +1117,14 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             newClient.close(grace: closeGrace)
             throw ExactError.unavailable("session is closed")
         }
+        client = newClient
+        initializingClient = nil
+        // The old client's termination callback may have fired since the
+        // first `.preparing`; it no longer describes this session.
+        state = .preparing
+        openedFiles.removeAll()
         stateLock.unlock()
+        observe(newClient)
         return newClient
     }
 
@@ -1209,6 +1251,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             method: method,
             params: ["item": try callHierarchyItemObject(item, snapshot: view.snapshot)],
             switchGeneration: view.generation,
+            cancelGeneration: view.cancelGeneration,
             beforeRequest: { client in
                 try self.open(item: item, client: client)
             },
@@ -1293,9 +1336,9 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         try relativeProjectPath(input, projectURL: projectURL)
     }
 
-    private func throwIfCancelled(_ method: String) throws {
+    private func throwIfCancelled(_ method: String, expectedCancel: UInt64) throws {
         stateLock.lock()
-        let wasCancelled = cancelled
+        let wasCancelled = state == .closed || cancelGeneration != expectedCancel
         stateLock.unlock()
         if wasCancelled { throw LSPError.cancelled(method) }
     }

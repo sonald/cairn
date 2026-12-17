@@ -6379,3 +6379,307 @@ func warmSwitchWhoseCheckoutFailsLeavesTheSessionUnavailable() throws {
         ])
     }
 }
+
+@Test
+func switchSnapshotDoesNotRunPrepareFilesAfterCloseWhileWaitingForOperationLock() throws {
+    try withSwitchableFakeSession(language: plainSwitchSpec(nil)) {
+        session, _, _, after in
+        let enteredFirstPrepare = DispatchSemaphore(value: 0)
+        let releaseFirstPrepare = DispatchSemaphore(value: 0)
+        let waitFirst = inBackground {
+            try session.switchSnapshot(
+                to: after,
+                profile: switchProfile(),
+                changes: [],
+                configChanged: false,
+                prepareFiles: {
+                    enteredFirstPrepare.signal()
+                    _ = releaseFirstPrepare.wait(timeout: .now() + 5)
+                    throw LSPError.cancelled("first-switch")
+                }
+            )
+        }
+        #expect(enteredFirstPrepare.wait(timeout: .now() + 5) == .success)
+
+        // Start a second switchSnapshot that passes the initial stateLock check
+        // and blocks waiting for operationLock.
+        let secondPrepareRan = NSLockedFlag()
+        let secondFailed = NSLockedFlag()
+        let waitSecond = inBackground {
+            do {
+                try session.switchSnapshot(
+                    to: after,
+                    profile: switchProfile(),
+                    changes: [],
+                    configChanged: false,
+                    prepareFiles: { secondPrepareRan.set() }
+                )
+            } catch {
+                secondFailed.set()
+            }
+        }
+        Thread.sleep(forTimeInterval: 0.05)
+
+        // Close the session while the second switch is waiting on operationLock.
+        session.close()
+        releaseFirstPrepare.signal()
+        _ = waitFirst()
+        _ = waitSecond()
+
+        #expect(secondFailed.value)
+        #expect(!secondPrepareRan.value)
+    }
+}
+
+@Test
+func switchSnapshotWaitsForRestartClientInitializationInsteadOfCancellingIt() throws {
+    let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("codeinsight-switch-restart-\(UUID().uuidString)", isDirectory: true)
+    let before = base.appendingPathComponent("before", isDirectory: true)
+    let after = base.appendingPathComponent("after", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    for dir in [before, after] {
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try Data("fn main() {}\n".utf8).write(to: dir.appendingPathComponent("src/main.rs"))
+    }
+    let beforeSnapshot = try DirectorySnapshot(root: before, files: ["src/main.rs"])
+    let afterSnapshot = try DirectorySnapshot(root: after, files: ["src/main.rs"])
+
+    let c2s1 = Pipe()
+    let s2c1 = Pipe()
+    let done1 = DispatchSemaphore(value: 0)
+    let server1 = PipeFakeLSPServer(
+        input: c2s1.fileHandleForReading,
+        output: s2c1.fileHandleForWriting,
+        requestResponder: { method, _ in
+            if method == "textDocument/definition" {
+                try? s2c1.fileHandleForWriting.close()
+                return .noResponse
+            }
+            return .useDefault
+        },
+        done: { done1.signal() }
+    )
+    server1.start()
+
+    let c2s2 = Pipe()
+    let s2c2 = Pipe()
+    let done2 = DispatchSemaphore(value: 0)
+    let enteredSecondInit = DispatchSemaphore(value: 0)
+    let releaseSecondInit = DispatchSemaphore(value: 0)
+    let server2 = PipeFakeLSPServer(
+        input: c2s2.fileHandleForReading,
+        output: s2c2.fileHandleForWriting,
+        requestResponder: { method, _ in
+            if method == "initialize" {
+                enteredSecondInit.signal()
+                _ = releaseSecondInit.wait(timeout: .now() + 5)
+            }
+            return .useDefault
+        },
+        done: { done2.signal() }
+    )
+
+    let session = try LSPLanguageSession.start(
+        client: LSPClient(
+            readHandle: s2c1.fileHandleForReading,
+            writeHandle: c2s1.fileHandleForWriting
+        ),
+        restartClient: {
+            server2.start()
+            return LSPClient(
+                readHandle: s2c2.fileHandleForReading,
+                writeHandle: c2s2.fileHandleForWriting
+            )
+        },
+        projectURL: before,
+        snapshot: beforeSnapshot,
+        language: plainSwitchSpec(nil),
+        requestTimeout: 5,
+        closeGrace: 1,
+        attribution: exactTestAttribution(provider: "fake-switch-restart")
+    )
+    defer {
+        releaseSecondInit.signal()
+        session.close()
+        _ = done1.wait(timeout: .now() + 5)
+        _ = done2.wait(timeout: .now() + 5)
+    }
+
+    // Trigger crash + restart; restartAfterCrash blocks inside newClient.initialize().
+    let waitReq = inBackground {
+        _ = try? session.definition(file: "src/main.rs", byteOffset: 3)
+    }
+    #expect(enteredSecondInit.wait(timeout: .now() + 5) == .success)
+
+    // Start switchSnapshot while replacement client is still initializing.
+    let waitSwitch = inBackground {
+        try session.switchSnapshot(
+            to: afterSnapshot,
+            profile: switchProfile(),
+            changes: [],
+            configChanged: false,
+            prepareFiles: {}
+        )
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+
+    // Let newClient.initialize() complete; switchSnapshot must NOT have cancelled it
+    // and must complete cleanly on the initialized replacement client.
+    releaseSecondInit.signal()
+    _ = waitReq()
+    #expect(waitSwitch())
+    #expect(session.readiness == .ready)
+}
+
+@Test
+func queuedRequestCancelledBeforeAcquiringOperationLockDoesNotResurrect() throws {
+    let base = FileManager.default.temporaryDirectory
+        .appendingPathComponent("codeinsight-cancel-gen-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: base) }
+    try FileManager.default.createDirectory(at: base.appendingPathComponent("src"), withIntermediateDirectories: true)
+    try Data("fn main() {}\n".utf8).write(to: base.appendingPathComponent("src/main.rs"))
+    let snapshot = try DirectorySnapshot(root: base, files: ["src/main.rs"])
+
+    let clientToServer = Pipe()
+    let serverToClient = Pipe()
+    let done = DispatchSemaphore(value: 0)
+    let firstEntered = DispatchSemaphore(value: 0)
+    let releaseFirst = DispatchSemaphore(value: 0)
+    let lock = NSLock()
+    var definitionCount = 0
+    let server = PipeFakeLSPServer(
+        input: clientToServer.fileHandleForReading,
+        output: serverToClient.fileHandleForWriting,
+        requestResponder: { method, _ in
+            if method == "textDocument/definition" {
+                let count = lock.withLock {
+                    definitionCount += 1
+                    return definitionCount
+                }
+                if count == 1 {
+                    firstEntered.signal()
+                    _ = releaseFirst.wait(timeout: .now() + 5)
+                }
+                return .result(NSNull())
+            }
+            return .useDefault
+        },
+        done: { done.signal() }
+    )
+    server.start()
+    let session = try LSPLanguageSession.start(
+        client: LSPClient(
+            readHandle: serverToClient.fileHandleForReading,
+            writeHandle: clientToServer.fileHandleForWriting
+        ),
+        restartClient: { throw ExactError.unavailable("no restart") },
+        projectURL: base,
+        snapshot: snapshot,
+        language: plainSwitchSpec(nil),
+        requestTimeout: 5,
+        closeGrace: 1,
+        attribution: exactTestAttribution(provider: "fake-cancel-gen")
+    )
+    defer {
+        releaseFirst.signal()
+        session.close()
+        _ = done.wait(timeout: .now() + 5)
+    }
+
+    let waitFirst = inBackground {
+        _ = try? session.definition(file: "src/main.rs", byteOffset: 3)
+    }
+    #expect(firstEntered.wait(timeout: .now() + 5) == .success)
+
+    // Start a second request that reads currentView() and queues behind operationLock.
+    let secondWasCancelled = NSLockedFlag()
+    let waitSecond = inBackground {
+        let result = try session.definition(file: "src/main.rs", byteOffset: 3)
+        if case .cancelled = result {
+            secondWasCancelled.set()
+        }
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+
+    // Cancel the session before the queued second request enters operationLock.
+    session.cancel()
+    releaseFirst.signal()
+    _ = waitFirst()
+    _ = waitSecond()
+
+    #expect(secondWasCancelled.value)
+    #expect(lock.withLock { definitionCount } == 1)
+}
+
+@Test
+func serverReverseRequestDoesNotBlockStdoutReaderDuringPartialClientWrite() throws {
+    let clientToServer = Pipe()
+    let serverToClient = Pipe()
+    let client = LSPClient(
+        readHandle: serverToClient.fileHandleForReading,
+        writeHandle: clientToServer.fileHandleForWriting,
+        configuration: ["demo": ["enabled": true]]
+    )
+    defer {
+        try? clientToServer.fileHandleForReading.close()
+        try? serverToClient.fileHandleForWriting.close()
+        client.close(grace: 0.2)
+    }
+
+    // Start a large write that fills the stdin pipe (holding `writing = true` in POLLOUT).
+    let bigPayload = String(repeating: "x", count: 256_000)
+    let writeDone = DispatchSemaphore(value: 0)
+    let writeOK = NSLockedFlag()
+    Thread.detachNewThread {
+        if (try? client.notify("demo/large", params: ["blob": bigPayload], timeout: 5)) != nil {
+            writeOK.set()
+        }
+        writeDone.signal()
+    }
+    Thread.sleep(forTimeInterval: 0.05)
+
+    // While the client writer is blocked on POLLOUT, the server sends a reverse request
+    // followed immediately by a diagnostic notification on stdout. If receive() blocked
+    // synchronously inside send(), the diagnostic notification would never be read!
+    let reverseFrame = try LSPFraming.encode([
+        "jsonrpc": "2.0",
+        "id": 77,
+        "method": "workspace/configuration",
+        "params": ["items": [["section": "demo"]]],
+    ])
+    let logFrame = try LSPFraming.encode([
+        "jsonrpc": "2.0",
+        "method": "window/logMessage",
+        "params": ["type": 3, "message": "stdout-reader-unblocked"],
+    ])
+    try serverToClient.fileHandleForWriting.write(contentsOf: reverseFrame + logFrame)
+
+    // Must observe the second stdout frame BEFORE draining stdin (proves stdout reader did not deadlock).
+    #expect(eventually {
+        client.diagnosticText.contains("stdout-reader-unblocked")
+    })
+
+    // Now drain stdin: both the large notification and the async reverse-request reply must arrive.
+    let readAllDone = DispatchSemaphore(value: 0)
+    let sawReply = NSLockedFlag()
+    Thread.detachNewThread {
+        var decoder = LSPFrameDecoder()
+        while !sawReply.value {
+            let chunk = clientToServer.fileHandleForReading.availableData
+            if chunk.isEmpty { break }
+            if let messages = try? decoder.append(chunk) {
+                for message in messages {
+                    if (message["id"] as? NSNumber)?.intValue == 77 {
+                        sawReply.set()
+                    }
+                }
+            }
+        }
+        readAllDone.signal()
+    }
+    #expect(writeDone.wait(timeout: .now() + 5) == .success)
+    #expect(readAllDone.wait(timeout: .now() + 5) == .success)
+    #expect(writeOK.value)
+    #expect(sawReply.value)
+}

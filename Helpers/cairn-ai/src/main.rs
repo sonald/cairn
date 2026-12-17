@@ -187,7 +187,10 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     let end = loop {
         match stream_round(&config, request, &options, &out, &id, round).await {
             Ok(Some(end)) => break end,
-            Ok(None) => return send(&out, &id, json!({"type": "error", "message": "the stream ended without a final event"})),
+            Ok(None) => {
+                rollback_failed_round(&conversations, &id).await;
+                return send(&out, &id, json!({"type": "error", "message": "the stream ended without a final event"}));
+            }
             // A question's first round may carry a long history: clear the old tool results
             // and try once more. Later rounds would need the current round's thinking edited.
             Err(error) if !retried && user_round && too_long(&error.to_string()) => {
@@ -197,7 +200,10 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
                 trim(&mut conversation.request, &config.protocol);
                 request = conversation.request.clone();
             }
-            Err(error) => return send(&out, &id, json!({"type": "error", "message": error.to_string()})),
+            Err(error) => {
+                rollback_failed_round(&conversations, &id).await;
+                return send(&out, &id, json!({"type": "error", "message": error.to_string()}));
+            }
         }
     };
     let usage = end.captured_usage.clone();
@@ -215,11 +221,16 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     } else {
         end.into_assistant_message_for_tool_use()
     };
+    let record_message = !(truncated && !calls.is_empty());
     {
         let mut map = conversations.lock().await;
         let Some(conversation) = map.get_mut(&id) else { return };
-        if let Some(message) = message {
-            conversation.request.messages.push(message);
+        if record_message {
+            if let Some(message) = message {
+                conversation.request.messages.push(message);
+            }
+        } else {
+            drop_unanswered_tail(&mut conversation.request);
         }
         conversation.round = None;
         conversation.last_input = tokens(|u| u.prompt_tokens);
@@ -315,15 +326,43 @@ async fn list_models(out: Out, id: String, config: Config) {
     }
 }
 
-/// A round left half done (cancelled while Cairn ran the tools) would leave
-/// tool calls without results, which every provider rejects on the next ask.
-fn drop_unanswered_calls(request: &mut ChatRequest) {
-    if let Some(last) = request.messages.last()
-        && matches!(last.role, ChatRole::Assistant)
-        && !last.content.tool_calls().is_empty()
-    {
-        request.messages.pop();
+/// A round left half done (cancelled while Cairn ran the tools, or aborted/failed
+/// before the assistant answered) would leave dangling tool calls or consecutive
+/// user turns, which providers reject on the next ask.
+fn drop_unanswered_tail(request: &mut ChatRequest) {
+    while let Some(last) = request.messages.last() {
+        let is_unanswered_tool_call =
+            matches!(last.role, ChatRole::Assistant) && !last.content.tool_calls().is_empty();
+        let is_unanswered_user = matches!(last.role, ChatRole::User);
+        if is_unanswered_tool_call || is_unanswered_user {
+            request.messages.pop();
+        } else {
+            break;
+        }
     }
+}
+
+async fn rollback_failed_round(conversations: &Conversations, id: &str) {
+    let mut map = conversations.lock().await;
+    if let Some(conversation) = map.get_mut(id) {
+        conversation.round = None;
+        drop_unanswered_tail(&mut conversation.request);
+    }
+}
+
+fn matches_pending_tool_calls(request: &ChatRequest, results: &[ToolResult]) -> bool {
+    let Some(last) = request.messages.last() else { return false };
+    if !matches!(last.role, ChatRole::Assistant) {
+        return false;
+    }
+    let pending: std::collections::HashSet<&str> =
+        last.content.tool_calls().into_iter().map(|c| c.call_id.as_str()).collect();
+    if pending.is_empty() || results.len() != pending.len() {
+        return false;
+    }
+    let provided: std::collections::HashSet<&str> =
+        results.iter().map(|r| r.call_id.as_str()).collect();
+    provided == pending
 }
 
 async fn handle(line: &str, conversations: &Conversations, out: &Out) {
@@ -349,7 +388,7 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
                 round.abort();
             }
             entry.config = config;
-            drop_unanswered_calls(&mut entry.request);
+            drop_unanswered_tail(&mut entry.request);
             if trim_above.is_some_and(|limit| entry.last_input > limit) {
                 trim(&mut entry.request, &entry.config.protocol);
                 entry.last_input = 0;
@@ -361,6 +400,14 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
             let Some(entry) = map.get_mut(&conversation) else {
                 return send(out, &conversation, round, json!({"type": "error", "message": "unknown conversation"}));
             };
+            if entry.round.is_some() || !matches_pending_tool_calls(&entry.request, &results) {
+                return send(
+                    out,
+                    &conversation,
+                    round,
+                    json!({"type": "error", "message": "no matching pending tool calls"}),
+                );
+            }
             let responses: Vec<ToolResponse> =
                 results.into_iter().map(|r| ToolResponse::new(r.call_id, r.content)).collect();
             // Parallel calls' results must travel as one message (Anthropic rejects them split).
@@ -368,8 +415,11 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
             (conversation, round)
         }
         Request::Cancel { conversation } => {
-            if let Some(round) = map.get_mut(&conversation).and_then(|c| c.round.take()) {
-                round.abort();
+            if let Some(entry) = map.get_mut(&conversation) {
+                if let Some(round) = entry.round.take() {
+                    round.abort();
+                }
+                drop_unanswered_tail(&mut entry.request);
             }
             return;
         }
@@ -415,4 +465,133 @@ async fn main() {
     // still owns a sender. Returning from main then stops those requests.
     let _ = out.send(None);
     let _ = writer.await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use genai::chat::ToolCall;
+
+    fn assistant_with_call(call_id: &str) -> ChatMessage {
+        ChatMessage::from(vec![ToolCall {
+            call_id: call_id.to_string(),
+            fn_name: "read_file".to_string(),
+            fn_arguments: json!({"path": "a.txt"}),
+            thought_signatures: None,
+        }])
+    }
+
+    #[test]
+    fn drop_unanswered_tail_prevents_consecutive_user_turns_and_dangling_tool_calls() {
+        let mut req = ChatRequest::default();
+        req.messages.push(ChatMessage::user("completed question"));
+        req.messages.push(ChatMessage::assistant("completed answer"));
+        req.messages.push(ChatMessage::user("cancelled question"));
+        req.messages.push(assistant_with_call("call-1"));
+
+        drop_unanswered_tail(&mut req);
+
+        assert_eq!(req.messages.len(), 2);
+        assert!(matches!(req.messages[0].role, ChatRole::User));
+        assert!(matches!(req.messages[1].role, ChatRole::Assistant));
+    }
+
+    #[test]
+    fn matches_pending_tool_calls_rejects_orphan_mismatched_and_partial_results() {
+        let mut req = ChatRequest::default();
+        req.messages.push(ChatMessage::user("q"));
+        assert!(!matches_pending_tool_calls(
+            &req,
+            &[ToolResult { call_id: "c1".into(), content: "ok".into() }],
+        ));
+
+        req.messages.push(assistant_with_call("c1"));
+        assert!(matches_pending_tool_calls(
+            &req,
+            &[ToolResult { call_id: "c1".into(), content: "ok".into() }],
+        ));
+        assert!(!matches_pending_tool_calls(
+            &req,
+            &[ToolResult { call_id: "wrong".into(), content: "ok".into() }],
+        ));
+        assert!(!matches_pending_tool_calls(&req, &[]));
+    }
+
+    #[tokio::test]
+    async fn handle_rejects_orphan_tool_results_without_mutating_history() {
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        {
+            let mut map = conversations.lock().await;
+            let mut req = ChatRequest::default();
+            req.messages.push(ChatMessage::user("hello"));
+            req.messages.push(ChatMessage::assistant("hi"));
+            map.insert(
+                "conv-1".to_string(),
+                Conversation {
+                    config: Config {
+                        protocol: "openai".into(),
+                        base_url: "http://127.0.0.1:1".into(),
+                        model: "m".into(),
+                        api_key: "k".into(),
+                    },
+                    request: req,
+                    round: None,
+                    last_input: 0,
+                },
+            );
+        }
+
+        let line = json!({
+            "type": "tool_results",
+            "conversation": "conv-1",
+            "round": 2,
+            "results": [{"call_id": "orphan-1", "content": "data"}],
+        })
+        .to_string();
+        handle(&line, &conversations, &out).await;
+
+        let event = rx.recv().await.flatten().expect("error event expected");
+        assert_eq!(event["type"], "error");
+        let map = conversations.lock().await;
+        let conv = map.get("conv-1").unwrap();
+        assert_eq!(conv.request.messages.len(), 2);
+        assert!(conv.round.is_none());
+    }
+
+    #[tokio::test]
+    async fn handle_cancel_drops_unanswered_tail() {
+        let conversations: Conversations = Arc::default();
+        let (out, _rx) = mpsc::unbounded_channel();
+        {
+            let mut map = conversations.lock().await;
+            let mut req = ChatRequest::default();
+            req.messages.push(ChatMessage::user("q1"));
+            req.messages.push(ChatMessage::assistant("a1"));
+            req.messages.push(ChatMessage::user("q2"));
+            req.messages.push(assistant_with_call("call-2"));
+            map.insert(
+                "conv-2".to_string(),
+                Conversation {
+                    config: Config {
+                        protocol: "anthropic".into(),
+                        base_url: "http://127.0.0.1:1".into(),
+                        model: "m".into(),
+                        api_key: "k".into(),
+                    },
+                    request: req,
+                    round: None,
+                    last_input: 0,
+                },
+            );
+        }
+
+        let line = json!({"type": "cancel", "conversation": "conv-2"}).to_string();
+        handle(&line, &conversations, &out).await;
+
+        let map = conversations.lock().await;
+        let conv = map.get("conv-2").unwrap();
+        assert_eq!(conv.request.messages.len(), 2);
+        assert!(matches!(conv.request.messages[1].role, ChatRole::Assistant));
+    }
 }

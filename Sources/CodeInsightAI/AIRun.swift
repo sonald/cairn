@@ -234,6 +234,9 @@ final class AIRun {
                         continue
                     }
                     self.isRunning = false
+                    self.round += 1
+                    self.connectedHelper?.forget(conversationID)
+                    self.conversationID = nil
                     self.update(.submitted(call))
                     return
                 }

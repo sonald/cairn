@@ -53,6 +53,9 @@ public enum CheckoutError: Error, Equatable, LocalizedError {
     /// Clearing was refused because checkout directories still belong to
     /// live Exact sessions.
     case directoriesInUse([String])
+    /// Claiming a checkout directory was refused while cache-clear maintenance
+    /// is active.
+    case underMaintenance
 
     public var errorDescription: String? {
         switch self {
@@ -60,6 +63,8 @@ public enum CheckoutError: Error, Equatable, LocalizedError {
             return "repository objects not found: \(path)"
         case let .directoriesInUse(paths):
             return "checkout directories in use: \(paths.joined(separator: ", "))"
+        case .underMaintenance:
+            return "checkout store is under maintenance"
         }
     }
 }
@@ -91,6 +96,7 @@ public final class CheckoutRoot: @unchecked Sendable {
         let fd = try checkoutManagementLock(for: url.deletingLastPathComponent())
         defer { close(fd) }
         if try Self.isHeld(url) { throw CheckoutError.directoriesInUse([url.path]) }
+        try removeCheckoutIfPresent(url)
         try self.init(lockedDirectory: url, source: source)
     }
 
@@ -336,15 +342,18 @@ public final class CheckoutRoot: @unchecked Sendable {
     /// Removes the link itself, never what it points at, and the
     /// directories its removal emptied.
     private func unlinkBorrowed(_ path: String) throws {
-        installedLinks[path] = nil
         let link = fileURL(path)
         var status = stat()
         guard lstat(link.path, &status) == 0,
               status.st_mode & S_IFMT == S_IFLNK
-        else { return }
+        else {
+            installedLinks[path] = nil
+            return
+        }
         guard unlink(link.path) == 0 else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: link.path])
         }
+        installedLinks[path] = nil
         try removeEmptyParents(of: link)
     }
 
@@ -440,6 +449,7 @@ public final class CheckoutStore: @unchecked Sendable {
     public func root(owner: UUID, source: URL) throws -> CheckoutRoot {
         lock.lock()
         defer { lock.unlock() }
+        guard maintenanceDepth == 0 else { throw CheckoutError.underMaintenance }
         let existing = roots[owner]
         existing?.operationLock.lock()
         defer { existing?.operationLock.unlock() }
@@ -472,13 +482,21 @@ public final class CheckoutStore: @unchecked Sendable {
     public var liveDirectoryCount: Int {
         lock.lock()
         defer { lock.unlock() }
+        pruneReleasedRootsLocked()
         return roots.count
     }
 
     public func liveDirectories() -> [URL] {
         lock.lock()
         defer { lock.unlock() }
+        pruneReleasedRootsLocked()
         return roots.values.map(\.url).sorted { $0.path < $1.path }
+    }
+
+    private func pruneReleasedRootsLocked() {
+        roots = roots.filter { _, root in
+            root.operationLock.withLock { root.holdsDirectory }
+        }
     }
 
     /// Deletes every checkout directory. Refused while any live root — in

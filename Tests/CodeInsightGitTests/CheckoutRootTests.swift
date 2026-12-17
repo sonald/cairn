@@ -471,6 +471,139 @@ func checkoutRootRecomputesBorrowedLinksAndNeverWritesThroughThem() throws {
     }
 }
 
+@Test
+func checkoutStoreRefusesRootCreationDuringMaintenance() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    try fixture.writeFile("main.rs", "fn main() {}\n")
+    try fixture.git("add", "-A")
+    try fixture.commit("base")
+
+    let store = CheckoutStore(parentURL: checkoutParent(beside: fixture))
+    defer { try? store.removeAll() }
+
+    store.beginMaintenance()
+    #expect(throws: CheckoutError.underMaintenance) {
+        _ = try store.root(owner: UUID(), source: fixture.root)
+    }
+    #expect(store.liveDirectoryCount == 0)
+
+    store.endMaintenance()
+    let root = try store.root(owner: UUID(), source: fixture.root)
+    #expect(FileManager.default.fileExists(atPath: root.url.path))
+    #expect(store.liveDirectoryCount == 1)
+}
+
+@Test
+func checkoutStorePrunesRootsRemovedDirectly() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    try fixture.writeFile("main.rs", "fn main() {}\n")
+    try fixture.git("add", "-A")
+    try fixture.commit("base")
+
+    let store = CheckoutStore(parentURL: checkoutParent(beside: fixture))
+    defer { try? store.removeAll() }
+
+    let root = try store.root(owner: UUID(), source: fixture.root)
+    #expect(store.liveDirectoryCount == 1)
+    #expect(store.liveDirectories() == [root.url])
+
+    try root.remove()
+    #expect(store.liveDirectoryCount == 0)
+    #expect(store.liveDirectories().isEmpty)
+}
+
+@Test
+func directCheckoutRootInitCleansSurvivingSymlinksBeforeCheckout() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    try fixture.writeFile("app/package.json", "{}\n")
+    try fixture.git("add", "-A")
+    try fixture.commit("base")
+    let first = try CommitSnapshot(repositoryURL: fixture.root)
+
+    try fixture.writeFile("app/node_modules/vendored.js", "// tracked\n")
+    try fixture.git("add", "-f", "app/node_modules/vendored.js")
+    try fixture.commit("tracks node_modules")
+    let second = try CommitSnapshot(repositoryURL: fixture.root)
+
+    let workspace = fixture.root.deletingLastPathComponent()
+        .appendingPathComponent("ws-crash-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: workspace) }
+    let appModules = workspace.appendingPathComponent("app/node_modules", isDirectory: true)
+    try FileManager.default.createDirectory(at: appModules, withIntermediateDirectories: true)
+    try Data("untouched\n".utf8).write(to: appModules.appendingPathComponent("index.js"))
+
+    let parent = checkoutParent(beside: fixture)
+    defer { try? FileManager.default.removeItem(at: parent) }
+    let directory = parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+
+    // Process 1 creates borrowed symlink, then exits/crashes releasing flock while leaving symlink on disk.
+    do {
+        let root1 = try CheckoutRoot(directory: directory, source: fixture.root)
+        try root1.checkout(commit: first.commitOID, links: ["app/node_modules": appModules])
+        #expect(root1.borrowedLinks["app/node_modules"] == appModules)
+    }
+    #expect(
+        (try? FileManager.default.destinationOfSymbolicLink(
+            atPath: directory.appendingPathComponent("app/node_modules").path
+        )) == appModules.path
+    )
+
+    // Process 2 reopens the unheld directory and checks out commit tracking app/node_modules/vendored.js.
+    let root2 = try CheckoutRoot(directory: directory, source: fixture.root)
+    try root2.checkout(commit: second.commitOID)
+    #expect(!FileManager.default.fileExists(atPath: appModules.appendingPathComponent("vendored.js").path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: appModules.path) == ["index.js"])
+    try root2.remove()
+}
+
+@Test
+func unlinkBorrowedRetainsTrackingIfUnlinkFails() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    try fixture.writeFile("app/package.json", "{}\n")
+    try fixture.git("add", "-A")
+    try fixture.commit("base")
+    let first = try CommitSnapshot(repositoryURL: fixture.root)
+
+    try fixture.writeFile("app/node_modules/vendored.js", "// tracked\n")
+    try fixture.git("add", "-f", "app/node_modules/vendored.js")
+    try fixture.commit("tracks node_modules")
+    let second = try CommitSnapshot(repositoryURL: fixture.root)
+
+    let workspace = fixture.root.deletingLastPathComponent()
+        .appendingPathComponent("ws-unlink-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: workspace) }
+    let appModules = workspace.appendingPathComponent("app/node_modules", isDirectory: true)
+    try FileManager.default.createDirectory(at: appModules, withIntermediateDirectories: true)
+    try Data("untouched\n".utf8).write(to: appModules.appendingPathComponent("index.js"))
+
+    let store = CheckoutStore(parentURL: checkoutParent(beside: fixture))
+    defer { try? store.removeAll() }
+    let root = try store.root(owner: UUID(), source: fixture.root)
+    try root.checkout(commit: first.commitOID, links: ["app/node_modules": appModules])
+
+    // Temporarily make `app` read-only so unlink() of `app/node_modules` fails.
+    let appDir = root.url.appendingPathComponent("app")
+    try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: appDir.path)
+    defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: appDir.path) }
+
+    #expect(throws: Error.self) {
+        try root.checkout(commit: second.commitOID)
+    }
+    // The link must still be tracked in memory because unlink() did not succeed.
+    #expect(root.borrowedLinks["app/node_modules"] == appModules)
+
+    // Restoring permissions allows the next checkout to unlink cleanly without writing into workspace.
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: appDir.path)
+    try root.checkout(commit: second.commitOID)
+    #expect(root.borrowedLinks.isEmpty)
+    #expect(!FileManager.default.fileExists(atPath: appModules.appendingPathComponent("vendored.js").path))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: appModules.path) == ["index.js"])
+}
+
 /// A checkout parent beside (not inside) the repository, so it never shows
 /// up as an untracked path of the fixture.
 private func checkoutParent(beside fixture: GitFixture) -> URL {

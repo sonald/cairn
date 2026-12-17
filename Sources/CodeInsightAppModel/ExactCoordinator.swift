@@ -392,6 +392,7 @@ public final class ExactCoordinator {
     @ObservationIgnored private var epoch: UInt64 = 0
     @ObservationIgnored private var expectedGeneration: UInt64 = 0
     @ObservationIgnored private var closeTask: Task<Void, Never>?
+    @ObservationIgnored private var restartTasks: [UUID: Task<Void, Never>] = [:]
 
     public init(
         providerFactory: ProviderFactory? = nil,
@@ -569,9 +570,11 @@ public final class ExactCoordinator {
         epoch &+= 1
         let previousClose = closeTask
         let previousPrepare = prepareTask
+        let pendingRestarts = Array(restartTasks.values)
         prepareTask?.cancel()
         prepareTask = nil
         prepareRoot = nil
+        for task in pendingRestarts { task.cancel() }
         closeTask = nil
         let oldSession = active?.session
         let parkedSessions = takeAllSessions()
@@ -590,6 +593,7 @@ public final class ExactCoordinator {
         closeTask = Task.detached(priority: .utility) {
             await previousClose?.value
             await previousPrepare?.value
+            for task in pendingRestarts { await task.value }
             for session in parkedSessions { session.close() }
             try? checkoutStore.release(owner: checkoutOwner)
         }
@@ -643,7 +647,11 @@ public final class ExactCoordinator {
             slots[slot] = nil
             standbySince[slot] = nil
             let session = parked.session
-            Task.detached(priority: .utility) { session.close() }
+            let previousClose = closeTask
+            closeTask = Task.detached(priority: .utility) {
+                await previousClose?.value
+                session.close()
+            }
         }
     }
 
@@ -1080,7 +1088,7 @@ public final class ExactCoordinator {
                 self.takenSessions = []
                 if let candidate {
                     let session = candidate.session
-                    Task.detached(priority: .utility) { session.close() }
+                    await Task.detached(priority: .utility) { session.close() }.value
                 }
                 if error is CancellationError { return }
                 guard self.epoch == currentEpoch,
@@ -1233,12 +1241,36 @@ public final class ExactCoordinator {
         let affectsPrepare = prepareRoot.map {
             Self.canonicalRepositoryPath($0) == target
         } ?? false
-        guard affectsSession || affectsPrepare else { return }
-        let stoppedGeneration = expectedGeneration
-        invalidate(generation: stoppedGeneration)
-        closeAllSessions()
-        await closeTask?.value
-        readiness = .off(localized("model.exact.revoked"))
+        let hasPendingClose = !takenSessions.isEmpty
+            || closeTask != nil
+            || !restartTasks.isEmpty
+        guard affectsSession || affectsPrepare || hasPendingClose else { return }
+        if affectsSession || affectsPrepare || !takenSessions.isEmpty {
+            let stoppedGeneration = expectedGeneration
+            invalidate(generation: stoppedGeneration)
+            let pendingRestarts = Array(restartTasks.values)
+            for task in pendingRestarts { task.cancel() }
+            closeAllSessions()
+            await closeTask?.value
+            for task in pendingRestarts { await task.value }
+            readiness = .off(localized("model.exact.revoked"))
+        } else {
+            slotEpoch &+= 1
+            let pendingClose = closeTask
+            let pendingRestarts = Array(restartTasks.values)
+            for task in pendingRestarts { task.cancel() }
+            await pendingClose?.value
+            for task in pendingRestarts { await task.value }
+            if slots.values.contains(where: {
+                Self.canonicalRepositoryPath($0.workspaceRoot) == target
+            }) {
+                let stoppedGeneration = expectedGeneration
+                invalidate(generation: stoppedGeneration)
+                closeAllSessions()
+                await closeTask?.value
+                readiness = .off(localized("model.exact.revoked"))
+            }
+        }
     }
 
     /// Adds closing both slots to the close chain.
@@ -1273,8 +1305,11 @@ public final class ExactCoordinator {
     public func stopAllWorkForCacheClear() async {
         let stoppedGeneration = expectedGeneration
         invalidate(generation: stoppedGeneration)
+        let pendingRestarts = Array(restartTasks.values)
+        for task in pendingRestarts { task.cancel() }
         closeAllSessions()
         await closeTask?.value
+        for task in pendingRestarts { await task.value }
         let checkoutStore = checkoutStore
         let checkoutOwner = checkoutOwner
         await Task.detached(priority: .utility) {
@@ -1290,12 +1325,16 @@ public final class ExactCoordinator {
     /// every checkout directory. Refused while another coordinator still
     /// holds one.
     public func clearCheckouts() async throws {
+        checkoutStore.beginMaintenance()
+        defer { checkoutStore.endMaintenance() }
         epoch &+= 1
         let previousClose = closeTask
         let previousPrepare = prepareTask
+        let pendingRestarts = Array(restartTasks.values)
         prepareTask?.cancel()
         prepareTask = nil
         prepareRoot = nil
+        for task in pendingRestarts { task.cancel() }
         let sessions = takeAllSessions()
         active = nil
         readiness = .off(localized("model.exact.cacheCleared"))
@@ -1303,13 +1342,18 @@ public final class ExactCoordinator {
         trustMode = nil
         let checkoutStore = checkoutStore
         let checkoutOwner = checkoutOwner
-        await previousClose?.value
-        await previousPrepare?.value
-        try await Task.detached(priority: .utility) {
+        let clearOp = Task.detached(priority: .utility) {
+            await previousClose?.value
+            await previousPrepare?.value
+            for task in pendingRestarts { await task.value }
             for session in sessions { session.close() }
             try checkoutStore.release(owner: checkoutOwner)
             try checkoutStore.removeAll()
-        }.value
+        }
+        closeTask = Task.detached(priority: .utility) {
+            _ = try? await clearOp.value
+        }
+        try await clearOp.value
     }
 
     /// True for a file under a workspace directory the active analysis
@@ -1610,25 +1654,36 @@ public final class ExactCoordinator {
     /// Returns nil when the generation or session moved on meanwhile.
     private func restartSession(_ previous: Active) async throws -> Active? {
         guard isCurrent(previous) else { return nil }
-        readiness = .preparing
-        try? await Task.sleep(for: .milliseconds(100))
-        guard isCurrent(previous) else { return nil }
-        let newSession = try await Task.detached(priority: .utility) {
-            try previous.provider.prepare(
-                snapshot: previous.providerSnapshot,
-                profile: previous.profile,
-                trustMode: previous.trustMode
-            )
-        }.value
-        guard isCurrent(previous) else {
-            await Task.detached { newSession.close() }.value
-            return nil
+        let restartID = UUID()
+        let restartTask = Task<Active?, Error> { @MainActor in
+            guard self.isCurrent(previous) else { return nil }
+            self.readiness = .preparing
+            try? await Task.sleep(for: .milliseconds(100))
+            guard self.isCurrent(previous) else { return nil }
+            let newSession = try await Task.detached(priority: .utility) {
+                try previous.provider.prepare(
+                    snapshot: previous.providerSnapshot,
+                    profile: previous.profile,
+                    trustMode: previous.trustMode
+                )
+            }.value
+            guard self.isCurrent(previous) else {
+                await Task.detached { newSession.close() }.value
+                return nil
+            }
+            var restarted = previous
+            restarted.session = newSession
+            self.activate(restarted)
+            let previousClose = self.closeTask
+            self.closeTask = Task.detached(priority: .utility) {
+                await previousClose?.value
+                previous.session.close()
+            }
+            return restarted
         }
-        var restarted = previous
-        restarted.session = newSession
-        activate(restarted)
-        Task.detached { previous.session.close() }
-        return restarted
+        restartTasks[restartID] = Task { _ = try? await restartTask.value }
+        defer { restartTasks.removeValue(forKey: restartID) }
+        return try await restartTask.value
     }
 
     private func request(

@@ -448,6 +448,7 @@ public final class LSPClient: @unchecked Sendable {
     private let outputHandle: FileHandle
     private let errorHandle: FileHandle?
     private let condition = NSCondition()
+    private let serverReplyQueue = DispatchQueue(label: "CodeInsight.LSPClient.serverReply")
     // NSCondition waits take wall-clock dates; keep the I/O budget on the monotonic clock.
     private static var uptime: TimeInterval { ProcessInfo.processInfo.systemUptime }
     private var writing = false
@@ -1025,6 +1026,12 @@ public final class LSPClient: @unchecked Sendable {
         _ message: [String: Any], method: String, deadline: TimeInterval, requestID: Int? = nil
     ) throws {
         let data = try LSPFraming.encode(uriRewrite?.outgoing(message) ?? message)
+        try sendEncoded(data, method: method, deadline: deadline, requestID: requestID)
+    }
+
+    private func sendEncoded(
+        _ data: Data, method: String, deadline: TimeInterval, requestID: Int? = nil
+    ) throws {
         condition.lock()
         defer { condition.unlock() }
         // A queued request can expire or be cancelled without touching the pipe.
@@ -1157,12 +1164,23 @@ public final class LSPClient: @unchecked Sendable {
         condition.unlock()
 
         diagnosticObserver?(diagnostic)
-        for request in serverRequests {
-            respondToServerRequest(
-                id: request.id,
-                method: request.method,
-                params: request.params
-            )
+        if !serverRequests.isEmpty {
+            let encodedReplies = serverRequests.map { request in
+                (
+                    method: request.method,
+                    data: encodedServerReply(
+                        id: request.id,
+                        method: request.method,
+                        params: request.params
+                    )
+                )
+            }
+            serverReplyQueue.async { [weak self] in
+                guard let self else { return }
+                for reply in encodedReplies {
+                    self.sendEncodedServerReply(data: reply.data, method: reply.method)
+                }
+            }
         }
     }
 
@@ -1203,7 +1221,7 @@ public final class LSPClient: @unchecked Sendable {
         }
     }
 
-    private func respondToServerRequest(id: Any, method: String, params: Any?) {
+    private func encodedServerReply(id: Any, method: String, params: Any?) -> Data? {
         let result: Any
         switch method {
         case "workspace/configuration":
@@ -1220,11 +1238,14 @@ public final class LSPClient: @unchecked Sendable {
         default:
             result = NSNull()
         }
+        let message: [String: Any] = ["jsonrpc": "2.0", "id": id, "result": result]
+        return try? LSPFraming.encode(uriRewrite?.outgoing(message) ?? message)
+    }
+
+    private func sendEncodedServerReply(data: Data?, method: String) {
         do {
-            try send(
-                ["jsonrpc": "2.0", "id": id, "result": result],
-                method: method, deadline: Self.uptime + 30
-            )
+            guard let data else { throw LSPError.connectionClosed }
+            try sendEncoded(data, method: method, deadline: Self.uptime + 30)
         } catch {
             condition.lock()
             // The server needs this reply to make progress. Future queries may

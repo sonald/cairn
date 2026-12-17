@@ -4148,3 +4148,303 @@ func goModuleCachePathNamesTheModuleAndUnescapesUpperCase() {
         == "github.com/BurntSushi/toml")
     #expect(name("/Users/me/src/mod/x@v1/a.go") == nil)
 }
+
+private final class GatedCloseSession: ExactSession, @unchecked Sendable {
+    let attribution: ExactAttribution
+    let processIdentifier: Int32?
+    let negotiatedCapabilities: ExactCapabilities = [.definition]
+    var readiness: ExactReadiness { isClosed ? .closed : .ready }
+    let enteredClose: LockedBox<Bool>
+    let releaseClose: DispatchSemaphore
+    private let lock = NSLock()
+    private var _closed = false
+
+    var isClosed: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _closed
+    }
+
+    init(
+        attribution: ExactAttribution,
+        pid: Int32 = 1,
+        enteredClose: LockedBox<Bool>,
+        releaseClose: DispatchSemaphore
+    ) {
+        self.attribution = attribution
+        self.processIdentifier = pid
+        self.enteredClose = enteredClose
+        self.releaseClose = releaseClose
+    }
+
+    func definition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
+        .completed([])
+    }
+    func implementations(file: String, byteOffset: Int) throws -> [ExactLocation]? { nil }
+    func references(file: String, byteOffset: Int, includeDeclaration: Bool) throws -> [ExactLocation]? { nil }
+    func prepareCallHierarchy(file: String, byteOffset: Int) throws -> [ExactCallHierarchyItem]? { nil }
+    func incomingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? { nil }
+    func outgoingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? { nil }
+    func cancel() {}
+    func close() {
+        enteredClose.set(true)
+        _ = releaseClose.wait(timeout: .now() + 5)
+        lock.lock()
+        _closed = true
+        lock.unlock()
+    }
+}
+
+private final class GatedExactProvider: ExactProvider, @unchecked Sendable {
+    let capabilities: ExactCapabilities = [.definition]
+    let language: LanguageID = .rust
+    let toolVersion = "fake-gated"
+    let prepareSession: @Sendable (any Snapshot, ExactProfileKey, TrustMode) throws -> any ExactSession
+
+    init(
+        prepareSession: @escaping @Sendable (any Snapshot, ExactProfileKey, TrustMode) throws -> any ExactSession
+    ) {
+        self.prepareSession = prepareSession
+    }
+
+    func prepare(
+        snapshot: any Snapshot,
+        profile: ExactProfileKey,
+        trustMode: TrustMode
+    ) throws -> any ExactSession {
+        try prepareSession(snapshot, profile, trustMode)
+    }
+}
+
+@MainActor
+@Test
+func revokeTrustAfterInvalidateClosesInFlightTrustedPrepare() async throws {
+    let fixture = try ExactTestFixture()
+    defer { fixture.remove() }
+    let state = ExactProviderState()
+    let enteredProvider = LockedBox<Bool>(false)
+    let releaseProvider = DispatchSemaphore(value: 0)
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in
+            enteredProvider.set(true)
+            _ = releaseProvider.wait(timeout: .now() + 5)
+            return ExactTestProvider(state: state)
+        },
+        snapshotFactory: { _, _ in ExactTestSnapshot(files: fixture.files) },
+        sandboxAvailable: { true },
+        trustRegistry: fixture.trustRegistry
+    )
+
+    try await coordinator.grantTrust(fixture.root)
+    coordinator.prepare(projectURL: fixture.root, revision: nil, generation: 1)
+    #expect(await testWaitUntil("enteredProvider") { enteredProvider.get() })
+
+    // Invalidate clears prepareRoot while the detached trusted prepare is still running.
+    coordinator.invalidate(generation: 2)
+
+    let revokeFinished = LockedBox<Bool>(false)
+    let revokeTask = Task {
+        try await coordinator.revokeTrust(fixture.root)
+        revokeFinished.set(true)
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    // revokeTrust must NOT have returned early while the detached trusted prepare is in flight.
+    #expect(!revokeFinished.get())
+
+    releaseProvider.signal()
+    try await revokeTask.value
+
+    #expect(state.prepareCount == 1)
+    #expect(state.trustModes == ["trusted"])
+    #expect(state.closedSessions == [1])
+    #expect(!coordinator.hasSession(in: .worktree))
+}
+
+@MainActor
+@Test
+func releaseStandbyCloseIsAwaitedByShutdownAndWait() async throws {
+    let fixture = try ExactTestFixture()
+    defer { fixture.remove() }
+    let enteredClose = LockedBox<Bool>(false)
+    let releaseClose = DispatchSemaphore(value: 0)
+    let sessionBox = LockedBox<GatedCloseSession?>(nil)
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in
+            GatedExactProvider { _, profile, trustMode in
+                let session = GatedCloseSession(
+                    attribution: ExactAttribution(
+                        provider: "fake-gated",
+                        toolVersion: "1",
+                        configFingerprint: profile.configFingerprint,
+                        environmentFingerprint: profile.environmentFingerprint,
+                        featureSelection: profile.featureSelection,
+                        environment: ExactAnalysisEnvironment(trustMode: trustMode, limitations: []),
+                        generatedAt: Date(timeIntervalSince1970: 0)
+                    ),
+                    pid: 42,
+                    enteredClose: enteredClose,
+                    releaseClose: releaseClose
+                )
+                sessionBox.set(session)
+                return session
+            }
+        },
+        snapshotFactory: { _, _ in ExactTestSnapshot(files: fixture.files) },
+        sandboxAvailable: { true },
+        trustRegistry: fixture.trustRegistry
+    )
+    coordinator.memoryFootprint = { _ in ExactCoordinator.standbyMemoryLimit + 1 }
+
+    coordinator.prepare(projectURL: fixture.root, revision: nil, generation: 1)
+    #expect(await testWaitUntil("ready") { coordinator.readiness == .ready })
+    coordinator.invalidate(generation: 2)
+    #expect(coordinator.hasSession(in: .worktree))
+
+    coordinator.releaseStandby(now: Date())
+    #expect(await testWaitUntil("enteredClose") { enteredClose.get() })
+
+    let shutdownFinished = LockedBox<Bool>(false)
+    let shutdownTask = Task {
+        await coordinator.shutdownAndWait()
+        shutdownFinished.set(true)
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!shutdownFinished.get())
+
+    releaseClose.signal()
+    await shutdownTask.value
+    #expect(sessionBox.get()?.isClosed == true)
+}
+
+@MainActor
+@Test
+func shutdownAndWaitAwaitsInFlightRestartAndClosesRestartedSession() async throws {
+    let fixture = try ExactTestFixture()
+    defer { fixture.remove() }
+    let enteredSecondPrepare = LockedBox<Bool>(false)
+    let releaseSecondPrepare = DispatchSemaphore(value: 0)
+    let prepareCount = LockedBox<Int>(0)
+    let state = ExactProviderState(behavior: { ordinal, _, _ in
+        if ordinal == 1 {
+            throw LSPError.processExited(1, "crashed")
+        }
+        return nil
+    })
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in
+            GatedExactProvider { snapshot, profile, trustMode in
+                let count = prepareCount.modify { value -> Int in
+                    value += 1
+                    return value
+                }
+                if count == 2 {
+                    enteredSecondPrepare.set(true)
+                    _ = releaseSecondPrepare.wait(timeout: .now() + 5)
+                }
+                return try ExactTestProvider(state: state).prepare(
+                    snapshot: snapshot,
+                    profile: profile,
+                    trustMode: trustMode
+                )
+            }
+        },
+        snapshotFactory: { _, _ in ExactTestSnapshot(files: fixture.files) },
+        sandboxAvailable: { true },
+        trustRegistry: fixture.trustRegistry
+    )
+
+    coordinator.prepare(projectURL: fixture.root, revision: nil, generation: 1)
+    #expect(await testWaitUntil("ready") { coordinator.readiness == .ready })
+
+    let queryTask = Task {
+        await coordinator.definition(file: "main.rs", byteOffset: 0, generation: 1)
+    }
+    #expect(await testWaitUntil("enteredSecondPrepare") { enteredSecondPrepare.get() })
+
+    let shutdownFinished = LockedBox<Bool>(false)
+    let shutdownTask = Task {
+        await coordinator.shutdownAndWait()
+        shutdownFinished.set(true)
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!shutdownFinished.get())
+
+    releaseSecondPrepare.signal()
+    await shutdownTask.value
+    _ = await queryTask.value
+
+    #expect(state.closedSessions.contains(1))
+    #expect(state.closedSessions.contains(2))
+    #expect(!coordinator.hasSession(in: .worktree))
+}
+
+@MainActor
+@Test
+func clearCheckoutsSerializesWithCloseTaskAndEntersMaintenance() async throws {
+    let fixture = try ExactTestFixture()
+    defer { fixture.remove() }
+    let cacheDir = FileManager.default.temporaryDirectory
+        .appendingPathComponent("codeinsight-clear-maint-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: cacheDir) }
+    let store = CheckoutStore(parentURL: cacheDir)
+
+    let enteredClose = LockedBox<Bool>(false)
+    let releaseClose = DispatchSemaphore(value: 0)
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in
+            GatedExactProvider { _, profile, trustMode in
+                GatedCloseSession(
+                    attribution: ExactAttribution(
+                        provider: "fake-gated",
+                        toolVersion: "1",
+                        configFingerprint: profile.configFingerprint,
+                        environmentFingerprint: profile.environmentFingerprint,
+                        featureSelection: profile.featureSelection,
+                        environment: ExactAnalysisEnvironment(trustMode: trustMode, limitations: []),
+                        generatedAt: Date(timeIntervalSince1970: 0)
+                    ),
+                    pid: 7,
+                    enteredClose: enteredClose,
+                    releaseClose: releaseClose
+                )
+            }
+        },
+        snapshotFactory: { _, _ in ExactTestSnapshot(files: fixture.files) },
+        sandboxAvailable: { true },
+        trustRegistry: fixture.trustRegistry,
+        checkoutStore: store
+    )
+
+    coordinator.prepare(projectURL: fixture.root, revision: nil, generation: 1)
+    #expect(await testWaitUntil("ready") { coordinator.readiness == .ready })
+
+    let clearTask = Task { try await coordinator.clearCheckouts() }
+    #expect(await testWaitUntil("enteredClose") { enteredClose.get() })
+
+    // While clearCheckouts() is closing sessions, checkoutStore must be in maintenance.
+    #expect(throws: CheckoutError.underMaintenance) {
+        _ = try store.root(owner: UUID(), source: fixture.root)
+    }
+
+    // Concurrent shutdownAndWait() must wait for clearCheckouts() to finish closing.
+    let shutdownFinished = LockedBox<Bool>(false)
+    let shutdownTask = Task {
+        await coordinator.shutdownAndWait()
+        shutdownFinished.set(true)
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(!shutdownFinished.get())
+
+    releaseClose.signal()
+    try await clearTask.value
+    await shutdownTask.value
+}
+
+private final class LockedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+    init(_ value: T) { self.value = value }
+    func get() -> T { lock.withLock { value } }
+    func set(_ newValue: T) { lock.withLock { value = newValue } }
+    func modify<R>(_ body: (inout T) -> R) -> R { lock.withLock { body(&value) } }
+}

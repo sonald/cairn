@@ -124,9 +124,10 @@ struct AIConversationTests {
         #expect(f.model.turns[1].state == .done)
         #expect(f.model.turns[1].answer.contains("beta"))
         #expect(f.model.turns[0].answer == partial)
-        // The follow-up went out on the same conversation.
+        // The cancelled turn was rolled back so the follow-up sends no consecutive
+        // user messages on the same conversation.
         let messages = try #require(provider.requests.last?.json["messages"] as? [[String: Any]])
-        #expect(messages.filter { $0["role"] as? String == "user" }.count == 2)
+        #expect(messages.filter { $0["role"] as? String == "user" }.count == 1)
     }
 
     @Test func helperExitFailsTheRoundAndTheNextQuestionStartsAnotherHelper() async throws {
@@ -390,7 +391,76 @@ struct AIConversationTests {
         let messages = try #require(provider.requests.last?.json["messages"] as? [[String: Any]])
         let roles = messages.map { $0["role"] as? String ?? "" }
         #expect(roles.filter { $0 == "assistant" }.isEmpty, "\(roles)")
-        #expect(roles.filter { $0 == "user" }.count == 2)
+        #expect(roles.filter { $0 == "user" }.count == 1)
+    }
+
+    /// Orphan tool results without matching pending assistant tool calls must be
+    /// rejected without corrupting the conversation history.
+    @Test func orphanToolResultsAreRejectedWithoutCorruptingHistory() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("openai-2-answer")),
+        ])
+        defer { provider.stop() }
+        guard FileManager.default.isExecutableFile(atPath: Self.helperURL.path) else {
+            Issue.record("Build the helper first: bash scripts/build-ai-helper.sh"); return
+        }
+        let helper = try AIHelper(executable: Self.helperURL)
+        final class Events: @unchecked Sendable { let lock = NSLock(); var list: [AIHelperEvent] = [] }
+        let events = Events()
+        helper.observe("c-orphan") { _, event in events.lock.withLock { events.list.append(event) } }
+        let base = "http://127.0.0.1:\(provider.port)/v1"
+        let config: [String: Any] = ["protocol": "openai", "base_url": base, "model": "m", "api_key": "k"]
+        func last() -> AIHelperEvent? { events.lock.withLock { events.list.last } }
+
+        helper.send(["type": "ask", "conversation": "c-orphan", "config": config, "text": "hi", "round": 1,
+                     "tools": AITools.specs, "system": "s"])
+        try await waitUntil { if case .done = last() { true } else { false } }
+
+        helper.send([
+            "type": "tool_results",
+            "conversation": "c-orphan",
+            "round": 2,
+            "results": [["call_id": "missing-id", "content": "bogus"]],
+        ])
+        try await waitUntil { if case .failed = last() { true } else { false } }
+        #expect(provider.requests.count == 1)
+    }
+
+    /// Accepting a terminal tool submission must close the helper conversation
+    /// so no dangling assistant tool-call turn is left behind at idle.
+    @Test func acceptedTerminalSubmissionClosesTheHelperConversation() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("openai-1-tools")),
+        ])
+        defer { provider.stop() }
+        guard FileManager.default.isExecutableFile(atPath: Self.helperURL.path) else {
+            Issue.record("Build the helper first: bash scripts/build-ai-helper.sh"); return
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-term-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "alpha\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: ["a.txt"], source: nil, sessions: [])
+        let helper = try AIHelper(executable: Self.helperURL)
+        let run = AIRun(
+            helper: { helper },
+            tools: AITools.specs,
+            maxRounds: 4,
+            answerAbove: 50_000,
+            trimAbove: 40_000,
+            terminal: AIRun.Terminal(name: "read") { _ in nil }
+        )
+        var submitted = false
+        run.update = { update in
+            if case .submitted = update { submitted = true }
+        }
+        let base = "http://127.0.0.1:\(provider.port)/v1"
+        run.ask("submit", in: snapshot, system: "s") {
+            ["protocol": "openai", "base_url": base, "model": "m", "api_key": "k"]
+        }
+        try await waitUntil { submitted }
+        #expect(!run.isRunning)
+        #expect(!run.hasConversation)
     }
 
     /// Code words must not decide the language: "hooks.after_tool_use 返回什么"
