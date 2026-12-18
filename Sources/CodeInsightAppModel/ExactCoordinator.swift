@@ -1,3 +1,4 @@
+// TLA+ spec: specs/tla/ExactCoordinator.tla
 import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightExact

@@ -1,3 +1,4 @@
+// TLA+ spec: specs/tla/LSPSessionClient.tla
 import CodeInsightCore
 import CodeInsightGit
 import Foundation

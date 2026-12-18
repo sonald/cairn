@@ -1,3 +1,4 @@
+// TLA+ spec: specs/tla/CheckoutStore.tla
 import CLibGit2
 import CodeInsightCore
 import Foundation

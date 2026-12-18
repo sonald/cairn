@@ -4,8 +4,9 @@ cd "$(dirname "$0")/.."
 
 usage() {
     cat <<'EOF'
-usage: bash scripts/ci.sh <static|core|reader|engine|exact|app|full> [...]
+usage: bash scripts/ci.sh <static|tla|core|reader|engine|exact|app|full> [...]
   static  localization and architecture checks only
+  tla     verify TLA+ concurrency and protocol specs (specs/tla/*_Fixed.cfg)
   core    domain types, Git snapshots, parser transport
   reader  reader algorithms and native reader integration
   engine  extractors, indexing, cache, search and navigation
@@ -17,12 +18,14 @@ EOF
 }
 if [[ $# -eq 0 ]]; then usage; exit 2; fi
 run_static=false
+run_tla=false
 run_full=false
 filters=()
 for domain in "$@"; do
     case "$domain" in
         -h|--help) usage; exit 0 ;;
         static) run_static=true ;;
+        tla) run_tla=true ;;
         core) filters+=('CodeInsightCoreTests\.|CodeInsightGitTests\.|TreeSitterKitTests\.') ;;
         reader) filters+=('CodeInsightReaderCoreTests\.|CodeInsightReaderUITests\.') ;;
         engine) filters+=('CodeInsightEngineTests\.|RustExtractorTests\.|PythonExtractorTests\.|TypeScriptExtractorTests\.|GoExtractorTests\.') ;;
@@ -164,6 +167,41 @@ if grep -rnE 'suiteName: "|let (suite|suiteName|pointerSuite) = "' Tests Sources
     exit 1
 fi
 
+fi
+
+if "$run_tla"; then
+    if ! command -v java >/dev/null; then
+        echo "FAIL: TLA+ verification requires java on PATH" >&2
+        exit 1
+    fi
+    tla_jar="${TLA2TOOLS_JAR:-}"
+    if [[ -z "$tla_jar" ]]; then
+        for candidate in .build/tla2tools.jar /tmp/tla2tools.jar /opt/homebrew/share/tla/tla2tools.jar; do
+            if [[ -f "$candidate" ]]; then
+                tla_jar="$candidate"
+                break
+            fi
+        done
+    fi
+    if [[ -z "$tla_jar" || ! -f "$tla_jar" ]]; then
+        echo "FAIL: tla2tools.jar not found (set TLA2TOOLS_JAR or place it at .build/tla2tools.jar)" >&2
+        exit 1
+    fi
+    tlc_meta="$(mktemp -d "${TMPDIR:-/private/tmp}/codeinsight-tlc.XXXXXX")"
+    trap 'rm -rf "$tlc_meta"' EXIT
+    for cfg in specs/tla/*_Fixed.cfg; do
+        spec="${cfg%_Fixed.cfg}.tla"
+        name="$(basename "${cfg%_Fixed.cfg}")"
+        if ! tlc_out=$(java -cp "$tla_jar" tlc2.TLC -workers auto -deadlock -metadir "$tlc_meta/$name" -config "$cfg" "$spec" 2>&1); then
+            echo "$tlc_out" >&2
+            echo "FAIL: TLA+ $name ($cfg)" >&2
+            exit 1
+        fi
+        stats="$(grep -E 'states generated' <<<"$tlc_out" | tail -n 1 || true)"
+        echo "PASS: TLA+ $name ($stats)"
+    done
+    rm -rf "$tlc_meta"
+    trap - EXIT
 fi
 
 if [[ ${#filters[@]} -eq 0 ]]; then exit 0; fi

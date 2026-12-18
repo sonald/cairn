@@ -3,6 +3,8 @@
 //! (including provider-specific reasoning and signatures) and streams one
 //! model round per request; Cairn runs the tools and decides when to stop.
 //!
+//! TLA+ spec: specs/tla/AIRunProtocol.tla
+//!
 //! In (Cairn → helper):
 //!   {"type":"ask","conversation":ID,"config":{"protocol":"openai"|"anthropic"|"chatgpt","base_url":S,"model":S,"api_key":S},
 //!    "system":S,"tools":[{"name":S,"description":S,"schema":{...}}],"text":S,"trim_above":N}
