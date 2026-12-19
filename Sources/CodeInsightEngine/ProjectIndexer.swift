@@ -584,6 +584,8 @@ public struct ProjectIndexer: Sendable {
             return TypeScriptExtractor()
         case .go:
             return GoExtractor()
+        case .swift:
+            return SwiftExtractor()
         case .javascript:
             throw unsupportedLanguage(language)
         }
@@ -623,7 +625,7 @@ public struct ProjectIndexer: Sendable {
                 language: language,
                 projectRoot: projectRoot
             )
-        case .typescript, .go:
+        case .typescript, .go, .swift:
             profile = ProfileDetector.detect(
                 projectURL: root,
                 language: language,

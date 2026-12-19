@@ -423,7 +423,7 @@ public struct DiffCore: Sendable {
 
     private func requireSupported(_ languageMode: LanguageMode) throws {
         switch languageMode.language {
-        case .rust, .python, .go:
+        case .rust, .python, .go, .swift:
             return
         case .typescript:
             guard languageMode.variant == nil || languageMode.variant == "tsx" else {
@@ -451,6 +451,8 @@ public struct DiffCore: Sendable {
             TypeScriptExtractor()
         case .go:
             GoExtractor()
+        case .swift:
+            SwiftExtractor()
         case .javascript:
             preconditionFailure("DiffCore requireSupported must reject \(languageMode.language)")
         }

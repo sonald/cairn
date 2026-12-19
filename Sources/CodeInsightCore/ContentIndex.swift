@@ -6,6 +6,7 @@ public enum LanguageID: UInt8, Codable, Sendable {
     case typescript = 2
     case javascript = 3
     case go = 4
+    case swift = 5
 }
 
 public struct LanguageMode: Codable, Hashable, Sendable {
@@ -19,7 +20,7 @@ public struct LanguageMode: Codable, Hashable, Sendable {
 
     public static func classify(path: String, language: LanguageID) -> LanguageMode? {
         switch language {
-        case .rust, .python, .go:
+        case .rust, .python, .go, .swift:
             let stringPath = path as NSString
             var pathExtension = stringPath.pathExtension
             if pathExtension.isEmpty {
@@ -32,6 +33,7 @@ public struct LanguageMode: Codable, Hashable, Sendable {
             let expected = switch language {
             case .rust: "rs"
             case .python: "py"
+            case .swift: "swift"
             default: "go"
             }
             guard pathExtension == expected else {
@@ -55,7 +57,7 @@ public struct LanguageMode: Codable, Hashable, Sendable {
     }
 
     /// Languages a project can be analyzed in, in `rawValue` order.
-    public static let supported: [LanguageID] = [.rust, .python, .typescript, .go]
+    public static let supported: [LanguageID] = [.rust, .python, .typescript, .go, .swift]
 
     /// Classifies against every supported language. Only snapshot language
     /// detection uses this; everything else classifies against the
@@ -170,6 +172,8 @@ public enum DeclarationKind: UInt8, Codable, Sendable {
     case goField = 28
     /// A member of a TypeScript `enum`; its parent is the enum.
     case typescriptEnumMember = 29
+    case swiftFunction, swiftStruct, swiftEnum, swiftClass, swiftProtocol
+    case swiftExtension, swiftProperty, swiftTypeAlias, swiftEnumCase
 }
 
 /// The visibility modifier written at a declaration (`pub`, `export`, a

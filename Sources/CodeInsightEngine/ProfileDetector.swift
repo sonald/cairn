@@ -160,7 +160,7 @@ enum ProfileDetector {
         case .go:
             let name = URL(fileURLWithPath: path).lastPathComponent
             return name == "go.mod" || name == "go.work"
-        case .javascript:
+        case .javascript, .swift:
             return false
         }
     }
@@ -212,7 +212,7 @@ enum ProfileDetector {
                 projectRoot: projectRoot,
                 reader: reader
             )
-        case .javascript:
+        case .javascript, .swift:
             return fallback(
                 projectRootName: projectRootName,
                 projectRoot: projectRoot,

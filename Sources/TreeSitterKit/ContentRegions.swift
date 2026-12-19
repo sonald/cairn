@@ -21,6 +21,7 @@ public func contentRegionKind(nodeKind: String, language: LanguageID) -> Content
         case "string", "regex", "string_fragment", "escape_sequence", "`": return .string
         default: return nil
         }
+    case .swift: return nil
     case .go:
         switch nodeKind {
         case "comment": return .comment

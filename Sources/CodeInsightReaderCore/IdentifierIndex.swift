@@ -281,6 +281,7 @@ package struct IdentifierIndex: Sendable {
         case .python: pythonReaderIsKeyword(value)
         case .typescript: typeScriptReaderIsKeyword(value)
         case .go: goReaderIsKeyword(value)
+        case .swift: CodeLanguage.swift.syntax.keywords.contains(value)
         case .javascript: true
         }
     }

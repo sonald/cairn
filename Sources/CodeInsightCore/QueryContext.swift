@@ -210,6 +210,7 @@ private extension LanguageID {
         case .typescript: "typescript"
         case .javascript: "javascript"
         case .go: "go"
+        case .swift: "swift"
         }
     }
 }

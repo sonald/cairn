@@ -1940,6 +1940,7 @@ private func bookmarkSelfTestLanguageName(_ language: LanguageID) -> String {
     case .typescript: "typescript"
     case .javascript: "javascript"
     case .go: "go"
+    case .swift: "swift"
     }
 }
 

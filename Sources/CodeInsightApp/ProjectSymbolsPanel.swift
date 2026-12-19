@@ -640,6 +640,7 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         case .typescript: "ts"
         case .javascript: "js"
         case .go: "go"
+        case .swift: "swift"
         }
     }
 
@@ -650,6 +651,7 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         case .typescript: "TypeScript"
         case .javascript: "JavaScript"
         case .go: "Go"
+        case .swift: "Swift"
         }
     }
 

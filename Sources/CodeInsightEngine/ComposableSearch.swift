@@ -15,7 +15,7 @@ extension SnapshotSearchService {
         }
         let nonSourceCount = source.manifest.nonSourcePathCount ?? source.manifest.files.filter { file in
             guard let path = source.path(for: file.pathID) else { return false }
-            return ![LanguageID.rust, .python, .typescript, .go].contains {
+            return !LanguageMode.supported.contains {
                 LanguageMode.classify(path: path, language: $0) != nil
             }
         }.count
@@ -364,7 +364,8 @@ extension SnapshotSearchService {
         return index.symbols.indices.filter { i in
             [.rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goFunction, .goMethod,
              .rustStruct, .rustEnum, .rustTrait, .rustImpl, .rustMod, .pythonClass, .typescriptClass,
-             .goStruct, .goInterface]
+             .goStruct, .goInterface, .swiftFunction, .swiftStruct, .swiftEnum, .swiftClass,
+             .swiftProtocol, .swiftExtension]
                 .contains(index.symbols[i].kind)
         }.sorted { index.symbols[$0].range.lowerBound < index.symbols[$1].range.lowerBound }
     }
@@ -396,9 +397,10 @@ extension SnapshotSearchService {
             else { return ownName }
             return owner + "." + ownName
         }
-        guard [.rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goMethod].contains(facet.kind),
+        guard [.rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goMethod, .swiftFunction].contains(facet.kind),
               let parent = facet.parentFacetIndex.map(Int.init), index.symbols.indices.contains(parent),
-              [.rustImpl, .rustStruct, .rustEnum, .rustTrait, .pythonClass, .typescriptClass, .goInterface]
+              [.rustImpl, .rustStruct, .rustEnum, .rustTrait, .pythonClass, .typescriptClass, .goInterface,
+               .swiftStruct, .swiftEnum, .swiftClass, .swiftProtocol, .swiftExtension]
                 .contains(index.symbols[parent].kind),
               let owner = name(of: parent), !owner.isEmpty else { return ownName }
         return owner + (language == .rust ? "::" : ".") + ownName

@@ -644,6 +644,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
             case .typescript: "TypeScript"
             case .javascript: "JavaScript"
             case .go: "Go"
+            case .swift: "Swift"
             }
         }.joined(separator: ", ")
         var scope = [panelModel.query.isEmpty ? localized("panel.search.placeholder") : languages.isEmpty

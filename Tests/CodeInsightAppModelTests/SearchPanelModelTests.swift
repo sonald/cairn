@@ -809,7 +809,7 @@ private func activeWorkspacePathID(
         return fixture.python.pathID
     case .typescript:
         return fixture.typescript.pathID
-    case .javascript, .go:
+    case .javascript, .go, .swift:
         return nil
     }
 }

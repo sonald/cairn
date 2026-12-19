@@ -75,7 +75,7 @@ public func syntacticSymbolDoc(
         return typescriptSymbolDoc(at: range, in: document, location: location)
     case .go:
         return goSymbolDoc(at: range, in: document, location: location)
-    case .javascript:
+    case .javascript, .swift:
         return SymbolDoc(
             location: location,
             signature: firstLineSignature(at: range, in: document),
@@ -231,6 +231,7 @@ private func languageHint(_ language: LanguageID) -> String {
     case .typescript: "typescript"
     case .javascript: "javascript"
     case .go: "go"
+    case .swift: "swift"
     }
 }
 

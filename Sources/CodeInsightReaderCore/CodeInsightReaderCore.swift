@@ -133,18 +133,18 @@ public enum OutlineKind: String, Hashable, Sendable, CaseIterable {
         self = switch kind {
         case .rustFn, .goFunction: .fn
         case .rustMethod, .goMethod: .method
-        case .pythonFunction, .typescriptFunction: isMethod ? .method : .fn
-        case .rustStruct, .goStruct: .struct
-        case .rustEnum, .typescriptEnum: .enum
-        case .rustTrait, .typescriptInterface, .goInterface: .trait
-        case .rustImpl: .impl
+        case .pythonFunction, .typescriptFunction, .swiftFunction: isMethod ? .method : .fn
+        case .rustStruct, .goStruct, .swiftStruct: .struct
+        case .rustEnum, .typescriptEnum, .swiftEnum: .enum
+        case .rustTrait, .typescriptInterface, .goInterface, .swiftProtocol: .trait
+        case .rustImpl, .swiftExtension: .impl
         case .rustMod: .mod
         case .rustConst, .goConst: .const
         case .rustStatic: .static
-        case .rustTypeAlias, .typescriptTypeAlias, .goType: .typeAlias
-        case .rustField, .goField: .field
-        case .pythonClass, .typescriptClass: .class
-        case .rustEnumVariant, .typescriptEnumMember: .enumMember
+        case .rustTypeAlias, .typescriptTypeAlias, .goType, .swiftTypeAlias: .typeAlias
+        case .rustField, .goField, .swiftProperty: .field
+        case .pythonClass, .typescriptClass, .swiftClass: .class
+        case .rustEnumVariant, .typescriptEnumMember, .swiftEnumCase: .enumMember
         case .rustMacro: .macro
         case .pythonVariable, .goVar: .variable
         }
@@ -982,7 +982,7 @@ public struct DocumentLoader: Sendable {
 
     private static func requireSupported(_ languageMode: LanguageMode) throws {
         switch languageMode.language {
-        case .rust, .python, .go:
+        case .rust, .python, .go, .swift:
             return
         case .typescript:
             try requireSupportedTypeScriptReaderMode(languageMode)
@@ -1053,6 +1053,8 @@ public struct DocumentLoader: Sendable {
                     shouldCancel: shouldCancel
                 )
             }
+        case .swift:
+            return try swiftReaderSyntax(bytes: bytes, shouldCancel: shouldCancel)
         case .go:
             return try onLargeStack {
                 try goReaderHighlightWithFolds(

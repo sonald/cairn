@@ -38,6 +38,15 @@ struct Resolver {
                 context: context
             )
         }
+        if session.analysisProfile.language == .swift {
+            // No type checker: even a unique spelling is only a possible target.
+            return globalCandidates(
+                nameID: located.nameID, from: file, certainty: .possible,
+                dispatch: kind == .methodCall ? .dynamicDispatch : .direct,
+                evidence: [.nameOnly(nameID: located.nameID)], context: context,
+                kinds: kind == .methodCall ? [.swiftFunction] : nil
+            )
+        }
         let isGo = session.analysisProfile.language == .go
         if isGo, let selected = goSelectorCandidates(
             located: (located.range, located.nameID, located.call), file: file, index: index, context: context

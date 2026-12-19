@@ -391,6 +391,7 @@ private func extractor(for language: LanguageID) -> any LanguageExtractor {
     case .python: PythonExtractor()
     case .typescript, .javascript: TypeScriptExtractor()
     case .go: GoExtractor()
+    case .swift: SwiftExtractor()
     }
 }
 

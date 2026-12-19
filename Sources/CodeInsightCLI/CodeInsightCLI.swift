@@ -35,7 +35,7 @@ struct ProjectOptions: ParsableArguments {
 
     @Option(
         name: .long,
-        help: "Project language: rust, python, typescript, or go (default: resolve infers it from the position's file; otherwise the language with the most source files)."
+        help: "Project language: rust, python, typescript, go or swift (default: resolve infers it from the position's file; otherwise the language with the most source files)."
     )
     var language: String?
 
@@ -59,6 +59,7 @@ private func parsedLanguage(_ option: String) -> LanguageID? {
     case "python", "py": .python
     case "typescript", "ts": .typescript
     case "go", "golang": .go
+    case "swift": .swift
     default: nil
     }
 }
@@ -71,7 +72,7 @@ private func resolvedLanguage(
 ) throws -> LanguageID {
     if let option {
         guard let language = parsedLanguage(option) else {
-            throw ValidationError("Unknown --language \(option); use rust, python, typescript, or go.")
+            throw ValidationError("Unknown --language \(option); use rust, python, typescript, go or swift.")
         }
         return language
     }
@@ -468,7 +469,7 @@ extension CodeInsight {
                 }
                 return try GoplsProvider(projectURL: root, executableURL: gopls, goURL: go)
                     .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
-            case .javascript:
+            case .javascript, .swift:
                 throw ValidationError("--language must be rust, python, typescript or go.")
             }
         }

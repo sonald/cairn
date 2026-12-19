@@ -3352,6 +3352,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         case .typescript: "TypeScript"
         case .javascript: "JavaScript"
         case .go: "Go"
+        case .swift: "Swift"
         }
     }
 
@@ -4294,7 +4295,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         switch request.document.languageMode.language {
         case .rust, .python, .typescript, .go:
             break
-        case .javascript:
+        case .javascript, .swift:
             return nil
         }
         guard let path = projectPath(for: request.file)

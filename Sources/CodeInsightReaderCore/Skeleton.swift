@@ -55,6 +55,7 @@ private func withDistiller<T>(
     case .python: (grammar, kind) = (tree_sitter_python(), .python)
     case .typescript: (grammar, kind) = (variant == "tsx" ? tree_sitter_tsx() : tree_sitter_typescript(), .typescript)
     case .javascript: (grammar, kind) = (tree_sitter_tsx(), .typescript)
+    case .swift: return nil
     case .go: (grammar, kind) = (tree_sitter_go(), .go)
     }
     guard let grammar,

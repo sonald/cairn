@@ -120,8 +120,8 @@ struct ProjectSymbolsData: Sendable {
         case .macro: return .macro
         case .value:
             switch kind {
-            case .rustField, .goField: return .field
-            case .rustEnumVariant, .typescriptEnumMember: return .enumMember
+            case .rustField, .goField, .swiftProperty: return .field
+            case .rustEnumVariant, .typescriptEnumMember, .swiftEnumCase: return .enumMember
             default: return .value
             }
         }

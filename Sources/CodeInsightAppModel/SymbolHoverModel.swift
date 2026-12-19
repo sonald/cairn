@@ -475,6 +475,7 @@ private func hoverSignatureLanguageHint(_ language: LanguageID) -> String {
     case .python: "python"
     case .typescript, .javascript: "typescript"
     case .go: "go"
+    case .swift: "swift"
     }
 }
 

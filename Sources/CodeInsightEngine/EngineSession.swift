@@ -1142,7 +1142,7 @@ public final class EngineSession: Sendable {
         case .rustMacro: 16
         case .rustEnumVariant, .typescriptEnumMember: 12
         case .rustConst, .rustStatic: 10
-        case .rustImpl: 8
+        case .rustImpl, .swiftExtension: 8
         case .rustField: 0
         case .pythonFunction: 24
         case .pythonClass: 22
@@ -1151,12 +1151,12 @@ public final class EngineSession: Sendable {
         case .typescriptClass: 22
         case .typescriptInterface, .typescriptEnum: 18
         case .typescriptTypeAlias: 14
-        case .goFunction: 24
-        case .goStruct: 22
+        case .goFunction, .swiftFunction: 24
+        case .goStruct, .swiftStruct, .swiftClass: 22
         case .goMethod: 20
-        case .goInterface: 18
-        case .goType: 14
-        case .goConst, .goVar: 10
+        case .goInterface, .swiftEnum, .swiftProtocol: 18
+        case .goType, .swiftTypeAlias: 14
+        case .goConst, .goVar, .swiftProperty, .swiftEnumCase: 10
         case .goField: 0
         }
     }

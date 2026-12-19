@@ -36,17 +36,17 @@ public enum DeclarationFamily: Sendable {
 public extension DeclarationKind {
     var shape: DeclarationShape {
         switch self {
-        case .rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goFunction, .goMethod: .function
-        case .rustStruct, .goStruct: .struct
-        case .rustEnum, .typescriptEnum: .enum
-        case .pythonClass, .typescriptClass: .class
-        case .rustTypeAlias, .typescriptTypeAlias, .goType: .typeAlias
-        case .rustTrait, .typescriptInterface, .goInterface: .trait
-        case .rustImpl: .impl
+        case .rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goFunction, .goMethod, .swiftFunction: .function
+        case .rustStruct, .goStruct, .swiftStruct: .struct
+        case .rustEnum, .typescriptEnum, .swiftEnum: .enum
+        case .pythonClass, .typescriptClass, .swiftClass: .class
+        case .rustTypeAlias, .typescriptTypeAlias, .goType, .swiftTypeAlias: .typeAlias
+        case .rustTrait, .typescriptInterface, .goInterface, .swiftProtocol: .trait
+        case .rustImpl, .swiftExtension: .impl
         case .rustMod: .module
         case .rustMacro: .macro
         case .rustConst, .rustStatic, .rustField, .rustEnumVariant, .pythonVariable,
-             .goConst, .goVar, .goField, .typescriptEnumMember: .value
+             .goConst, .goVar, .goField, .typescriptEnumMember, .swiftProperty, .swiftEnumCase: .value
         }
     }
 
@@ -61,6 +61,8 @@ public extension DeclarationKind {
              .typescriptTypeAlias, .typescriptEnum, .typescriptEnumMember: .typescript
         case .goFunction, .goMethod, .goStruct, .goInterface, .goType,
              .goConst, .goVar, .goField: .go
+        case .swiftFunction, .swiftStruct, .swiftEnum, .swiftClass, .swiftProtocol,
+             .swiftExtension, .swiftProperty, .swiftTypeAlias, .swiftEnumCase: .swift
         }
     }
 

@@ -356,6 +356,7 @@ extension LanguageID {
         case .typescript: "TypeScript"
         case .javascript: "JavaScript"
         case .go: "Go"
+        case .swift: "Swift"
         }
     }
 }

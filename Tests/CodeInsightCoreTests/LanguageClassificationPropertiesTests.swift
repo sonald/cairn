@@ -15,6 +15,8 @@ private func originalClassification(path: String, language: LanguageID) -> Langu
             return nil
         }
         return LanguageMode(language: .python)
+    case .swift:
+        return URL(fileURLWithPath: path).pathExtension == "swift" ? LanguageMode(language: .swift) : nil
     case .go:
         guard URL(fileURLWithPath: path).pathExtension == "go" else {
             return nil
@@ -38,9 +40,9 @@ private func originalClassification(path: String, language: LanguageID) -> Langu
 
 @Test
 func languageClassificationMatchesOriginalOnGeneratedPaths() {
-    let languages: [LanguageID] = [.rust, .python, .typescript, .javascript, .go]
+    let languages: [LanguageID] = [.rust, .python, .typescript, .javascript, .go, .swift]
     let stems = ["file", "file.test", ".hidden", "", "..", "源", "cafe\u{301}", "a b", "a%2Eb", "a#b"]
-    let extensions = ["", ".", ".rs", ".RS", ".py", ".PY", ".pyi", ".ts", ".TS", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".go", ".GO", "_test.go"]
+    let extensions = ["", ".", ".rs", ".RS", ".py", ".PY", ".pyi", ".ts", ".TS", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".go", ".GO", "_test.go", ".swift"]
     let prefixes = ["", "/", "./", "../", "src/", "src/../", "src.rs/", "src.py/../nested/", "a//b/"]
     let suffixes = ["", "/", "//", "/.", "/.."]
     for stem in stems {

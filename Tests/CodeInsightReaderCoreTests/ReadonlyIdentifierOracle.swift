@@ -45,6 +45,7 @@ struct ReadonlyIdentifierOracle {
         switch languageMode.language {
         case .rust, .python, .typescript, .go:
             break
+        case .swift: break
         case .javascript:
             return []
         }
@@ -84,6 +85,7 @@ struct ReadonlyIdentifierOracle {
             guard !Self.typeScriptKeywords.contains(selected) else { return [] }
         case .go:
             guard !Self.goKeywords.contains(selected) else { return [] }
+        case .swift: break
         case .javascript:
             return []
         }

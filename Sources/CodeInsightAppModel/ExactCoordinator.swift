@@ -489,7 +489,7 @@ public final class ExactCoordinator {
                 throw ExactError.unavailable(localized("model.exact.goplsMissing"))
             }
             return try GoplsProvider(projectURL: projectURL, executableURL: gopls, goURL: go)
-        case .javascript:
+        case .javascript, .swift:
             throw CocoaError(.featureUnsupported, userInfo: [
                 NSLocalizedFailureReasonErrorKey:
                     localizedFormat("model.exact.unsupportedLanguage", String(describing: language)),
@@ -2145,7 +2145,7 @@ private func validateExactLanguage(_ language: LanguageID) throws {
     switch language {
     case .rust, .python, .typescript, .go:
         return
-    case .javascript:
+    case .javascript, .swift:
         throw CocoaError(.featureUnsupported, userInfo: [
             NSLocalizedFailureReasonErrorKey:
                 localizedFormat("model.exact.unsupportedLanguage", String(describing: language)),
@@ -2242,7 +2242,7 @@ private func validateProfile(
             && profile.environmentFingerprint
                 == analysisProfile.environmentFingerprint
             && profile.featureSelection == analysisProfile.featureSelection
-    case .javascript:
+    case .javascript, .swift:
         matches = false
     }
     guard matches else { throw ExactProfileOutdated() }

@@ -67,8 +67,8 @@ public struct ModuleMap: Sendable {
             })
             pythonRootsByFile = rootsByFile
             moduleChildren = [:]
-        case .typescript:
-            self.language = .typescript
+        case .typescript, .swift:
+            self.language = language
             parentModules = [:]
             crateRoots = []
             pythonModuleFiles = [:]
@@ -304,6 +304,7 @@ public struct ModuleMap: Sendable {
                 from: source,
                 strings: strings
             )
+        case .swift: return nil
         case .go:
             // A Go import names a package of many files: `goPackageFiles`.
             return nil
@@ -528,7 +529,7 @@ public struct ModuleMap: Sendable {
                 if stem != "__init__" { components.append(stem) }
             }
             return components
-        case .typescript:
+        case .typescript, .swift:
             return pathsByID[file].map { $0.split(separator: "/").map(String.init) }
         case .go:
             return go?.importPathByFile[file].map { $0.split(separator: "/").map(String.init) }

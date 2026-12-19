@@ -58,6 +58,7 @@ public enum TextFormat: Equatable, Hashable, Sendable {
             case .typescript: "TypeScript"
             case .javascript: "JavaScript"
             case .go: "Go"
+            case .swift: "Swift"
             }
         case .jinja: "Jinja"
         }

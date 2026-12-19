@@ -58,7 +58,7 @@ public enum DependencyBorrowing {
             ), path != unitPrefix
             else { break }
             borrow(path)
-        case .rust, .javascript, .go:
+        case .rust, .javascript, .go, .swift:
             break
         }
         return links

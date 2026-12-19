@@ -215,7 +215,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         case .go: GoplsProvider.supportedCapabilities
         case .python: PyrightProvider.supportedCapabilities
         case .typescript: TypeScriptLanguageServerProvider.supportedCapabilities
-        case .javascript: []
+        case .javascript, .swift: []
         }
         guard let name = Self.languageName(language) else {
             throw ExactError.unavailable("no remote exact analysis for \(language)")
@@ -233,7 +233,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         case .go: "go"
         case .python: "python"
         case .typescript: "typescript"
-        case .javascript: nil
+        case .javascript, .swift: nil
         }
     }
 
@@ -294,7 +294,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
                 tsserverPath: URL(fileURLWithPath: tsserver)
             ))
             if !toolchain.nodeModulesVisible { limitations = [.dependenciesUnavailableOffline] }
-        case .javascript:
+        case .javascript, .swift:
             throw ExactError.unavailable("no remote exact analysis for JavaScript")
         }
         var inProject: [URL] = []
