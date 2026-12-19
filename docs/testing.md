@@ -71,6 +71,13 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 只执行与变更有关的流程。记录构建来源、操作步骤、预期/实际结果，以及 PASS / FAIL / SKIP / BLOCKED。VoiceOver 和语音相关验收按当前范围排除。
 
+### 阅读工作流的跨模块验收
+
+- 使用隔离的两次提交仓库，准备源码、配置、README、移动后改名的函数和循环调用。先搜索非索引文件，再切回符号查询。对比两个版本，检查候选位置和原始差异，展开调用到祖先节点并返回固定路径。用本仓库的 Swift 方法和重载样例检查候选。
+- 书签自测需要独立的 `CAIRN_BOOKMARK_SESSION_URL`、`CAIRN_BOOKMARK_MARKDOWN_EXPORT_PATH`、`CAIRN_BOOKMARK_RAW_EXPORT_PATH`。用含多行源码的已提交文件验证漂移、确认、原始数据导出和重启。会话自测准备 main.rs、other.rs 和足够长的 third.rs。两个进程共用隔离的 `CAIRN_SESSION_SELFTEST_URL`、`CAIRN_SESSION_SELFTEST_DEFAULTS` 和 `CAIRN_SESSION_SELFTEST_EXPECTATIONS`。
+- Mac 端用 `readingTransferRoundTripPreservesOrderAndMergesOnce` 检查重复摘录与笔记合并。跨端复查时将 Mac 导出的 JSON 导入 iPhone，改写笔记再导回 Mac。核对回答、重复摘录顺序、同位置合并和重复导入。另用 iOS 的 `SessionRecoveryTests` 检查不可读状态、原件和恢复。
+- 导读测试只改被引用文件并重新打开。远端分别测慢读取、取消、断线后的缓存命中和未命中。模拟传输和脚本化 AI 只覆盖对应的进程边界，外部服务与文件选择器需独立验收。
+
 ## 新测试准入
 
 新增测试必须能说清：它保护什么长期不变量或真实风险，为什么现有集成/属性测试不能覆盖，以及它失败后会改变什么决策。修复 bug 优先把最小反例放入已有机制测试；只有需要独立环境或不同失败边界时才新增用例/文件。属性测试的参照必须独立于被测算法，随机输入必须可复现。

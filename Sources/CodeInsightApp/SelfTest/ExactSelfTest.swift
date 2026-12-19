@@ -1036,8 +1036,10 @@ extension AppDelegate {
                 && windowController.selfTestExactGroupRowCount > 0
         })
         _ = windowController.selfTestExpandPossibleRelations()
-        let selectedForOpen = answerCallersReady
-            && windowController.selfTestSelectRelationEdge(titled: "main")
+        // The exact row can arrive before the inferred caller we want to open.
+        let selectedForOpen = answerCallersReady && waitUntil(timeout: 5, condition: {
+            windowController.selfTestVisibleRelationEdgeTitles(inGroup: "").contains("main")
+        }) && windowController.selfTestSelectRelationEdge(titled: "main")
         let openGeneration = model.relationTree.generation
         if selectedForOpen {
             windowController.selfTestOpenRelationSelection()

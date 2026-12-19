@@ -679,7 +679,7 @@ extension AppDelegate {
             "menuHasQuitCairn": appMenu?.item(withTitle: "Quit Cairn") != nil,
             "relationsMenuExposesResolutionInspector":
                 inspectorMenuItem?.keyEquivalent == "i"
-                && inspectorMenuItem?.keyEquivalentModifierMask == .command
+                && inspectorMenuItem?.keyEquivalentModifierMask == [.command, .option]
                 && inspectorMenuItem?.action
                     == #selector(showResolutionInspector(_:))
                 && inspectorMenuItem?.target === self,
