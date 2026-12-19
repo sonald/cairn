@@ -293,7 +293,7 @@ struct ReaderHoverRequest {
 
 @MainActor
 final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
-    NSTextViewDelegate, WKNavigationDelegate
+    NSTextViewDelegate, WKNavigationDelegate, NSPopoverDelegate
 {
     var onTokenClick: ((UInt32, Bool) -> Void)?
     /// ⌘⇧+click: jump to the type definition of the binding under the click.
@@ -356,6 +356,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private let focusBar = NSView()
     var onPreviousDiffHunk: (() -> Void)?
     var onNextDiffHunk: (() -> Void)?
+    weak var comparison: CompareModel?
+    private var candidatePopover: NSPopover?
+    private var candidateSearch: Task<Void, Never>?
     var onFunctionChange: ((DiffCore.FunctionChange) -> Void)?
     private let label = NSTextField(labelWithString: "")
     private let textView: ReaderTextView
@@ -2314,6 +2317,62 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             button.layer?.backgroundColor = readerTheme.chipBackgroundColor.cgColor
             button.tag = index
             functionSummaryStack.addArrangedSubview(button)
+            if change.kind == .removed {
+                let find = NSButton(title: localized("compare.findMove"), target: self, action: #selector(findMove(_:)))
+                find.controlSize = .small
+                find.tag = index
+                let help = localizedFormat("compare.findMove.help", change.displayName)
+                find.toolTip = help
+                find.setAccessibilityLabel(help)
+                functionSummaryStack.addArrangedSubview(find)
+            }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        guard let closed = notification.object as? NSPopover, closed === candidatePopover else { return }
+        candidateSearch?.cancel()
+        candidateSearch = nil
+        candidatePopover = nil
+    }
+
+    @objc private func findMove(_ button: NSButton) {
+        guard let comparison, displayedFunctionChanges.indices.contains(button.tag) else { return }
+        candidatePopover?.close()
+        candidateSearch?.cancel()
+        let change = displayedFunctionChanges[button.tag]
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.delegate = self
+        let controller = NSViewController()
+        let scroll = NSTextView.scrollableTextView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 540, height: 380)
+        guard let text = scroll.documentView as? NSTextView else { return }
+        text.isEditable = false
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.textContainerInset = NSSize(width: 10, height: 10)
+        text.string = localized("main.searching")
+        controller.view = scroll
+        popover.contentViewController = controller
+        candidatePopover = popover
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+        let heading = "\(change.displayName) → \(compareVersionButton.title)"
+        candidateSearch = Task { [weak popover] in
+            guard let result = await comparison.candidates(for: change) else {
+                popover?.close()
+                return
+            }
+            var sections = [heading, localizedFormat("compare.candidateCount", result.matches.count)]
+            if result.partial { sections.append(localized("compare.movePartial")) }
+            for hit in result.matches {
+                let reason = [
+                    hit.sameSignature ? localized("compare.sameSignature") : nil,
+                    hit.sameBody ? localized("compare.sameBody") : nil,
+                ].compactMap { $0 }.joined(separator: " + ")
+                sections.append("\(hit.path):\(hit.line) · \(hit.name) · \(reason)\n\(hit.excerpt)")
+            }
+            text.string = sections.joined(separator: "\n\n")
+            text.scrollToBeginningOfDocument(nil)
         }
     }
 

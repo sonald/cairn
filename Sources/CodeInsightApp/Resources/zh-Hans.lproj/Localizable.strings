@@ -201,6 +201,12 @@
 "main.no.diff.hunks" = "没有差异";
 "main.no.enclosing.scope.to.focus" = "没有可聚焦的外层作用域";
 "main.no.file.open" = "未打开文件";
+"compare.findMove" = "查找去向…";
+"compare.findMove.help" = "在另一版本中查找可能移动或改名的 %@";
+"compare.candidateCount" = "可能匹配的函数：%ld 个";
+"compare.movePartial" = "结果不完整。部分文件无法扫描或已达到结果上限。";
+"compare.sameSignature" = "签名相同";
+"compare.sameBody" = "函数体相同";
 "main.no.function.changes" = "没有函数变更";
 "main.no.project.open" = "未打开项目";
 "main.no.symbols.in.this.file" = "此文件中没有符号";

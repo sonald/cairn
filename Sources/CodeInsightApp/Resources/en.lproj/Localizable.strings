@@ -201,6 +201,12 @@
 "main.no.diff.hunks" = "No diff hunks";
 "main.no.enclosing.scope.to.focus" = "No enclosing scope to focus";
 "main.no.file.open" = "No file open";
+"compare.findMove" = "Find move…";
+"compare.findMove.help" = "Look for a move or rename of %@ in the other revision";
+"compare.candidateCount" = "Possible matches: %ld";
+"compare.movePartial" = "Incomplete results. Some files could not be scanned or the result limit was reached.";
+"compare.sameSignature" = "Same signature";
+"compare.sameBody" = "Same body";
 "main.no.function.changes" = "No function changes";
 "main.no.project.open" = "No project open";
 "main.no.symbols.in.this.file" = "No symbols in this file";

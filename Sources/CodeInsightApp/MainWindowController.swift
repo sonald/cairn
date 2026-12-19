@@ -768,6 +768,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         secondaryReaderController.onNextDiffHunk = { [weak self] in
             self?.nextDiffHunk(nil)
         }
+        secondaryReaderController.comparison = model.compare
         secondaryReaderController.onFunctionChange = { [weak self] change in
             self?.openFunctionChange(change)
         }

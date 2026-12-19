@@ -62,6 +62,9 @@ public struct DiffCore: Sendable {
         public let leftRange: CodeInsightCore.ByteRange?
         public let rightRange: CodeInsightCore.ByteRange?
 
+        package let signatureFingerprint: ContentID?
+        package let bodyFingerprint: ContentID?
+
         public var displayName: String {
             nameChain.joined(separator: declarationKind.qualifiedNameSeparator)
         }
@@ -217,6 +220,27 @@ public struct DiffCore: Sendable {
             }
         }
         return changes
+    }
+
+    /// Return every plausible match. Even identical function bodies can be
+    /// boilerplate, so callers must never treat these as an automatic rename.
+    package func candidates(
+        for origin: FunctionChange, in bytes: [UInt8], languageMode: LanguageMode
+    ) throws -> [FunctionChange] {
+        let mode = Self.diffMode(languageMode)
+        try requireSupported(mode)
+        let functions = try extractFunctions(bytes, languageMode: mode)
+        return functions.flatMap { key, entries -> [FunctionChange] in
+            guard key.kind == origin.declarationKind.rawValue else { return [] }
+            return entries.compactMap { entry in
+                let facet = entry.facet
+                let signature = facet.signatureFingerprint != nil
+                    && facet.signatureFingerprint == origin.signatureFingerprint
+                let body = facet.bodyFingerprint != nil
+                    && facet.bodyFingerprint == origin.bodyFingerprint
+                return signature || body ? change(.added, key, nil, facet) : nil
+            }
+        }.sorted { ($0.rightRange?.lowerBound ?? 0) < ($1.rightRange?.lowerBound ?? 0) }
     }
 
     private struct HashedLine {
@@ -443,7 +467,9 @@ public struct DiffCore: Sendable {
             nameChain: key.names,
             declarationKind: DeclarationKind(rawValue: key.kind)!,
             leftRange: left?.range,
-            rightRange: right?.range
+            rightRange: right?.range,
+            signatureFingerprint: (left ?? right)?.signatureFingerprint,
+            bodyFingerprint: (left ?? right)?.bodyFingerprint
         )
     }
 }

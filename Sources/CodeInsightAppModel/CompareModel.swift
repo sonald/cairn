@@ -17,6 +17,7 @@ public final class CompareModel {
     public private(set) var errorMessage: String?
     @ObservationIgnored public private(set) var rightSource: DocumentLoader.ContentSource?
 
+    @ObservationIgnored private var root: URL?
     @ObservationIgnored private var rightSnapshot: (any Snapshot)?
     @ObservationIgnored private var diffTask: Task<Void, Never>?
     @ObservationIgnored private var snapshotGeneration: UInt64 = 0
@@ -51,6 +52,7 @@ public final class CompareModel {
         guard snapshotGeneration == expectedGeneration, rightRevision == revision else {
             return false
         }
+        self.root = root
         rightSnapshot = snapshot
         rightSnapshotID = snapshot.snapshotID
         rightSource = { file in
@@ -85,7 +87,17 @@ public final class CompareModel {
 
         do {
             let left = try (leftSource ?? Self.readFile)(file)
-            let right = try rightSource(file)
+            let right: [UInt8]
+            do {
+                right = try rightSource(file)
+            } catch {
+                // A moved file can be absent entirely in the other revision.
+                // Never turn a failed read of an existing blob into a deletion.
+                guard let root, let path = Self.relativePath(of: file, under: root),
+                      let rightSnapshot, !rightSnapshot.listFiles().contains(where: { $0.path == path })
+                else { throw error }
+                right = []
+            }
             rightBytes = right
             isLoading = true
             diffTask = Task { [weak self] in
@@ -129,6 +141,77 @@ public final class CompareModel {
         }
     }
 
+    package struct Candidate: Sendable {
+        package let path: String
+        package let line: Int
+        package let name: String
+        package let excerpt: String
+        package let sameSignature: Bool
+        package let sameBody: Bool
+    }
+
+    /// Scan only on request. Keep the file diff intact and discard results
+    /// if navigation or a revision switch invalidated the original chip.
+    package func candidates(for change: DiffCore.FunctionChange) async
+        -> (matches: [Candidate], partial: Bool)?
+    {
+        guard let snapshot = rightSnapshot, let mode = diffLanguageMode,
+              change.kind == .removed, functionChanges.contains(change)
+        else { return nil }
+        let generation = diffGeneration
+        let work = Task.detached(priority: .userInitiated) {
+            var matches: [Candidate] = []
+            var partial = false
+            let core = DiffCore()
+            for file in snapshot.listFiles() where file.fileMode == .regular {
+                if Task.isCancelled { break }
+                let language: LanguageMode
+                if mode.language == .javascript {
+                    guard ["js", "jsx", "mjs", "cjs"].contains((file.path as NSString).pathExtension)
+                    else { continue }
+                    language = mode
+                } else {
+                    guard let classified = LanguageMode.classify(path: file.path, language: mode.language)
+                    else { continue }
+                    language = classified
+                }
+                do {
+                    guard try snapshot.fileSize(path: file.path) <= 2 * 1024 * 1024 else {
+                        partial = true
+                        continue
+                    }
+                    let bytes = try snapshot.readBytes(path: file.path)
+                    for hit in try core.candidates(for: change, in: bytes, languageMode: language) {
+                        guard let range = hit.rightRange else { continue }
+                        guard matches.count < 50 else { return (matches, true) }
+                        let start = Int(range.lowerBound)
+                        let end = min(Int(range.upperBound), start + 4096)
+                        let excerpt = String(decoding: bytes[start..<end], as: UTF8.self)
+                        matches.append(Candidate(
+                            path: file.path,
+                            line: 1 + bytes[..<start].count(where: { $0 == 10 }),
+                            name: hit.displayName,
+                            excerpt: excerpt + (end < Int(range.upperBound) ? "…" : ""),
+                            sameSignature: hit.signatureFingerprint != nil
+                                && hit.signatureFingerprint == change.signatureFingerprint,
+                            sameBody: hit.bodyFingerprint != nil && hit.bodyFingerprint == change.bodyFingerprint
+                        ))
+                    }
+                } catch {
+                    partial = true
+                }
+            }
+            return (matches, partial)
+        }
+        let result = await withTaskCancellationHandler {
+            await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        guard generation == diffGeneration, !Task.isCancelled else { return nil }
+        return result
+    }
+
     func fail(generation expectedGeneration: UInt64, error: any Error) {
         guard snapshotGeneration == expectedGeneration else { return }
         isLoading = false
@@ -158,6 +241,7 @@ public final class CompareModel {
         isLoading = false
         errorMessage = nil
         rightSource = nil
+        root = nil
         rightSnapshot = nil
     }
 

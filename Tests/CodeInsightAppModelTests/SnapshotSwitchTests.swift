@@ -1470,6 +1470,36 @@ func sameSnapshotReplayDoesNotStartAnotherSnapshotSwitch() async throws {
 
 @MainActor
 @Test
+func compareMissingPathFindsRenamesAndKeepsAmbiguousBodies() async throws {
+    let root = try snapshotTemporaryProject(["one.rs": "fn start() { run(); }\n"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("one.rs")
+    let model = CompareModel()
+    let generation = model.beginLoading(revision: "RIGHT")
+    #expect(model.install(
+        snapshot: TestSnapshot(label: "right", files: [
+            "two.rs": "// moved\nfn renamed() { run(); }\n",
+            "three.rs": "fn other() { run(); }\n",
+            "four.rs": "fn start() { changed(); }\n",
+            "unrelated.rs": "fn renamed() { changed(); }\n",
+            "ignored.txt": "fn start() { run(); }\n",
+        ]),
+        root: root, revision: "RIGHT", generation: generation
+    ))
+    model.update(file: file, leftSource: nil, languageMode: LanguageMode(language: .rust))
+    #expect(await testWaitUntil("missing path diff completes") { !model.isLoading })
+    let origin = try #require(model.functionChanges.first)
+    #expect(origin.kind == .removed)
+    let result = await model.candidates(for: origin)
+    let hits = try #require(result?.matches)
+    #expect(hits.map(\.path).sorted() == ["four.rs", "three.rs", "two.rs"])
+    #expect(hits.contains { $0.name == "renamed" && $0.sameBody && !$0.sameSignature && $0.line == 2 })
+    #expect(hits.contains { $0.name == "start" && !$0.sameBody && $0.sameSignature })
+    #expect(model.diff?.changeCount == 1)
+}
+
+@MainActor
+@Test
 func compareModelUsesTheExplicitModeForDiffAndFunctionChanges() async throws {
     let root = try snapshotTemporaryProject([
         "main.rs": "fn target() { 1 }\n",
