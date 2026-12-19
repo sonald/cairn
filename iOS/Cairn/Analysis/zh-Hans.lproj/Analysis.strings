@@ -155,3 +155,5 @@
 "Source documentation" = "源码文档";
 "No source documentation found." = "未找到源码文档。";
 "No hover information. Checking source documentation." = "未获得悬停信息，已转查源码文档。";
+
+"All project text" = "全项目文本";

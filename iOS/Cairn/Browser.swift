@@ -211,7 +211,7 @@ struct Browser: View {
         Menu {
             Button("Quick Open", systemImage: "magnifyingglass") { show(.quick) }.cairnShortcut(.fileQuickOpen)
             Button("Search Project", systemImage: "text.magnifyingglass") { show(.search) }
-                .cairnShortcut(.findInProject).disabled(!canAnalyze)
+                .cairnShortcut(.findInProject).disabled(project.snapshot == nil)
             Button("Project Symbols", systemImage: "curlybraces") { show(.symbols) }
                 .cairnShortcut(.viewPanelSymbols).disabled(!canAnalyze)
             if let spot = project.current {
@@ -252,7 +252,7 @@ struct Browser: View {
         case .settings: Preferences(project: project)
         case .library: ReadingLibrary(project: project, select: select, visit: visit)
         case .search, .symbols, .outline:
-            AnalysisView(sessions: project.sessions, path: path, projectID: project.id,
+            AnalysisView(sessions: project.sessions, snapshot: project.snapshot, path: path, projectID: project.id,
                          mode: item == .search ? .search : (item == .outline ? .outline : .symbols),
                          open: open, freeze: freeze, initialQuery: query, results: results, line: project.current?.line ?? 1)
         case .context:
@@ -319,7 +319,8 @@ struct Browser: View {
         case .quick, .context: false
         case .git: !project.remote
         case .chat, .guide: text != nil
-        case .search, .symbols: canAnalyze
+        case .search: project.snapshot != nil
+        case .symbols: canAnalyze
         case .outline: project.session != nil
         default: true
         }

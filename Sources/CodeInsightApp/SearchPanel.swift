@@ -16,6 +16,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     private let caseButton = NSButton()
     private let wordButton = NSButton()
     private let regexButton = NSButton()
+    private let textScopeButton = NSButton()
     private let chips = QueryChipRow()
     private let errorLabel = NSTextField(labelWithString: "")
     private let outlineView = QueryOutlineView()
@@ -250,6 +251,9 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
             button.toolTip = localized(key)
             button.setAccessibilityLabel(localized(key))
         }
+        configureButton(textScopeButton, title: localized("panel.search.allText"), action: #selector(textScopeChanged))
+        textScopeButton.setButtonType(.toggle)
+        textScopeButton.toolTip = localized("panel.search.allTextTip")
         let history = button("⌄", #selector(showHistory))
         history.toolTip = localized("panel.query.history")
         history.setAccessibilityLabel(localized("panel.query.history"))
@@ -262,7 +266,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         chips.identifier = .init("QueryChips")
         errorLabel.font = .systemFont(ofSize: 11.5)
         errorLabel.isHidden = true
-        header.setViews([row, chips, errorLabel], in: .leading)
+        header.setViews([row, textScopeButton, chips, errorLabel], in: .leading)
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 6
@@ -420,6 +424,10 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         return true
     }
     @objc private func caseChanged() { panelModel.setCaseSensitive(caseButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
+    @objc private func textScopeChanged() {
+        panelModel.setAllProjectText(textScopeButton.state == .on)
+        view.window?.makeFirstResponder(input)
+    }
     @objc private func wordChanged() { panelModel.setWholeWord(wordButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
     @objc private func regexChanged() { panelModel.setRegex(regexButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
     @objc private func previous() { moveResult(by: -1) }
@@ -584,6 +592,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
             _ = panelModel.query; _ = panelModel.parsedQuery; _ = panelModel.syntaxError
             _ = panelModel.isStale; _ = panelModel.placeholder; _ = panelModel.totalMatches
             _ = panelModel.isTruncated; _ = panelModel.suggestions
+            _ = panelModel.allProjectText
             _ = panelModel.isCaseSensitive; _ = panelModel.isWholeWord; _ = panelModel.isRegex
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
@@ -606,7 +615,8 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         caseButton.state = panelModel.isCaseSensitive ? .on : .off
         wordButton.state = panelModel.isWholeWord ? .on : .off
         regexButton.state = panelModel.isRegex ? .on : .off
-        for button in [caseButton, wordButton, regexButton] {
+        textScopeButton.state = panelModel.allProjectText ? .on : .off
+        for button in [caseButton, wordButton, regexButton, textScopeButton] {
             button.contentTintColor = button.state == .on ? theme.accentColor : theme.chromeSecondaryColor
             button.wantsLayer = true
             button.layer?.cornerRadius = 5

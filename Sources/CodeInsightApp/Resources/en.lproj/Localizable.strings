@@ -1024,3 +1024,5 @@
 "panel.bookmark.noMatch" = "No matching location. Bookmark unchanged.";
 "panel.bookmark.retryAnchor" = "The location changed or conflicts with another bookmark. Review it again.";
 "panel.bookmark.review" = "Compare the original location and choose a new one.";
+"panel.search.allText" = "All project text";
+"panel.search.allTextTip" = "Include documents and configuration. Semantic filters use indexed search.";

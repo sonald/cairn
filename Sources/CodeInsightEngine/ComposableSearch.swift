@@ -44,7 +44,7 @@ extension SnapshotSearchService {
                             continuation.yield(SearchBatch(matchesByPath: matches, isFinal: batch.isFinal,
                                 completeness: batch.completeness, truncatedPathIDs: batch.truncatedPathIDs,
                                 searchedPathCount: batch.searchedPathCount, excludedPathCount: batch.excludedPathCount,
-                                searchedLanguages: [language], nonSourcePathCount: nonSourceCount,
+                                searchedLanguages: source is ProjectTextSource ? [] : [language], nonSourcePathCount: nonSourceCount,
                                 projectExcludedPathCount: source.searchProjectExcludedPathCount,
                                 regexSkippedPathCount: batch.regexSkippedPathCount,
                                 truncatedConditionIndices: batch.truncatedConditionIndices))
@@ -64,7 +64,7 @@ extension SnapshotSearchService {
         }
         let includes = query.includeGlobs.compactMap(PathGlob.init)
         let excludes = query.excludeGlobs.compactMap(PathGlob.init)
-        let candidates = activeFiles().map(\.file)
+        let candidates = textFiles()
         let files = candidates.filter {
             guard let path = source.path(for: $0.pathID) else { return false }
             return (includes.isEmpty || includes.contains { $0.matches(path) }) && !excludes.contains { $0.matches(path) }
@@ -83,7 +83,7 @@ extension SnapshotSearchService {
                         continuation.yield(SearchBatch(matchesByPath: batch, isFinal: final,
                             completeness: truncatedConditions.isEmpty ? .complete : .truncated,
                             truncatedPathIDs: truncatedPaths, searchedPathCount: files.count,
-                            excludedPathCount: candidates.count - files.count, searchedLanguages: [language],
+                            excludedPathCount: candidates.count - files.count, searchedLanguages: source is ProjectTextSource ? [] : [language],
                             nonSourcePathCount: nonSourceCount, projectExcludedPathCount: source.searchProjectExcludedPathCount,
                             regexSkippedPathCount: regexSkippedPaths.count, truncatedConditionIndices: truncatedConditions))
                         batch.removeAll(keepingCapacity: true)

@@ -1,8 +1,39 @@
 import CodeInsightCore
 import CodeInsightEngine
+import CodeInsightGit
 import Foundation
 import Testing
 @testable import CodeInsightAppModel
+
+@MainActor
+@Test
+func searchAllProjectTextBeyondIndexedLanguages() async throws {
+    let fixture = try await SearchPanelFixture()
+    defer { fixture.remove() }
+    try "前 needle".write(to: fixture.root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+    try "key=needle".write(to: fixture.root.appendingPathComponent("config.ini"), atomically: true, encoding: .utf8)
+    try Data("needle\0binary".utf8).write(to: fixture.root.appendingPathComponent("blob.bin"))
+    let snapshot = try WorktreeSnapshot(repositoryURL: fixture.root)
+    let model = SearchPanelModel()
+    model.updateProjectState(.browsing(root: fixture.root))
+    model.setTextSnapshot(snapshot)
+    model.setAllProjectText(true)
+    model.setQuery("needle")
+    #expect(await testWaitUntil("full text completed") { !model.isSearching })
+    #expect(model.groups.map(\.path) == ["README.md", "a.rs", "b.py", "b.rs", "b.ts", "config.ini"])
+    model.select(0)
+    let selected = try #require(model.openSelection())
+    #expect(selected.byteOffset == 4)
+    #expect(selected.contentID == snapshot.listFiles().first { $0.path == "README.md" }?.contentID)
+    model.setQuery("needle path:*.ini")
+    #expect(await testWaitUntil("filtered text completed") { !model.isSearching })
+    #expect(model.groups.map(\.path) == ["config.ini"])
+    model.setAllProjectText(false)
+    model.updateProjectState(.ready(fixture.session, fixture.context))
+    model.setQuery("needle")
+    #expect(await testWaitUntil("indexed search completed") { !model.isSearching })
+    #expect(model.groups.map(\.path) == ["a.rs", "b.rs"])
+}
 
 @MainActor
 @Test

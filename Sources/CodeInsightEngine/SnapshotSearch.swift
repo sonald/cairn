@@ -229,7 +229,7 @@ public struct SnapshotSearchService: Sendable {
 
 
         let source = source
-        let candidates = activeFiles().map(\.file)
+        let candidates = textFiles()
         let includes = query.includeGlobs.compactMap(PathGlob.init)
         let excludes = query.excludeGlobs.compactMap(PathGlob.init)
         let files = candidates.filter { file in
@@ -686,6 +686,11 @@ public struct SnapshotSearchService: Sendable {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    func textFiles() -> [FileOccurrence] {
+        if source is ProjectTextSource { return source.manifest.files }
+        return activeFiles().map(\.file)
     }
 
     func activeFiles() -> [(

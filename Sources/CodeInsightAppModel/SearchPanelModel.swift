@@ -1,5 +1,6 @@
 import CodeInsightCore
 import CodeInsightEngine
+import CodeInsightGit
 import Foundation
 import Observation
 
@@ -75,6 +76,23 @@ public final class SearchPanelModel {
     public private(set) var isCaseSensitive = false
     public private(set) var isRegex = false
     public private(set) var isWholeWord = false
+    public private(set) var allProjectText = false
+    @ObservationIgnored package private(set) var textSnapshot: (any Snapshot)?
+
+    package func setTextSnapshot(_ snapshot: (any Snapshot)?) {
+        textSnapshot = snapshot
+        guard allProjectText else { return }
+        invalidateResults()
+        restart(preservingSelection: true)
+    }
+
+    public func setAllProjectText(_ enabled: Bool) {
+        guard enabled != allProjectText else { return }
+        allProjectText = enabled
+        clearResults()
+        restart()
+    }
+
     /// Files searched and files the path filters removed, summed over sessions.
     public private(set) var searchedFileCount = 0
     public private(set) var excludedFileCount = 0
@@ -265,7 +283,12 @@ public final class SearchPanelModel {
         }
 
         let sessions: [(EngineSession, QueryContext)]
-        if !workspaceSessions.isEmpty {
+        // Region and function constraints require a syntax index.
+        let textSnapshot = allProjectText && parsed.includedAreas.isEmpty &&
+            parsed.excludedAreas.isEmpty && !parsed.sameFunction ? self.textSnapshot : nil
+        if textSnapshot != nil {
+            sessions = []
+        } else if !workspaceSessions.isEmpty {
             sessions = workspaceSessions
         } else {
             switch projectState {
@@ -308,6 +331,29 @@ public final class SearchPanelModel {
                       requestID == currentRequestID
                 else { return }
                 var replacingResults = true
+                @MainActor func consume(_ stream: AsyncThrowingStream<SearchBatch, Error>,
+                             from source: any SnapshotContentSource & AnyObject) async throws {
+                    for try await batch in stream {
+                        guard !Task.isCancelled, requestID == currentRequestID else { return }
+                        if replacingResults {
+                            clearResults()
+                            displayedQueryState = searchedQueryState
+                            isSearching = true
+                            replacingResults = false
+                        }
+                        apply(batch, source: source)
+                    }
+                }
+                if let textSnapshot {
+                    let source = try await ProjectTextSource(snapshot: textSnapshot)
+                    try Task.checkCancellation()
+                    let context = QueryContext(snapshotID: textSnapshot.snapshotID,
+                        analysisProfileID: AnalysisProfileID(rawValue: textSnapshot.snapshotID.rawValue),
+                        generation: currentRequestID)
+                    let stream = try SnapshotSearchService(source: source).search(parsed,
+                        caseSensitive: caseSensitive, wholeWord: wholeWord, isRegex: regex, context: context)
+                    try await consume(stream, from: source)
+                }
                 for (session, context) in sessions {
                     guard !Task.isCancelled,
                           requestID == currentRequestID
@@ -321,18 +367,7 @@ public final class SearchPanelModel {
                     guard !Task.isCancelled,
                           requestID == currentRequestID
                     else { return }
-                    for try await batch in stream {
-                        guard !Task.isCancelled,
-                              requestID == currentRequestID
-                        else { return }
-                        if replacingResults {
-                            clearResults()
-                            displayedQueryState = searchedQueryState
-                            isSearching = true
-                            replacingResults = false
-                        }
-                        apply(batch, session: session)
-                    }
+                    try await consume(stream, from: session)
                 }
                 guard requestID == currentRequestID else { return }
                 if replacingResults { clearResults() }
@@ -372,12 +407,12 @@ public final class SearchPanelModel {
         excludedFileCount = 0
     }
 
-    private func apply(_ batch: SearchBatch, session: EngineSession) {
+    private func apply(_ batch: SearchBatch, source: any SnapshotContentSource & AnyObject) {
         searchedLanguages = Array(Set(searchedLanguages + batch.searchedLanguages)).sorted { $0.rawValue < $1.rawValue }
         nonSourcePathCount = max(nonSourcePathCount, batch.nonSourcePathCount)
         if let count = batch.projectExcludedPathCount { projectExcludedPathCount = max(projectExcludedPathCount ?? 0, count) }
         truncatedConditionIndices.formUnion(batch.truncatedConditionIndices)
-        scopeBySession[ObjectIdentifier(session)] = (batch.searchedPathCount, batch.excludedPathCount, batch.regexSkippedPathCount)
+        scopeBySession[ObjectIdentifier(source)] = (batch.searchedPathCount, batch.excludedPathCount, batch.regexSkippedPathCount)
         regexSkippedPathCount = scopeBySession.values.reduce(0) { $0 + $1.regexSkipped }
         searchedFileCount = scopeBySession.values.reduce(0) { $0 + $1.searched }
         excludedFileCount = scopeBySession.values.reduce(0) { $0 + $1.excluded }
@@ -387,15 +422,15 @@ public final class SearchPanelModel {
         }
         var remainingDisplayCapacity = Self.displayLimit - displayedMatchCount
         for (pathID, matches) in batch.matchesByPath.sorted(by: {
-            session.paths.resolve($0.key) < session.paths.resolve($1.key)
+            (source.path(for: $0.key) ?? "") < (source.path(for: $1.key) ?? "")
         }) where !matches.isEmpty {
             totalMatches += matches.count
             matchedPathIDs.insert(pathID)
             guard remainingDisplayCapacity > 0 else { continue }
             let group = groupsByPath[pathID] ?? Group(
                 pathID: pathID,
-                path: session.paths.resolve(pathID),
-                contentID: session.manifest.files.first {
+                path: source.path(for: pathID) ?? "",
+                contentID: source.manifest.files.first {
                     $0.pathID == pathID
                 }?.contentID,
                 matches: []
@@ -414,8 +449,8 @@ public final class SearchPanelModel {
         }
         for pathID in batch.truncatedPathIDs {
             let group = groupsByPath[pathID] ?? Group(
-                pathID: pathID, path: session.paths.resolve(pathID),
-                contentID: session.manifest.files.first { $0.pathID == pathID }?.contentID,
+                pathID: pathID, path: source.path(for: pathID) ?? "",
+                contentID: source.manifest.files.first { $0.pathID == pathID }?.contentID,
                 matches: []
             )
             group.isTruncated = true

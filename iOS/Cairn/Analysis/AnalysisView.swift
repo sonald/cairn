@@ -1,5 +1,6 @@
 import CodeInsightCore
 import CodeInsightEngine
+import CodeInsightGit
 import SwiftUI
 
 enum AnalysisMode: String {
@@ -31,6 +32,7 @@ final class AnalysisResults {
         isActive = false
         search.updateWorkspaceSessions([])
         search.clearSession()
+        search.setTextSnapshot(nil)
     }
 
     func jump(_ open: (String, Int) -> Void) {
@@ -67,6 +69,7 @@ struct AnalysisResultsBar: View {
 
 struct AnalysisView: View {
     let sessions: [EngineSession]
+    let snapshot: (any Snapshot)?
     let path: String?
     let projectID: String
     let mode: AnalysisMode
@@ -165,7 +168,7 @@ struct AnalysisView: View {
         }
         .searchable(text: Binding(get: { search.query }, set: { search.setQuery($0) }),
                     placement: .navigationBarDrawer(displayMode: .always),
-                    prompt: Text(analysisLabel("Search indexed source")))
+                    prompt: Text(analysisLabel(search.allProjectText ? "All project text" : "Search indexed source")))
         .onSubmit(of: .search) { search.commitQuery() }
         .safeAreaInset(edge: .top, spacing: 0) { options }
         .sheet(isPresented: $showHelp) { queryHelp }
@@ -175,6 +178,10 @@ struct AnalysisView: View {
                 ?? (stored.stringArray(forKey: historyKey) ?? []).map { QueryState(text: $0) }
             let last = results.isActive ? search.currentQueryState : nil
             search.restoreHistory(history, lastQuery: initialQuery.isEmpty ? last : QueryState(text: initialQuery))
+        }
+        .task(id: snapshot?.snapshotID) {
+            search.setTextSnapshot(snapshot)
+            if sessions.isEmpty { search.setAllProjectText(true) }
         }
         .task(id: sessions.map(ObjectIdentifier.init)) {
             search.updateWorkspaceSessions(sessions.map { ($0, $0.analysisContext) })
@@ -204,6 +211,8 @@ struct AnalysisView: View {
     private var options: some View {
         HStack {
             Menu {
+                Toggle(analysisLabel("All project text"), isOn: Binding(get: { search.allProjectText }, set: search.setAllProjectText))
+                    .disabled(sessions.isEmpty)
                 Toggle(analysisLabel("Match case"), isOn: Binding(get: { search.isCaseSensitive }, set: search.setCaseSensitive))
                 Toggle(analysisLabel("Whole words"), isOn: Binding(get: { search.isWholeWord }, set: search.setWholeWord))
                 Toggle(analysisLabel("Regular expression"), isOn: Binding(get: { search.isRegex }, set: search.setRegex))

@@ -967,6 +967,7 @@ public final class AppModel {
         workspaceSessions.removeAll(keepingCapacity: true)
         commitPicker.setCurrentRevision(nil)
         currentSnapshotID = nil
+        projectSearch.setTextSnapshot(nil)
         snapshotDestinations.removeAll(keepingCapacity: true)
         pendingReplay = nil
         documentSource = nil
@@ -1036,6 +1037,7 @@ public final class AppModel {
         commitPicker.setCurrentRevision(nil)
         commitPicker.load(repositoryURL: root)
         currentSnapshotID = nil
+        projectSearch.setTextSnapshot(nil)
         snapshotDestinations.removeAll(keepingCapacity: true)
         pendingReplay = nil
         documentSource = nil
@@ -1623,6 +1625,7 @@ public final class AppModel {
         coverage: SnapshotCoverage,
         fileTree: FileTreeModel?,
         snapshotID: SnapshotID?,
+        textSnapshot: (any Snapshot)?,
         documentSource: DocumentLoader.ContentSource?,
         readySession: EngineSession?,
         staleNotice: String?
@@ -1675,6 +1678,7 @@ public final class AppModel {
                 coverage,
                 fileTree,
                 currentSnapshotID,
+                projectSearch.textSnapshot,
                 documentSource,
                 readySession,
                 staleIndexNotice
@@ -1751,6 +1755,7 @@ public final class AppModel {
         coverage = restore.coverage
         fileTree = restore.fileTree
         currentSnapshotID = restore.snapshotID
+        projectSearch.setTextSnapshot(restore.textSnapshot)
         documentSource = restore.documentSource
         staleIndexNotice = restore.staleNotice
         if let session = restore.readySession {
@@ -2425,6 +2430,7 @@ public final class AppModel {
                 unreadablePaths: snapshot.unreadablePaths
             )
             self.currentSnapshotID = snapshot.snapshotID
+            self.projectSearch.setTextSnapshot(snapshot)
             self.snapshotDestinations[snapshot.snapshotID] = switch record.snapshot {
             case .worktree: .worktree
             case let .commit(fullOID): .commit(revision: fullOID, fullOID: fullOID)
@@ -3085,6 +3091,7 @@ public final class AppModel {
             selectedByteOffset = nil
         }
         currentSnapshotID = snapshot.snapshotID
+        projectSearch.setTextSnapshot(snapshot)
         snapshotDestinations[snapshot.snapshotID] = if let revision {
             .commit(
                 revision: revision,
