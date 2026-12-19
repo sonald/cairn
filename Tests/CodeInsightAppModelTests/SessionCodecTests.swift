@@ -1331,3 +1331,25 @@ func sessionCodecQueryStateRoundTripsAndV4DefaultsToEmpty() throws {
         try SessionCodec.decode(JSONSerialization.data(withJSONObject: object), maximumTabCount: 10, dependencyAllowed: { _ in false })
     }
 }
+
+@Test
+func collectedAnswerRetainsPositionAndHasNoSourceDestination() throws {
+    let answer = String(repeating: "回答\n", count: 3000)
+    let item = try #require(ReadingSetExcerpt.aiAnswer(question: "Why?", answer: answer, capturedAt: Date()))
+    let snapshot = SessionCodec.Snapshot(
+        projectRoot: "/tmp/project", language: .rust, revision: nil,
+        activeTabOrdinal: 0, panelPreset: "relations",
+        tabs: [.readingSet(.init(title: "review", excerpts: [sessionExcerpt(), item],
+                                 scrollOffset: 0, skippedReasons: []))]
+    )
+    let data = try SessionCodec.encode(snapshot, maximumTabCount: 10, dependencyAllowed: { _ in false })
+    let restored = try SessionCodec.decode(data, maximumTabCount: 10, dependencyAllowed: { _ in false })
+    guard case .readingSet(let tab) = restored.tabs.first else {
+        Issue.record("Reading set missing")
+        return
+    }
+    #expect(tab.excerpts.map(\.sourceKind) == [.worktreeCaptured, .aiAnswer])
+    #expect(tab.excerpts.last?.symbol == "Why?")
+    #expect(tab.excerpts.last?.sourceText == answer)
+    #expect(tab.excerpts.last?.path == "")
+}

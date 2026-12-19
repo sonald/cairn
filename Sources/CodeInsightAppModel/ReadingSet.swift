@@ -63,6 +63,7 @@ package func makeInspectorDisplay(
     case .projectCommit:
         revision.map { localizedFormat("model.inspector.projectCommit", language: language, $0) } ?? localized("model.inspector.projectCaptured", language: language)
     case .worktreeCaptured: localized("model.inspector.worktreeCaptured", language: language)
+    case .aiAnswer: "AI"
     case .dependencyCaptured: localized("model.inspector.dependencyCaptured", language: language)
     }
     let availability = switch (readiness, atCapture) {
@@ -477,9 +478,28 @@ package struct ReadingSetExcerpt: Sendable {
         case projectCommit
         case worktreeCaptured
         case dependencyCaptured
+        case aiAnswer
+    }
+
+    package static func aiAnswer(question: String, answer: String, capturedAt: Date) -> Self? {
+        guard !answer.isEmpty, question.utf8.count <= 4096, answer.utf8.count <= 65_536 else { return nil }
+        return Self(
+            role: "AI", symbol: question, path: "", line: 0, column: 0, firstLine: 0,
+            byteRange: ByteRange(lowerBound: 0, upperBound: 0), sourceText: answer,
+            contentID: .sha256(of: Array((question + "\n" + answer).utf8)),
+            revision: nil, capturedAt: capturedAt, sourceKind: .aiAnswer,
+            inspector: .manual(capturedAt: capturedAt)
+        )
     }
 
     package struct FrozenInspectorDisplay: Sendable {
+        package static func manual(capturedAt: Date) -> Self {
+            Self(nodeTitle: "", badge: .unresolved, why: "", sourceBody: "",
+                 verificationTitle: "", verificationBody: "", correctionBody: "",
+                 availabilityBody: "", environmentBody: "", auditRows: [],
+                 accessibilityValue: "", capturedAt: capturedAt, formerCandidateAvailable: false)
+        }
+
         // Leaves contain only frozen text; selecting a language retains both snapshots.
         package var localizedDisplays: [String: FrozenInspectorDisplay]? = nil
 

@@ -15,6 +15,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private let appModel: AppModel
     /// Opens `path` (project-relative) at a byte offset in the reader.
     var onOpen: ((URL, UInt32?) -> Void)?
+    var onCollect: ((AIConversationModel.Turn) -> Void)?
     var onShowSettings: (() -> Void)?
 
     private var theme = ReaderTheme(settings: ReaderSettings())
@@ -249,6 +250,12 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
                 let view = AITurnView(theme: theme)
                 view.onOpen = { [weak self] path, line in self?.open(path: path, line: line) }
                 view.onOpenEvidence = { [weak self] evidence in self?.open(evidence) }
+                view.onCollect = { [weak self] turn in
+                    guard let self, conversation.snapshot?.root.standardizedFileURL == appModel.projectRoot?.standardizedFileURL,
+                          conversation.turns.contains(where: { $0.id == turn.id && $0.startedAt == turn.startedAt })
+                    else { return }
+                    onCollect?(turn)
+                }
                 view.onLink = { [weak self] url in self?.openLink(url) }
                 turnsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: turnsStack.widthAnchor, constant: -24).isActive = true
@@ -405,6 +412,14 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     var onOpen: ((String, Int) -> Void)?
     var onOpenEvidence: ((AIEvidence) -> Void)?
     var onLink: ((URL) -> Void)?
+    var onCollect: ((AIConversationModel.Turn) -> Void)?
+    private var completedTurn: AIConversationModel.Turn?
+    private let collect = NSButton()
+
+    @objc private func collectAnswer() {
+        if let completedTurn { onCollect?(completedTurn) }
+    }
+
     private let question = NSTextField(wrappingLabelWithString: "")
     /// The selection a question was asked about; opens it.
     private let selection = NSButton()
@@ -465,7 +480,11 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         selection.target = self
         selection.action = #selector(openSelection)
         selection.toolTip = localized("ai.card.open")
-        for view in [selection, question, activityRow, steps, answer, status] as [NSView] {
+        collect.title = localized("readingSet.add")
+        collect.target = self
+        collect.action = #selector(collectAnswer)
+        collect.controlSize = .small
+        for view in [selection, question, activityRow, steps, answer, status, collect] as [NSView] {
             addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
@@ -495,6 +514,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     }
 
     func show(_ turn: AIConversationModel.Turn, snapshot: AISnapshot?) {
+        completedTurn = turn.state == .done && !turn.answer.isEmpty ? turn : nil
+        collect.isHidden = completedTurn == nil
         shownSelection = turn.selection
         if let picked = turn.selection {
             let lines = picked.startLine == picked.endLine ? "\(picked.startLine)" : "\(picked.startLine)–\(picked.endLine)"

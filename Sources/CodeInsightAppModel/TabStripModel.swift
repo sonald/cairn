@@ -300,6 +300,12 @@ public final class TabStripModel {
         tabs[activeIndex].selectionByteOffset = selectionAnchor?.byteOffset
     }
 
+    package func setActiveReadingSetExcerpts(_ excerpts: [ReadingSetExcerpt]) {
+        guard let activeIndex, excerpts.count <= 50,
+              case .readingSet(let title, _) = tabs[activeIndex].content else { return }
+        tabs[activeIndex].content = .readingSet(title: title, excerpts: excerpts)
+    }
+
     package func updateActiveReadingSetExcerpt(
         at index: Int,
         to excerpt: ReadingSetExcerpt

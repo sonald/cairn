@@ -382,6 +382,13 @@
 "readingSet.excerptAX" = "%@, %@, %@ line %lld";
 "readingSet.expand" = "Expand Context";
 "readingSet.inferred" = "INFERRED";
+"readingSet.add" = "Add to Reading Set…";
+"readingSet.up" = "Move up";
+"readingSet.down" = "Move down";
+"readingSet.confirmRemove" = "Remove this item from the reading set?";
+"readingSet.tooLarge" = "Selection too long. Limits are 16 KiB of code, 4 KiB for a question and 64 KiB for an answer.";
+"readingSet.choose" = "Choose an open set or type a new name. Each set holds up to 50 items. Closing the tab removes it from the session.";
+"readingSet.new" = "New reading set name";
 "readingSet.open" = "Open File";
 "readingSet.project" = "project · %@";
 "readingSet.skipped" = " · skipped %lld · %@";

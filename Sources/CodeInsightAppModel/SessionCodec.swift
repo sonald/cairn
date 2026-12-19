@@ -534,7 +534,7 @@ package enum SessionCodec {
         guard byteCount(excerpt.role) <= 4_096,
               byteCount(excerpt.symbol) <= 4_096,
               byteCount(excerpt.path) <= 4_096,
-              byteCount(excerpt.sourceText) <= 16_384,
+              byteCount(excerpt.sourceText) <= (excerpt.sourceKind == .aiAnswer ? 65_536 : 16_384),
               excerpt.byteRange.lowerBound <= excerpt.byteRange.upperBound,
               excerpt.caveat.map({ byteCount($0) <= 4_096 }) ?? true,
               excerpt.revision.map({ byteCount($0) <= 4_096 }) ?? true
@@ -545,6 +545,8 @@ package enum SessionCodec {
             try validateProjectPath(excerpt.path)
         case .worktreeCaptured:
             try validateProjectPath(excerpt.path)
+        case .aiAnswer:
+            guard excerpt.path.isEmpty, excerpt.revision == nil else { throw CodecError.invalid }
         case .dependencyCaptured:
             guard excerpt.path.hasPrefix("/") else { throw CodecError.invalid }
         }
@@ -978,6 +980,7 @@ package enum SessionCodec {
             case projectCommit
             case worktreeCaptured
             case dependencyCaptured
+            case aiAnswer
         }
 
         init(_ excerpt: ReadingSetExcerpt) {
@@ -995,6 +998,7 @@ package enum SessionCodec {
             sourceKind = switch excerpt.sourceKind {
             case .projectCommit: .projectCommit
             case .worktreeCaptured: .worktreeCaptured
+            case .aiAnswer: .aiAnswer
             case .dependencyCaptured: .dependencyCaptured
             }
             inspector = InspectorDTO(excerpt.inspector)
@@ -1006,6 +1010,7 @@ package enum SessionCodec {
             let restoredSourceKind: ReadingSetExcerpt.SourceKind = switch sourceKind {
             case .projectCommit: .projectCommit
             case .worktreeCaptured: .worktreeCaptured
+            case .aiAnswer: .aiAnswer
             case .dependencyCaptured: .dependencyCaptured
             }
             return ReadingSetExcerpt(

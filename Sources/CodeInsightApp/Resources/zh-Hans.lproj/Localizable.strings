@@ -382,6 +382,13 @@
 "readingSet.excerptAX" = "%@，%@，%@ 第 %lld 行";
 "readingSet.expand" = "展开上下文";
 "readingSet.inferred" = "推断";
+"readingSet.add" = "添加到阅读集…";
+"readingSet.up" = "上移";
+"readingSet.down" = "下移";
+"readingSet.confirmRemove" = "从阅读集中移除此项？";
+"readingSet.tooLarge" = "内容过长。源码最多 16 KiB，问题最多 4 KiB，回答最多 64 KiB。";
+"readingSet.choose" = "选择打开的阅读集或输入新名称。每个阅读集最多 50 项，关闭标签后将从会话中移除。";
+"readingSet.new" = "新阅读集名称";
 "readingSet.open" = "打开文件";
 "readingSet.project" = "项目 · %@";
 "readingSet.skipped" = " · 已跳过 %lld 项 · %@";

@@ -2564,6 +2564,7 @@ public final class AppModel {
             case .worktreeCaptured:
                 guard currentRevision == nil else { return nil }
                 bytes = capturedProjectSource(at: excerpt.path)?.bytes
+            case .aiAnswer: return nil
             case .dependencyCaptured:
                 guard exactLocationIsInDependency(excerpt.path),
                       let data = try? Data(
@@ -2740,7 +2741,7 @@ public final class AppModel {
                 true
             )
             switchSnapshot(revision: revision)
-        case .dependencyCaptured:
+        case .aiAnswer, .dependencyCaptured:
             break
         }
     }

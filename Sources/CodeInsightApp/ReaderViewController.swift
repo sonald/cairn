@@ -338,6 +338,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     var onReadingSetScrollChange: ((Double) -> Void)?
     var onCopyPathLine: ((URL, UInt32) -> Void)?
     var onRevealInFinder: ((URL) -> Void)?
+    var onEditReadingSet: ((Int, Int?) -> Void)?
+    var onCollectSource: ((URL, ReaderDocument, Int, Int) -> Void)?
     var onOpenReadingSetExcerpt: ((Int) -> Void)?
     var onExpandReadingSetExcerpt: ((Int) -> Void)?
     var onViewReadingSetEvidence: ((Int) -> Void)?
@@ -718,6 +720,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         ])
         readingSetView.isHidden = true
         previewArea.isHidden = true
+        readingSetView.onEdit = { [weak self] in self?.onEditReadingSet?($0, $1) }
         readingSetView.onOpen = { [weak self] in
             self?.onOpenReadingSetExcerpt?($0)
         }
@@ -900,6 +903,12 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             action: #selector(askAIFromMenu(_:)),
             keyEquivalent: ""
         ))
+        if onCollectSource != nil || !showsCompareControls {
+            relationMenu.addItem(NSMenuItem(
+                title: localized("readingSet.add"),
+                action: #selector(collectSource(_:)), keyEquivalent: ""
+            ))
+        }
         for item in relationMenu.items { item.target = self }
         textView.view.menu = relationMenu
         // After the click ends, so the box, not the window, takes the keyboard.
@@ -2656,7 +2665,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     ) {
         loadViewIfNeeded()
         let key = title + excerpts.map {
-            "\($0.contentID.bytes)-\($0.byteRange.lowerBound)-\($0.byteRange.upperBound)"
+            "\($0.path)-\($0.role)-\($0.symbol)-\($0.contentID.bytes)-\($0.byteRange.lowerBound)-\($0.byteRange.upperBound)"
         }.joined(separator: "|") + (actionAvailability?.map {
             "\($0.open)-\($0.expand)"
         }.joined(separator: "|") ?? "") + skippedReasons.joined(separator: "|")
@@ -3570,6 +3579,13 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
               let identifier = textView.identifier(atByteOffset: offset)
         else { return }
         onOpenInDash?(identifier, offset, document)
+    }
+
+    @objc private func collectSource(_ sender: Any?) {
+        guard let file = displayedFile, let document = displayedDocument, !isShowingSkeleton,
+              let span = textView.selectedSourceSpan ?? textView.caretSymbolSpan,
+              let onCollectSource else { NSSound.beep(); return }
+        onCollectSource(file, document, span.startLine, span.endLine)
     }
 
     @objc private func askAIFromMenu(_ sender: Any?) { onAskAI?() }

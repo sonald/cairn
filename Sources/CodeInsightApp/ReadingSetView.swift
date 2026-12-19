@@ -10,6 +10,7 @@ private final class ReadingSetDocumentView: NSView {
 
 @MainActor
 final class ReadingSetView: NSView {
+    var onEdit: ((Int, Int?) -> Void)?
     var onOpen: ((Int) -> Void)?
     var onExpand: ((Int) -> Void)?
     var onViewEvidence: ((Int) -> Void)?
@@ -163,6 +164,7 @@ final class ReadingSetView: NSView {
                     self?.onViewEvidence?(index)
                 }
             }
+            card.onEdit = { [weak self] move in self?.onEdit?(index, move) }
             card.display(excerpt, settings: settings)
             content.addArrangedSubview(card)
             card.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
@@ -347,6 +349,7 @@ final class ReadingSetView: NSView {
 
 @MainActor
 private final class ReadingSetExcerptView: NSView {
+    var onEdit: ((Int?) -> Void)?
     var onOpen: (() -> Void)?
     var onExpand: (() -> Void)?
     var onViewEvidence: (() -> Void)?
@@ -439,6 +442,13 @@ private final class ReadingSetExcerptView: NSView {
         actions.alignment = .centerY
         actions.spacing = 12
         [openButton, expandButton, evidenceButton].forEach(actions.addArrangedSubview)
+        for (title, move) in [("↑", -1), ("↓", 1), (localized("main.delete"), 0)] {
+            let button = NSButton()
+            configure(button, title: title, action: #selector(edit(_:)))
+            button.tag = move
+            if move != 0 { button.toolTip = move < 0 ? localized("readingSet.up") : localized("readingSet.down") }
+            actions.addArrangedSubview(button)
+        }
         let stack = NSStackView(views: [header, codeScroll, actions])
         stack.orientation = .vertical
         stack.alignment = .width
@@ -469,10 +479,16 @@ private final class ReadingSetExcerptView: NSView {
         roleLabel.stringValue = localizedReadingSetText(excerpt.role).uppercased()
         symbolLabel.stringValue = excerpt.symbol
         pathLabel.stringValue = "\(excerpt.path):\(excerpt.line)"
-        codeView.string = excerpt.sourceText
+        let ai = excerpt.sourceKind == .aiAnswer
+        let manual = ai || excerpt.role == "SOURCE"
+        pathLabel.isHidden = ai
+        badge.isHidden = manual
+        evidenceButton.isHidden = manual
+        expandButton.isHidden = ai
+        codeView.string = ai ? excerpt.symbol + "\n\n" + excerpt.sourceText : excerpt.sourceText
         var nextLine = excerpt.firstLine
         var offset = 0
-        sourceLabels = excerpt.sourceText.components(separatedBy: "\n").map { line in
+        sourceLabels = ai ? [] : excerpt.sourceText.components(separatedBy: "\n").map { line in
             defer { offset += line.utf16.count + 1 }
             guard line != "…" && line != "…\r" else { return (offset, "") }
             defer { nextLine &+= 1 }
@@ -480,7 +496,7 @@ private final class ReadingSetExcerptView: NSView {
         }
         signature = nil
         measuredGutterWidth = nil
-        openButton.isHidden = excerpt.sourceKind == .dependencyCaptured
+        openButton.isHidden = ai || excerpt.sourceKind == .dependencyCaptured
         openButton.isEnabled = onOpen != nil
         expandButton.isEnabled = onExpand != nil
         evidenceButton.isEnabled = onViewEvidence != nil
@@ -567,6 +583,7 @@ private final class ReadingSetExcerptView: NSView {
         case .projectCommit:
             localizedFormat("readingSet.project", excerpt.revision.map { String($0.prefix(7)) } ?? localized("readingSet.captured"))
         case .worktreeCaptured: localized("readingSet.worktree")
+        case .aiAnswer: localized("ai.answer")
         case .dependencyCaptured: localized("readingSet.dependency")
         }
     }
@@ -580,6 +597,10 @@ private final class ReadingSetExcerptView: NSView {
     }
 
     @objc private func open(_ sender: Any?) { onOpen?() }
+    @objc private func edit(_ sender: NSButton) {
+        onEdit?(sender.tag == 0 ? nil : sender.tag)
+    }
+
     @objc private func expand(_ sender: Any?) { onExpand?() }
     @objc private func evidence(_ sender: Any?) { onViewEvidence?() }
 
@@ -587,6 +608,7 @@ private final class ReadingSetExcerptView: NSView {
         guard bounds.width > 0, let manager = codeView.textLayoutManager,
               let content = manager.textContentManager else { return }
         guard let resolvedFont else { return }
+        let wrap = excerpt?.sourceKind == .aiAnswer || settings.wrapLines
         let font = resolvedFont.font
         let gutterWidth: CGFloat
         if let measuredGutterWidth {
@@ -596,7 +618,7 @@ private final class ReadingSetExcerptView: NSView {
             measuredGutterWidth = gutterWidth
         }
         let nextSignature = ExcerptLayoutKey(
-            width: bounds.width, wrap: settings.wrapLines, font: resolvedFont.key,
+            width: bounds.width, wrap: wrap, font: resolvedFont.key,
             lineHeight: settings.lineHeightMultiple, gutterWidth: gutterWidth,
             scrollerStyle: codeScroll.scrollerStyle
         )
@@ -612,14 +634,14 @@ private final class ReadingSetExcerptView: NSView {
         if codeScroll.hasHorizontalScroller {
             unwrappedX = codeScroll.contentView.bounds.minX
         }
-        codeScroll.hasHorizontalScroller = !settings.wrapLines
+        codeScroll.hasHorizontalScroller = !wrap
         codeScroll.tile()
         let available = max(1, codeScroll.contentSize.width - gutterWidth - 12)
-        codeView.isHorizontallyResizable = !settings.wrapLines
-        codeView.autoresizingMask = settings.wrapLines ? [.width] : []
-        codeView.textContainer?.widthTracksTextView = settings.wrapLines
+        codeView.isHorizontallyResizable = !wrap
+        codeView.autoresizingMask = wrap ? [.width] : []
+        codeView.textContainer?.widthTracksTextView = wrap
         codeView.frame.size.width = available
-        codeView.textContainer?.containerSize = NSSize(width: settings.wrapLines ? available : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        codeView.textContainer?.containerSize = NSSize(width: wrap ? available : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         guard let storage = codeView.textStorage else { return }
         let previousSignature = signature
         signature = nil
@@ -638,7 +660,7 @@ private final class ReadingSetExcerptView: NSView {
                 paragraph.lineBreakMode = .byWordWrapping
                 storage.addAttribute(.paragraphStyle, value: paragraph, range: range)
             }
-            paragraphLayout.apply(to: storage, wrap: settings.wrapLines,
+            paragraphLayout.apply(to: storage, wrap: wrap,
                 width: available - 2 * (codeView.textContainer?.lineFragmentPadding ?? 0), font: font)
             storage.endEditing()
         }
@@ -660,7 +682,7 @@ private final class ReadingSetExcerptView: NSView {
         guard textBottom.isFinite, usedWidth.isFinite,
               codeView.string.isEmpty || (!rows.isEmpty && textBottom > 0) else { return }
         let textHeight = max(ceil(textBottom), ceil(font.ascender - font.descender))
-        let textWidth = settings.wrapLines ? available : max(available, ceil(usedWidth) + 2 * (codeView.textContainer?.lineFragmentPadding ?? 5))
+        let textWidth = wrap ? available : max(available, ceil(usedWidth) + 2 * (codeView.textContainer?.lineFragmentPadding ?? 5))
         codeView.frame = NSRect(x: gutterWidth + 12, y: 10, width: textWidth, height: textHeight)
         codeDocument.frame = NSRect(x: 0, y: 0, width: max(codeScroll.contentSize.width, gutterWidth + 12 + textWidth), height: textHeight + 20)
         lineNumbers.frame = NSRect(x: 0, y: 10, width: gutterWidth, height: textHeight)
@@ -674,7 +696,7 @@ private final class ReadingSetExcerptView: NSView {
         codeHeight = textHeight + 20 + scrollerHeight
         codeScrollHeightConstraint.constant = codeHeight
         signature = nextSignature
-        let x = settings.wrapLines ? 0 : min(unwrappedX, max(0, codeDocument.bounds.width - codeScroll.contentSize.width))
+        let x = wrap ? 0 : min(unwrappedX, max(0, codeDocument.bounds.width - codeScroll.contentSize.width))
         codeScroll.contentView.scroll(to: NSPoint(x: x, y: 0))
         codeScroll.reflectScrolledClipView(codeScroll.contentView)
     }

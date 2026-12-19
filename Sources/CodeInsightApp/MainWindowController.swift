@@ -642,6 +642,48 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             model.navigate(to: url, byteOffset: byteOffset, leaving: currentJumpRecord())
             readerController.focusText()
         }
+        aiController.onCollect = { [weak self] turn in
+            self?.collect(.aiAnswer(question: turn.question, answer: turn.answer, capturedAt: Date()))
+        }
+        readerController.onCollectSource = { [weak self] file, document, first, last in
+            guard let self, let path = projectPath(for: file),
+                  path.utf8.count <= 4096, first > 0, first <= last,
+                  last <= document.lineTable.lineStarts.count else { NSSound.beep(); return }
+            let starts = document.lineTable.lineStarts
+            let start = starts[first - 1]
+            let end = last < starts.count ? starts[last] : UInt32(document.bytes.count)
+            guard end - start <= 16_384 else { collect(nil); return }
+            let date = Date()
+            collect(ReadingSetExcerpt(
+                role: "SOURCE", symbol: file.lastPathComponent, path: path,
+                line: UInt32(first), column: 1, firstLine: UInt32(first),
+                byteRange: .init(lowerBound: start, upperBound: end),
+                sourceText: String(decoding: document.bytes[Int(start)..<Int(end)], as: UTF8.self),
+                contentID: document.contentID, revision: model.currentRevision, capturedAt: date,
+                sourceKind: model.currentRevision == nil ? .worktreeCaptured : .projectCommit,
+                inspector: .manual(capturedAt: date)
+            ))
+        }
+        readerController.onEditReadingSet = { [weak self] index, delta in
+            guard let self, case .readingSet(_, var items) = model.tabStrip.activeTab?.content,
+                  items.indices.contains(index) else { return }
+            if let delta {
+                guard items.indices.contains(index + delta) else { NSSound.beep(); return }
+                items.swapAt(index, index + delta)
+            } else {
+                let alert = NSAlert()
+                alert.messageText = localized("readingSet.confirmRemove")
+                alert.informativeText = items[index].symbol
+                alert.addButton(withTitle: localized("main.cancel"))
+                alert.addButton(withTitle: localized("main.delete"))
+                guard alert.runModal() == .alertSecondButtonReturn else { return }
+                items.remove(at: index)
+            }
+            captureActiveTabState()
+            model.tabStrip.setActiveReadingSetExcerpts(items)
+            render()
+            checkpointSessionSynchronously()
+        }
         aiController.onShowSettings = { NSApp.sendAction(#selector(AppDelegate.showAISettings(_:)), to: nil, from: nil) }
         guideController.projectPath = { [weak self] url in self?.projectPath(for: url) }
         guideController.onShowSettings = aiController.onShowSettings
@@ -4156,6 +4198,47 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     /// ⌃⇧D: the identifier at the caret, in any language.
     var canShowInDocsPanel: Bool { focusedReader.hoverRequestAtSelection() != nil }
+
+    private func collect(_ excerpt: ReadingSetExcerpt?) {
+        guard let excerpt else {
+            let alert = NSAlert()
+            alert.messageText = localized("readingSet.tooLarge")
+            alert.runModal()
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = localized("readingSet.add")
+        alert.informativeText = localized("readingSet.choose")
+        let picker = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
+        var destinations: [Int] = []
+        for (index, tab) in model.tabStrip.tabs.enumerated() {
+            guard case .readingSet(let title, let items) = tab.content, items.count < 50 else { continue }
+            destinations.append(index)
+            picker.addItem(withObjectValue: title)
+        }
+        if !destinations.isEmpty { picker.selectItem(at: 0) }
+        picker.placeholderString = localized("readingSet.new")
+        alert.accessoryView = picker
+        alert.window.initialFirstResponder = picker
+        alert.addButton(withTitle: localized("readingSet.add"))
+        alert.addButton(withTitle: localized("main.cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let title = picker.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, title.utf8.count <= 4096 else { NSSound.beep(); return }
+        captureActiveTabState()
+        model.cancelPendingSessionCheckpoint()
+        if let index = destinations.first(where: { model.tabStrip.tabs[$0].content.title == title }),
+           case .readingSet(_, var items) = model.tabStrip.tabs[index].content {
+            items.append(excerpt)
+            model.activateTab(index)
+            model.tabStrip.setActiveReadingSetExcerpts(items)
+        } else {
+            model.openReadingSet(title: title, excerpts: [excerpt])
+        }
+        pendingTabRestore = model.tabStrip.activeTab
+        render()
+        checkpointSessionSynchronously(allowsPendingTopology: true)
+    }
 
     /// Ask AI about the selection, or the declaration at the caret: the
     /// inline box, then the answer in the AI panel.
