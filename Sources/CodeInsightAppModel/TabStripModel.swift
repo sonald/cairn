@@ -12,6 +12,8 @@ public final class TabStripModel {
         public fileprivate(set) var selectionByteOffset: UInt32?
         package fileprivate(set) var readingSetScrollOffset: Double?
         package fileprivate(set) var readingSetSkippedReasons: [String]
+        package fileprivate(set) var collectionID: UUID? = nil
+        package fileprivate(set) var collectionNote: String? = nil
         package fileprivate(set) var anchorContentID: ContentID?
         package fileprivate(set) var scrollAnchor: SessionCodec.Anchor?
         package fileprivate(set) var selectionAnchor: SessionCodec.Anchor?
@@ -91,6 +93,8 @@ public final class TabStripModel {
         title: String,
         excerpts: [ReadingSetExcerpt],
         skippedReasons: [String],
+        collectionID: UUID? = nil,
+        collectionNote: String? = nil,
         scrollOffset: Double?,
         activationRank: Int?
     ) -> Int? {
@@ -102,6 +106,8 @@ public final class TabStripModel {
             selectionByteOffset: nil,
             readingSetScrollOffset: scrollOffset,
             readingSetSkippedReasons: skippedReasons,
+            collectionID: collectionID ?? UUID(),
+            collectionNote: collectionNote,
             anchorContentID: nil,
             scrollAnchor: nil,
             selectionAnchor: nil,
@@ -165,12 +171,15 @@ public final class TabStripModel {
     package func openReadingSet(
         title: String,
         excerpts: [ReadingSetExcerpt],
-        skippedReasons: [String] = []
+        skippedReasons: [String] = [],
+        collectionID: UUID? = nil,
+        collectionNote: String? = nil
     ) {
         if let existing = tabs.firstIndex(where: { tab in
             guard case .readingSet(let openTitle, let openExcerpts) = tab.content,
                   openTitle == title,
                   tab.readingSetSkippedReasons == skippedReasons,
+                  tab.collectionNote == collectionNote,
                   openExcerpts.count == excerpts.count
             else { return false }
             return zip(openExcerpts, excerpts).allSatisfy { open, requested in
@@ -194,6 +203,8 @@ public final class TabStripModel {
             selectionByteOffset: nil,
             readingSetScrollOffset: nil,
             readingSetSkippedReasons: skippedReasons,
+            collectionID: collectionID ?? UUID(),
+            collectionNote: collectionNote,
             anchorContentID: nil,
             scrollAnchor: nil,
             selectionAnchor: nil,

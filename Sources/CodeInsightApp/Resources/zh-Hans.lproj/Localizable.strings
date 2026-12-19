@@ -8,6 +8,12 @@
 "app.cancel" = "取消";
 "app.menu.about.cairn" = "关于 Cairn";
 "app.menu.back" = "后退";
+"app.menu.exportReading" = "导出阅读数据…";
+"app.menu.importReading" = "导入阅读数据…";
+"transfer.export" = "未加密的 JSON 包含项目书签、笔记和已打开的阅读集，包括源码和收藏的 AI 回答。不包含外部依赖摘录和检查器详情。";
+"transfer.preview" = "%@ → %@\n%lld 个书签 · %lld 个阅读集\n相同书签合并笔记，已移动的书签保留本机定位，不同内容的阅读集分别保留。每类最多预览十项。";
+"transfer.merge" = "合并";
+"transfer.capacity" = "容量不足，请先关闭部分标签或腾出书签位置，再导入。";
 "app.menu.clear.reading.session" = "清除阅读会话…";
 "app.menu.close.comparison" = "关闭比较";
 "app.menu.close.tab" = "关闭标签页";

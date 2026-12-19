@@ -52,3 +52,7 @@ xcodebuild test -project iOS/Cairn.xcodeproj -scheme Cairn \
 ## 第三方代码
 
 准备脚本校验 libgit2 1.9.6、libssh2 源码和 OpenSSL 3.6.2 二进制的 SHA-256。OpenSSL XCFramework 来自 Lakr233/openssl-spm，libssh2 使用 Lakr233/libssh2-spm 2.0.3 对应的上游提交。下载内容缓存在 iOS/.build。libgit2、libssh2、OpenSSL、tree-sitter 及各语言语法的许可文件会复制到应用包。主题许可在 Themes/LICENSE。图标复用 Mac 应用的 CairnMark，执行仓库图标生成器时加 `--ios` 可生成不透明的 iOS 图标。
+
+## 手动交接
+
+在“阅读”页导出 JSON，通过“文件”发送至另一台设备。先打开目标项目，再在“阅读”页导入，核对项目、路径、书签及阅读集后点“合并”。交接文件为明文，包含笔记、源码摘录和已收藏的 AI 回答。重复导入相同记录会跳过，同位置的不同笔记会合并，内容有冲突的阅读集分开保留。iOS 合并后最多保留 32 个书签，超过上限时不会执行导入。远端项目不支持历史提交跳转。

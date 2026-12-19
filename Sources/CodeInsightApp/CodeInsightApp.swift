@@ -709,6 +709,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         }
     }
 
+    @objc private func exportReading(_ sender: Any?) {
+        projectCommandTarget()?.exportReading()
+    }
+
+    @objc private func importReading(_ sender: Any?) {
+        projectCommandTarget()?.importReading()
+    }
+
     @objc private func clearReadingSession(_ sender: Any?) {
         projectCommandTarget()?.confirmClearReadingSession()
     }
@@ -1607,7 +1615,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
             return target != nil
         case #selector(selectPreviousTab(_:)), #selector(selectNextTab(_:)):
             return (model?.tabStrip.tabs.count ?? 0) > 1
-        case #selector(clearReadingSession(_:)):
+        case #selector(clearReadingSession(_:)), #selector(exportReading(_:)), #selector(importReading(_:)):
             return model?.projectRoot != nil
         case #selector(quickOpen(_:)), #selector(openCommandPalette(_:)),
             #selector(goToLine(_:)), #selector(findInProject(_:)),
@@ -1696,6 +1704,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         .fileOpenInNewTab: CommandAction(#selector(AppDelegate.openSelectedFileInNewTab(_:))),
         .fileCloseTab: CommandAction(#selector(AppDelegate.closeActiveTab(_:))),
         .fileCloseWindow: CommandAction(#selector(AppDelegate.closeProjectWindow(_:))),
+        .fileExportReading: CommandAction(#selector(AppDelegate.exportReading(_:))),
+        .fileImportReading: CommandAction(#selector(AppDelegate.importReading(_:))),
         .fileClearReadingSession: CommandAction(#selector(AppDelegate.clearReadingSession(_:))),
         .fileRefreshIndex: CommandAction(#selector(AppDelegate.refreshProjectIndex(_:))),
         .fileTrustRepository: CommandAction(#selector(AppDelegate.trustThisRepository(_:))),
@@ -1942,6 +1952,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         appendMenuItem(for: .fileOpenInNewTab, to: fileMenu)
         appendMenuItem(for: .fileCloseTab, to: fileMenu)
         appendMenuItem(for: .fileCloseWindow, to: fileMenu)
+        appendMenuItem(for: .fileExportReading, to: fileMenu)
+        appendMenuItem(for: .fileImportReading, to: fileMenu)
         appendMenuItem(for: .fileClearReadingSession, to: fileMenu)
         fileMenu.addItem(.separator())
         appendMenuItem(for: .fileRefreshIndex, to: fileMenu)

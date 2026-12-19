@@ -8,6 +8,12 @@
 "app.cancel" = "Cancel";
 "app.menu.about.cairn" = "About Cairn";
 "app.menu.back" = "Back";
+"app.menu.exportReading" = "Export Reading Data…";
+"app.menu.importReading" = "Import Reading Data…";
+"transfer.export" = "This unencrypted JSON includes project bookmarks, notes and open reading sets, including code and saved AI answers. External dependency excerpts and inspector details are excluded.";
+"transfer.preview" = "%@ → %@\n%lld bookmarks · %lld reading sets\nMatching bookmarks combine notes. Moved bookmarks keep the local anchor. Different reading sets are kept separately. Preview shows up to ten of each.";
+"transfer.merge" = "Merge";
+"transfer.capacity" = "Not enough room. Close tabs or free bookmark slots before importing.";
 "app.menu.clear.reading.session" = "Clear Reading Session…";
 "app.menu.close.comparison" = "Close Comparison";
 "app.menu.close.tab" = "Close Tab";

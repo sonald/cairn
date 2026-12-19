@@ -39,6 +39,7 @@ struct ReadingState: Codable {
         var evidence: String?
         var captured: Date?
         var identities: [Location: ContentID]?
+        var importedItems: [ReadingTransfer.Item]?
 
         var locations: [Location] {
             order ?? excerpts.keys.sorted { ($0.path, $0.line) < ($1.path, $1.line) }
@@ -51,6 +52,7 @@ struct ReadingState: Codable {
     var tabs: [Location] = []
     var bookmarks: [Location] = []
     var bookmarkIDs: [Location: ContentID]?
+    var bookmarkMetadata: [Location: ReadingTransfer.Bookmark]?
     var bookmarkNotes: [Location: String]?
     var collections: [Collection] = []
     var rustFeatures: [String: String]?
@@ -75,6 +77,7 @@ struct ReadingState: Codable {
         let spot = bookmarks.remove(at: index)
         bookmarkIDs?[spot] = nil
         bookmarkNotes?[spot] = nil
+        bookmarkMetadata?[spot] = nil
     }
 
     mutating func anchor(_ spot: Location, to digest: ContentID) {
@@ -317,6 +320,10 @@ final class Workspace {
     }
 
     func go(_ location: Location, cursor: Int? = nil) {
+        if remote && location.revision != nil {
+            issue = Locale.current.language.languageCode == "zh" ? "远端不支持历史提交。" : "Remote history is unavailable."
+            return
+        }
         if location.revision != revision {
             load(location.revision, destination: location, cursor: cursor)
         } else if files.contains(location.path) {
@@ -394,4 +401,68 @@ func readFile(_ path: String, in snapshot: any Snapshot) async throws -> Data {
     try await Task.detached(priority: .userInitiated) {
         return Data(try snapshot.readBytes(path: path))
     }.value
+}
+
+extension ReadingState.Collection {
+    var transferItems: [ReadingTransfer.Item] {
+        importedItems ?? locations.map { spot in
+            ReadingTransfer.Item(path: spot.path, revision: spot.revision, line: spot.line,
+                                 byteOffset: -1, contentID: identities?[spot]?.transferHex,
+                                 sourceText: excerpts[spot] ?? "", symbol: nil, isAnswer: false,
+                                 firstLine: max(1, spot.line - 2))
+        }
+    }
+}
+
+extension ReadingState {
+    mutating func transfer(project: String) -> ReadingTransfer {
+        if bookmarkMetadata == nil { bookmarkMetadata = [:] }
+        var marks: [ReadingTransfer.Bookmark] = []
+        for spot in bookmarks {
+            let previous = bookmarkMetadata?[spot]
+            let mark = ReadingTransfer.Bookmark(
+                id: previous?.id ?? UUID(), path: spot.path, revision: spot.revision,
+                line: spot.line, byteOffset: previous?.byteOffset ?? -1,
+                contentID: bookmarkIDs?[spot]?.transferHex, note: bookmarkNotes?[spot] ?? "",
+                symbol: previous?.symbol, kind: previous?.kind, context: previous?.context)
+            bookmarkMetadata?[spot] = mark
+            marks.append(mark)
+        }
+        let sets = collections.map {
+            ReadingTransfer.Collection(id: $0.id, title: $0.name, items: $0.transferItems, note: $0.note)
+        }
+        return ReadingTransfer(project: project, bookmarks: marks, collections: sets)
+    }
+
+    mutating func merge(_ transfer: ReadingTransfer) {
+        if bookmarkMetadata == nil { bookmarkMetadata = [:] }
+        if bookmarkNotes == nil { bookmarkNotes = [:] }
+        if bookmarkIDs == nil { bookmarkIDs = [:] }
+        var ids = Set(bookmarkMetadata?.values.map(\.id) ?? [])
+        for mark in transfer.bookmarks {
+            let spot = Location(path: mark.path, line: mark.line, revision: mark.revision)
+            if bookmarks.contains(spot) {
+                let old = bookmarkNotes?[spot] ?? ""
+                let divider = "\n\n——\n\n"
+                var notes = old.components(separatedBy: divider).filter { !$0.isEmpty }
+                for text in mark.note.components(separatedBy: divider) where !text.isEmpty && !notes.contains(text) {
+                    notes.append(text)
+                }
+                if !mark.note.isEmpty { bookmarkNotes?[spot] = notes.joined(separator: divider) }
+                continue
+            }
+            bookmarks.append(spot)
+            if ids.insert(mark.id).inserted { bookmarkMetadata?[spot] = mark }
+            bookmarkIDs?[spot] = ContentID(transferHex: mark.contentID)
+            if !mark.note.isEmpty { bookmarkNotes?[spot] = mark.note }
+        }
+        for set in transfer.collections {
+            if collections.contains(where: {
+                $0.name == set.title && $0.note == set.note && $0.transferItems == set.items
+            }) { continue }
+            let id = collections.contains { $0.id == set.id } ? UUID() : set.id
+            collections.append(.init(id: id, name: set.title, excerpts: [:], note: set.note,
+                                     importedItems: set.items))
+        }
+    }
 }

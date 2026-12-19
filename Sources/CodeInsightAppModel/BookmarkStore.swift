@@ -13,6 +13,7 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
         let path: String
         let contentID: ContentID
         let byteOffset: UInt32
+        var lineOnly: UInt32? = nil
     }
 
     package let id: UUID
@@ -62,7 +63,8 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
             snapshot: snapshot,
             path: path,
             contentID: contentID,
-            byteOffset: byteOffset
+            byteOffset: byteOffset,
+            lineOnly: byteOffset == .max ? line : nil
         )
     }
 }

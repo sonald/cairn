@@ -788,6 +788,8 @@ public final class AppModel {
                     excerpts: excerpts,
                     scrollOffset: tab.readingSetScrollOffset,
                     skippedReasons: tab.readingSetSkippedReasons,
+                    collectionID: tab.collectionID,
+                    collectionNote: tab.collectionNote,
                     activationRank: ranks[index]
                 )))
             }
@@ -1327,6 +1329,8 @@ public final class AppModel {
                     title: saved.title,
                     excerpts: saved.excerpts,
                     skippedReasons: saved.skippedReasons,
+                    collectionID: saved.collectionID,
+                    collectionNote: saved.collectionNote,
                     scrollOffset: saved.scrollOffset,
                     activationRank: saved.activationRank
                 ) else { continue }
@@ -2016,14 +2020,18 @@ public final class AppModel {
     package func openReadingSet(
         title: String,
         excerpts: [ReadingSetExcerpt],
-        skippedReasons: [String] = []
+        skippedReasons: [String] = [],
+        collectionID: UUID? = nil,
+        collectionNote: String? = nil
     ) {
         sessionRestoreWritesSuspended = false
         replayTask?.cancel()
         tabStrip.openReadingSet(
             title: title,
             excerpts: excerpts,
-            skippedReasons: skippedReasons
+            skippedReasons: skippedReasons,
+            collectionID: collectionID,
+            collectionNote: collectionNote
         )
         selectReadingSet()
     }
@@ -2258,9 +2266,11 @@ public final class AppModel {
             )
             return
         }
+        let targetOffset: UInt32
         do {
             let bytes = try source(file)
-            guard ContentID.sha256(of: Data(bytes)) == record.contentID else {
+            guard ContentID.sha256(of: Data(bytes)) == record.contentID,
+                  let offset = record.resolvedOffset(in: bytes) else {
                 bookmarkModel.beginAttempt(
                     for: record,
                     workspaceGeneration: generation,
@@ -2268,6 +2278,7 @@ public final class AppModel {
                 )
                 return
             }
+            targetOffset = offset
         } catch {
             bookmarkModel.beginAttempt(
                 for: record,
@@ -2278,7 +2289,7 @@ public final class AppModel {
         }
         documentSource = source
         publishProjectState(projectState, root: root)
-        navigate(to: file, byteOffset: record.byteOffset, leaving: original)
+        navigate(to: file, byteOffset: targetOffset, leaving: original)
         bookmarkModel.clearAttempt()
     }
 
@@ -2371,8 +2382,9 @@ public final class AppModel {
                 case .commit: BookmarkStatus.fileAbsent.attemptMessage
                 }
             }
-            guard ByteUTF16Map(validUTF8: bytes).utf16Offset(
-                forByte: Int(record.byteOffset)
+            guard let targetOffset = record.resolvedOffset(in: bytes),
+                  ByteUTF16Map(validUTF8: bytes).utf16Offset(
+                forByte: Int(targetOffset)
             ) != nil else {
                 return BookmarkStatus.offsetInvalid.attemptMessage
             }
@@ -2454,7 +2466,7 @@ public final class AppModel {
             ), root: root)
             self.navigate(
                 to: root.appendingPathComponent(record.path),
-                byteOffset: record.byteOffset,
+                byteOffset: targetOffset,
                 leaving: original
             )
             self.snapshotTask = Task { [weak self, indexService] in

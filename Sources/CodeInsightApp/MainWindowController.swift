@@ -10,6 +10,7 @@ import CodeInsightReaderUI
 import Observation
 import PDFKit
 import WebKit
+import UniformTypeIdentifiers
 
 enum ProvenanceBadgeStyle: Equatable {
     case exact
@@ -1116,6 +1117,50 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         if let palettePanel, palettePanel.window === candidate { return "palette" }
         if candidate.sheetParent === window { return "sheet" }
         return nil
+    }
+
+    func exportReading() {
+        guard let root = model.projectRoot else { return }
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "Cairn-reading.json"
+        panel.message = localized("transfer.export")
+        guard panel.runModal() == .OK, let url = panel.url, root == model.projectRoot else { return }
+        do {
+            try model.readingTransfer(for: root).encoded().write(to: url, options: .atomic)
+        } catch { NSAlert(error: error).runModal() }
+    }
+
+    func importReading() {
+        guard let root = model.projectRoot else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let handle = try FileHandle(forReadingFrom: url)
+            defer { try? handle.close() }
+            let transfer = try ReadingTransfer.decode(handle.read(upToCount: ReadingTransfer.maxBytes + 1) ?? Data())
+            let alert = NSAlert()
+            alert.messageText = localized("app.menu.importReading")
+            let preview = transfer.collections.prefix(10).map {
+                $0.title + ($0.note.isEmpty ? "" : " · " + String($0.note.prefix(100)))
+            } + transfer.bookmarks.prefix(10).map { "\($0.path):\($0.line)" }
+            alert.informativeText = localizedFormat(
+                "transfer.preview", transfer.project, RemoteOrigin.displayName(for: root),
+                Int64(transfer.bookmarks.count), Int64(transfer.collections.count)
+            ) + "\n\n" + preview.map { String($0.prefix(160)) }.joined(separator: "\n")
+            alert.addButton(withTitle: localized("transfer.merge"))
+            alert.addButton(withTitle: localized("main.cancel"))
+            guard alert.runModal() == .alertFirstButtonReturn, root == model.projectRoot else { return }
+            captureActiveTabState()
+            try model.mergeReading(transfer, into: root)
+            render()
+            try checkpointSessionSynchronouslyReportingFailure(allowsPendingTopology: true)
+        } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
+            let alert = NSAlert()
+            alert.messageText = localized("transfer.capacity")
+            alert.runModal()
+        } catch { NSAlert(error: error).runModal() }
     }
 
     /// Clears this project's saved reading session after an explicit
@@ -3181,8 +3226,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 _ = sidebarController.synchronizeFileSelection(to: model.selectedFile)
             }
         }
-        let readerContent = model.tabStrip.activeTab?.content
+        var readerContent = model.tabStrip.activeTab?.content
             ?? model.selectedFile.map(TabContent.file)
+        if case .readingSet(let title, let excerpts) = readerContent,
+           let note = model.tabStrip.activeTab?.collectionNote {
+            readerContent = .readingSet(title: title + " · " + note, excerpts: excerpts)
+        }
         let nextReadingSetLayout = if case .some(.readingSet) = readerContent {
             true
         } else {

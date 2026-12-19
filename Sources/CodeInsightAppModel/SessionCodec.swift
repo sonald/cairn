@@ -145,6 +145,8 @@ package enum SessionCodec {
         package let excerpts: [ReadingSetExcerpt]
         package let scrollOffset: Double?
         package let skippedReasons: [String]
+        package let collectionID: UUID?
+        package let collectionNote: String?
         package let activationRank: Int?
 
         package init(
@@ -152,12 +154,16 @@ package enum SessionCodec {
             excerpts: [ReadingSetExcerpt],
             scrollOffset: Double?,
             skippedReasons: [String] = [],
+            collectionID: UUID? = nil,
+            collectionNote: String? = nil,
             activationRank: Int? = nil
         ) {
             self.title = title
             self.excerpts = excerpts
             self.scrollOffset = scrollOffset
             self.skippedReasons = skippedReasons
+            self.collectionID = collectionID
+            self.collectionNote = collectionNote
             self.activationRank = activationRank
         }
     }
@@ -377,6 +383,7 @@ package enum SessionCodec {
             case .readingSet(let readingSet):
                 guard byteCount(readingSet.title) <= 4_096,
                       readingSet.excerpts.count <= 50,
+                      byteCount(readingSet.collectionNote ?? "") <= 4096,
                       readingSet.scrollOffset.map({ $0.isFinite && $0 >= 0 }) ?? true,
                       readingSet.skippedReasons.allSatisfy({ byteCount($0) <= 4_096 })
                 else { throw CodecError.invalid }
@@ -868,6 +875,8 @@ package enum SessionCodec {
         let excerpts: [ExcerptDTO]?
         let scrollOffset: Double?
         let skippedReasons: [String]?
+        let collectionID: UUID?
+        let collectionNote: String?
         let isPreview: Bool?
         let activationRank: Int?
 
@@ -883,6 +892,8 @@ package enum SessionCodec {
                 excerpts = nil
                 scrollOffset = nil
                 skippedReasons = nil
+                collectionID = nil
+                collectionNote = nil
                 isPreview = file.isPreview
                 activationRank = file.activationRank ?? ordinal
             case .readingSet(let readingSet):
@@ -895,6 +906,8 @@ package enum SessionCodec {
                 excerpts = readingSet.excerpts.map(ExcerptDTO.init)
                 scrollOffset = readingSet.scrollOffset
                 skippedReasons = readingSet.skippedReasons
+                collectionID = readingSet.collectionID
+                collectionNote = readingSet.collectionNote
                 isPreview = nil
                 activationRank = readingSet.activationRank ?? ordinal
             }
@@ -907,7 +920,7 @@ package enum SessionCodec {
                       title == nil,
                       excerpts == nil,
                       scrollOffset == nil,
-                      skippedReasons == nil
+                      skippedReasons == nil, collectionID == nil, collectionNote == nil
                 else { throw CodecError.invalid }
                 return .file(FileTab(
                     path: path,
@@ -930,6 +943,8 @@ package enum SessionCodec {
                     excerpts: excerpts.map { $0.excerpt },
                     scrollOffset: scrollOffset,
                     skippedReasons: skippedReasons,
+                    collectionID: collectionID,
+                    collectionNote: collectionNote,
                     activationRank: activationRank ?? ordinal
                 ))
             }

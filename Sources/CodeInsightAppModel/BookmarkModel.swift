@@ -180,9 +180,9 @@ package enum BookmarkStatus: Hashable, Sendable {
             if case .worktree = record.snapshot { return .drifted }
             return .fileAbsent
         }
-        guard let byteOffset = Int(exactly: record.byteOffset),
+        guard let byteOffset = record.resolvedOffset(in: capturedSource.bytes),
               ByteUTF16Map(validUTF8: capturedSource.bytes)
-                .utf16Offset(forByte: byteOffset) != nil
+                .utf16Offset(forByte: Int(byteOffset)) != nil
         else {
             return .offsetInvalid
         }
@@ -505,6 +505,10 @@ package final class BookmarkModel {
     }
 
     @discardableResult
+    package func importBookmarks(_ merged: [BookmarkRecord]) -> Bool {
+        (merged == records || commit(merged)) && !isDirty
+    }
+
     private func commit(_ candidate: [BookmarkRecord]) -> Bool {
         guard let sharedStore else {
             records = candidate

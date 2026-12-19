@@ -1790,3 +1790,32 @@ func legacyBookmarkPreviewsAllSameNamedDeclarations() {
     ])
     #expect(old.candidateLines(in: document) == [2, 3])
 }
+
+@MainActor
+@Test
+func readingTransferRoundTripPreservesOrderAndMergesOnce() async throws {
+    let source = "fn main() {}\n"
+    let root = try bookmarkModelTemporaryGitProject(source: source)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = AppModel(indexService: ProjectIndexService())
+    model.openProject(root: root)
+    try #require(await testWaitUntil("ready for transfer") { model.snapshotPhase == .fullReady })
+    let project = try #require(model.projectRoot)
+    let digest = ContentID.sha256(of: Array(source.utf8)).transferHex
+    let code = ReadingTransfer.Item(path: "main.rs", revision: nil, line: 1, byteOffset: 0,
+        contentID: digest, sourceText: source, symbol: "main", isAnswer: false)
+    let answer = ReadingTransfer.Item(path: "", revision: nil, line: 0, byteOffset: 0,
+        contentID: nil, sourceText: "The entry point.", symbol: "What is main?", isAnswer: true)
+    let collection = ReadingTransfer.Collection(id: UUID(), title: "Start", items: [code, answer, code], note: "复查")
+    let id = UUID()
+    for note in ["Mac", "iPhone", "iPhone"] {
+        let mark = ReadingTransfer.Bookmark(id: id, path: "main.rs", revision: nil, line: 1,
+            byteOffset: 3, contentID: digest, note: note)
+        let data = try ReadingTransfer(project: "Test", bookmarks: [mark], collections: [collection]).encoded()
+        try model.mergeReading(ReadingTransfer.decode(data), into: project)
+    }
+    let result = try ReadingTransfer.decode(model.readingTransfer(for: project).encoded())
+    #expect(result.bookmarks.map(\.note) == ["Mac\n\n——\n\niPhone"])
+    #expect(result.collections.map(\.note) == ["复查"])
+    #expect(result.collections.first?.items.map(\.sourceText) == [source, answer.sourceText, source])
+}

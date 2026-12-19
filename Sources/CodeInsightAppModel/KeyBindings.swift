@@ -137,6 +137,8 @@ extension CommandID {
     public static let fileOpenInNewTab = CommandID(rawValue: "file.openInNewTab")
     public static let fileCloseTab = CommandID(rawValue: "file.closeTab")
     public static let fileCloseWindow = CommandID(rawValue: "file.closeWindow")
+    public static let fileExportReading = CommandID(rawValue: "file.exportReading")
+    public static let fileImportReading = CommandID(rawValue: "file.importReading")
     public static let fileClearReadingSession = CommandID(rawValue: "file.clearReadingSession")
     public static let fileRefreshIndex = CommandID(rawValue: "file.refreshIndex")
     public static let fileExclusionRules = CommandID(rawValue: "file.exclusionRules")
@@ -309,6 +311,8 @@ public extension KeyBindingScheme {
             def(.fileCloseWindow, .file, "app.menu.close.window", [
                 keyboard([.command, .shift], .character("w")),
             ]),
+            def(.fileExportReading, .file, "app.menu.exportReading", []),
+            def(.fileImportReading, .file, "app.menu.importReading", []),
             def(.fileClearReadingSession, .file, "app.menu.clear.reading.session", []),
             def(.fileRefreshIndex, .file, "app.menu.refresh.index",
                 [keyboard([.command], .character("r"))]),

@@ -234,6 +234,7 @@ struct ReadingLibrary: View {
                     }
                 }
             }
+            ReadingExchange(project: project, zh: zh)
             trail
         }
         .navigationTitle("Reading")
@@ -443,14 +444,20 @@ private struct ReadingSetPage: View {
                 if let date = collection.captured { Text(date.formatted()).font(.caption).foregroundStyle(.secondary) }
                 if let evidence = collection.evidence { Text(evidence).textSelection(.enabled) }
             }
-            ForEach(Array(collection.locations.enumerated()), id: \.offset) { _, spot in
+            ForEach(Array(collection.transferItems.enumerated()), id: \.offset) { _, item in
+                let spot = Location(path: item.path, line: item.line, revision: item.revision)
                 Section {
-                    Button {
-                        if spot.revision == nil && (project.revision != nil || collection.identities?[spot] != project.fileIDs[spot.path]) {
-                            changed = spot
-                        } else { select(spot) }
-                    } label: { PlaceLabel(spot: spot) }
-                    Text(collection.excerpts[spot] ?? "").font(.caption.monospaced()).textSelection(.enabled)
+                    if item.isAnswer {
+                        Text(zh ? "AI 回答" : "AI answer").font(.headline)
+                    } else {
+                        Button {
+                            if spot.revision != project.revision || project.fileIDs[spot.path] == nil ||
+                                item.contentID != project.fileIDs[spot.path]?.transferHex {
+                                changed = spot
+                            } else { select(spot) }
+                        } label: { PlaceLabel(spot: spot) }
+                    }
+                    Text(item.sourceText).font(.caption.monospaced()).textSelection(.enabled)
                 }
             }
         }
@@ -465,24 +472,140 @@ private struct ReadingSetPage: View {
         .fileExporter(isPresented: $exporting, item: exporting ? markdown : nil,
                       contentTypes: [.plainText], defaultFilename: "Cairn.md") { _ in }
             onCancellation: {}
-        .confirmationDialog(zh ? "工作区内容可能已经变化。" : "Working tree contents may have changed.",
+        .confirmationDialog(zh ? "此位置尚未核实。" : "This location has not been verified.",
                             isPresented: Binding(get: { changed != nil }, set: { if !$0 { changed = nil } }),
                             titleVisibility: .visible, presenting: changed) { spot in
-            Button(zh ? "打开当前文件" : "Open current file") { select(spot) }
+            Button(zh ? "尝试打开该位置" : "Try opening this location") { select(spot) }
         }
     }
 
     private var markdown: String {
         var blocks = ["# " + collection.name, collection.note, collection.evidence ?? ""]
         if let date = collection.captured { blocks.append(date.ISO8601Format()) }
-        for spot in collection.locations {
-            blocks.append("## " + spot.citation)
-            if let hash = collection.identities?[spot] {
-                blocks.append("SHA-256 " + hash.bytes.map { String(format: "%02x", $0) }.joined())
-            }
-            let source = collection.excerpts[spot] ?? ""
+        for item in collection.transferItems {
+            let spot = Location(path: item.path, line: item.line, revision: item.revision)
+            blocks.append("## " + (item.isAnswer ? "AI" : spot.citation))
+            if let hash = item.contentID { blocks.append("SHA-256 " + hash) }
+            let source = item.sourceText
             blocks.append(source.components(separatedBy: "\n").map { "    " + $0 }.joined(separator: "\n"))
         }
         return blocks.filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+}
+
+private struct ReadingDocument: FileDocument {
+    static let readableContentTypes: [UTType] = [.json]
+    let data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
+        self.data = data
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
+}
+
+private struct ReadingExchange: View {
+    let project: Workspace
+    let zh: Bool
+    @State private var importing = false
+    @State private var exporting = false
+    @State private var document: ReadingDocument?
+    @State private var preview: ReadingTransfer?
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            Button(zh ? "导入阅读记录" : "Import reading data", systemImage: "square.and.arrow.down") {
+                importing = true
+            }
+            Button(zh ? "导出阅读记录" : "Export reading data", systemImage: "square.and.arrow.up") {
+                do {
+                    let name = project.remote ? "Remote" : project.name
+                    let transfer = project.state.transfer(project: name)
+                    document = ReadingDocument(data: try transfer.encoded())
+                    project.save()
+                    exporting = true
+                } catch { self.error = error.localizedDescription }
+            }
+        } footer: {
+            Text(zh ? "交接文件包含书签、笔记和阅读集，可能含有源码及 AI 回答。" :
+                    "Exports include bookmarks, notes and reading sets, which may contain source code and AI answers.")
+        }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .json,
+                      defaultFilename: "Cairn-reading.json") { result in
+            if case .failure(let error) = result { self.error = error.localizedDescription }
+            document = nil
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
+            Task {
+                do {
+                    let url = try result.get()
+                    preview = try await Task.detached {
+                        let scoped = url.startAccessingSecurityScopedResource()
+                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                        let handle = try FileHandle(forReadingFrom: url)
+                        defer { try? handle.close() }
+                        let data = try handle.read(upToCount: ReadingTransfer.maxBytes + 1) ?? Data()
+                        return try ReadingTransfer.decode(data)
+                    }.value
+                } catch { self.error = error.localizedDescription }
+            }
+        }
+        .alert("Cairn", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("OK") { error = nil }
+        } message: { Text(error ?? "") }
+        .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+            if let preview { review(preview) }
+        }
+    }
+
+    private func review(_ transfer: ReadingTransfer) -> some View {
+        let spots = transfer.bookmarks.map { Location(path: $0.path, line: $0.line, revision: $0.revision) }
+        let tooMany = Set(project.state.bookmarks + spots).count > 32
+        return NavigationStack {
+            List {
+                Section {
+                    Text(transfer.project + " → " + project.name)
+                    Text(zh ? "同一位置的不同笔记将合并。阅读集有冲突时保留两份。" :
+                            "Different notes at the same location are combined. Conflicting reading sets are kept separately.")
+                    if tooMany {
+                        Text(zh ? "合并后将超过 32 个书签，无法导入。" : "Import would exceed the 32-bookmark limit.")
+                            .foregroundStyle(.orange)
+                    }
+                }
+                Section("Bookmarks") {
+                    ForEach(Array(spots.enumerated()), id: \.offset) { index, spot in
+                        VStack(alignment: .leading) {
+                            Text(spot.citation)
+                            Text(transfer.bookmarks[index].note).lineLimit(3)
+                            if spot.revision != project.revision || project.fileIDs[spot.path] == nil ||
+                                project.fileIDs[spot.path]?.transferHex != transfer.bookmarks[index].contentID {
+                                Text(zh ? "当前位置未核实" : "Location unverified").foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+                Section("Reading Sets") {
+                    ForEach(Array(transfer.collections.enumerated()), id: \.offset) { _, set in
+                        Text(set.title + " (\(set.items.count))")
+                    }
+                }
+            }
+            .navigationTitle(zh ? "预览导入" : "Review Import")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { preview = nil }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(zh ? "合并" : "Merge") {
+                        project.state.merge(transfer)
+                        project.save()
+                        preview = nil
+                    }.disabled(tooMany)
+                }
+            }
+        }
     }
 }
