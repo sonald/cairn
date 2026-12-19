@@ -36,6 +36,8 @@ final class RelationWindowController: NSViewController,
     private let inspectorView = ResolutionInspectorView()
     private let inspectButton = NSButton()
     private let readingSetButton = NSButton()
+    private let pathButton = NSButton()
+    private weak var pinnedNode: RelationTreeModel.Node?
     private let placeholderLabel = NSTextField(
         labelWithString:
             localized("relation.hint")
@@ -802,6 +804,13 @@ final class RelationWindowController: NSViewController,
         headerSurface.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
         headerSurface.translatesAutoresizingMaskIntoConstraints = false
         headerSurface.addSubview(directionControl)
+        pathButton.bezelStyle = .accessoryBarAction
+        pathButton.image = NSImage(systemSymbolName: "pin", accessibilityDescription: localized("relation.pin"))
+        pathButton.toolTip = localized("relation.pin")
+        pathButton.target = self
+        pathButton.action = #selector(togglePath)
+        pathButton.translatesAutoresizingMaskIntoConstraints = false
+        headerSurface.addSubview(pathButton)
         headerSurface.addSubview(readingSetButton)
         headerSurface.addSubview(inspectButton)
         container.addSubview(headerSurface)
@@ -819,6 +828,8 @@ final class RelationWindowController: NSViewController,
                 equalTo: headerSurface.trailingAnchor,
                 constant: -8
             ),
+            pathButton.trailingAnchor.constraint(equalTo: readingSetButton.leadingAnchor, constant: -4),
+            pathButton.centerYAnchor.constraint(equalTo: readingSetButton.centerYAnchor),
             readingSetButton.trailingAnchor.constraint(
                 equalTo: inspectButton.leadingAnchor,
                 constant: -6
@@ -1043,6 +1054,45 @@ final class RelationWindowController: NSViewController,
         case .edge, .root: 44
         case .group, .truncated, .loading, .error, .evidenceLine: 22
         }
+    }
+
+    @objc private func togglePath() {
+        if let pinnedNode {
+            var path: [RelationTreeModel.Node] = []
+            var next: RelationTreeModel.Node? = pinnedNode
+            while let node = next {
+                path.append(node)
+                next = node.parent
+            }
+            if path.last === model.root && outlineView.item(atRow: outlineView.selectedRow) as? RelationTreeModel.Node !== pinnedNode {
+                for node in path.dropFirst().reversed() { outlineView.expandItem(node) }
+                let row = outlineView.row(forItem: pinnedNode)
+                if row >= 0 {
+                    outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                    outlineView.scrollRowToVisible(row)
+                    return
+                }
+            }
+            clearPin()
+        } else if outlineView.selectedRow >= 0,
+                  let node = outlineView.item(atRow: outlineView.selectedRow) as? RelationTreeModel.Node,
+                  node.kind == .edge {
+            pinnedNode = node
+            var names = [node.title]
+            var parent = node.parent
+            while let current = parent {
+                if current.kind != .group { names.append(current.title) }
+                parent = current.parent
+            }
+            pathButton.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: localized("relation.returnPath"))
+            pathButton.toolTip = localized("relation.returnPath") + "\n" + names.reversed().joined(separator: " → ")
+        }
+    }
+
+    private func clearPin() {
+        pinnedNode = nil
+        pathButton.image = NSImage(systemSymbolName: "pin", accessibilityDescription: localized("relation.pin"))
+        pathButton.toolTip = localized("relation.pin")
     }
 
     @objc private func selectSelection(_ sender: Any?) {
@@ -1434,6 +1484,9 @@ final class RelationWindowController: NSViewController,
 
     private func reloadWholeTree() {
         guard isViewLoaded else { return }
+        var origin = pinnedNode
+        while let parent = origin?.parent { origin = parent }
+        if origin !== model.root { clearPin() }
         wholeTreeReloadCount += 1
         outlineView.reloadData()
         fitOutlineWidthToVisibleRect()

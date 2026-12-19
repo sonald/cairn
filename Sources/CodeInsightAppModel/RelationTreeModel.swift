@@ -77,7 +77,7 @@ public final class RelationTreeModel {
         public fileprivate(set) var children: [Node]?
         public fileprivate(set) var isExpandable: Bool
 
-        fileprivate weak var parent: Node?
+        public fileprivate(set) weak var parent: Node?
         fileprivate var evidence: [ResolutionEvidence]
         fileprivate let cycleKey: CycleKey?
         fileprivate(set) var queryTarget: (path: String, byteOffset: UInt32)?
@@ -1821,6 +1821,15 @@ public final class RelationTreeModel {
                 path: edge.identityTarget?.file ?? edge.path,
                 byteOffset: edge.identityTarget?.byteOffset ?? edge.byteOffset
             )
+            var expandable = (direction == .calls || direction == .callers)
+                && identity != nil && edge.certainty != .unresolved && !edge.isCorrectedCandidate
+            var ancestor: Node? = parent
+            while let current = ancestor, expandable {
+                if current.cycleKey == cycleKey || (edge.symbol != nil && current.symbol == edge.symbol) {
+                    expandable = false
+                }
+                ancestor = current.parent
+            }
             let badge: String? = switch edge.certainty {
             case .exact: localized("model.relation.verified")
             case .unresolved: localized("model.relation.unresolved")
@@ -1879,8 +1888,8 @@ public final class RelationTreeModel {
                 modifiers: modifiers,
                 target: (edge.path, edge.byteOffset),
                 line: edge.line,
-                children: [],
-                isExpandable: false,
+                children: expandable ? nil : [],
+                isExpandable: expandable,
                 parent: parent,
                 symbol: edge.symbol,
                 representsLocation: direction == .references,

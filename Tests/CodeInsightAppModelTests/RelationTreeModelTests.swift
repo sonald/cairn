@@ -3898,3 +3898,29 @@ func relationTreeRetriesPossibleRowsWhoseDefinitionFailed() async throws {
     #expect(requests == failures + 1)
     #expect(publishes == 1)
 }
+
+@MainActor
+@Test
+func relationTreeExpandsLocallyAndStopsAtAncestor() async throws {
+    let fixture = try RelationFixture()
+    defer { fixture.remove() }
+    let a = fixture.a, b = fixture.b
+    let model = RelationTreeModel(loader: { _, _, symbol, _ in
+        let forward = symbol == a
+        let edge = RelationTreeModel.LoadedEdge(
+            title: forward ? "b" : "a", certainty: .strong, dispatch: .direct,
+            symbol: forward ? b : a, path: "main.rs", byteOffset: forward ? 19 : 3,
+            line: forward ? 2 : 1, evidence: []
+        )
+        return .init(edges: [edge], isTruncated: false)
+    })
+    model.updateProjectState(.ready(fixture.session, fixture.context))
+    await model.setRoot(target: .engine(a), direction: .calls)?.value
+    let root = try #require(model.root)
+    let child = try #require(relationVisibleEdgeRows(root).first)
+    #expect(child.isExpandable)
+    await model.expand(child)
+    let cycle = try #require(relationVisibleEdgeRows(child).first)
+    #expect(!cycle.isExpandable)
+    #expect(model.root === root)
+}

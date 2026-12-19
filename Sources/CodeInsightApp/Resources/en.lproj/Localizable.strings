@@ -1026,3 +1026,5 @@
 "panel.bookmark.review" = "Compare the original location and choose a new one.";
 "panel.search.allText" = "All project text";
 "panel.search.allTextTip" = "Include documents and configuration. Semantic filters use indexed search.";
+"relation.pin" = "Pin the selected call path";
+"relation.returnPath" = "Return to this path. Click again to unpin.";

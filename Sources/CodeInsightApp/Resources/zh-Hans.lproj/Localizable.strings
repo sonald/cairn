@@ -1026,3 +1026,5 @@
 "panel.bookmark.review" = "对照原位置，选择新位置。";
 "panel.search.allText" = "全项目文本";
 "panel.search.allTextTip" = "含文档和配置，语义条件自动切回索引搜索。";
+"relation.pin" = "固定选中的调用路径";
+"relation.returnPath" = "返回此路径，再次点击取消固定。";
