@@ -26,6 +26,7 @@ public final class AIGuideModel {
         public let model: String
         public let draft: String
         public let createdAt: Date
+        public internal(set) var referenceHashes: [String: String]?
     }
 
     /// The file in front, by project-relative path.
@@ -89,6 +90,7 @@ public final class AIGuideModel {
 
     /// Brings `path` of `snapshot` to the front and loads its saved guide.
     public func show(path: String, in snapshot: AISnapshot) {
+        verification?.cancel()
         self.path = path
         self.snapshot = snapshot
         guide = nil
@@ -97,12 +99,12 @@ public final class AIGuideModel {
               let decoded = try? JSONDecoder().decode(Guide.self, from: saved)
         else { return }
         guide = decoded
-        let current = (try? snapshot.bytes(of: path)).map(Self.hash)
-        isStale = decoded.contentHash != current || decoded.promptVersion != AIGuide.promptVersion
+        verify(decoded, in: snapshot)
     }
 
     /// No file in front (a run for another file keeps going).
     public func showNothing() {
+        verification?.cancel()
         path = nil
         snapshot = nil
         guide = nil
@@ -138,10 +140,40 @@ public final class AIGuideModel {
         finish(.cancelled)
     }
 
+    @ObservationIgnored private var referenceHashes: [String: String] = [:]
+    @ObservationIgnored private(set) var verification: Task<Void, Never>?
+
+    private func verify(_ saved: Guide, in snapshot: AISnapshot) {
+        verification?.cancel()
+        isStale = saved.promptVersion != AIGuide.promptVersion ||
+            (try? snapshot.bytes(of: saved.path)).map(Self.hash) != saved.contentHash
+        guard !isStale else { return }
+        guard let expected = saved.referenceHashes else {
+            isStale = saved.draft.contains(#/`[\w./-]+\.\w+:\d+(?:-\d+)?`/#)
+            return
+        }
+        guard !expected.isEmpty else { return }
+        isStale = true
+        verification = Task { [weak self] in
+            let changed = await Task.detached {
+                expected.contains { cited, version in
+                    guard let path = snapshot.resolve(cited: cited), let bytes = try? snapshot.bytes(of: path) else { return true }
+                    return version != path + "\n" + Self.hash(bytes)
+                }
+            }.value
+            guard !Task.isCancelled else { return }
+            self?.isStale = changed
+        }
+    }
+
     private func check(_ call: AIToolCall) -> String? {
         guard let runFile else { return "error: nothing is being written" }
         let draft = (try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any])?["draft"] as? String ?? ""
-        let errors = GuideDraft.check(draft, in: runFile.file).errors
+        referenceHashes.removeAll()
+        let errors = GuideDraft.check(draft, in: runFile.file) { cited, path, bytes in
+            guard path != runFile.file.path, referenceHashes[cited] == nil else { return }
+            referenceHashes[cited] = path + "\n" + Self.hash(bytes)
+        }.errors
         guard errors.isEmpty else {
             return "error: the draft has \(errors.count) problem\(errors.count == 1 ? "" : "s"):\n"
                 + errors.joined(separator: "\n") + "\nFix only these lines and call submit_guide again with the whole draft."
@@ -162,8 +194,9 @@ public final class AIGuideModel {
             guard let runFile,
                   let draft = (try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any])?["draft"] as? String
             else { return finish(.failed("noDraft")) }
-            let written = Guide(path: runFile.file.path, contentHash: runFile.hash, promptVersion: AIGuide.promptVersion,
+            var written = Guide(path: runFile.file.path, contentHash: runFile.hash, promptVersion: AIGuide.promptVersion,
                                 model: runFile.model, draft: draft, createdAt: Date())
+            written.referenceHashes = referenceHashes
             do {
                 try save(written, project: runFile.file.snapshot.root)
             } catch {
@@ -171,7 +204,7 @@ public final class AIGuideModel {
             }
             if isRunningHere, let snapshot {
                 guide = written
-                isStale = (try? snapshot.bytes(of: written.path)).map(Self.hash) != written.contentHash
+                verify(written, in: snapshot)
             }
             finish(.done)
         case .done:
@@ -193,7 +226,7 @@ public final class AIGuideModel {
         run.reset()
     }
 
-    static func hash(_ bytes: [UInt8]) -> String {
+    nonisolated static func hash(_ bytes: [UInt8]) -> String {
         SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
     }
 

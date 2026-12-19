@@ -298,6 +298,10 @@ public struct GuideFile: Sendable {
 
     /// What an inline code span points at.
     public func resolve(_ text: String) -> Resolution {
+        resolve(text, record: { _, _, _ in })
+    }
+
+    func resolve(_ text: String, record: (String, String, [UInt8]) -> Void) -> Resolution {
         func inside(_ a: Int, _ b: Int, _ lo: Int, _ hi: Int, _ what: String, path: String) -> Resolution {
             guard lo <= a, a <= b, b <= hi else {
                 return .invalid("\(a)-\(b) is not inside \(what) (\(lo)-\(hi))", fix: "cite lines between \(lo) and \(hi)")
@@ -309,6 +313,7 @@ public struct GuideFile: Sendable {
         }
         if let m = text.wholeMatch(of: #/([\w./-]+\.\w+):(\d+)(?:-(\d+))?/#), let a = Int(m.2),
            let other = snapshot.resolve(cited: String(m.1)), let bytes = try? snapshot.bytes(of: other) {
+            record(String(m.1), other, bytes)
             return inside(a, m.3.flatMap { Int($0) } ?? a, 1, Self.lineCount(bytes), other, path: other)
         }
         if let m = text.wholeMatch(of: #/([A-Za-z_][\w.:]*?):(\d+)(?:-(\d+))?/#), let a = Int(m.2) {
@@ -328,8 +333,8 @@ public struct GuideFile: Sendable {
     }
 
     /// `text` must be an anchor here.
-    func resolveStrictly(_ text: String) -> Resolution {
-        let resolved = resolve(text)
+    func resolveStrictly(_ text: String, record: (String, String, [UInt8]) -> Void = { _, _, _ in }) -> Resolution {
+        let resolved = resolve(text, record: record)
         guard resolved == .code else { return resolved }
         if symbols == nil {
             return .invalid("`\(text)` is not an anchor; this file has no outline", fix: "write `\(text):a-b` with its lines")
@@ -382,14 +387,14 @@ public struct GuideDraft: Sendable, Equatable {
     /// Parses `draft` and checks every anchor against `file`; the draft is
     /// accepted only when there are no errors. Each error names the draft
     /// line and the fix, so the model can repair just those lines.
-    public static func check(_ draft: String, in file: GuideFile) -> (draft: GuideDraft, errors: [String]) {
+    public static func check(_ draft: String, in file: GuideFile, record: (String, String, [UInt8]) -> Void = { _, _, _ in }) -> (draft: GuideDraft, errors: [String]) {
         var errors: [String] = []
         var blocks: [Block] = []
         var title = ""
         let lines = draft.components(separatedBy: "\n")
         func error(_ line: Int, _ problem: String, _ fix: String) { errors.append("L\(line): \(problem). Fix: \(fix)") }
         func strict(_ line: Int, _ anchor: String) {
-            if case .invalid(let problem, let fix) = file.resolveStrictly(anchor) { error(line, problem, fix) }
+            if case .invalid(let problem, let fix) = file.resolveStrictly(anchor, record: record) { error(line, problem, fix) }
         }
         func spans(_ text: String) -> [String] { text.matches(of: #/`([^`]+)`/#).map { String($0.1) } }
         /// The last span of a label is its anchor, if it has one.
@@ -425,7 +430,7 @@ public struct GuideDraft: Sendable, Equatable {
                 continue
             }
             guard let fence = line.wholeMatch(of: #/```\s*(\w*)(.*)/#) else {
-                for span in spans(line) { if case .invalid = file.resolve(span) { strict(n, span) } }
+                for span in spans(line) { if case .invalid = file.resolve(span, record: record) { strict(n, span) } }
                 prose.append(line)
                 i += 1
                 continue

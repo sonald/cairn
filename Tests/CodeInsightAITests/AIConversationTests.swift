@@ -265,7 +265,7 @@ struct AIConversationTests {
     /// guide is saved by file content (out of date once the file changes).
     @Test func aGuideIsCheckedFixedSavedAndMarkedStaleWhenTheFileChanges() async throws {
         let bad = "---\ntitle: a.txt\n---\nAlpha at `L9`.\n```ask\nWhy?\n```\n"
-        let good = "---\ntitle: a.txt\n---\nAlpha at `L1`.\n```ask\nWhy?\n```\n"
+        let good = "---\ntitle: a.txt\n---\nAlpha at `L1` and `b.txt:1`.\n```ask\nWhy?\n```\n"
         let provider = try FakeProvider(replies: [
             .init(body: try toolUse("read", ["path": "a.txt"], id: "t1")),
             .init(body: try toolUse("submit_guide", ["draft": bad], id: "t2", inputTokens: AIConversationModel.answerAbove + 1)),
@@ -286,6 +286,7 @@ struct AIConversationTests {
 
         #expect(model.state == .done)
         #expect(model.steps.map(\.kind) == [.read])
+        try await waitUntil { !model.isStale }
         #expect(model.guide?.draft == good && model.isStale == false)
         let fixRequest = try #require(provider.requests.last?.json["messages"] as? [[String: Any]])
         let returned = fixRequest.flatMap { $0["content"] as? [[String: Any]] ?? [] }
@@ -295,7 +296,14 @@ struct AIConversationTests {
         model.show(path: "b.txt", in: f.snapshot)
         #expect(model.guide == nil)
         model.show(path: "a.txt", in: f.snapshot)
+        try await waitUntil { !model.isStale }
         #expect(model.guide?.draft == good && model.isStale == false)
+        let reference = f.snapshot.root.appendingPathComponent("b.txt")
+        try "edited".write(to: reference, atomically: true, encoding: .utf8)
+        model.show(path: "a.txt", in: f.snapshot)
+        await model.verification?.value
+        #expect(model.isStale)
+        try "beta\n".write(to: reference, atomically: true, encoding: .utf8)
         try "alpha changed\n".write(to: f.snapshot.root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         model.show(path: "a.txt", in: f.snapshot)
         #expect(model.guide?.draft == good && model.isStale)
