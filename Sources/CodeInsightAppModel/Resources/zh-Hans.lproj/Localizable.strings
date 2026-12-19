@@ -224,7 +224,7 @@
 "model.remote.disconnected" = "连接已断开";
 "model.remote.error" = "远端出错：%@";
 "model.remote.invalidTarget" = "远端地址无效：%@";
-"model.remote.lost" = "已断开与 %@ 的连接，重连即可恢复。";
+"model.remote.lost" = "已断开与 %@ 的连接。当前仅可读取缓存，重连即可恢复。";
 "model.remote.timedOut" = "远端操作超时，没有应答";
 "model.search.empty" = "没有匹配结果。";
 "model.search.error" = "搜索失败。";

@@ -224,7 +224,7 @@
 "model.remote.disconnected" = "the connection was lost";
 "model.remote.error" = "the remote side failed: %@";
 "model.remote.invalidTarget" = "invalid remote target: %@";
-"model.remote.lost" = "Disconnected from %@. Reconnect to resume.";
+"model.remote.lost" = "Disconnected from %@. Cached files only. Reconnect to resume.";
 "model.remote.timedOut" = "a remote operation timed out";
 "model.search.empty" = "No matches.";
 "model.search.error" = "Search failed.";

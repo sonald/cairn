@@ -72,7 +72,12 @@ public final class SSHTransport: @unchecked Sendable {
 
     private let lock = NSLock()
     private var master: Channel?
-    private var loop: Channel?
+    // UI connection checks must not queue behind the read loop's I/O lock.
+    private let statusLock = NSLock()
+    private var connected = false
+    private var loop: Channel? {
+        didSet { statusLock.withLock { connected = loop?.isOpen == true } }
+    }
     private var interpreter: Interpreter?
     private var connectionLossHandler: (@Sendable (Failure) -> Void)?
     /// The compressed format of the last capture stream, for tests.
@@ -130,14 +135,14 @@ public final class SSHTransport: @unchecked Sendable {
             && !host.unicodeScalars.contains { $0.properties.isWhitespace || $0.value < 0x20 || $0 == "\u{7F}" }
     }
 
-    public var isConnected: Bool { lock.withLock { loop?.isOpen == true } }
+    public var isConnected: Bool { statusLock.withLock { connected } }
 
     /// Called (on the failing thread) whenever a request or capture finds the
     /// link gone or timed out, so a window can show it is disconnected
     /// however the failure was reported to the caller.
     public var onConnectionLoss: (@Sendable (Failure) -> Void)? {
-        get { lock.withLock { connectionLossHandler } }
-        set { lock.withLock { connectionLossHandler = newValue } }
+        get { statusLock.withLock { connectionLossHandler } }
+        set { statusLock.withLock { connectionLossHandler = newValue } }
     }
 
     /// Starts the control master (for a real host), probes the remote tools
@@ -196,8 +201,7 @@ public final class SSHTransport: @unchecked Sendable {
     /// The file's current remote bytes; nil when it is gone or not a readable
     /// regular file. `path` is relative to the remote directory.
     ///
-    /// The reader opens files on the main thread, so once its request is
-    /// sent a read waits at most 5 s without progress before the link counts
+    /// After sending, a read waits at most 5 s without progress before the link counts
     /// as lost (a file that keeps arriving is not cut off). Waiting for the
     /// connection itself comes on top: another request in flight, or a
     /// `connect()` in progress (up to `timeout`). The remote side sends a
@@ -439,6 +443,9 @@ public final class SSHTransport: @unchecked Sendable {
         do {
             return try lock.withLock {
                 guard let channel = loop, channel.isOpen else { throw Failure.disconnected("not connected") }
+                // Skip obsolete queued reads. Once sent, drain the entire
+                // response so cancelling one reader never breaks the others.
+                try Task.checkCancellation()
                 channel.send(bytes)
                 do {
                     return try answer(channel)
@@ -459,7 +466,7 @@ public final class SSHTransport: @unchecked Sendable {
     }
 
     private func reportConnectionLoss(_ failure: Failure) {
-        lock.withLock { connectionLossHandler }?(failure)
+        statusLock.withLock { connectionLossHandler }?(failure)
     }
 
     private func batch<T>(_ op: String, _ paths: [String], _ answer: (Channel) throws -> T) throws -> [T] {

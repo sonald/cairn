@@ -481,3 +481,36 @@ func markdownPreviewKeepsFoldsAndScrollWhenANewSnapshotHasTheSameBytes() throws 
     )
     #expect(controller.selfTestPreviewState.renderedText?.contains("Changed") == true)
 }
+
+@MainActor
+@Test
+func remotePreviewReplacesPendingReadWithoutWaitingForItsReply() async throws {
+    _ = NSApplication.shared
+    let controller = ReaderViewController()
+    controller.remoteGeneration = 1
+    let first = URL(fileURLWithPath: "/remote/old.txt")
+    let second = URL(fileURLWithPath: "/remote/new.txt")
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let events = AsyncStream<Bool>.makeStream()
+    var iterator = events.stream.makeAsyncIterator()
+    controller.display(first, source: { _ in
+        events.continuation.yield(Thread.isMainThread)
+        let released = release.wait(timeout: .now() + 10) == .success
+        events.continuation.yield(released && Task.isCancelled)
+        return Array("obsolete".utf8)
+    }, languageMode: nil)
+    let onMainThread = await iterator.next()
+    try #require(onMainThread == false)
+    controller.display(second, source: { _ in Array("new text".utf8) }, languageMode: nil)
+    let deadline = ContinuousClock.now + .seconds(5)
+    while controller.displayedFile != second && ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(controller.selfTestPreviewState.renderedText?.contains("new text") == true)
+    release.signal()
+    let cancelled = await iterator.next()
+    #expect(cancelled == true)
+    await Task.yield()
+    #expect(controller.displayedFile == second)
+}

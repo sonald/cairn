@@ -408,18 +408,56 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         openSelection()
     }
 
+    private var previewTask: Task<Void, Never>?
+
     private func updatePreview() {
-        let lines = selectedIndex.flatMap { rows.indices.contains($0) ? rows[$0] : nil }
-            .flatMap(previewLines(for:))
-        let shows = lines != nil
+        previewTask?.cancel()
+        previewTask = nil
+        guard let selectedIndex, rows.indices.contains(selectedIndex),
+              case let .location(url, offset, expectedContentID) = rows[selectedIndex].payload
+        else { showPreview(nil); return }
+        let inProject = appModel.projectRoot.map {
+            url.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents)
+        } == true && !appModel.isDependencyFile(url)
+        let source = inProject ? appModel.documentSource : appModel.dependencySource
+        if appModel.remoteOrigin != nil, let source {
+            showPreview(nil, status: localized("main.loading.files"))
+            let generation = appModel.generation
+            let snapshot = appModel.currentSnapshotID
+            previewTask = Task { [weak self] in
+                // Do not enqueue SSH reads while the user arrows through rows.
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                let result = await ReaderViewController.readRemote(url, source: source)
+                guard !Task.isCancelled, let self, generation == self.appModel.generation,
+                      snapshot == self.appModel.currentSnapshotID else { return }
+                switch result {
+                case .failure:
+                    self.showPreview(nil, status: localizedFormat("main.open.failure", url.lastPathComponent))
+                case .success(let bytes):
+                    self.showPreview(self.previewLines(bytes, offset, expectedContentID),
+                                     status: self.appModel.remoteDisconnectedNotice)
+                }
+            }
+        } else {
+            let read: DocumentLoader.ContentSource = source ?? { Array(try Data(contentsOf: $0)) }
+            showPreview((try? read(url)).flatMap { previewLines($0, offset, expectedContentID) })
+        }
+    }
+
+    private func showPreview(_ lines: [PreviewLine]?, status: String? = nil) {
+        let shows = lines != nil || status != nil
         previewScroll.isHidden = !shows
         resultsFullWidth?.isActive = !shows
         resultsBesidePreview?.isActive = shows
-        guard let lines else {
-            previewText.string = ""
-            return
-        }
+        guard shows else { previewText.string = ""; return }
+        let lines = lines ?? []
         let text = NSMutableAttributedString()
+        if let status {
+            text.append(NSAttributedString(string: status + "\n", attributes: [
+                .foregroundColor: theme.chromeSecondaryColor,
+                .font: NSFont.systemFont(ofSize: 11),
+            ]))
+        }
         let width = String(lines.map(\.number).max() ?? 0).count
         for line in lines {
             let number = String(line.number)
@@ -451,15 +489,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     /// Lines around a location row's target in the snapshot being read. Nil for
     /// files and commands, unreadable files, and indexed locations whose file
     /// no longer matches the index (the offset would point at the wrong code).
-    private func previewLines(for row: Row) -> [PreviewLine]? {
-        guard case let .location(url, offset, expectedContentID) = row.payload else { return nil }
-        let inProject = appModel.projectRoot.map {
-            url.standardizedFileURL.pathComponents.starts(with: $0.standardizedFileURL.pathComponents)
-        } == true && !appModel.isDependencyFile(url)
-        let read = (inProject ? appModel.documentSource : appModel.dependencySource)
-            ?? { url in Array(try Data(contentsOf: url)) }
-        guard let bytes = try? read(url),
-              bytes.count <= 4 * 1024 * 1024,
+    private func previewLines(_ bytes: [UInt8], _ offset: UInt32, _ expectedContentID: ContentID?) -> [PreviewLine]? {
+        guard bytes.count <= 4 * 1024 * 1024,
               Int(offset) <= bytes.count
         else { return nil }
         if let expectedContentID, ContentID.sha256(of: bytes) != expectedContentID { return nil }
@@ -896,6 +927,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private func dismiss(restoreFocus: Bool = true) {
+        previewTask?.cancel()
+        previewTask = nil
         symbolModel.reset()
         window?.orderOut(nil)
         if restoreFocus, let restoreFocusForTesting {

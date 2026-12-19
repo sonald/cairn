@@ -3172,6 +3172,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         let readerFile = readerContent?.fileURL
         readerController.projectRoot = model.projectRoot
+        let remoteGeneration = model.remoteOrigin == nil ? nil : model.generation
+        readerController.remoteGeneration = remoteGeneration
+        secondaryReaderController.remoteGeneration = remoteGeneration
         let selectedSource = readerSource(for: readerFile)
         let selectedLanguageMode = readerFile.flatMap(model.languageMode(for:))
         readerController.display(

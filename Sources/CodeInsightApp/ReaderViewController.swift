@@ -425,6 +425,21 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var overviewRulerWidth: NSLayoutConstraint?
     private var showsOverviewRuler = true
     private(set) var displayedFile: URL?
+    var remoteGeneration: UInt64? {
+        didSet {
+            if oldValue != remoteGeneration { cancelRemoteRead() }
+        }
+    }
+    private var remoteRead: (file: URL, snapshot: SnapshotID?, mode: LanguageMode?, task: Task<Void, Never>)?
+    private var afterRemoteRead: (() -> Void)?
+    private var loadedRemoteGeneration: UInt64?
+
+    private func cancelRemoteRead() {
+        remoteRead?.task.cancel()
+        remoteRead = nil
+        afterRemoteRead = nil
+    }
+
     private var displayedSnapshotID: SnapshotID?
     private var displayedLanguageMode: LanguageMode?
     private var displayedDocument: ReaderDocument?
@@ -608,6 +623,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     /// Terminal window teardown, not a temporary pause. Preserve text for the final checkpoint.
     func cancelDerivedDataSubscription() {
         isClosing = true
+        cancelRemoteRead()
         loadGeneration &+= 1
         cancelSyntaxLoad()
         pendingFocusNavigationOffset = nil
@@ -2615,6 +2631,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 languageMode: languageMode
             )
         case .readingSet(let title, let excerpts):
+            cancelRemoteRead()
             displayReadingSet(
                 title: title,
                 excerpts: excerpts,
@@ -3175,10 +3192,47 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     ) {
         guard !isClosing else { return }
         loadViewIfNeeded()
-        guard file != displayedFile
-                || snapshotID != displayedSnapshotID
-                || languageMode != displayedLanguageMode
+        if let pending = remoteRead, file == pending.file, snapshotID == pending.snapshot,
+           languageMode == pending.mode { return }
+        cancelRemoteRead()
+        guard file != displayedFile || snapshotID != displayedSnapshotID
+                || languageMode != displayedLanguageMode || loadedRemoteGeneration != remoteGeneration
         else { return }
+        if remoteGeneration != nil, let file, let source {
+            // Never hand a transport-backed source to synchronous AppKit code.
+            // Clear the old document before the selection can act on its text.
+            if file != displayedFile {
+                displayLoaded(nil, snapshotID: nil, source: nil, languageMode: nil)
+                label.stringValue = localized("main.loading.files")
+            }
+            let task = Task { [weak self] in
+                let result = await Self.readRemote(file, source: source)
+                guard let self, !Task.isCancelled, !self.isClosing else { return }
+                self.remoteRead = nil
+                let resume = self.afterRemoteRead
+                self.afterRemoteRead = nil
+                self.displayLoaded(file, snapshotID: snapshotID, source: { _ in try result.get() },
+                                   languageMode: languageMode)
+                if case .success = result { resume?() }
+            }
+            remoteRead = (file, snapshotID, languageMode, task)
+            return
+        }
+        displayLoaded(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
+    }
+
+    @concurrent
+    static func readRemote(_ file: URL, source: DocumentLoader.ContentSource) async -> Result<[UInt8], Error> {
+        Result {
+            try Task.checkCancellation()
+            return try source(file)
+        }
+    }
+
+    private func displayLoaded(
+        _ file: URL?, snapshotID: SnapshotID?, source: DocumentLoader.ContentSource?, languageMode: LanguageMode?
+    ) {
+        loadedRemoteGeneration = remoteGeneration
         // A new snapshot with the same bytes (index refresh, a version that
         // did not touch this file) keeps the reader as it is: redisplaying
         // resets the caret and the laid-out geometry, so the viewport could
@@ -3360,6 +3414,14 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             source: source,
             languageMode: languageMode
         )
+        if remoteRead != nil {
+            afterRemoteRead = { [weak self] in self?.revealLoaded(byteOffset) }
+            return
+        }
+        revealLoaded(byteOffset)
+    }
+
+    private func revealLoaded(_ byteOffset: UInt32) {
         if textView.isFocusMode {
             if syntaxLoadPending {
                 pendingFocusNavigationOffset = byteOffset
@@ -3386,6 +3448,12 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         scrollByteOffset: UInt32?,
         selectionByteOffset: UInt32?
     ) {
+        if remoteRead != nil {
+            afterRemoteRead = { [weak self] in
+                self?.restoreReadingPosition(scrollByteOffset: scrollByteOffset, selectionByteOffset: selectionByteOffset)
+            }
+            return
+        }
         let generation = loadGeneration
         let languageMode = displayedLanguageMode
         DispatchQueue.main.async { [weak self] in
