@@ -24,6 +24,7 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
     package let line: UInt32
     package let symbolName: String?
     package let symbolKind: String?
+    package let context: [String]?
     package let note: String
     package let updatedAt: Date
 
@@ -37,6 +38,7 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
         line: UInt32,
         symbolName: String?,
         symbolKind: String?,
+        context: [String]? = nil,
         note: String,
         updatedAt: Date
     ) {
@@ -49,6 +51,7 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
         self.line = line
         self.symbolName = symbolName
         self.symbolKind = symbolKind
+        self.context = context
         self.note = note
         self.updatedAt = updatedAt
     }
@@ -181,6 +184,7 @@ package struct BookmarkStore {
               byteCount(bookmark.path) <= Self.maximumPathBytes,
               bookmark.symbolName.map({ byteCount($0) <= Self.maximumPathBytes }) ?? true,
               bookmark.symbolKind.map({ byteCount($0) <= Self.maximumPathBytes }) ?? true,
+              bookmark.context.map({ $0.count == 3 && $0.allSatisfy { $0.utf8.count <= 164 } }) ?? true,
               byteCount(bookmark.note) <= Self.maximumNoteBytes,
               bookmark.contentID.algorithm == 1,
               bookmark.contentID.bytes.count == 32

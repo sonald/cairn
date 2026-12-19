@@ -214,7 +214,10 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
 
     @discardableResult
     func selfTestPressReanchor(id: UUID) -> Bool {
-        selfTestPress(title: localized("panel.bookmark.reanchor"), id: id)
+        guard selfTestPress(title: localized("panel.bookmark.reanchor"), id: id),
+              let window, let sheet = window.attachedSheet else { return false }
+        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        return true
     }
 
     func selfTestRowToolTip(id: UUID) -> String? {
@@ -424,9 +427,72 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     }
 
     @objc private func reanchorBookmark(_ sender: NSButton) {
-        guard let record = record(for: sender) else { return }
-        _ = appModel.reanchorBookmark(id: record.id, line: record.line)
-        refresh()
+        guard let record = record(for: sender), let window else { return }
+        let alert = NSAlert()
+        guard let document = appModel.bookmarkPreview(record) else {
+            alert.messageText = localized("panel.bookmark.retryAnchor")
+            alert.beginSheetModal(for: window)
+            return
+        }
+        let lines = record.candidateLines(in: document)
+        guard !lines.isEmpty else {
+            alert.messageText = localized("panel.bookmark.noMatch")
+            alert.beginSheetModal(for: window)
+            return
+        }
+        alert.messageText = localized("panel.bookmark.review")
+        alert.informativeText = "\(record.path):\(record.line)  \(record.symbolName ?? "")\n"
+            + Self.previewText(record.context ?? [])
+        let choices = NSPopUpButton(frame: .zero, pullsDown: false)
+        for line in lines.prefix(32) {
+            let context = BookmarkRecord.context(in: document, line: line)
+            let symbol = BookmarkRecord.symbol(in: document, line: line)?.name
+            choices.addItem(withTitle: "\(line)  \(symbol ?? context[1])")
+            choices.lastItem?.representedObject = Self.previewText(context)
+        }
+        let preview = NSTextField(labelWithString: "")
+        preview.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        preview.maximumNumberOfLines = 3
+        preview.lineBreakMode = .byTruncatingTail
+        let stack = NSStackView(views: [choices, preview])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.frame.size = NSSize(width: 380, height: 84)
+        choices.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        preview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        choices.target = self
+        choices.action = #selector(previewCandidate(_:))
+        previewCandidate(choices)
+        alert.accessoryView = stack
+        alert.addButton(withTitle: localized("panel.bookmark.reanchor"))
+        alert.addButton(withTitle: localized("panel.bookmark.cancel"))
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self, response == .alertFirstButtonReturn,
+                  lines.indices.contains(choices.indexOfSelectedItem) else { return }
+            let result = appModel.reanchorBookmark(
+                record: record, expectedContentID: document.contentID,
+                line: lines[choices.indexOfSelectedItem]
+            )
+            refresh()
+            if result != .updated {
+                let warning = NSAlert()
+                warning.messageText = localized("panel.bookmark.retryAnchor")
+                warning.beginSheetModal(for: window)
+            }
+        }
+    }
+
+    private static func previewText(_ context: [String]) -> String {
+        context.enumerated().map { index, line in
+            (index == 1 ? "→ " : "  ") + line
+        }.joined(separator: "\n")
+    }
+
+    @objc private func previewCandidate(_ sender: NSPopUpButton) {
+        guard let stack = sender.superview as? NSStackView,
+              let preview = stack.arrangedSubviews.last as? NSTextField else { return }
+        preview.stringValue = sender.selectedItem?.representedObject as? String ?? ""
+        preview.toolTip = preview.stringValue
     }
 
     @objc private func deleteBookmark(_ sender: NSButton) {

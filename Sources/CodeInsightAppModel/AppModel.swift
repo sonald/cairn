@@ -2109,6 +2109,7 @@ public final class AppModel {
             line: line,
             symbolName: facet?.name,
             symbolKind: facet?.kind.rawValue,
+            context: BookmarkRecord.context(in: document, line: line),
             note: "",
             updatedAt: .now
         )
@@ -2169,16 +2170,22 @@ public final class AppModel {
         return (captured.file, target.byteOffset, target.line)
     }
 
+    package func bookmarkPreview(_ record: BookmarkRecord) -> ReaderDocument? {
+        capturedBookmarkDocument(for: record)?.document
+    }
+
     package func reanchorBookmark(
-        id: UUID,
+        record: BookmarkRecord,
+        expectedContentID: ContentID,
         line: UInt32,
         updatedAt: Date = .now
     ) -> BookmarkReanchorResult {
-        guard let record = bookmarkModel.records.first(where: { $0.id == id }),
-              let captured = capturedBookmarkDocument(for: record)
+        guard bookmarkModel.records.contains(record),
+              let captured = capturedBookmarkDocument(for: record),
+              captured.document.contentID == expectedContentID
         else { return .unsupportedSnapshot }
         return bookmarkModel.reanchorWorktree(
-            id: id,
+            id: record.id,
             document: captured.document,
             line: line,
             updatedAt: updatedAt

@@ -417,9 +417,7 @@ package final class BookmarkModel {
         guard existing.snapshot == .worktree,
               let target = lineTarget(in: document, requestedLine: line)
         else { return .unsupportedSnapshot }
-        let facet = document.outlineFacets
-            .filter { $0.range.contains(target.byteOffset) }
-            .min { $0.range.length < $1.range.length }
+        let facet = BookmarkRecord.symbol(in: document, line: target.line)
         let replacement = BookmarkRecord(
             id: existing.id,
             projectPath: existing.projectPath,
@@ -430,6 +428,7 @@ package final class BookmarkModel {
             line: target.line,
             symbolName: facet?.name,
             symbolKind: facet?.kind.rawValue,
+            context: BookmarkRecord.context(in: document, line: target.line),
             note: existing.note,
             updatedAt: updatedAt
         )
@@ -468,7 +467,7 @@ package final class BookmarkModel {
             id: record.id, projectPath: record.projectPath, snapshot: record.snapshot,
             path: record.path, contentID: record.contentID, byteOffset: record.byteOffset,
             line: record.line, symbolName: record.symbolName, symbolKind: record.symbolKind,
-            note: text, updatedAt: record.updatedAt
+            context: record.context, note: text, updatedAt: record.updatedAt
         )
         return commit(candidate)
     }
@@ -482,7 +481,7 @@ package final class BookmarkModel {
             id: record.id, projectPath: record.projectPath, snapshot: record.snapshot,
             path: record.path, contentID: record.contentID, byteOffset: record.byteOffset,
             line: record.line, symbolName: record.symbolName, symbolKind: record.symbolKind,
-            note: record.note, updatedAt: updatedAt
+            context: record.context, note: record.note, updatedAt: updatedAt
         )
         return commit(candidate)
     }
@@ -634,5 +633,63 @@ package final class BookmarkModel {
             && self.workspaceGeneration == workspaceGeneration
             && activeAttempt?.generation == attemptGeneration
             && activeAttempt?.workspaceGeneration == workspaceGeneration
+    }
+}
+
+extension BookmarkRecord {
+    // Keep the selected line in the middle even at either edge of a file.
+    private static func excerpt(in document: ReaderDocument, index: Int) -> String {
+        let starts = document.lineTable.lineStarts
+        guard starts.indices.contains(index) else { return "" }
+        let start = Int(starts[index])
+        let end = index + 1 < starts.count ? Int(starts[index + 1]) : document.bytes.count
+        return String(decoding: document.bytes[start..<min(end, start + 160)], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    package static func context(in document: ReaderDocument, line: UInt32) -> [String] {
+        (Int(line) - 2 ... Int(line)).map { excerpt(in: document, index: $0) }
+    }
+
+    package static func symbol(in document: ReaderDocument, line: UInt32) -> OutlineFacet? {
+        var offset = Int(document.lineTable.lineStarts[Int(line - 1)])
+        while offset < document.bytes.count && (document.bytes[offset] == 32 || document.bytes[offset] == 9) {
+            offset += 1
+        }
+        return document.outlineFacets.filter { $0.range.contains(UInt32(offset)) }
+            .min { $0.range.length < $1.range.length }
+    }
+
+    package func candidateLines(in document: ReaderDocument) -> [UInt32] {
+        guard snapshot == .worktree else { return [] }
+        let starts = document.lineTable.lineStarts
+        let symbols = document.outlineFacets.filter {
+            $0.name == symbolName && (symbolKind == nil || $0.kind.rawValue == symbolKind)
+        }
+        var scores: [UInt32: Int] = [:]
+        for facet in symbols {
+            if let declaration = document.lineTable.lineColumn(at: facet.nameRange.lowerBound)?.line {
+                scores[declaration] = 1
+            }
+        }
+        if let context, context.count == 3 {
+            for index in starts.indices {
+                guard Self.excerpt(in: document, index: index) == context[1] else { continue }
+                let neighbors = [-1, 1].filter { delta in
+                    !context[delta + 1].isEmpty &&
+                        Self.excerpt(in: document, index: index + delta) == context[delta + 1]
+                }.count
+                guard neighbors > 0 || !context[1].isEmpty else { continue }
+                let line = UInt32(index + 1)
+                let inSymbol = scores[line] != nil || symbols.contains { $0.range.contains(starts[index]) }
+                // A changed or deleted function must not leave a lone brace as evidence.
+                guard inSymbol || neighbors > 0 || (symbolName == nil && context[1].count >= 4) else { continue }
+                scores[line] = 2 + neighbors + (inSymbol ? 3 : 0)
+            }
+        }
+        return scores.keys.sorted { a, b in
+            let lhs = scores[a, default: 0], rhs = scores[b, default: 0]
+            return lhs == rhs ? a < b : lhs > rhs
+        }
     }
 }

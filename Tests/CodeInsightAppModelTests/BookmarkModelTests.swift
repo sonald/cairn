@@ -667,7 +667,11 @@ func appModelExplicitBookmarkLineOpenUsesCapturedWorktreeBytesWithoutReanchoring
     #expect(record.byteOffset == 0)
     #expect(record.updatedAt <= .now)
     #expect(model.reanchorBookmark(
-        id: record.id,
+        record: record, expectedContentID: ContentID.sha256(of: Data("older".utf8)), line: 2
+    ) == .unsupportedSnapshot)
+    #expect(model.bookmarkModel.records.first == record)
+    #expect(model.reanchorBookmark(
+        record: record, expectedContentID: captured.contentID,
         line: 2,
         updatedAt: Date(timeIntervalSince1970: 20)
     ) == .updated)
@@ -1757,4 +1761,32 @@ private func bookmarkPanelRecord(
         note: note,
         updatedAt: updatedAt
     )
+}
+
+@Test
+func driftCandidatesUseNeighborsAndNeverFallBackToTheOldLine() {
+    let before = ReaderDocument(bytes: Array("before\ninvoke()\nafter".utf8))
+    let bookmark = BookmarkRecord(
+        id: UUID(), projectPath: "/tmp/project", snapshot: .worktree, path: "src/main.rs",
+        contentID: before.contentID, byteOffset: 7, line: 2, symbolName: nil, symbolKind: nil,
+        context: BookmarkRecord.context(in: before, line: 2), note: "keep", updatedAt: .now
+    )
+    let moved = ReaderDocument(bytes: Array("other\ninvoke()\nbefore\ninvoke()\nafter".utf8))
+    #expect(bookmark.candidateLines(in: moved) == [4, 2])
+    #expect(bookmark.candidateLines(in: ReaderDocument(bytes: Array("other\ngone".utf8))).isEmpty)
+}
+
+@Test
+func legacyBookmarkPreviewsAllSameNamedDeclarations() {
+    let old = bookmarkPanelRecord(
+        id: "00000000-0000-4000-8000-000000000123",
+        path: "src/main.rs", symbolName: "one", note: "keep", updatedAt: .now
+    )
+    let document = ReaderDocument(bytes: Array("//\nfn one() {}\nfn one() {}\n".utf8), outlineFacets: [
+        OutlineFacet(kind: .fn, name: "one", range: ByteRange(lowerBound: 3, upperBound: 14),
+                     nameRange: ByteRange(lowerBound: 6, upperBound: 9), depth: 0),
+        OutlineFacet(kind: .fn, name: "one", range: ByteRange(lowerBound: 15, upperBound: 26),
+                     nameRange: ByteRange(lowerBound: 18, upperBound: 21), depth: 0),
+    ])
+    #expect(old.candidateLines(in: document) == [2, 3])
 }

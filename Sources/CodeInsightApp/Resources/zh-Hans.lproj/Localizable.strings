@@ -1021,3 +1021,6 @@
 "guide.role.boilerplate" = "样板";
 "guide.role.test" = "测试";
 "guide.role.other" = "其他";
+"panel.bookmark.noMatch" = "没有匹配位置，书签未更改。";
+"panel.bookmark.retryAnchor" = "位置已变化或与其他书签冲突，请重新检查。";
+"panel.bookmark.review" = "对照原位置，选择新位置。";

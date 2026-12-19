@@ -1021,3 +1021,6 @@
 "guide.role.boilerplate" = "boilerplate";
 "guide.role.test" = "test";
 "guide.role.other" = "other";
+"panel.bookmark.noMatch" = "No matching location. Bookmark unchanged.";
+"panel.bookmark.retryAnchor" = "The location changed or conflicts with another bookmark. Review it again.";
+"panel.bookmark.review" = "Compare the original location and choose a new one.";

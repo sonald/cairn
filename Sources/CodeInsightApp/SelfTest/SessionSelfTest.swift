@@ -1300,11 +1300,18 @@ extension AppDelegate {
                     && self.model.navigationHistory.records.count == missingHistory,
             ]
         }
+        let driftContext = self.model.bookmarkPreview(record).flatMap { document in
+            document.lineTable.lineStarts.indices.lazy.compactMap { index -> [String]? in
+                guard index + 1 != Int(record.line) else { return nil }
+                let context = BookmarkRecord.context(in: document, line: UInt32(index + 1))
+                return context[1].count >= 4 ? context : nil
+            }.first
+        }
         let drift = BookmarkRecord(
             id: UUID(), projectPath: root.standardizedFileURL.path, snapshot: .worktree,
             path: record.path, contentID: ContentID.sha256(of: Data("bookmark drift\n".utf8)),
             byteOffset: 0, line: 999, symbolName: nil, symbolKind: nil,
-            note: "drift note", updatedAt: .now
+            context: driftContext, note: "drift note", updatedAt: .now
         )
         let driftAdded = self.model.currentRevision == nil
             && self.model.bookmarkModel.toggle(drift) == .added
@@ -1316,6 +1323,9 @@ extension AppDelegate {
             self.model.selectedByteOffset == expectedDriftTarget?.byteOffset
         })
         let driftReanchored = driftLineOpened && panel.selfTestPressReanchor(id: drift.id)
+            && waitUntil(timeout: 5, condition: {
+                self.model.bookmarkModel.records.first { $0.id == drift.id }?.contentID != drift.contentID
+            })
         let driftAfter = self.model.bookmarkModel.records.first { $0.id == drift.id }
         let driftExact = driftAfter.map { self.model.bookmarkStatus(for: $0) == .exactContent } ?? false
         let modelReloadURL = bookmarkSelfTestSessionURL().deletingLastPathComponent()
