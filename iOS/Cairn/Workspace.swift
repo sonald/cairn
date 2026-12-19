@@ -45,6 +45,7 @@ struct ReadingState: Codable {
         }
     }
 
+    var schemaVersion: Int?
     var visits: [Visit] = []
     var cursor: Int?
     var tabs: [Location] = []
@@ -115,7 +116,10 @@ final class Workspace {
     private(set) var busy = false
     private(set) var indexing = false
     var issue: String?
-    var state: ReadingState
+    var state = ReadingState()
+    private(set) var readingProblem: String?
+    private(set) var canRestore = false
+    private var backup: URL { storage.appendingPathExtension("backup") }
     var remote: Bool { snapshot is SFTPSnapshot }
     var revision: String? { (snapshot as? CommitSnapshot)?.commitOID.hex }
     var current: Location? { state.current }
@@ -130,7 +134,68 @@ final class Workspace {
         self.name = name
         self.scoped = scoped
         storage = URL.applicationSupportDirectory.appending(path: "Reading/\(id).json")
-        state = (try? JSONDecoder().decode(ReadingState.self, from: Data(contentsOf: storage))) ?? ReadingState()
+        readSession()
+    }
+
+    private enum SessionError: LocalizedError {
+        case unsupportedVersion
+        var errorDescription: String? {
+            String(localized: "This reading session requires another version of Cairn.")
+        }
+    }
+
+    private func decodeSession(_ data: Data) throws -> ReadingState {
+        let version = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        if let value = version?["schemaVersion"], (value as? Int) != 1 {
+            throw SessionError.unsupportedVersion
+        }
+        return try JSONDecoder().decode(ReadingState.self, from: data)
+    }
+
+    func readSession(restore: Bool = false) {
+        let firstOpen = readingProblem == nil
+        guard !restore || canRestore else { return }
+        canRestore = false
+        do {
+            let original: Data?
+            do {
+                original = try Data(contentsOf: storage)
+            } catch CocoaError.fileReadNoSuchFile {
+                original = nil
+            }
+            if let original {
+                do {
+                    state = try decodeSession(original)
+                    readingProblem = nil
+                    return
+                } catch let error as SessionError {
+                    throw error
+                } catch {
+                    readingProblem = String(localized: "The reading session is damaged. The original has been preserved.")
+                }
+            } else {
+                readingProblem = String(localized: "The reading session is missing.")
+            }
+            let data: Data
+            let recovered: ReadingState
+            do {
+                data = try Data(contentsOf: backup)
+                recovered = try decodeSession(data)
+            } catch CocoaError.fileReadNoSuchFile {
+                if original == nil && firstOpen { readingProblem = nil }
+                return
+            } catch { return }
+            canRestore = true
+            guard restore else { return }
+            if let original {
+                let archive = storage.appendingPathExtension(UUID().uuidString + ".corrupt")
+                try original.write(to: archive, options: [.atomic, .completeFileProtection])
+            }
+            try data.write(to: storage, options: [.atomic, .completeFileProtection])
+            state = recovered
+            readingProblem = nil
+            canRestore = false
+        } catch { readingProblem = error.localizedDescription }
     }
 
     isolated deinit {
@@ -146,9 +211,13 @@ final class Workspace {
     }
 
     func save() {
+        guard readingProblem == nil else { return }
         do {
             try FileManager.default.createDirectory(at: storage.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(state).write(to: storage, options: [.atomic, .completeFileProtection])
+            state.schemaVersion = 1
+            let data = try JSONEncoder().encode(state)
+            try data.write(to: storage, options: [.atomic, .completeFileProtection])
+            try data.write(to: backup, options: [.atomic, .completeFileProtection])
             if let remote = snapshot as? SFTPSnapshot {
                 RemoteView.updateRules(for: remote.projectRootName, rules: state.rules)
             }
@@ -156,6 +225,10 @@ final class Workspace {
     }
 
     func load(_ revision: String?, destination: Location? = nil, cursor: Int? = nil, remoteSource: SFTPSnapshot? = nil) {
+        guard readingProblem == nil else {
+            snapshot = remoteSource
+            return
+        }
         loading?.cancel()
         busy = true
         indexing = false

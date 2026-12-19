@@ -65,3 +65,9 @@
 "Default features" = "默认特性";
 "All features" = "全部特性";
 "No default features" = "关闭默认特性";
+"Reading Session Protected" = "阅读记录已受保护";
+"Retry" = "重试";
+"Restore from Backup" = "从备份恢复";
+"This reading session requires another version of Cairn." = "当前版本的 Cairn 无法打开此阅读记录。";
+"The reading session is damaged. The original has been preserved." = "阅读记录已损坏，原文件已保留。";
+"The reading session is missing." = "找不到阅读记录。";

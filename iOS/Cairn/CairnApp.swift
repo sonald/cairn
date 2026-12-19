@@ -32,11 +32,21 @@ struct Library: View {
 
     var body: some View {
         Group {
-            if let workspace {
+            if let workspace, let problem = workspace.readingProblem {
+                ContentUnavailableView {
+                    Label("Reading Session Protected", systemImage: "lock.doc")
+                } description: {
+                    Text(problem)
+                } actions: {
+                    Button("Retry") { retry(workspace, restore: false) }
+                    if workspace.canRestore {
+                        Button("Restore from Backup") { retry(workspace, restore: true) }
+                    }
+                    Button("Close") { close(workspace) }
+                }
+            } else if let workspace {
                 Browser(project: workspace) {
-                    workspace.close()
-                    projectID = nil
-                    self.workspace = nil
+                    close(workspace)
                 }.id(workspace.id)
             } else {
                 NavigationStack {
@@ -104,6 +114,18 @@ struct Library: View {
         .alert("Cannot Open Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
             Button("OK") { error = nil }
         } message: { Text(error ?? "") }
+    }
+
+    private func close(_ project: Workspace) {
+        project.close()
+        projectID = nil
+        workspace = nil
+    }
+
+    private func retry(_ project: Workspace, restore: Bool) {
+        project.readSession(restore: restore)
+        guard project.readingProblem == nil else { return }
+        project.load(project.current?.revision, destination: project.current, remoteSource: project.snapshot as? SFTPSnapshot)
     }
 
     private func sample() {

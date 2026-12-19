@@ -142,6 +142,16 @@ targets:
       gatherCoverageData: false
       testTargets:
         - CairnUITests
+        - CairnTests
+  CairnTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Cairn
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: me.sonald.cairn.ios.tests
   CairnUITests:
     type: bundle.ui-testing
     platform: iOS
