@@ -67,6 +67,48 @@ import Testing
         #expect(pauses.values.isEmpty)
     }
 
+    #if os(macOS) && (JOURNEY_EVAL || DEBUG)
+    @Test func journeyDecisionsAreBatchedAndPairedByID() async throws {
+        let reply = Data(#"{"answers":{"s1":{"noul":0.91},"s0":{"noul":0.08}}}"#.utf8)
+        let (client, _) = client([.status(200, reply)])
+        let values = try await client.journeyScores(
+            question: "Where is the request cancelled?",
+            excerpts: ["init()", "request.cancel()"])
+        #expect(values == [0.08, 0.91])
+        let requests = StubLoader.requests()
+        try #require(requests.count == 1)
+        let body = try #require(JSONSerialization.jsonObject(with: requests[0].body) as? [String: Any])
+        let state = try #require(body["state"] as? String)
+        #expect(state.contains("[s1] request.cancel()"))
+        #expect(state.contains("Where is the request cancelled?"))
+        #expect(!state.contains(Self.key))
+    }
+
+    @Test func journeyHintsRespectSnapshotAndKeepLineNumbersAcrossParallelReads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let files = (0..<28).map { "source\($0).swift" }
+        for file in files {
+            let line = file == "source5.swift" ? "func cancelTool() {}" : "func cancel() {}"
+            try (String(repeating: "// 文本\r\n", count: 30) + line + "\r\n")
+                .write(to: root.appendingPathComponent(file), atomically: true, encoding: .utf8)
+        }
+        try "func cancelToolAndStop() {}".write(
+            to: root.appendingPathComponent("excluded.swift"), atomically: true, encoding: .utf8)
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: files, source: nil, sessions: [])
+        let first = try await rankJourney(question: "如何取消工具", snapshot: snapshot, useJev: false)
+        let second = try await rankJourney(question: "如何取消工具", snapshot: snapshot, useJev: false)
+        #expect(first.candidates == 24)
+        #expect(first.ranges.count == 8)
+        #expect(first.ranges.first?.path == "source5.swift")
+        #expect(first.ranges.map(\.path) == second.ranges.map(\.path))
+        #expect(first.ranges.allSatisfy { files.contains($0.path) && $0.first <= 31 && $0.last == 31 })
+        let empty = try await rankJourney(question: "noSuchIdentifier", snapshot: snapshot, useJev: true)
+        #expect(empty.candidates == 0 && empty.elapsedJev == 0)
+    }
+    #endif
+
     @Test func aBusyServiceIsTriedAgainAfterOneThenTwoSeconds() async throws {
         let (client, pauses) = client([.status(429, Data()), .status(529, Data()), answers(0.2)])
         let scores = try await client.scores(for: questions)

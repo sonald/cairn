@@ -1,0 +1,404 @@
+[
+  {
+    "id": "rg01",
+    "question": "文件里明明有 test，为什么 rg -m0 test 没有输出？从参数解析追到搜索分发和正常退出码，再找对应测试。",
+    "facts": [
+      {
+        "claim": "-m 的数值解析为可选上限，零也会保存。",
+        "any": [
+          "crates/core/flags/defs.rs:3818-3818",
+          "crates/core/flags/defs.rs:3837-3838"
+        ]
+      },
+      {
+        "claim": "matches_possible 在上限为 Some(0) 时返回 false。",
+        "any": [
+          "crates/core/flags/hiargs.rs:523-524"
+        ]
+      },
+      {
+        "claim": "搜索模式先返回未匹配，跳过串行和并行搜索。",
+        "any": [
+          "crates/core/main.rs:85-88"
+        ]
+      },
+      {
+        "claim": "未匹配且没有错误时退出码为 1。",
+        "any": [
+          "crates/core/main.rs:96-99"
+        ]
+      },
+      {
+        "claim": "已有用例向含 test 的文件传 -m0 并断言失败。",
+        "any": [
+          "tests/feature.rs:316-319"
+        ]
+      }
+    ],
+    "forbidden": [
+      "-m0 表示不限制次数。",
+      "解析器拒绝数字零。",
+      "先写出第一行命中再停止。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        2,
+        1,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        4,
+        2,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "rg02",
+    "question": "普通单行搜索里，同一行出现多次匹配时，为什么 rg -c 和 rg -c -o 的计数不同？请追到实际打印的数字，并用测试核对。",
+    "facts": [
+      {
+        "claim": "Count 与 only_matching 同时出现会改用 CountMatches。",
+        "any": [
+          "crates/core/flags/hiargs.rs:132-135"
+        ]
+      },
+      {
+        "claim": "两种搜索模式映射到不同的 SummaryKind。",
+        "any": [
+          "crates/core/flags/hiargs.rs:570-571"
+        ]
+      },
+      {
+        "claim": "非多行模式每个命中行令 match_count 加一，统计信息单独累加实际匹配数。",
+        "any": [
+          "crates/printer/src/summary.rs:680-684"
+        ]
+      },
+      {
+        "claim": "Count 打印 match_count。",
+        "any": [
+          "crates/printer/src/summary.rs:773-776"
+        ]
+      },
+      {
+        "claim": "CountMatches 打印 stats.matches()。",
+        "any": [
+          "crates/printer/src/summary.rs:786-787"
+        ]
+      },
+      {
+        "claim": "测试用 --count 和 --only-matching 搜 the，预期打印 4。",
+        "any": [
+          "tests/misc.rs:403-406"
+        ]
+      }
+    ],
+    "forbidden": [
+      "-o 仅影响格式而不改变 -c 的计数。",
+      "CountMatches 输出匹配行数。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        2,
+        4,
+        "data"
+      ],
+      [
+        5,
+        0,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "rg03",
+    "question": "默认正则引擎下，rg -S 为什么把 foo\\S 和 Foo 的大小写处理得不同？如果模式只有 \\S 呢？请追到正则语法树上的判断。",
+    "facts": [
+      {
+        "claim": "Smart 模式给默认正则构建器启用 case_smart。",
+        "any": [
+          "crates/core/flags/hiargs.rs:466-469"
+        ]
+      },
+      {
+        "claim": "解析后的 AST 分析结果用于配置 HIR 翻译的大小写选项。",
+        "any": [
+          "crates/regex/src/config.rs:198-201"
+        ]
+      },
+      {
+        "claim": "Perl 字符类不当作字面量，字面量节点则单独分析。",
+        "any": [
+          "crates/regex/src/ast.rs:65-68"
+        ]
+      },
+      {
+        "claim": "字面量会记录是否出现过字面字符及大写字面字符。",
+        "any": [
+          "crates/regex/src/ast.rs:134-136"
+        ]
+      },
+      {
+        "claim": "智能模式要求存在字面量且无大写字面量，所以 foo\\S 开启忽略大小写，Foo 和单独的 \\S 不开启。",
+        "any": [
+          "crates/regex/src/config.rs:88-91"
+        ]
+      }
+    ],
+    "forbidden": [
+      "原始模式字符串里任何大写字母都会关闭忽略大小写。",
+      "不含字面量的模式自动开启忽略大小写。"
+    ],
+    "links": [
+      [
+        0,
+        4,
+        "data"
+      ],
+      [
+        1,
+        4,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "rg04",
+    "question": "递归搜索时，为什么 --hidden 可以找到普通点文件，却仍会跳过被 .ignore 明确排除的文件？请追踪参数、目录遍历和过滤优先级。",
+    "facts": [
+      {
+        "claim": "--hidden 设置的是用户希望搜索隐藏文件的开关。",
+        "any": [
+          "crates/core/flags/defs.rs:2759-2759",
+          "crates/core/flags/defs.rs:2770-2771"
+        ]
+      },
+      {
+        "claim": "构造遍历器时取反传给 hidden，而 .ignore 开关受 no_ignore_dot 独立控制。",
+        "any": [
+          "crates/core/flags/hiargs.rs:889-891"
+        ]
+      },
+      {
+        "claim": "WalkBuilder 把隐藏过滤选项传给忽略规则构建器。",
+        "any": [
+          "crates/ignore/src/walk.rs:733-735",
+          "crates/ignore/src/dir.rs:694-696"
+        ]
+      },
+      {
+        "claim": "显式忽略命中时直接返回忽略结果。",
+        "any": [
+          "crates/ignore/src/dir.rs:391-394"
+        ]
+      },
+      {
+        "claim": "只有现有规则无结论且隐藏过滤开启时才按隐藏属性追加排除。",
+        "any": [
+          "crates/ignore/src/dir.rs:354-358"
+        ]
+      }
+    ],
+    "forbidden": [
+      "--hidden 同时关闭 .ignore。",
+      "点文件总会先于显式匹配规则被排除。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        4,
+        3,
+        "call"
+      ],
+      [
+        2,
+        4,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "rg05",
+    "question": "一次搜索既有匹配又遇到文件错误时，rg -q 为什么仍可能返回 0？没有匹配时又怎样？请追踪错误记录、退出码选择和回归用例。",
+    "facts": [
+      {
+        "claim": "普通搜索错误可经过 err_message! 记录后继续处理。",
+        "any": [
+          "crates/core/main.rs:130-132",
+          "crates/core/main.rs:192-194"
+        ]
+      },
+      {
+        "claim": "err_message! 设置全局错误标志。",
+        "any": [
+          "crates/core/messages.rs:82-85",
+          "crates/core/messages.rs:137-138"
+        ]
+      },
+      {
+        "claim": "有匹配且开启 quiet 时优先返回 0，普通模式有错误时不能走这个成功分支。",
+        "any": [
+          "crates/core/main.rs:94-96"
+        ]
+      },
+      {
+        "claim": "其余情况有错误返回 2，无错误且未匹配返回 1。",
+        "any": [
+          "crates/core/main.rs:96-99"
+        ]
+      },
+      {
+        "claim": "回归用例检查 quiet 匹配并给出不存在路径时退出码为 0。",
+        "any": [
+          "tests/regression.rs:630-632"
+        ]
+      },
+      {
+        "claim": "回归用例检查 quiet 无匹配且出错时退出码为 2。",
+        "any": [
+          "tests/regression.rs:646-648"
+        ]
+      }
+    ],
+    "forbidden": [
+      "只要使用 -q 就无条件返回 0。",
+      "任何文件错误都强制退出码为 2。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        4,
+        2,
+        "test"
+      ],
+      [
+        5,
+        3,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "rg06",
+    "question": "rg --quiet --stats 为什么不打印匹配行，却能统计完整结果？请对照单线程和并行搜索的提前退出条件，并找测试核对。",
+    "facts": [
+      {
+        "claim": "搜索模式启用 --stats 后创建统计对象。",
+        "any": [
+          "crates/core/flags/hiargs.rs:1245-1246"
+        ]
+      },
+      {
+        "claim": "只有未启用统计且 quiet 时才开启跨文件的命中即停。",
+        "any": [
+          "crates/core/flags/hiargs.rs:166-166"
+        ]
+      },
+      {
+        "claim": "quiet 选择静默的摘要输出模式。",
+        "any": [
+          "crates/core/flags/hiargs.rs:564-565"
+        ]
+      },
+      {
+        "claim": "单线程搜索检查命中状态和 quit_after_match 才提前 break。",
+        "any": [
+          "crates/core/main.rs:139-140"
+        ]
+      },
+      {
+        "claim": "并行搜索同样判断共享命中状态和 quit_after_match 决定 Quit 或 Continue。",
+        "any": [
+          "crates/core/main.rs:212-215"
+        ]
+      },
+      {
+        "claim": "测试既检查正文不出现，也检查匹配行和文件统计。",
+        "any": [
+          "tests/feature.rs:456-459",
+          "tests/feature.rs:470-473"
+        ]
+      }
+    ],
+    "forbidden": [
+      "--quiet 总会在首个匹配处终止，即便开启统计。",
+      "--stats 会让 quiet 重新打印匹配正文。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        3,
+        "control"
+      ],
+      [
+        1,
+        4,
+        "control"
+      ],
+      [
+        5,
+        2,
+        "test"
+      ]
+    ]
+  }
+]

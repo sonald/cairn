@@ -77,6 +77,11 @@ final class AIRun {
     let terminal: Terminal?
     var update: (Update) -> Void = { _ in }
 
+    #if JOURNEY_EVAL
+    // Passive accounting only. Tool-call events don't include output tokens.
+    var recordUsage: ((Int, Int) -> Void)?
+    #endif
+
     private let helper: @MainActor () throws -> AIHelper?
     private let tools: [[String: Any]]
     private var conversationID: String?
@@ -201,6 +206,14 @@ final class AIRun {
 
     func handle(_ event: AIHelperEvent, round eventRound: Int) {
         guard eventRound == round || eventRound == -1, isRunning else { return }
+        #if JOURNEY_EVAL
+        switch event {
+        case .toolCalls(let calls, let input):
+            recordUsage?(input, calls.reduce(0) { $0 + $1.arguments.count })
+        case .done(let input, _): recordUsage?(input, 0)
+        default: break
+        }
+        #endif
         switch event {
         case .text(let delta):
             update(.text(delta))

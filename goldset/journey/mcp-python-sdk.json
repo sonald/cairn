@@ -1,0 +1,434 @@
+[
+  {
+    "id": "mcp01",
+    "question": "MCP Python SDK 的客户端和服务端如何协商协议版本？为什么服务端回了 initialize 结果后还不能立刻处理普通请求？",
+    "facts": [
+      {
+        "claim": "ClientSession 在 initialize 请求中提出客户端最新协议版本。",
+        "any": [
+          "src/mcp/client/session.py:151-156"
+        ]
+      },
+      {
+        "claim": "服务端接收请求后进入 Initializing 状态。",
+        "any": [
+          "src/mcp/server/session.py:144-147"
+        ]
+      },
+      {
+        "claim": "若支持请求的协议版本则沿用，否则回退服务端最新版本。",
+        "any": [
+          "src/mcp/server/session.py:152-154"
+        ]
+      },
+      {
+        "claim": "客户端检查返回版本，不支持则抛错，支持才发送 initialized 通知。",
+        "any": [
+          "src/mcp/client/session.py:170-174"
+        ]
+      },
+      {
+        "claim": "服务端收到 InitializedNotification 才把状态设置为 Initialized。",
+        "any": [
+          "src/mcp/server/session.py:172-173"
+        ]
+      },
+      {
+        "claim": "服务端处理非初始化请求时检查状态，未完成初始化就抛错。",
+        "any": [
+          "src/mcp/server/session.py:164-166"
+        ]
+      }
+    ],
+    "forbidden": [
+      "服务端必定无条件接受客户端提出的版本",
+      "发出 initialize 响应就已经进入 Initialized"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "protocol"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "protocol"
+      ],
+      [
+        3,
+        4,
+        "protocol"
+      ],
+      [
+        4,
+        5,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "mcp02",
+    "question": "ClientSession.call_tool 为什么有时会多发一次 tools/list？工具返回错误或缺少 structuredContent 时分别如何处理？",
+    "facts": [
+      {
+        "claim": "只有非错误工具结果才走客户端输出校验。",
+        "any": [
+          "src/mcp/client/session.py:308-311"
+        ]
+      },
+      {
+        "claim": "工具名未缓存时调用 list_tools 刷新。",
+        "any": [
+          "src/mcp/client/session.py:315-317"
+        ]
+      },
+      {
+        "claim": "list_tools 发起 tools/list 请求。",
+        "any": [
+          "src/mcp/client/session.py:388-391"
+        ]
+      },
+      {
+        "claim": "返回的工具按名称缓存 outputSchema，保留其他页的缓存项。",
+        "any": [
+          "src/mcp/client/session.py:396-399"
+        ]
+      },
+      {
+        "claim": "存在输出模式而缺少结构化内容时抛出 RuntimeError。",
+        "any": [
+          "src/mcp/client/session.py:325-327"
+        ]
+      },
+      {
+        "claim": "存在输出模式时校验结构化内容，内容或模式校验失败会转为 RuntimeError。",
+        "any": [
+          "src/mcp/client/session.py:329-333"
+        ]
+      }
+    ],
+    "forbidden": [
+      "每次调用工具前都必须重新列举全部工具",
+      "错误结果也必须通过输出模式校验",
+      "没有输出模式时缺少结构化内容必然报错"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ],
+      [
+        4,
+        5,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "mcp03",
+    "question": "调用工具时传给 ClientSession 的 progress_callback 是如何与 FastMCP 的 report_progress 对应起来的？工具结束后还会保留回调吗？",
+    "facts": [
+      {
+        "claim": "call_tool 将进度回调交给 send_request。",
+        "any": [
+          "src/mcp/client/session.py:303-306"
+        ]
+      },
+      {
+        "claim": "用请求 ID 填入参数元数据中的 progressToken 并注册对应回调。",
+        "any": [
+          "src/mcp/shared/session.py:250-252"
+        ]
+      },
+      {
+        "claim": "report_progress 从上下文读取令牌，没有令牌就返回。",
+        "any": [
+          "src/mcp/server/fastmcp/server.py:1047-1050"
+        ]
+      },
+      {
+        "claim": "服务端随进度通知传回相同令牌和进度信息。",
+        "any": [
+          "src/mcp/server/fastmcp/server.py:1052-1056",
+          "src/mcp/server/session.py:309-315"
+        ]
+      },
+      {
+        "claim": "接收端按令牌查找并等待对应回调。",
+        "any": [
+          "src/mcp/shared/session.py:393-397"
+        ]
+      },
+      {
+        "claim": "send_request 的 finally 清除该请求的进度回调。",
+        "any": [
+          "src/mcp/shared/session.py:290-292"
+        ]
+      }
+    ],
+    "forbidden": [
+      "进度通知会广播给所有并发工具的回调",
+      "进度回调会一直保留到会话关闭"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "protocol"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "protocol"
+      ],
+      [
+        4,
+        5,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "mcp04",
+    "question": "ClientSession.call_tool 同时设了会话和单次读取超时时，哪个生效？超时之后若迟到的响应才到达，会发生什么？",
+    "facts": [
+      {
+        "claim": "call_tool 把单次读取超时传入 send_request。",
+        "any": [
+          "src/mcp/client/session.py:303-305"
+        ]
+      },
+      {
+        "claim": "非 None 的请求超时优先于会话超时。",
+        "any": [
+          "src/mcp/shared/session.py:265-268"
+        ]
+      },
+      {
+        "claim": "等待响应超时转成 REQUEST_TIMEOUT 对应的 McpError。",
+        "any": [
+          "src/mcp/shared/session.py:271-276"
+        ]
+      },
+      {
+        "claim": "finally 移除响应流和进度回调并关闭本地流。",
+        "any": [
+          "src/mcp/shared/session.py:290-294"
+        ]
+      },
+      {
+        "claim": "清理后到达的响应查不到对应请求 ID，会把 RuntimeError 交给 _handle_incoming。",
+        "any": [
+          "src/mcp/shared/session.py:408-414"
+        ]
+      }
+    ],
+    "forbidden": [
+      "会话超时始终覆盖调用级超时",
+      "超时自动给服务端发送取消通知",
+      "迟到的响应被分配给下一次请求"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "mcp05",
+    "question": "BaseSession 收到 CancelledNotification 后如何找到请求、触发取消并清理记录？未知 requestId 又如何处理？",
+    "facts": [
+      {
+        "claim": "接收请求时按 ID 记录 responder，完成回调按 ID 移除它。",
+        "any": [
+          "src/mcp/shared/session.py:352-355"
+        ]
+      },
+      {
+        "claim": "仅在 ID 仍在 _in_flight 中时才调用对应 responder 的 cancel。",
+        "any": [
+          "src/mcp/shared/session.py:383-386"
+        ]
+      },
+      {
+        "claim": "cancel 要求已进入上下文且存在取消作用域。",
+        "any": [
+          "src/mcp/shared/session.py:137-140"
+        ]
+      },
+      {
+        "claim": "取消作用域并标记请求已完成。",
+        "any": [
+          "src/mcp/shared/session.py:142-143"
+        ]
+      },
+      {
+        "claim": "尝试发送对应 ID 的取消错误，错误码为 0。",
+        "any": [
+          "src/mcp/shared/session.py:145-148"
+        ]
+      },
+      {
+        "claim": "退出上下文时若已完成则触发完成回调。",
+        "any": [
+          "src/mcp/shared/session.py:108-109"
+        ]
+      }
+    ],
+    "forbidden": [
+      "未知 ID 导致所有请求一并取消",
+      "取消通知会关闭整个会话",
+      "收到通知后无条件立即从字典删除"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        3,
+        5,
+        "control"
+      ],
+      [
+        5,
+        0,
+        "call"
+      ]
+    ]
+  },
+  {
+    "id": "mcp06",
+    "question": "两个不同的 Python 函数通过 @mcp.tool 注册了相同名称，FastMCP 最终会调用谁？关闭重复警告会改变选择吗？",
+    "facts": [
+      {
+        "claim": "装饰器将函数与指定名称传给 FastMCP.add_tool。",
+        "any": [
+          "src/mcp/server/fastmcp/server.py:396-399"
+        ]
+      },
+      {
+        "claim": "FastMCP 转交给工具管理器注册。",
+        "any": [
+          "src/mcp/server/fastmcp/server.py:342-345"
+        ]
+      },
+      {
+        "claim": "Tool.from_function 优先使用显式非空名称，否则用函数名。",
+        "any": [
+          "src/mcp/server/fastmcp/tools/base.py:54-54"
+        ]
+      },
+      {
+        "claim": "同名已有工具会被直接返回，警告开关只决定是否记录警告。",
+        "any": [
+          "src/mcp/server/fastmcp/tools/tool_manager.py:63-68"
+        ]
+      },
+      {
+        "claim": "FastMCP 按名称将调用转交给工具管理器。",
+        "any": [
+          "src/mcp/server/fastmcp/server.py:273-274"
+        ]
+      },
+      {
+        "claim": "ToolManager 按名取出已注册的工具并执行其 run，因此仍是先注册的实现。",
+        "any": [
+          "src/mcp/server/fastmcp/tools/tool_manager.py:79-83"
+        ]
+      }
+    ],
+    "forbidden": [
+      "重复注册会覆盖第一个工具",
+      "关闭警告会使后注册的函数生效",
+      "两个函数会被依次调用"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        3,
+        5,
+        "data"
+      ],
+      [
+        4,
+        5,
+        "call"
+      ]
+    ]
+  }
+]

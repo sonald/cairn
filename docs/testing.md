@@ -91,3 +91,39 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 集成测试从 Cairn 和 SwiftPM 检出的 swift-argument-parser 复制相关文件到临时项目，打开屏幕外原生窗口，使用实际 Rust helper 和本机模拟 OpenAI 服务。覆盖取消、失败重试、项目搜索、源码高亮、导航历史、支线返回、退出、冻结、恢复及引用变动后的拒跳。AI 层另用模拟 Anthropic 服务检查退稿修正和读取后内容变化。
 
 手动复现时用一个尚不存在的目录运行 `python3 scripts/journey-provider.py --fixture cairn --project /tmp/journey-demo`。在独立开发包中打开副本，选择 OpenAI 兼容服务，填入脚本打印的地址和模型 `journey-cairn`。在问题前加 `[wait]` 测停止，加 `[fail-once]` 测重试。切换到命令行解析项目时用 `--fixture parser` 和模型 `journey-parser`。结束后停止本地服务。回放只验证交互和数据流，无法评价真实模型的选点和解释质量。
+
+### 主题导读的生成质量与速度
+
+`goldset/journey/` 按项目存放问题、必须解释的事实、可替代的源码范围、事实之间的关系及禁止断言。每题可接受多条路线。以 `cairn01` 为例，普通流式回答中途停止的测试不能替代工具调用在途时按停止的测试。新增问题应在查看被测输出前按固定版本核对事实和行号。每条事实的 `any` 是一组可替代的关键行，`links` 中两个从零起算的下标指向事实，后接关系种类。测试证据只能说明断言写了什么。
+
+#### 输入与运行
+
+先按开发文档验证工具链，准备 SwiftPM 依赖和 Rust helper。脚本使用 `scripts/journey-projects.sh` 内的五个固定提交。Cairn 和 ArgumentParser 分别取自当前仓库和 SwiftPM 检出，cobra、mcp-python-sdk、ripgrep-14.1.1 取自 `CAIRN_CORPUS_ROOT`（默认 `~/.cache/cairn-corpora`）下同名 Git 仓库。导出到新目录，不带历史，不带工作区改动。准备与离线检查可以单独运行。
+
+```sh
+bash scripts/check-toolchain.sh
+bash scripts/build-ai-helper.sh
+bash scripts/journey-projects.sh
+python3 -B -m unittest discover -s scripts -p 'test_journey*.py'
+python3 -B scripts/journey_score.py --projects .build/journey-eval/projects --check-only
+```
+
+真实实验需要本机已登录 ChatGPT 的 Cairn 和可签名的相同开发身份。对照阶段还需单独配置 Jev 密钥。仅专用构建开启 `JOURNEY_EVAL` 和命令行入口。baseline 和 compare 会让 ChatGPT 阅读项目，C 组另向 Jev 发送问题和候选源码。judge 会把问题、导读、所引源码和参考证据发给 ChatGPT。只用获准发送的项目和可信、本机生成的任务文件。默认共 270 次生成，另有盲评和至多一次格式重试，消耗相应服务额度。report 离线执行。
+
+```sh
+bash scripts/build-journey-eval.sh
+bash scripts/run-journey-eval.sh baseline
+bash scripts/run-journey-eval.sh compare
+bash scripts/run-journey-eval.sh judge
+bash scripts/run-journey-eval.sh report
+```
+
+结果默认在 `.build/journey-eval/runs/`。可用 `JOURNEY_RUNS` 指向新的空目录。切换题库、快照、模型、程序、评分规则或并发度后使用新目录。默认并发为 10，可用 `JOURNEY_CONCURRENCY` 改变，三组保持一致。中断后已写入 result.json 的单元（含失败）会跳过，未写完的单元重新开始。评价输入有摘要保护，盲审重试保留失败文本。只在所有生成完成后执行 judge。原始记录可能含敏感代码，目录保留在本机，分发前核查内容。专用包使用了独立编译条件，正常运行无需此包。
+
+#### 指标口径
+
+- A 直接运行产品生成器。B 和 C 在同一套本地候选上取至多 8 段，用实际快照 read 的返回值填入初始上下文并登记本轮证据。B 按本地相关度选择，C 先让 Jev 批量判断至多 24 段的相关性。未命中时不预取，服务出错记作失败。三组可自由继续探索，生成请求不含参考事实。每次独立会话。每题三次，按种子 931 排序，先 A 再交错 B/C。
+- 计时从索引就绪后开始，包含检索、排序、服务等待、模型、工具、复核与保存。单次预算 240 秒。输出记录中的 tools 是模型主动调用的工具数，预取另见 prefetched。每个 roundUsage 元组是 helper 报告的该轮输入 token（含历史）和工具参数字节数。输出字节没有包含推理文本，工具调用轮次不报告完整输出 token。无法据此换算账单。summary.json 包括项目和单次结果，summary.md 包括配对差、失败分母和 95% 区间。
+- 离线验证路径、行号和引用文件 SHA-256，单独报告关键行交集、完整包含率、关系两端命中率和长引用。引用未命中人工参考范围时，可能是额外背景或另一条正确路径。命中也不能证明解释正确。
+- 盲评器用独立、无工具的会话，只看原问题、导读步骤、逐段源码、参考事实与源码和禁止断言。逐步判断解释支持、相关性和衔接，逐题核对参考事实、禁止断言和严重错误。最后一步无后继，排除在衔接率外。盲评和生成使用同一模型，可能有共同偏差；检查 judge.json 的理由并回到原始代码抽检。发现重大错误必须逐条复核。
+- 同题同序号配对，每题先合并重复，再对问题重采样。运行失败不计成功时延，计入完成率和全计划证据命中；语义评分缺失不当作通过。建议同时查看成功率、尾延迟和质量差异。A 先运行，无法完全排除服务时段、缓存与排队的影响。只有 B 对 C 比较能估计引入 Jev 后的额外变化。

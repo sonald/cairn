@@ -1,0 +1,417 @@
+[
+  {
+    "id": "cobra01",
+    "question": "Cobra 开启 EnablePrefixMatching 后，Find 遇到同时匹配多个子命令的前缀会怎样？如果这个词刚好是一个完整别名呢？",
+    "facts": [
+      {
+        "claim": "Find 取去除标志后的首词交给 findNext，命中才递归。",
+        "any": [
+          "command.go:765-769"
+        ]
+      },
+      {
+        "claim": "完整名称或别名匹配会直接返回该命令。",
+        "any": [
+          "command.go:801-804"
+        ]
+      },
+      {
+        "claim": "开关开启时才收集前缀候选。",
+        "any": [
+          "command.go:805-807"
+        ]
+      },
+      {
+        "claim": "前缀匹配既检查名称也检查别名。",
+        "any": [
+          "command.go:1572-1575",
+          "command.go:1576-1580"
+        ]
+      },
+      {
+        "claim": "只有唯一前缀候选才会被选中。",
+        "any": [
+          "command.go:810-813"
+        ]
+      },
+      {
+        "claim": "歧义时 findNext 不返回子命令，查找停在当前层。",
+        "any": [
+          "command.go:816-816",
+          "command.go:771-771"
+        ]
+      }
+    ],
+    "forbidden": [
+      "遇到歧义总是执行注册的第一个子命令",
+      "完整别名也必须是唯一前缀才能命中"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        2,
+        4,
+        "data"
+      ],
+      [
+        4,
+        5,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "cobra02",
+    "question": "根命令带有子命令且没设置 Args，拼错子命令时 Did you mean this 提示从哪里来，哪些命令会入选？",
+    "facts": [
+      {
+        "claim": "未设置 Args 时 Find 会使用 legacyArgs。",
+        "any": [
+          "command.go:774-776"
+        ]
+      },
+      {
+        "claim": "带子命令的根存在多余参数时返回 unknown command，并拼上 findSuggestions 的结果。",
+        "any": [
+          "args.go:35-36"
+        ]
+      },
+      {
+        "claim": "DisableSuggestions 可关闭提示，距离阈值非正时默认设为 2。",
+        "any": [
+          "command.go:782-786"
+        ]
+      },
+      {
+        "claim": "只有 SuggestionsFor 找到候选才拼接提示。",
+        "any": [
+          "command.go:789-792"
+        ]
+      },
+      {
+        "claim": "在可用命令中，编辑距离达标或忽略大小写的前缀匹配即可入选。",
+        "any": [
+          "command.go:866-871"
+        ]
+      },
+      {
+        "claim": "SuggestFor 的显式建议可通过 EqualFold 入选。",
+        "any": [
+          "command.go:873-875"
+        ]
+      }
+    ],
+    "forbidden": [
+      "有建议就自动执行最接近的命令",
+      "必须同时满足编辑距离和前缀匹配"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "call"
+      ],
+      [
+        3,
+        5,
+        "call"
+      ]
+    ]
+  },
+  {
+    "id": "cobra03",
+    "question": "为什么子命令传入 --help 即使设了 SilenceErrors 也能正常显示帮助并成功返回？默认帮助写到哪里？",
+    "facts": [
+      {
+        "claim": "execute 初始化默认帮助标志并先执行标志解析。",
+        "any": [
+          "command.go:916-921"
+        ]
+      },
+      {
+        "claim": "帮助标志为真时提前返回 flag.ErrHelp。",
+        "any": [
+          "command.go:934-936"
+        ]
+      },
+      {
+        "claim": "ExecuteC 在普通错误处理前识别 ErrHelp，调用帮助函数并返回 nil 错误。",
+        "any": [
+          "command.go:1152-1154"
+        ]
+      },
+      {
+        "claim": "帮助函数优先取本命令自定义实现，否则沿父命令寻找。",
+        "any": [
+          "command.go:485-490"
+        ]
+      },
+      {
+        "claim": "默认模板写入 OutOrStdout。",
+        "any": [
+          "command.go:493-496"
+        ]
+      }
+    ],
+    "forbidden": [
+      "SilenceErrors 会屏蔽显式请求的帮助",
+      "正常 --help 会把 ErrHelp 原样返回给 ExecuteC 调用方"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "control"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "cobra04",
+    "question": "MarkFlagRequired 是如何让有默认值但未显式设置的 flag 报错的？关闭 flag 解析时又会怎样？",
+    "facts": [
+      {
+        "claim": "标记操作把 BashCompOneRequiredFlag 注解设为 true。",
+        "any": [
+          "shell_completions.go:38-39"
+        ]
+      },
+      {
+        "claim": "命令在运行主体之前调用 ValidateRequiredFlags，出错立即返回。",
+        "any": [
+          "command.go:1007-1009"
+        ]
+      },
+      {
+        "claim": "DisableFlagParsing 时直接跳过必填检查。",
+        "any": [
+          "command.go:1181-1183"
+        ]
+      },
+      {
+        "claim": "检查看标记以及 Changed，而非值是否等于默认值。",
+        "any": [
+          "command.go:1188-1193"
+        ]
+      },
+      {
+        "claim": "汇总缺失的标志名并返回错误。",
+        "any": [
+          "command.go:1197-1199"
+        ]
+      }
+    ],
+    "forbidden": [
+      "非空默认值自动满足必填要求",
+      "关闭解析仍会校验所有必填 flag"
+    ],
+    "links": [
+      [
+        0,
+        3,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "cobra05",
+    "question": "父子命令都有 PersistentPreRun 和 PersistentPostRun 时，开启 EnableTraverseRunHooks 会怎样改变成功执行的顺序？哪个测试同时覆盖两种模式？",
+    "facts": [
+      {
+        "claim": "开启时祖先从根往下排列，关闭时从当前命令往上排列。",
+        "any": [
+          "command.go:973-981"
+        ]
+      },
+      {
+        "claim": "关闭时持久前置钩子只执行第一个命中的实现。",
+        "any": [
+          "command.go:989-991",
+          "command.go:993-995"
+        ]
+      },
+      {
+        "claim": "命令主体在持久前置与后置钩子之间执行。",
+        "any": [
+          "command.go:1014-1019"
+        ]
+      },
+      {
+        "claim": "持久后置沿当前命令往根执行，关闭时首个命中即停止。",
+        "any": [
+          "command.go:1028-1035",
+          "command.go:1036-1040"
+        ]
+      },
+      {
+        "claim": "TestPersistentHooks 开启时预期父前置先于子前置，子后置先于父后置。",
+        "any": [
+          "command_test.go:1698-1706"
+        ]
+      },
+      {
+        "claim": "同一测试关闭时预期只执行子级持久钩子。",
+        "any": [
+          "command_test.go:1709-1716"
+        ]
+      }
+    ],
+    "forbidden": [
+      "打开开关后持久后置也从父到子执行",
+      "关闭时父级钩子总是优先"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "test"
+      ],
+      [
+        1,
+        5,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "cobra06",
+    "question": "打开 TraverseChildren 后，为什么把只属于 child 的 --str ok 放在 child 前面会失败？追到对应的回归测试。",
+    "facts": [
+      {
+        "claim": "ExecuteC 开启 TraverseChildren 时用 Traverse，默认路径用 Find。",
+        "any": [
+          "command.go:1120-1124"
+        ]
+      },
+      {
+        "claim": "Traverse 把遇到的长标志暂存到当前层的 flags。",
+        "any": [
+          "command.go:828-832"
+        ]
+      },
+      {
+        "claim": "需要独立取值时下一项作为标志值一起收集。",
+        "any": [
+          "command.go:839-842"
+        ]
+      },
+      {
+        "claim": "通过 findNext 确认接下来的子命令。",
+        "any": [
+          "command.go:849-851"
+        ]
+      },
+      {
+        "claim": "先在当前层解析此前收集的标志，失败直接返回，成功才递归。",
+        "any": [
+          "command.go:854-857"
+        ]
+      },
+      {
+        "claim": "TestTraverseWithBadParentFlags 预期先传子级标志得到 unknown flag 错误。",
+        "any": [
+          "command_test.go:2371-2375"
+        ]
+      }
+    ],
+    "forbidden": [
+      "Cobra 会把所有父级无法识别的 flag 自动转交子命令",
+      "Traverse 先进入子命令再解析父级 flags"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        4,
+        5,
+        "test"
+      ]
+    ]
+  }
+]

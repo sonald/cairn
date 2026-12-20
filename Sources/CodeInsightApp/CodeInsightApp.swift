@@ -19,6 +19,12 @@ private struct CodeInsightApplication {
     static func main() {
         let startedAt = ContinuousClock.now
         let arguments = Array(CommandLine.arguments.dropFirst())
+        #if JOURNEY_EVAL
+        if arguments.first == "--journey-eval" {
+            JourneyEvaluation.run(Array(arguments.dropFirst()))
+            return
+        }
+        #endif
         if launchSelfTestIfRequested(startedAt: startedAt, arguments: arguments) {
             return
         }

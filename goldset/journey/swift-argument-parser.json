@@ -1,0 +1,420 @@
+[
+  {
+    "id": "parser01",
+    "question": "swift-argument-parser 从 main 入口开始，如何解析命令行参数、选择子命令并执行它？",
+    "facts": [
+      {
+        "claim": "在同步入口先调用 parseAsRoot 再执行返回实例的 run",
+        "any": [
+          "Sources/ArgumentParser/Parsable Types/ParsableCommand.swift:159-161"
+        ]
+      },
+      {
+        "claim": "未显式传参时跳过程序名，用根命令创建解析器",
+        "any": [
+          "Sources/ArgumentParser/Parsable Types/ParsableCommand.swift:66-68"
+        ]
+      },
+      {
+        "claim": "普通路径逐层解析后取出最终命令",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:403-405"
+        ]
+      },
+      {
+        "claim": "每层解析当前命令并执行验证",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:251-255"
+        ]
+      },
+      {
+        "claim": "剩余输入的下一个元素为值且匹配直接子节点时才命中显式子命令",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:88-92"
+        ]
+      },
+      {
+        "claim": "显式子命令未命中先检查独立内建选项再考虑默认子命令",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:274-278"
+        ]
+      }
+    ],
+    "forbidden": [
+      "沿途所有父命令依次执行 run",
+      "直接按 Swift 类型名扫描任意后代"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "call"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        4,
+        5,
+        "control"
+      ]
+    ]
+  },
+  {
+    "id": "parser02",
+    "question": "示例 math 配置了默认加法，为什么 math --help 显示根命令的帮助而没有进入 add？",
+    "facts": [
+      {
+        "claim": "根命令注册子命令并指定 Add 为默认",
+        "any": [
+          "Examples/math/Math.swift:28-32"
+        ]
+      },
+      {
+        "claim": "默认回退前先检查单独的内建选项",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:274-278"
+        ]
+      },
+      {
+        "claim": "普通帮助标志触发 HelpRequested",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:130-134"
+        ]
+      },
+      {
+        "claim": "请求被转成带当前命令栈的 HelpCommand",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:419-423"
+        ]
+      },
+      {
+        "claim": "测试使用根帮助文本核对 math --help",
+        "any": [
+          "Tests/ArgumentParserExampleTests/MathExampleTests.swift:47-48"
+        ]
+      }
+    ],
+    "forbidden": [
+      "先执行 Add.run 再打印帮助",
+      "所有帮助请求都显示根帮助"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "parser03",
+    "question": "math stats --version 和 math stats average --version 为什么会显示不同的版本？",
+    "facts": [
+      {
+        "claim": "Math 根版本为 1.0.0",
+        "any": [
+          "Examples/math/Math.swift:23-23"
+        ]
+      },
+      {
+        "claim": "stats 只配置名称、说明与子命令，未指定版本",
+        "any": [
+          "Examples/math/Math.swift:86-90"
+        ]
+      },
+      {
+        "claim": "Average 明确声明 1.5.0-alpha",
+        "any": [
+          "Examples/math/Math.swift:96-99"
+        ]
+      },
+      {
+        "claim": "栈中存在非空版本且出现 version 标志时产生版本请求",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:155-159"
+        ]
+      },
+      {
+        "claim": "选择命令栈中最后一个非空版本作为帮助文本",
+        "any": [
+          "Sources/ArgumentParser/Usage/MessageInfo.swift:42-46"
+        ]
+      },
+      {
+        "claim": "测试中 stats 沿用根版本，average 显示自身版本",
+        "any": [
+          "Tests/ArgumentParserExampleTests/MathExampleTests.swift:160-164"
+        ]
+      }
+    ],
+    "forbidden": [
+      "总是返回最外层版本",
+      "版本来自软件包的 Git 标签"
+    ],
+    "links": [
+      [
+        0,
+        3,
+        "data"
+      ],
+      [
+        1,
+        3,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        4,
+        5,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "parser04",
+    "question": "math stats average 不给数字时，为什么默认求平均值能返回 0，指定 --kind mode 却报参数错误？",
+    "facts": [
+      {
+        "claim": "默认 kind 为 mean，输入值默认为空数组",
+        "any": [
+          "Examples/math/Math.swift:105-109"
+        ]
+      },
+      {
+        "claim": "median 或 mode 且无输入时抛出 ValidationError",
+        "any": [
+          "Examples/math/Math.swift:111-114"
+        ]
+      },
+      {
+        "claim": "解析当前层后即调用 validate",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:251-255"
+        ]
+      },
+      {
+        "claim": "calculateMean 对空数组返回零",
+        "any": [
+          "Examples/math/Math.swift:118-120"
+        ]
+      },
+      {
+        "claim": "运行 mean 分支打印 calculateMean 的结果",
+        "any": [
+          "Examples/math/Math.swift:152-155"
+        ]
+      },
+      {
+        "claim": "测试预期空 mode 会输出缺少值的错误及用法",
+        "any": [
+          "Tests/ArgumentParserExampleTests/MathExampleTests.swift:145-149"
+        ]
+      }
+    ],
+    "forbidden": [
+      "所有 kind 在无输入时都报错",
+      "mode 的错误来自除零",
+      "验证在运行后调用"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        2,
+        1,
+        "call"
+      ],
+      [
+        0,
+        4,
+        "control"
+      ],
+      [
+        4,
+        3,
+        "call"
+      ],
+      [
+        1,
+        5,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "parser05",
+    "question": "为什么 math stats quantiles --test-custom-exit-code 42 可以退出为 42，却不打印错误或用法？",
+    "facts": [
+      {
+        "claim": "validate 在有自定义退出码时抛出对应 ExitCode",
+        "any": [
+          "Examples/math/Math.swift:262-264"
+        ]
+      },
+      {
+        "claim": "逐层解析调用命令的 validate",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:254-255"
+        ]
+      },
+      {
+        "claim": "捕获验证错误后会检查内建标志再包装为 userValidationError",
+        "any": [
+          "Sources/ArgumentParser/Parsing/CommandParser.swift:259-263"
+        ]
+      },
+      {
+        "claim": "ExitCode 被转为空消息并保留退出码",
+        "any": [
+          "Sources/ArgumentParser/Usage/MessageInfo.swift:123-124"
+        ]
+      },
+      {
+        "claim": "测试预期该命令输出为空且退出码为 42",
+        "any": [
+          "Tests/ArgumentParserExampleTests/MathExampleTests.swift:180-183"
+        ]
+      }
+    ],
+    "forbidden": [
+      "所有验证错误统一使用 validationFailure",
+      "该命令会输出字符串 42"
+    ],
+    "links": [
+      [
+        1,
+        0,
+        "call"
+      ],
+      [
+        0,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        3,
+        4,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "parser06",
+    "question": "count-lines 没传文件时从哪里读？--prefix al 是如何影响计数的，--verbose 又改变什么？",
+    "facts": [
+      {
+        "claim": "输入文件可省略且路径被转换为 URL",
+        "any": [
+          "Examples/count-lines/CountLines.swift:18-21"
+        ]
+      },
+      {
+        "claim": "文件缺省时使用标准输入，否则打开指定文件",
+        "any": [
+          "Examples/count-lines/CountLines.swift:31-34"
+        ]
+      },
+      {
+        "claim": "异步逐行读取，指定前缀时只计开头匹配的行，未指定则全部计数",
+        "any": [
+          "Examples/count-lines/CountLines.swift:59-63"
+        ]
+      },
+      {
+        "claim": "非详细模式只打印总数",
+        "any": [
+          "Examples/count-lines/CountLines.swift:39-41"
+        ]
+      },
+      {
+        "claim": "详细模式会标明输入来源",
+        "any": [
+          "Examples/count-lines/CountLines.swift:44-48"
+        ]
+      },
+      {
+        "claim": "样例文件测试无过滤预期 20 行，过滤 al 后预期 4 行",
+        "any": [
+          "Tests/ArgumentParserExampleTests/CountLinesExampleTests.swift:27-30"
+        ]
+      }
+    ],
+    "forbidden": [
+      "无文件时默认扫描当前目录",
+      "前缀作为正则匹配任意位置",
+      "verbose 改变计数条件"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        2,
+        5,
+        "test"
+      ]
+    ]
+  }
+]
