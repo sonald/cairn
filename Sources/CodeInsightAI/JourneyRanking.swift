@@ -1,5 +1,39 @@
-#if os(macOS) && (JOURNEY_EVAL || DEBUG)
+#if os(macOS)
 import Foundation
+
+/// Prefer literal identifiers/flags. Add common programming terms for queries
+/// whose prose and source use different languages, without translating code.
+func journeyTerms(_ question: String) -> [String: Int] {
+    let glossary = [
+        "停止": "cancel stop", "取消": "cancel abort", "工具": "tool", "执行": "execute run",
+        "状态": "state status", "继续": "resume continue", "提问": "ask question", "事件": "event",
+        "错误": "error fail", "异常": "exception throw", "失败": "fail error", "退出": "exit",
+        "超时": "timeout", "等待": "wait", "重试": "retry", "关闭": "close shutdown", "清理": "cleanup clear",
+        "会话": "session", "消息": "message", "请求": "request", "响应": "response", "通知": "notify notification",
+        "连接": "connect", "启动": "start launch", "初始化": "init", "注册": "register", "校验": "validate check",
+        "文件": "file", "目录": "directory dir", "路径": "path", "匹配": "match", "正则": "regex",
+        "搜索": "search", "忽略": "ignore", "过滤": "filter", "缓存": "cache", "读取": "read",
+        "输入": "input", "输出": "output", "打印": "print", "编码": "encoding encode", "删除": "delete remove",
+        "参数": "argument args", "解析": "parse", "配置": "config", "选项": "option flag",
+        "默认": "default", "命令": "command", "子命令": "subcommand", "帮助": "help", "别名": "alias",
+        "补全": "completion", "资源": "resource", "服务": "server", "客户端": "client", "并行": "parallel",
+        "异步": "async", "任务": "task", "更新": "update", "保存": "save", "恢复": "restore",
+    ]
+    var terms: [String: Int] = [:]
+    for (word, translations) in glossary where question.contains(word) {
+        for token in translations.split(separator: " ") { terms[String(token)] = 1 }
+    }
+    let stop: Set<String> = ["how", "why", "does", "what", "the", "and", "for", "when", "where", "from", "with", "this", "that"]
+    for match in question.lowercased().matches(of: #/--?[a-z][a-z0-9_-]*|[a-z][a-z0-9_]+/#) {
+        let word = String(match.output)
+        if !stop.contains(word) { terms[word] = word.count > 3 ? 4 : 2 }
+    }
+    return terms
+}
+
+#endif
+
+#if os(macOS) && (JOURNEY_EVAL || DEBUG)
 
 /// Local hints for a read-only experiment. The caller must still execute
 /// snapshot reads to get citable evidence. Neither strategy sees gold labels.
@@ -56,36 +90,6 @@ private struct Passage: Sendable {
     let last: Int
     let text: String
     let weight: Int
-}
-
-/// Prefer literal identifiers/flags. Add common programming terms for queries
-/// whose prose and source use different languages, without translating code.
-private func journeyTerms(_ question: String) -> [String: Int] {
-    let glossary = [
-        "停止": "cancel stop", "取消": "cancel abort", "工具": "tool", "执行": "execute run",
-        "状态": "state status", "继续": "resume continue", "提问": "ask question", "事件": "event",
-        "错误": "error fail", "异常": "exception throw", "失败": "fail error", "退出": "exit",
-        "超时": "timeout", "等待": "wait", "重试": "retry", "关闭": "close shutdown", "清理": "cleanup clear",
-        "会话": "session", "消息": "message", "请求": "request", "响应": "response", "通知": "notify notification",
-        "连接": "connect", "启动": "start launch", "初始化": "init", "注册": "register", "校验": "validate check",
-        "文件": "file", "目录": "directory dir", "路径": "path", "匹配": "match", "正则": "regex",
-        "搜索": "search", "忽略": "ignore", "过滤": "filter", "缓存": "cache", "读取": "read",
-        "输入": "input", "输出": "output", "打印": "print", "编码": "encoding encode", "删除": "delete remove",
-        "参数": "argument args", "解析": "parse", "配置": "config", "选项": "option flag",
-        "默认": "default", "命令": "command", "子命令": "subcommand", "帮助": "help", "别名": "alias",
-        "补全": "completion", "资源": "resource", "服务": "server", "客户端": "client", "并行": "parallel",
-        "异步": "async", "任务": "task", "更新": "update", "保存": "save", "恢复": "restore",
-    ]
-    var terms: [String: Int] = [:]
-    for (word, translations) in glossary where question.contains(word) {
-        for token in translations.split(separator: " ") { terms[String(token)] = 1 }
-    }
-    let stop: Set<String> = ["how", "why", "does", "what", "the", "and", "for", "when", "where", "from", "with", "this", "that"]
-    for match in question.lowercased().matches(of: #/--?[a-z][a-z0-9_-]*|[a-z][a-z0-9_]+/#) {
-        let word = String(match.output)
-        if !stop.contains(word) { terms[word] = word.count > 3 ? 4 : 2 }
-    }
-    return terms
 }
 
 private func matches(

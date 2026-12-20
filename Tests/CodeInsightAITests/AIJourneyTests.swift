@@ -32,6 +32,62 @@ struct AIJourneyTests {
         )
     }
 
+    @Test func selectiveRepairStillRequiresReadCoverageAndPreservesOtherSteps() async throws {
+        let patch: [String: Any] = ["path": "a.txt", "startLine": 1, "endLine": 1, "title": "Corrected",
+            "explanation": "The input is alpha.", "connection": "Compare the output."]
+        var invalid = patch
+        invalid["endLine"] = 2
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")), // malformed plan falls back
+            reply("read", ["path": "a.txt"]),
+            reply("read", ["path": "b.txt"]),
+            submit(end: 1),
+            reply("submit_journey", ["steps": [invalid]]),
+            reply("submit_journey", ["steps": [patch]]),
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.support = { pairs in
+            try #require(pairs.count == 4)
+            #expect(pairs[0].evidence.contains("alpha"))
+            #expect(!pairs[0].evidence.contains("beta"))
+            #expect(pairs[1].evidence.contains("alpha") && pairs[1].evidence.contains("beta"))
+            return [0.1, 0.8, 0.9, 0.9]
+        }
+        writer.show(f.snapshot)
+        writer.generate(question: "Compare", language: "English", strategy: .checked)
+        try await harness.waitUntil { !writer.state.isRunning }
+        #expect(writer.state == .done)
+        #expect(writer.journey?.steps.map(\.title) == ["Corrected", "Output"])
+        #expect(writer.journeys.count == 1)
+        #expect(provider.requests.count == 6)
+    }
+
+    @Test func stopDuringEvidenceCheckCannotPublishDraft() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+            reply("read", ["path": "a.txt"]), reply("read", ["path": "b.txt"]), submit(end: 1),
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.support = { _ in
+            try? await Task.sleep(for: .seconds(5))
+            return [1, 1, 1, 1]
+        }
+        writer.show(f.snapshot)
+        writer.generate(question: "Stop", language: "English", strategy: .checked)
+        try await harness.waitUntil { writer.stage == "checking" }
+        writer.cancel()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(writer.state == .cancelled)
+        #expect(writer.journeys.isEmpty)
+        #expect(writer.stage == nil)
+    }
+
     @Test func onlyCoveredLinesCanBeSavedAndReopened() async throws {
         let provider = try FakeProvider(replies: [
             reply("read", ["path": "b.txt"]),

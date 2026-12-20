@@ -67,6 +67,50 @@ import Testing
         #expect(pauses.values.isEmpty)
     }
 
+    #if os(macOS)
+    @Test func journeySupportKeepsEachAssertionWithItsOwnEvidence() async throws {
+        let reply = Data(#"{"answers":{"p1":{"noul":0.15},"p0":{"noul":0.95}}}"#.utf8)
+        let (client, _) = client([.status(200, reply)])
+        let pairs = [
+            (claim: "调用 cancel()", evidence: "if busy { cancel() }"),
+            (claim: "cancel directly calls restart", evidence: "func cancel() {}\nfunc restart() {}"),
+        ]
+        let scores = try await client.journeySupport(pairs)
+        #expect(scores == [0.95, 0.15])
+        let requests = StubLoader.requests()
+        try #require(requests.count == 1)
+        let request = requests[0]
+        #expect(request.url == URL(string: "https://api.typesafe.ai/v1/systemone"))
+        #expect(!String(decoding: request.body, as: UTF8.self).contains(Self.key))
+        let body = try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        let state = try #require(body["state"] as? String)
+        let entries = try JSONDecoder().decode([String: [String: String]].self, from: Data(state.utf8))
+        for (index, pair) in pairs.enumerated() {
+            #expect(entries["p\(index)"] == ["claim": pair.claim, "evidence": pair.evidence])
+        }
+    }
+
+    @Test func journeySupportSplitsByEncodedBytesAndRejectsInvalidPairsBeforeSending() async throws {
+        let (client, _) = client([.echo(0.8), .echo(0.8)])
+        let pair = (claim: "checks input", evidence: String(repeating: "\n", count: 30_000) + "check()")
+        // JSON within state within the request expands each newline to three bytes.
+        let scores = try await client.journeySupport([pair, pair])
+        #expect(scores == [0.8, 0.8])
+        let requests = StubLoader.requests()
+        #expect(requests.count == 2)
+        #expect(requests.allSatisfy { $0.body.count <= SkeletonQuestions.Service.jev.maxRequestBytes })
+
+        StubLoader.start([])
+        await #expect(throws: ScoringClient.Failure.invalidEvidence) {
+            try await client.journeySupport([pair, ("unsupported", String(repeating: "界", count: 50_001))])
+        }
+        await #expect(throws: ScoringClient.Failure.invalidEvidence) {
+            try await client.journeySupport(Array(repeating: pair, count: 9))
+        }
+        #expect(StubLoader.requests().isEmpty)
+    }
+    #endif
+
     #if os(macOS) && (JOURNEY_EVAL || DEBUG)
     @Test func journeyDecisionsAreBatchedAndPairedByID() async throws {
         let reply = Data(#"{"answers":{"s1":{"noul":0.91},"s0":{"noul":0.08}}}"#.utf8)

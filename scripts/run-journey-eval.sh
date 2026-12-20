@@ -7,7 +7,15 @@ q="$PWD/.build/journey-eval"
 app="$q/Cairn.app/Contents/MacOS/codeinsight-app"
 width="${JOURNEY_CONCURRENCY:-10}"
 phase="${1:-help}"
-runs="${JOURNEY_RUNS:-$q/runs}"
+arms=A,B,C
+default_runs="$q/runs"
+case "$phase" in
+    v12|v12-judge|v12-report)
+        arms=A,D,E
+        default_runs="$q/runs-v12"
+        ;;
+esac
+runs="${JOURNEY_RUNS:-$default_runs}"
 mkdir -p "$runs"
 common=(--projects "$q/projects" --runs "$runs")
 prepare_jobs() {
@@ -26,18 +34,26 @@ case "$phase" in
         prepare_jobs B,C BC
         dispatch generate BC
         ;;
-    judge)
-        python3 -B scripts/journey_judge.py prepare "${common[@]}" --out "$runs/blind.json"
+    v12)
+        if [[ -d "$runs/B" || -d "$runs/C" ]]; then
+            echo "Choose a fresh JOURNEY_RUNS directory for V1.2" >&2
+            exit 64
+        fi
+        prepare_jobs "$arms" ADE
+        dispatch generate ADE
+        ;;
+    judge|v12-judge)
+        python3 -B scripts/journey_judge.py prepare "${common[@]}" --arms "$arms" --out "$runs/blind.json"
         dispatch judge blind
-        python3 -B scripts/journey_judge.py collect "${common[@]}" --out "$runs/retry.json"
+        python3 -B scripts/journey_judge.py collect "${common[@]}" --arms "$arms" --out "$runs/retry.json"
         if [[ "$(cat "$runs/retry.json")" != "[]" ]]; then
             dispatch judge retry
-            python3 -B scripts/journey_judge.py collect "${common[@]}" --out "$runs/remaining.json"
+            python3 -B scripts/journey_judge.py collect "${common[@]}" --arms "$arms" --out "$runs/remaining.json"
         fi
         ;;
-    report) ;;
-    *) echo "Usage: $0 baseline|compare|judge|report (only report is offline)" >&2; exit 64 ;;
+    report|v12-report) ;;
+    *) echo "Usage: $0 baseline|compare|judge|report|v12|v12-judge|v12-report (reports are offline)" >&2; exit 64 ;;
 esac
 if [[ "$phase" != baseline ]]; then
-    python3 -B scripts/journey_score.py "${common[@]}"
+    python3 -B scripts/journey_score.py "${common[@]}" --arms "$arms"
 fi

@@ -1,7 +1,10 @@
 """Run with python3 scripts/test_journey_score.py."""
+from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -32,6 +35,48 @@ class ScoringTests(unittest.TestCase):
             "steps": [dict(path=self.file.name, startLine=2, endLine=2, title="input", explanation="…", connection="…")],
             "contentIDs": {self.file.name: {"algorithm": 1, "bytes": list(hashlib.sha256(raw).digest())}},
         }
+
+    def test_balanced_generation_order_and_no_reference_leakage(self):
+        gold = self.gold / "project.json"
+        sample = json.loads(gold.read_text())[0]
+        gold.write_text(json.dumps([dict(sample, id=f"q{i}", question=f"Question {i}") for i in range(30)]))
+        out = self.root / "jobs.json"
+        subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("journey_jobs.py")),
+                        "--gold", str(self.gold), "--projects", str(self.root), "--runs", str(self.root),
+                        "--arms", "A,D,E", "--out", str(out)], check=True, capture_output=True)
+        jobs = json.loads(out.read_text())
+        self.assertEqual(len(set(j["output"] for j in jobs)), 270)
+        firsts = defaultdict(set)
+        for offset in range(0, len(jobs), 90):
+            orders = Counter()
+            for i in range(offset, offset + 90, 3):
+                group = jobs[i:i + 3]
+                self.assertEqual({j["arm"] for j in group}, {"A", "D", "E"})
+                self.assertEqual(len({j["question"] for j in group}), 1)
+                for job in group:
+                    self.assertEqual(set(job), {"project", "arm", "question", "output"})
+                    self.assertRegex(job["question"], r"^Question [0-9]+$")
+                orders[tuple(j["arm"] for j in group)] += 1
+                firsts[group[0]["question"]].add(group[0]["arm"])
+            self.assertEqual(sorted(orders.values()), [5] * 6)
+        self.assertTrue(all(len(arms) == 3 for arms in firsts.values()))
+
+    def test_extra_metrics_use_only_reported_successes(self):
+        for i, fields in enumerate([{}, dict(planSeconds=0, extraReads=3, checkedClaims=8, weakClaims=1,
+                                             decisionSeconds=1.1, revised=True, planFallback=False),
+                                     dict(planSeconds=3, revised=False)], 1):
+            target = self.root / "E/q" / str(i)
+            target.mkdir(parents=True)
+            (target / "result.json").write_text(json.dumps(dict(status="ok", arm="E", seconds=6,
+                                                                  route=self.route, **fields)))
+        result = score.report(self.tasks, ["A", "D", "E"], 3, self.root, self.root)
+        stats = result["arms"]["E"]
+        self.assertEqual(stats["ok"], 3)
+        self.assertEqual(stats["eligible"]["weakClaims"], 1)
+        self.assertEqual(stats["mean"]["planSeconds"], 1.5)
+        self.assertEqual(stats["mean"]["revised"], .5)
+        self.assertEqual(stats["mean"]["planFallback"], 0)
+        self.assertIn("|E|1.50|3.00|8.00|1.00|1.10|50.0%|0.0%|", score.markdown(result))
 
     def test_partial_alternative_hit_and_failed_semantic_review(self):
         location = self.root / "A/q/1"

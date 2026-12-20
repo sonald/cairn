@@ -1068,3 +1068,17 @@
 "journey.restart" = "Start over";
 "journey.tooLong" = "Shorten the question to 4 KiB or less.";
 "journey.actions" = "Journey actions";
+
+"journey.strategy.original" = "Original";
+"journey.strategy.planned" = "Planned search";
+"journey.strategy.checked" = "Planned search + Jev checks";
+"journey.jev.setup" = "Set up a Jev key in AI Settings…";
+"journey.jev.confirm" = "Enable TypeSafe Jev checks?";
+"journey.jev.enable" = "Enable Jev checks";
+"journey.jev.notice" = "Only this mode sends cited code and explanations to TypeSafe Jev using the Jev key saved in AI Settings. Jev screens evidence once per journey. Revisions are not checked again, and accuracy is not guaranteed.";
+"journey.jev.failed" = "Jev could not verify the journey. Check your key and connection, or choose another mode.";
+"journey.stage.planning" = "Planning the search…";
+"journey.stage.reading" = "Reading source files…";
+"journey.stage.checking" = "Checking claims with TypeSafe Jev…";
+"journey.stage.revising" = "Revising the journey…";
+"journey.jev.summary" = "Cited code and explanations go to TypeSafe Jev for one check before revision.";

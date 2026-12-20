@@ -10,6 +10,9 @@ struct JourneyView: View {
     var active = false
     var exploring = false
     var pending = false
+    @State private var strategy: AIJourneyModel.Strategy = .original
+    @State private var hasJev = false
+    @State private var confirmJev = false
     @State private var question = ""
     @State private var composing = false
     @State private var missingContext = false
@@ -32,11 +35,15 @@ struct JourneyView: View {
                         Button(localized("guide.stop")) { model.cancel() }
                             .accessibilityIdentifier("journey.stop")
                     }
+                    if let stage = model.stage {
+                        Text(localized("journey.stage." + stage)).font(.callout.weight(.medium))
+                    }
                     Text(model.runningStep.map { AITurnView.describe($0, running: true) }
                          ?? model.steps.last.map { AITurnView.describe($0) }
                          ?? localized("ai.status.thinking"))
                         .font(.callout).foregroundStyle(.secondary).lineLimit(2)
                 } else {
+                    strategyMenu
                     status
                     if composing || model.journey == nil { composer }
                 }
@@ -51,16 +58,60 @@ struct JourneyView: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .onAppear { refreshJevAvailability() }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            refreshJevAvailability()
+        }
+        .alert(localized("journey.jev.confirm"), isPresented: $confirmJev) {
+            Button(localized("app.cancel"), role: .cancel) {}
+            Button(localized("journey.jev.enable")) {
+                if AIKeychain.jev.exists() { strategy = .checked }
+            }
+        } message: {
+            Text(localized("journey.jev.notice"))
+        }
         .onChange(of: model.isStale) {
             if model.isStale { panel?.hideReaderNote() }
         }
         .onChange(of: model.snapshot?.root) {
+            confirmJev = false
+            strategy = .original
             question = ""
             composing = false
             missingContext = false
         }
         .onChange(of: model.journey?.id) {
             if model.state == .done { question = "" }
+        }
+    }
+
+    // Check only item attributes. The scoring client reads the key on demand.
+    private func refreshJevAvailability() {
+        hasJev = AIKeychain.jev.exists()
+    }
+
+    private var canGenerate: Bool { blocker == nil && (strategy != .checked || hasJev) }
+
+    private var strategyMenu: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Menu {
+                Button(localized("journey.strategy.original")) { strategy = .original }
+                Button(localized("journey.strategy.planned")) { strategy = .planned }
+                Button(localized("journey.strategy.checked")) { confirmJev = true }
+                    .disabled(!hasJev)
+                if !hasJev {
+                    Divider()
+                    Button(localized("journey.jev.setup")) { panel?.onShowSettings?() }
+                }
+            } label: {
+                Label(localized("journey.strategy." + strategy.rawValue), systemImage: "slider.horizontal.3")
+            }
+            .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
+            .accessibilityIdentifier("journey.strategy")
+            if strategy == .checked {
+                Text(localized(hasJev ? "journey.jev.summary" : "journey.jev.setup"))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
@@ -96,7 +147,7 @@ struct JourneyView: View {
                     Button(localized("journey.freeze")) { panel?.onFreeze?() }
                         .disabled(!canOpen).accessibilityIdentifier("journey.freeze")
                     Button(localized("guide.regenerate")) { generate(route.question) }
-                        .disabled(blocker != nil).accessibilityIdentifier("journey.regenerate")
+                        .disabled(!canGenerate).accessibilityIdentifier("journey.regenerate")
                     Divider()
                     Text(localizedFormat("guide.written", route.model,
                                          route.createdAt.formatted(date: .abbreviated, time: .shortened)))
@@ -127,6 +178,7 @@ struct JourneyView: View {
 
     private func reason(_ message: String) -> String {
         switch message {
+        case "decisionFailed": localized("journey.jev.failed")
         case "questionTooLong": localized("journey.tooLong")
         case "noDraft": localized("journey.noDraft")
         case "stale": localized("journey.stale")
@@ -145,7 +197,7 @@ struct JourneyView: View {
             Text(message).lineLimit(3).help(message).font(.callout).textSelection(.enabled)
             Spacer()
             Button(localized("journey.retry")) { generate(model.question) }
-                .disabled(blocker != nil || model.question.isEmpty)
+                .disabled(!canGenerate || model.question.isEmpty)
                 .accessibilityIdentifier("journey.retry")
         }
     }
@@ -171,7 +223,7 @@ struct JourneyView: View {
                 Spacer()
                 Button(localized("journey.generate")) { generate(question) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(blocker != nil || question.utf8.count > 4096 || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!canGenerate || question.utf8.count > 4096 || question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .accessibilityIdentifier("journey.generate")
             }
             .controlSize(.small)
@@ -181,13 +233,14 @@ struct JourneyView: View {
     }
 
     private func generate(_ text: String) {
-        guard blocker == nil, !model.state.isRunning else { return }
+        if strategy == .checked { refreshJevAvailability() }
+        guard canGenerate, !model.state.isRunning else { return }
         panel?.onJourneyDismiss?()
         composing = false
         missingContext = false
         question = text
         let chinese = Bundle.module.preferredLocalizations.first?.hasPrefix("zh") == true
-        model.generate(question: text, language: chinese ? "Simplified Chinese" : "English")
+        model.generate(question: text, language: chinese ? "Simplified Chinese" : "English", strategy: strategy)
     }
 
     private func routeBody(_ route: Journey) -> some View {

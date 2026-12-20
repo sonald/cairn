@@ -149,6 +149,7 @@ COSTS = ["seconds", "tools", "rounds", "inputTokens", "outputBytes", "prefetchSe
 PROXIES = ["coverage", "contained", "endpoints", "unmatched"]
 SEMANTIC = ["support", "relevance", "link", "facts", "severe"]
 DIAGNOSTIC = ["prefetchCount", "prefetchGold", "prefetchOverlap", "prefetchFull"]
+STAGES = ["planSeconds", "extraReads", "checkedClaims", "weakClaims", "decisionSeconds", "revised", "planFallback"]
 BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, OSError)
 
 
@@ -165,13 +166,28 @@ def score(folder, task, projects):
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError(f"invalid {key}")
                 row[key] = value
+        for key in STAGES:
+            value = raw.get(key)
+            if value is None:
+                continue
+            if key in ("revised", "planFallback"):
+                valid = type(value) is bool
+            elif key.endswith("Seconds"):
+                valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
+            else:
+                valid = type(value) is int and value >= 0
+            if not valid:
+                raise ValueError(f"invalid {key}")
+            row[key] = value
+        if "checkedClaims" in row and row.get("weakClaims", 0) > row["checkedClaims"]:
+            raise ValueError("weak claims exceed checked claims")
         if raw["status"] != "ok":
             row.update(status=raw["status"], error=raw.get("error"))
             return row
         if row["seconds"] <= 0:
             raise ValueError("invalid duration")
         metrics = evidence(raw["route"], task, projects / task["project"])
-        if raw.get("arm") in ("B", "C") and "prefetched" in raw:
+        if raw.get("arm") in ("B", "C", "D", "E") and "prefetched" in raw:
             metrics.update(prefetch_metrics(raw["route"], task, raw["prefetched"]))
     except BAD_DATA as error:
         row.update(status="invalid", error=str(error))
@@ -189,13 +205,14 @@ def score(folder, task, projects):
 def summarize(rows):
     valid = [r for r in rows if r["ok"]]
     values = lambda k: [r[k] for r in valid if r.get(k) is not None]
+    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES if values(key)]
     times = values("seconds")
     lines = [size for r in valid for size in r["lines"]]
     return {
         "planned": len(rows), "ok": len(valid), "judged": sum(r["judged"] for r in rows),
         "statuses": dict(Counter(r["status"] for r in rows)),
-        "eligible": {k: len(values(k)) for k in COSTS + PROXIES + SEMANTIC + DIAGNOSTIC},
-        "mean": {k: mean(values(k)) if values(k) else None for k in COSTS + PROXIES + SEMANTIC + DIAGNOSTIC},
+        "eligible": {k: len(values(k)) for k in metrics},
+        "mean": {k: mean(values(k)) if values(k) else None for k in metrics},
         "p50": quantile(times, 0.5), "p90": quantile(times, 0.9),
         "coverageAll": mean(r.get("coverage", 0) for r in rows),
         "steps": len(lines), "linesP90": quantile(lines, 0.9),
@@ -276,6 +293,16 @@ def markdown(data):
         out.append(f"|{arm}|{s['judged']} / {s['ok']}|"
                    + "|".join(show(s["mean"][k], True) for k in SEMANTIC[:-1]) + f"|{flags}|")
     out.extend(["", "只纳入存在且格式有效的 judge.json。逐条路线先算步骤或事实比例，再算平均。衔接不含最后一步，单步路线无该项。模型判断仍需抽检。", ""])
+    if {"D", "E"} & data["arms"].keys():
+        out.extend(["## 检索与修订诊断", "",
+                    "|组别|规划秒|补读段数|核验断言数|证据弱的断言数|决策秒|修订率|规划回退率|",
+                    "|---|---|---|---|---|---|---|---|"])
+        for arm, summary in data["arms"].items():
+            if arm in ("D", "E"):
+                values = [show(summary["mean"].get(k), k in ("revised", "planFallback")) for k in STAGES]
+                out.append(f"|{arm}|" + "|".join(values) + "|")
+        out.extend(["", "A 为同期原版，D 加入检索规划、并行召回和补读，E 在 D 上加入断言核验与至多一次修订。"
+                    "按成功且上报该项的运行取均值，未上报不作零处理。决策分数不参与盲评。", ""])
     if any(s["eligible"]["prefetchCount"] for s in data["arms"].values()):
         out.extend(["## 预读诊断", "",
                     "|组别|样本|平均预读段数|参考事实行命中|与最终步骤相交|完整覆盖最终步骤|",
@@ -323,8 +350,8 @@ def main():
         return
     arms = args.arms.split(",")
     if (not args.runs or not args.runs.is_dir() or args.repeats < 1
-            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C"}):
-        parser.error("Provide --runs DIR, distinct A,B,C arms and a positive repeat count")
+            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E and a positive repeat count")
     data = report(tasks, arms, args.repeats, args.projects, args.runs)
     directory = args.output or args.runs
     directory.mkdir(parents=True, exist_ok=True)

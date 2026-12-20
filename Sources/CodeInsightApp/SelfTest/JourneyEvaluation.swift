@@ -53,7 +53,7 @@ enum JourneyEvaluation {
                                     try await evaluateAnswer(job.question, helper: helper, directory: dir)
                                 } else {
                                     guard let path = job.project, let snapshot = snapshots[path],
-                                          let arm = job.arm, ["A", "B", "C"].contains(arm) else { exit(64) }
+                                          let arm = job.arm, ["A", "B", "C", "D", "E"].contains(arm) else { exit(64) }
                                     if try await generate(job, arm: arm, in: snapshot, directory: dir, settings: settings) {
                                         halted = true
                                     }
@@ -83,11 +83,12 @@ enum JourneyEvaluation {
         var warm = 0.0, jev = 0.0, count = 0, ranges: [String] = []
         var status = "error", failure = "", halt = false
         do {
-            if arm != "A" {
+            if arm == "B" || arm == "C" {
                 (count, jev, ranges) = try await writer.prepareReads(question: job.question, jev: arm == "C")
                 warm = clock.systemUptime - start
             }
-            writer.generate(question: job.question, language: "Simplified Chinese")
+            writer.generate(question: job.question, language: "Simplified Chinese",
+                            strategy: arm == "E" ? .checked : arm == "D" ? .planned : .original)
             while writer.state.isRunning && clock.systemUptime - start < 240 {
                 try await Task.sleep(for: .milliseconds(50))
             }
@@ -112,6 +113,8 @@ enum JourneyEvaluation {
             "model": settings.model, "arm": arm, "timestamp": Date().timeIntervalSince1970,
             "trace": writer.steps.map { ["kind": $0.kind.rawValue, "count": $0.count ?? -1] as [String: Any] }
         ]
+        result.merge(writer.evaluation) { _, new in new }
+        if let duration = writer.evaluation["decisionSeconds"] { result["jevSeconds"] = duration }
         if let route = writer.journey, status == "ok" {
             result["route"] = try JSONSerialization.jsonObject(with: JSONEncoder().encode(route))
         }

@@ -146,8 +146,8 @@ def main():
     args = parser.parse_args()
     arms = args.arms.split(",")
     if (not args.runs.is_dir() or args.repeats < 1 or len(arms) != len(set(arms))
-            or not set(arms) <= {"A", "B", "C"}):
-        parser.error("Provide --runs DIR, distinct A,B,C arms and a positive repeat count")
+            or not set(arms) <= {"A", "B", "C", "D", "E"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E and a positive repeat count")
     tasks = load_gold(args.gold, args.projects)
     jobs, counts = [], Counter()
     for arm in arms:
