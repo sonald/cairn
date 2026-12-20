@@ -254,6 +254,22 @@ func clearThenApplySettingsKeepsStorageEmpty() throws {
 
 @MainActor
 @Test
+func journeySelectsTheFullSourceAcrossFolds() throws {
+    let source = "fn first() {\n    print!(\"你好\");\n}\nfn second() {\n    first();\n}\n"
+    let file = URL(fileURLWithPath: "/journey.rs")
+    let document = try DocumentLoader(source: { _ in Array(source.utf8) }).load(file: file).document
+    let reader = ReaderTextView()
+    reader.display(document: document, fileURL: file)
+    let folds = document.foldRegions.filter { $0.kind == .declaration }
+    try #require(folds.count == 2)
+    for fold in folds { try #require(reader.toggleFold(id: fold.id)) }
+    let range = ByteRange(lowerBound: 0, upperBound: UInt32(source.utf8.count))
+    try #require(reader.revealSearchMatch(range: range, revealEntireRange: true))
+    #expect(reader.selectedSourceText == source)
+}
+
+@MainActor
+@Test
 func bookmarkMarkersAggregateLabelsProjectFoldedLinesAndClearWithDocument() throws {
     let source = """
         fn outer() {

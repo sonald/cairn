@@ -1,0 +1,143 @@
+@testable import CodeInsightAI
+import CodeInsightCore
+import Foundation
+import Testing
+
+/// Only the provider is scripted. The helper, read tools, submission feedback,
+/// background verifier and on-disk store are the ones used by the app.
+@MainActor
+struct AIJourneyTests {
+    private let harness = AIConversationTests()
+
+    private func reply(_ name: String, _ arguments: [String: Any]) throws -> FakeProvider.Reply {
+        try .init(body: harness.toolUse(name, arguments, id: UUID().uuidString))
+    }
+
+    private func submit(path: String = "a.txt", end: Int = 9) throws -> FakeProvider.Reply {
+        let steps: [[String: Any]] = [
+            ["path": path, "startLine": 1, "endLine": end, "title": "Input",
+             "explanation": "The input starts here.", "connection": "Compare with the output."],
+            ["path": "b.txt", "startLine": 1, "endLine": 1, "title": "Output",
+             "explanation": "The output is beta.", "connection": "This is the result.", "followUp": "Why beta?"],
+        ]
+        return try reply("submit_journey", ["steps": steps])
+    }
+
+    private func model(_ fixture: AIConversationTests.Fixture, _ provider: FakeProvider) -> AIJourneyModel {
+        AIJourneyModel(
+            helper: { try fixture.helpers.get() },
+            settings: { AIProviderSettings(wireProtocol: .anthropic, baseURL: "http://127.0.0.1:\(provider.port)", model: "fixture") },
+            apiKey: { "test-key" },
+            directory: fixture.snapshot.root.appendingPathComponent("journeys")
+        )
+    }
+
+    @Test func onlyCoveredLinesCanBeSavedAndReopened() async throws {
+        let provider = try FakeProvider(replies: [
+            reply("read", ["path": "b.txt"]),
+            submit(), // unread
+            reply("read", ["path": "a.txt", "end_line": 4]),
+            reply("read", ["path": "a.txt", "start_line": 6, "end_line": 100]),
+            submit(), // hole at line 5
+            reply("read", ["path": "a.txt", "start_line": 5, "end_line": 5]),
+            submit(end: 10), // trailing newline is not a tenth line
+            submit(path: "../a.txt"),
+            submit(),
+        ])
+        defer { provider.stop() }
+        guard let f = try harness.fixture(provider: provider, wire: .anthropic) else { return }
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let file = f.snapshot.url(of: "a.txt")
+        let text = String(repeating: "alpha\n", count: 8) + String(repeating: "z", count: 500) + "\n"
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        let writer = model(f, provider)
+        writer.show(f.snapshot)
+        writer.generate(question: "Compare both files", language: "English")
+        try await harness.waitUntil { !writer.state.isRunning }
+        try #require(writer.state == .done)
+        let saved = try #require(writer.journey)
+        let requests = provider.requests
+        try #require(requests.count == 9)
+        // The last line exceeds the normal preview limit. Every byte cited
+        // in the final step must also have reached the provider.
+        let payload = try JSONSerialization.data(withJSONObject: requests[4].json)
+        #expect(String(decoding: payload, as: UTF8.self).contains(String(repeating: "z", count: 500)))
+        for i in [2, 5, 7, 8] {
+            let messages = try #require(requests[i].json["messages"] as? [[String: Any]])
+            let blocks = try #require(messages.last?["content"] as? [[String: Any]])
+            #expect(blocks.last?["type"] as? String == "tool_result")
+            let feedback = try #require(blocks.last?["content"] as? String)
+            #expect(!feedback.isEmpty)
+        }
+        let expected = try #require(saved.contentIDs["a.txt"])
+        #expect(try f.snapshot.verifiedBytes(of: "a.txt", expected: expected) == Array(text.utf8))
+        writer.advance(to: 1)
+
+        let reader = model(f, provider)
+        reader.show(f.snapshot)
+        try await harness.waitUntil { !reader.isVerifying }
+        #expect(!reader.isStale)
+        #expect(reader.journey?.id == saved.id)
+        #expect(reader.journey?.index == 1)
+        // Change only the part beyond the read tool's display limit.
+        try (text.dropLast(2) + "x\n").write(to: file, atomically: true, encoding: .utf8)
+        let reopened = model(f, provider)
+        reopened.show(f.snapshot)
+        try await harness.waitUntil { !reopened.isVerifying }
+        #expect(reopened.isStale)
+        #expect(reopened.journey?.id == saved.id)
+        #expect(throws: (any Error).self) { try f.snapshot.verifiedBytes(of: "a.txt", expected: expected) }
+    }
+
+    @Test func cancelledReadsCannotAuthorizeTheNextDraft() async throws {
+        let reads = FakeProvider.Reply(body: FakeProvider.fixture("anthropic-1-tools"))
+        let provider = try FakeProvider(replies: [
+            reads, .init(body: FakeProvider.fixture("anthropic-2-answer"), hangAfterEvents: 1),
+            submit(end: 1), reads, submit(end: 1),
+        ])
+        defer { provider.stop() }
+        guard let f = try harness.fixture(provider: provider, wire: .anthropic) else { return }
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.show(f.snapshot)
+        writer.generate(question: "First", language: "English")
+        try await harness.waitUntil { provider.requests.count == 2 }
+        writer.cancel()
+        #expect(writer.state == .cancelled)
+        #expect(writer.journeys.isEmpty)
+        writer.generate(question: "Second", language: "English")
+        try await harness.waitUntil { !writer.state.isRunning }
+        #expect(writer.state == .done)
+        #expect(provider.requests.count == 5)
+        #expect(writer.journeys.map(\.question) == ["Second"])
+    }
+
+    @Test func changingTheSourceBetweenReadAndSubmitCannotReplaceAGoodDraft() async throws {
+        let reads = FakeProvider.Reply(body: FakeProvider.fixture("anthropic-1-tools"))
+        let provider = try FakeProvider(replies: [reads, submit(end: 1), reads, submit(end: 1)])
+        defer { provider.stop() }
+        guard let f = try harness.fixture(provider: provider, wire: .anthropic) else { return }
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        // The fourth request is sent only once the second run has read both
+        // files. Keep the same line count to make identity the deciding check.
+        let snapshot = AISnapshot(root: f.snapshot.root, revision: nil, id: nil, files: ["a.txt", "b.txt"],
+                                  source: { url in
+            if url.lastPathComponent == "a.txt", provider.requests.count >= 4 { return Array("omega\n".utf8) }
+            return Array(try Data(contentsOf: url))
+        }, sessions: [])
+        let writer = model(f, provider)
+        writer.show(snapshot)
+        writer.generate(question: "First", language: "English")
+        try await harness.waitUntil { !writer.state.isRunning }
+        let original = try #require(writer.journey)
+        writer.generate(question: "Second", language: "English")
+        try await harness.waitUntil { !writer.state.isRunning }
+        #expect(provider.requests.count == 4)
+        #expect(writer.journey?.id == original.id)
+        let reader = model(f, provider)
+        reader.show(snapshot)
+        try await harness.waitUntil { !reader.isVerifying }
+        #expect(reader.journeys.map(\.id) == [original.id])
+        #expect(reader.isStale)
+    }
+}

@@ -433,7 +433,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
     private var remoteRead: (file: URL, snapshot: SnapshotID?, mode: LanguageMode?, task: Task<Void, Never>)?
-    private var afterRemoteRead: (() -> Void)?
+    private var afterRemoteRead: ((Bool) -> Void)?
     private var loadedRemoteGeneration: UInt64?
 
     private func cancelRemoteRead() {
@@ -2441,6 +2441,34 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     var selectedSourceText: String? { isShowingSkeleton ? nil : textView.selectedSourceText }
     func focusText() { view.window?.makeFirstResponder(isShowingSkeleton ? skeletonReader?.view : textView.view) }
+    var journeyContext: (file: URL, span: ReaderTextView.SourceSpan)? {
+        guard !isShowingSkeleton, let file = displayedFile, displayedDocument != nil,
+              let span = textView.selectedSourceSpan ?? textView.caretSymbolSpan else { return nil }
+        return (file, span)
+    }
+
+    func whenDisplayed(_ action: @escaping (Bool) -> Void) {
+        if remoteRead != nil { afterRemoteRead = action }
+        else { action(true) }
+    }
+
+    /// Prose and rich previews have different coordinates. Use their original
+    /// source for a cited range, after checking the actual preview's identity.
+    func revealJourney(_ range: ByteRange, in file: URL, bytes: [UInt8], expected: ContentID) -> Bool {
+        guard displayedFile?.standardizedFileURL == file.standardizedFileURL else { return false }
+        if displayedDocument?.contentID == expected {
+            if isShowingSkeleton { setReadingHeightLevel(.full) }
+            return textView.revealSearchMatch(range: range, revealEntireRange: true)
+        }
+        guard previewContentID == expected else { return false }
+        if previewReader == nil {
+            clearPreview()
+            displayCodePreview(file, bytes: bytes, format: nil)
+            previewContentID = expected
+        }
+        return previewReader?.revealSearchMatch(range: range, revealEntireRange: true) == true
+    }
+
     func revealProjectSearchMatch(_ range: ByteRange, expectedContentID: ContentID?) {
         guard let expectedContentID, displayedDocument?.contentID == expectedContentID else { return }
         // A match is exact text: the source shows it, so Overview leaves to Full.
@@ -2553,6 +2581,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     func selfTestActivate(at byteOffset: UInt32) -> Int {
         textView.activate(atByteOffset: byteOffset)
     }
+    var selfTestJourneySelection: String? { (previewReader ?? textView).selectedSourceText }
+
     var selfTestPrimarySelectionRange: NSRange? {
         textView.primarySelectionRange
     }
@@ -2888,6 +2918,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         // Configuration, templates, scripts and unsupported source read as
         // code in a reader of their own: font, palette and folding, without
         // the source reader's navigation, outline or Exact.
+        displayCodePreview(file, bytes: bytes, format: format)
+    }
+
+    private func displayCodePreview(_ file: URL, bytes: [UInt8], format: TextFormat?) {
         let reader = ReaderTextView(settings: previewSettings, derivedDataStore: previewDerivedDataStore)
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
@@ -3222,7 +3256,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 self.afterRemoteRead = nil
                 self.displayLoaded(file, snapshotID: snapshotID, source: { _ in try result.get() },
                                    languageMode: languageMode)
-                if case .success = result { resume?() }
+                resume?((try? result.get()) != nil)
             }
             remoteRead = (file, snapshotID, languageMode, task)
             return
@@ -3424,7 +3458,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             languageMode: languageMode
         )
         if remoteRead != nil {
-            afterRemoteRead = { [weak self] in self?.revealLoaded(byteOffset) }
+            afterRemoteRead = { [weak self] success in if success { self?.revealLoaded(byteOffset) } }
             return
         }
         revealLoaded(byteOffset)
@@ -3458,7 +3492,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         selectionByteOffset: UInt32?
     ) {
         if remoteRead != nil {
-            afterRemoteRead = { [weak self] in
+            afterRemoteRead = { [weak self] success in
+                guard success else { return }
                 self?.restoreReadingPosition(scrollByteOffset: scrollByteOffset, selectionByteOffset: selectionByteOffset)
             }
             return

@@ -3512,12 +3512,26 @@ public final class ReaderTextView {
     }
 
     /// Reuses the reader's projection when selecting a project-search hit.
-    public func revealSearchMatch(range: ByteRange) {
+    @discardableResult
+    public func revealSearchMatch(range: ByteRange, revealEntireRange: Bool = false) -> Bool {
         clearProjectionSelection()
         invalidateReflowSequence()
         if isFocusMode { _ = followFocusForExplicitNavigation(to: range.lowerBound) }
         else { _ = unfoldAncestors(containing: range.lowerBound) }
-        guard let displayRange = displayMap?.project(byteRange: range)?.visible.first else { return }
+        // A journey can cross several nested/sibling folds. Open only the
+        // intersecting bodies, so the selection never stops at the first fold.
+        if revealEntireRange, displayMap?.project(byteRange: range)?.folds.isEmpty == false {
+            if isFocusMode { _ = exitFocusMode() }
+            guard let document = displayedDocument else { return false }
+            _ = applyFoldMutation { overrides in
+                for region in document.foldRegions where region.bodyRange.overlaps(range) {
+                    ReadingPlan.setFold(region.id, folded: false, baseline: baselineFoldIDs, overrides: &overrides)
+                }
+            }
+        }
+        guard let projected = displayMap?.project(byteRange: range),
+              !revealEntireRange || projected.folds.isEmpty,
+              let displayRange = projected.visible.first else { return false }
         primarySelectionRange = nil
         pendingOccurrenceActivation = nil
         view.selectedTextAttributes = nativeSelectedTextAttributes
@@ -3525,6 +3539,7 @@ public final class ReaderTextView {
         updateCurrentLine(byteOffset: range.lowerBound)
         view.scrollRangeToVisible(displayRange)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { view.showFindIndicator(for: displayRange) }
+        return true
     }
 
     public func captureVisibleDecorationState() {

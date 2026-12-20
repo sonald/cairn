@@ -316,6 +316,38 @@ func semanticNavigationRejectsDeletedInvalidUTF8AndOutOfRangeTargets() async thr
 
 @MainActor
 @Test
+func journeyWithdrawnWhileValidatingCannotReplaceReader() async throws {
+    let source = "pub fn target() {}\n"
+    let root = try temporaryProject(["target.rs": source, "origin.rs": "fn main() {}"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = AppModel(indexService: FailingIndexService())
+    model.openProject(root: root)
+    try #require(await testWaitUntil("journey project") { model.fileTree != nil })
+    let origin = root.appendingPathComponent("origin.rs")
+    model.navigate(to: origin)
+    let generation = model.navigationGeneration
+    let request = NavigationRequest(
+        destination: SourceDestination(
+            file: root.appendingPathComponent("target.rs"),
+            byteOffset: 0, expectedContentID: ContentID.sha256(of: Array(source.utf8))
+        ),
+        cause: .historyReplay, policy: .replay
+    )
+    var active = true
+    var completed = false
+    model.navigate(request, stillWanted: { active }) { committed in
+        #expect(committed == nil)
+        completed = true
+    }
+    active = false
+    try #require(await testWaitUntil("withdrawn replay finished") { completed })
+    #expect(model.selectedFile == origin.standardizedFileURL)
+    #expect(model.navigationGeneration == generation)
+    #expect(model.staleIndexNotice == nil)
+}
+
+@MainActor
+@Test
 func semanticValidationCannotPublishAfterNewerNavigationOrProjectSwitch() async throws {
     let source = "pub fn target() -> i32 { 42 }\n"
     let first = try temporaryProject([

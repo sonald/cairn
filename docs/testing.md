@@ -83,3 +83,11 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 新增测试必须能说清：它保护什么长期不变量或真实风险，为什么现有集成/属性测试不能覆盖，以及它失败后会改变什么决策。修复 bug 优先把最小反例放入已有机制测试；只有需要独立环境或不同失败边界时才新增用例/文件。属性测试的参照必须独立于被测算法，随机输入必须可复现。
 
 不要为可逆的小调整增加实现镜像，不为增加数量复制语言、主题、按钮组合。测试删除后若失去唯一的真实故障防护，应保留或提升那一条检查；不能用“以后补 E2E”掩盖已经知道的高风险缺口。
+
+## Code Journey on macOS
+
+在指定工具链上先执行 `bash scripts/check-toolchain.sh`，再执行 `bash scripts/ci.sh static app reader`。单独回归时先运行 `bash scripts/build-ai-helper.sh`，再运行 `swift test --no-parallel --filter '[Jj]ourney'`。
+
+集成测试从 Cairn 和 SwiftPM 检出的 swift-argument-parser 复制相关文件到临时项目，打开屏幕外原生窗口，使用实际 Rust helper 和本机模拟 OpenAI 服务。覆盖取消、失败重试、项目搜索、源码高亮、导航历史、支线返回、退出、冻结、恢复及引用变动后的拒跳。AI 层另用模拟 Anthropic 服务检查退稿修正和读取后内容变化。
+
+手动复现时用一个尚不存在的目录运行 `python3 scripts/journey-provider.py --fixture cairn --project /tmp/journey-demo`。在独立开发包中打开副本，选择 OpenAI 兼容服务，填入脚本打印的地址和模型 `journey-cairn`。在问题前加 `[wait]` 测停止，加 `[fail-once]` 测重试。切换到命令行解析项目时用 `--fixture parser` 和模型 `journey-parser`。结束后停止本地服务。回放只验证交互和数据流，无法评价真实模型的选点和解释质量。

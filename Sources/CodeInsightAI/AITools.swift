@@ -25,6 +25,16 @@ public struct AISnapshot: Sendable {
     public let id: SnapshotID?
     let files: [String]
     private let fileSet: Set<String>
+    private var textSnapshot: (any Snapshot)?
+    private(set) var isJourney = false
+    var journeySource: (any Snapshot)? { isJourney ? textSnapshot : nil }
+
+    func forJourney() -> Self {
+        var copy = self
+        copy.isJourney = true
+        return copy
+    }
+
     private let source: DocumentLoader.ContentSource?
     private let sessions: [(EngineSession, QueryContext)]
     /// The window's exact analysis. It follows the reader, not the
@@ -74,6 +84,7 @@ public struct AISnapshot: Sendable {
             sessions: model.querySessions,
             exact: model.exactCoordinator
         )
+        textSnapshot = model.projectSearch.textSnapshot
     }
     #endif
 
@@ -102,6 +113,10 @@ public struct AISnapshot: Sendable {
     /// the snapshot's own reader (a commit's blobs), then the working tree.
     func bytes(of path: String) throws -> [UInt8] {
         guard fileSet.contains(path) else { throw AIToolError("not a file in this snapshot: \(path)") }
+        if let journeySource {
+            if root.isFileURL && revision == nil { try checkLocation(path) }
+            return try journeySource.readBytes(path: path)
+        }
         for (session, _) in sessions {
             // A source that cannot be read back is an error, not a reason
             // to fall back to other bytes.
@@ -111,11 +126,15 @@ public struct AISnapshot: Sendable {
         if let source { return try source(url) }
         // Working tree: the name is in the snapshot, but refuse a path that
         // now leads outside the project through a symlink.
-        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        try checkLocation(path)
+        return Array(try Data(contentsOf: url))
+    }
+
+    private func checkLocation(_ path: String) throws {
+        let resolved = url(of: path).resolvingSymlinksInPath().standardizedFileURL.pathComponents
         guard resolved.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents) else {
             throw AIToolError("not a file in this snapshot: \(path)")
         }
-        return Array(try Data(contentsOf: url))
     }
 
     var querySessions: [(EngineSession, QueryContext)] { sessions }
@@ -150,7 +169,9 @@ public struct AISnapshot: Sendable {
             let dir = session.paths.resolve(profile.projectRoot)
             return "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(session.manifest.files.count) files)"
         }
-        lines.append(units.isEmpty ? "No analyzed languages: search and symbol are unavailable; use read." : "Analyzed: " + units.joined(separator: "; ") + ".")
+        if journeySource != nil { lines.append("Search covers project text, including files without language analysis.") }
+        let unavailable = journeySource != nil ? "No symbol index." : "No analyzed languages: search and symbol are unavailable; use read."
+        lines.append(units.isEmpty ? unavailable : "Analyzed: " + units.joined(separator: "; ") + ".")
         lines.append("Exact analysis (language server): " + AITools.exactSummary(exact, snapshot: self) + ".")
         var directories: [String: Int] = [:]
         var topFiles: [String] = []
@@ -207,6 +228,10 @@ public struct AIEvidence: Sendable, Equatable, Identifiable {
     public let excerpt: String
     /// The trace step that read it, 1-based.
     public let step: Int
+    /// Only read produces this proof, computed from the very bytes that
+    /// supplied the numbered lines (not from the short preview).
+    var readContentID: ContentID? = nil
+    var lineEnds: [UInt32] = []
 }
 
 /// The model's four tools, one per question it asks of the code: what is
@@ -438,8 +463,19 @@ enum AITools {
         let lineCount = lineCount(bytes, table)
         guard lineCount > 0 else { return Outcome(output: "\(file) is empty", count: 0, kind: .read) }
         let first = min(max(start ?? 1, 1), lineCount)
-        let last = min(end.map { max($0, first) } ?? (first + readWindow - 1), first + maxReadLines - 1, lineCount)
-        let lines = (first...last).map { text(ofLine: $0, bytes, table) }
+        var last = min(end.map { max($0, first) } ?? (first + readWindow - 1), first + maxReadLines - 1, lineCount)
+        // Journey evidence covers whole lines. Bound the tool response by
+        // returning fewer lines, never by eliding the middle of a citation.
+        if snapshot.isJourney {
+            let lower = table.lineStarts[first - 1]
+            while last >= first {
+                let upper = last < table.lineStarts.count ? table.lineStarts[last] : UInt32(bytes.count)
+                if upper - lower <= 32_768 { break }
+                last -= 1
+            }
+            guard last >= first else { throw AIToolError("Line \(first) is too large to cite. Choose another range.") }
+        }
+        let lines = (first...last).map { text(ofLine: $0, bytes, table, shorten: !snapshot.isJourney) }
         var header = "\(file) · lines \(first)–\(last) of \(lineCount)"
         if let within = enclosing(file, offset: table.lineStarts[first - 1], in: snapshot) { header += " · in \(within)" }
         var output = header + "\n" + lines.enumerated().map { "\(first + $0.offset)\t\($0.element)" }.joined(separator: "\n")
@@ -447,10 +483,14 @@ enum AITools {
             output += "\n(\(first - 1) lines above, \(lineCount - last) below"
             output += last < lineCount ? "; read(\"\(file)\", start_line: \(last + 1)) continues)" : ")"
         }
-        let evidence = AIEvidence(
+        var evidence = AIEvidence(
             id: "\(step):\(file):\(first)", path: file, startLine: first, endLine: last,
             byteOffset: table.lineStarts[first - 1],
             excerpt: lines.prefix(excerptLines).joined(separator: "\n"), step: step)
+        if snapshot.isJourney {
+            evidence.readContentID = .sha256(of: bytes)
+            evidence.lineEnds = (first...last).map { $0 < table.lineStarts.count ? table.lineStarts[$0] : UInt32(bytes.count) }
+        }
         return Outcome(output: output, count: last - first + 1, evidence: [evidence], kind: .read)
     }
 
@@ -488,13 +528,13 @@ enum AITools {
         return bytes.isEmpty ? 0 : count
     }
 
-    static func text(ofLine line: Int, _ bytes: [UInt8], _ table: LineTable) -> String {
+    static func text(ofLine line: Int, _ bytes: [UInt8], _ table: LineTable, shorten: Bool = true) -> String {
         guard table.lineStarts.indices.contains(line - 1) else { return "" }
         let lower = Int(table.lineStarts[line - 1])
         let upper = line < table.lineStarts.count ? Int(table.lineStarts[line]) : bytes.count
         var text = String(decoding: bytes[lower..<upper], as: UTF8.self)
         while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
-        if text.count > maxLineLength { text = String(text.prefix(maxLineLength)) + "…" }
+        if shorten && text.count > maxLineLength { text = String(text.prefix(maxLineLength)) + "…" }
         return text
     }
 
@@ -541,7 +581,7 @@ enum AITools {
     static func search(_ query: String, isRegex: Bool, path filter: String?, in snapshot: AISnapshot) async throws -> Outcome {
         guard !query.isEmpty else { throw AIToolError("empty query") }
         let sessions = snapshot.querySessions
-        guard !sessions.isEmpty else {
+        guard !sessions.isEmpty || snapshot.journeySource != nil else {
             throw AIToolError("no source files are analyzed (yet), so there is nothing to search; use read")
         }
         let caseSensitive = query.contains { $0.isUppercase }
@@ -552,14 +592,12 @@ enum AITools {
         var total = 0
         var truncated = false
         var searched = 0
-        for (session, context) in sessions {
-            searched += session.manifest.files.count
-            for try await batch in try session.search(
-                parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
-            ) {
+        func consume(_ stream: AsyncThrowingStream<SearchBatch, Error>, from source: any SnapshotContentSource) async throws {
+            searched += source.manifest.files.count
+            for try await batch in stream {
                 if batch.completeness == .truncated { truncated = true }
                 for (pathID, matches) in batch.matchesByPath {
-                    let path = session.paths.resolve(pathID)
+                    guard let path = source.path(for: pathID), snapshot.contains(path) else { continue }
                     guard filter.map({ pathMatches(path, $0) }) ?? true else { continue }
                     perFile[path, default: 0] += matches.count
                     total += matches.count
@@ -569,8 +607,25 @@ enum AITools {
                 }
             }
         }
+        if let tree = snapshot.journeySource {
+            let source = try await ProjectTextSource(snapshot: tree)
+            let context = QueryContext(snapshotID: tree.snapshotID,
+                analysisProfileID: AnalysisProfileID(rawValue: tree.snapshotID.rawValue), generation: 0)
+            try await consume(SnapshotSearchService(source: source).search(
+                parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
+            ), from: source)
+        } else {
+            for (session, context) in sessions {
+                try await consume(session.search(
+                    parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
+                ), from: session)
+            }
+        }
         let scope = filter.map { " under \($0)" } ?? ""
         let lowerBound = truncated ? " (the search stopped early; counts are lower bounds)" : ""
+        if total == 0, snapshot.journeySource != nil {
+            return Outcome(output: "no matches in \(searched) project files\(scope)\(lowerBound)", count: 0)
+        }
         guard total > 0 else {
             return Outcome(output: "no matches for \"\(query)\"\(scope) in the \(searched) analyzed source files"
                 + "\(lowerBound). Non-source files (Markdown, JSON, config) are not searched; read them.", count: 0)

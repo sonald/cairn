@@ -205,8 +205,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private let symbolsPanel = ProjectSymbolsPanel(model: ProjectSymbolsPanelModel())
     private lazy var aiController = AIPanelController(
         conversation: AIConversationModel(hasKey: { AIKeychain.exists() }), appModel: model)
-    private lazy var guideController = GuidePanelController(
-        guides: AIGuideModel(hasKey: { AIKeychain.exists() }), appModel: model)
+    let guideController: GuidePanelController
+    private var journeyOrigin: NavigationRecord?
+    private var journeyLanding: UInt64?
+    private var journeyRequest: UUID?
     /// Screen rects of recently hovered tokens, so the card anchors to the
     /// token it shows even after the pointer moved on.
     private var symbolHoverAnchors: [SymbolHoverModel.Token: NSRect] = [:]
@@ -220,6 +222,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         model: AppModel,
         settings: ReaderSettings,
         offscreen: Bool,
+        journeys: AIJourneyModel = AIJourneyModel(),
         derivedDataStore: ReaderDerivedDataStore = ReaderDerivedDataStore(),
         measuresIdleFootprint: Bool = false,
         recentProjectsStore: RecentProjectsStore = RecentProjectsStore(),
@@ -231,6 +234,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         onShowSettings: @escaping () -> Void = {}
     ) {
         self.model = model
+        guideController = GuidePanelController(
+            guides: AIGuideModel(hasKey: { AIKeychain.exists() }), appModel: model, journeys: journeys)
         readerController = ReaderViewController(derivedDataStore: derivedDataStore)
         secondaryReaderController = ReaderViewController(showsCompareControls: true, derivedDataStore: derivedDataStore)
         currentReaderSettings = settings
@@ -686,6 +691,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             checkpointSessionSynchronously()
         }
         aiController.onShowSettings = { NSApp.sendAction(#selector(AppDelegate.showAISettings(_:)), to: nil, from: nil) }
+        wireJourney()
         guideController.projectPath = { [weak self] url in self?.projectPath(for: url) }
         guideController.onShowSettings = aiController.onShowSettings
         guideController.onAsk = { [weak self] question in
@@ -840,22 +846,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         relationController.onOpen = { [weak self] node in
             self?.open(node)
         }
-        relationController.onOpenReadingSet = {
-            [weak self] title, excerpts, skippedReasons in
-            guard let self else { return }
-            captureActiveTabState()
-            let evictsTab = model.tabStrip.tabs.count == model.tabStrip.maximumCount
-            if evictsTab { model.cancelPendingSessionCheckpoint() }
-            model.openReadingSet(
-                title: title,
-                excerpts: excerpts,
-                skippedReasons: skippedReasons
-            )
-            pendingTabRestore = model.tabStrip.activeTab
-            render()
-            if evictsTab {
-                checkpointSessionSynchronously(allowsPendingTopology: true)
-            }
+        relationController.onOpenReadingSet = { [weak self] title, excerpts, skipped in
+            self?.openFrozenSet(title, excerpts, skipped)
         }
         readerController.onViewReadingSetEvidence = { [weak self, weak model] index in
             guard let self,
@@ -1362,6 +1354,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func selfTestActivateReading(at byteOffset: UInt32) -> Int {
         readerController.selfTestActivate(at: byteOffset)
     }
+    var selfTestJourneySelection: String? { readerController.selfTestJourneySelection }
+
     var selfTestPrimarySelectionRange: NSRange? {
         readerController.selfTestPrimarySelectionRange
     }
@@ -2401,6 +2395,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func beginTeardown(runFinalCheckpoint: Bool) {
         guard !isClosing else { return }
         isClosing = true
+        journeyRequest = nil
+        guideController.journeys.cancel()
         activationObserver.map(NotificationCenter.default.removeObserver)
         keyWindowObserver.map(NotificationCenter.default.removeObserver)
         model.cancelDependencyFetch()
@@ -2615,6 +2611,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// their panel list changed, so heights do not reflow mid-drag; widths
     /// and heights are placed only for zones that appeared or changed.
     private func applyPanelLayout(forceGeometry: Bool = false) {
+        if !isPanelShown(.guide), journeyLanding != nil || journeyRequest != nil { dismissJourney() }
         if contextHasContent { contextOpenedExplicitly = false }
         let searchWasShown = chromes[.search]?.superview != nil
         var desired: [PanelZone: [PanelChromeView]] = [:]
@@ -3214,6 +3211,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         if displayedGeneration != model.generation
             || displayedSnapshotID != model.currentSnapshotID
         {
+            if journeyLanding != nil || journeyRequest != nil { dismissJourney() }
             sidebarController.display(model.fileTree)
             displayedGeneration = model.generation
             displayedSnapshotID = model.currentSnapshotID
@@ -3312,6 +3310,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             pendingRefreshContentID = nil
         }
         if displayedNavigationGeneration != model.navigationGeneration {
+            if journeyLanding != nil, journeyLanding != model.navigationGeneration {
+                journeyRequest = nil
+                updateJourneyNavigation()
+            }
             // Trail and file headers can resize the viewport on first navigation.
             // Settle them before the reader computes its centered destination.
             window?.contentView?.layoutSubtreeIfNeeded()
@@ -3337,13 +3339,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                     if let request = model.activeNavigationRequest {
                         outlineFollowArbitration.apply(request)
                     }
-                    readerController.navigate(
-                        to: file,
-                        byteOffset: offset,
-                        snapshotID: model.currentSnapshotID,
-                        source: selectedSource,
-                        languageMode: selectedLanguageMode
-                    )
+                    // The journey checks the loaded document before moving the caret.
+                    if journeyLanding != model.navigationGeneration || journeyRequest == nil {
+                        readerController.navigate(
+                            to: file,
+                            byteOffset: offset,
+                            snapshotID: model.currentSnapshotID,
+                            source: selectedSource,
+                            languageMode: selectedLanguageMode
+                        )
+                    }
                 }
             }
             displayedNavigationGeneration = model.navigationGeneration
@@ -4249,6 +4254,22 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// ⌃⇧D: the identifier at the caret, in any language.
     var canShowInDocsPanel: Bool { focusedReader.hoverRequestAtSelection() != nil }
 
+    func openFrozenSet(_ title: String, _ excerpts: [ReadingSetExcerpt], _ skippedReasons: [String]) {
+        captureActiveTabState()
+        let evictsTab = model.tabStrip.tabs.count == model.tabStrip.maximumCount
+        if evictsTab { model.cancelPendingSessionCheckpoint() }
+        model.openReadingSet(
+            title: title,
+            excerpts: excerpts,
+            skippedReasons: skippedReasons
+        )
+        pendingTabRestore = model.tabStrip.activeTab
+        render()
+        if evictsTab {
+            checkpointSessionSynchronously(allowsPendingTopology: true)
+        }
+    }
+
     private func collect(_ excerpt: ReadingSetExcerpt?) {
         guard let excerpt else {
             let alert = NSAlert()
@@ -5025,6 +5046,117 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             document: document
         )
         render()
+    }
+
+    // MARK: - Code Journey
+
+    private func wireJourney() {
+        guideController.journeyContext = { [weak self] in
+            guard let self, let target = readerController.journeyContext,
+                  let path = projectPath(for: target.file) else { return nil }
+            return "\(path):\(target.span.startLine)-\(target.span.endLine)"
+        }
+        guideController.onJourneyStep = { [weak self] in self?.openJourneyStep($0) }
+        guideController.onJourneyDismiss = { [weak self] in self?.dismissJourney() }
+        guideController.onJourneyExit = { [weak self] in
+            guard let self else { return }
+            let origin = journeyOrigin
+            dismissJourney()
+            if let origin, origin.jump.snapshotID == model.currentSnapshotID {
+                captureActiveTabState()
+                model.replay(origin)
+            }
+        }
+        guideController.onFreeze = { [weak self] in
+            guard let self else { return }
+            freezeJourney(guideController.journeys, in: model)
+        }
+    }
+
+    private func dismissJourney() {
+        journeyOrigin = nil
+        journeyLanding = nil
+        journeyRequest = nil
+        updateJourneyNavigation()
+    }
+
+    private func updateJourneyNavigation() {
+        if journeyLanding != model.navigationGeneration || journeyRequest != nil || guideController.journeys.isStale {
+            guideController.hideReaderNote()
+        }
+        guideController.updateJourneyNavigation(
+            active: journeyLanding != nil,
+            exploring: journeyLanding != nil && journeyLanding != model.navigationGeneration,
+            pending: journeyRequest != nil
+        )
+    }
+
+    private func openJourneyStep(_ index: Int) {
+        let journeys = guideController.journeys
+        guard let route = journeys.journey, let snapshot = journeys.snapshot,
+              !journeys.isStale, !journeys.isVerifying, route.steps.indices.contains(index)
+        else { return }
+        let step = route.steps[index]
+        guard let expected = route.contentIDs[step.path] else { return journeys.invalidate() }
+        let file = snapshot.url(of: step.path)
+        let token = UUID()
+        let before = model.navigationGeneration
+        journeyRequest = token
+        updateJourneyNavigation()
+
+        let current: @MainActor () -> Bool = { [weak self] in
+            guard let self, !isClosing, journeyRequest == token,
+                  journeys.journey?.id == route.id, !journeys.isStale, !journeys.isVerifying,
+                  snapshot.root == model.fileTree?.root.standardizedFileURL,
+                  snapshot.id == model.currentSnapshotID, snapshot.revision == model.currentRevision
+            else { return false }
+            return true
+        }
+        let finish: @MainActor (Bool) -> Void = { [weak self] stale in
+            guard let self, journeyRequest == token else { return }
+            if stale && current() { journeys.invalidate() }
+            journeyRequest = nil
+            updateJourneyNavigation()
+        }
+
+        Task { [weak self] in
+            let target = await Task.detached(priority: .userInitiated) { () -> ([UInt8], ByteRange)? in
+                guard let bytes = try? snapshot.verifiedBytes(of: step.path, expected: expected) else { return nil }
+                let starts = LineTable(bytes: bytes).lineStarts
+                guard step.startLine > 0, step.startLine <= step.endLine, step.endLine <= starts.count else { return nil }
+                let start = starts[step.startLine - 1]
+                let end = step.endLine < starts.count ? starts[step.endLine] : UInt32(bytes.count)
+                guard start < end else { return nil }
+                return (bytes, ByteRange(lowerBound: start, upperBound: end))
+            }.value
+            guard let self, current(), model.navigationGeneration == before else { return finish(false) }
+            guard let (bytes, range) = target else { return finish(true) }
+            let origin = currentJumpRecord(preferSelection: true).map {
+                NavigationRecord(jump: $0, trailNodeID: model.readingTrail.activeNodeID)
+            }
+            captureActiveTabState()
+            pendingTabRestore = nil
+            let request = NavigationRequest(
+                destination: SourceDestination(file: file, byteOffset: range.lowerBound, expectedContentID: expected),
+                cause: .historyReplay, policy: .replay
+            )
+            model.navigate(request, stillWanted: current) { [weak self] committed in
+                guard let self, committed == true, current() else { return finish(committed == false) }
+                if journeyLanding == nil { journeyOrigin = origin }
+                let landed = model.navigationGeneration
+                journeyLanding = landed
+                render()
+                readerController.whenDisplayed { [weak self] success in
+                    guard let self, current(), model.navigationGeneration == landed else { return finish(false) }
+                    guard success else { return finish(true) }
+                    guideController.showReaderNote(step, in: readerController.view)
+                    guard readerController.revealJourney(range, in: file, bytes: bytes, expected: expected)
+                    else { return finish(true) }
+                    journeys.advance(to: index)
+                    finish(false)
+                }
+            }
+        }
     }
 
     private func navigate(

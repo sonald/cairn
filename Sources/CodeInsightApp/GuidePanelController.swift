@@ -5,6 +5,7 @@ import CodeInsightCore
 import CodeInsightReaderCore
 import CodeInsightReaderUI
 import Observation
+import SwiftUI
 import WebKit
 
 /// The guide panel: the saved guide of the file in front, or a button that
@@ -12,6 +13,17 @@ import WebKit
 @MainActor
 final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScriptMessageHandler {
     let guides: AIGuideModel
+    let journeys: AIJourneyModel
+    var journeyContext: (() -> String?)?
+    var onJourneyStep: ((Int) -> Void)?
+    var onJourneyExit: (() -> Void)?
+    var onJourneyDismiss: (() -> Void)?
+    var onFreeze: (() -> Void)?
+    private let mode = NSSegmentedControl(
+        labels: [localized("journey.file"), localized("journey.readingSet")],
+        trackingMode: .selectOne, target: nil, action: nil)
+    private var fileColumn: NSStackView!
+    private lazy var journeyHost = NSHostingView(rootView: JourneyView(panel: self, model: journeys))
     private let appModel: AppModel
     /// Project-relative path of a file URL, nil outside the project.
     var projectPath: ((URL) -> String?)?
@@ -33,7 +45,8 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     private var renderedKey: String?
     private var updateScheduled = false
 
-    init(guides: AIGuideModel, appModel: AppModel) {
+    init(guides: AIGuideModel, appModel: AppModel, journeys: AIJourneyModel = AIJourneyModel()) {
+        self.journeys = journeys
         self.guides = guides
         self.appModel = appModel
         super.init(nibName: nil, bundle: nil)
@@ -45,7 +58,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     override func loadView() {
         let root = VisibilityView()
         root.wantsLayer = true
-        root.onShown = { [weak self] in self?.update() }
+        root.onShown = { [weak self] in self?.refresh() }
         // Auto themes change with the system; the page's colors are fixed when built.
         root.onAppearanceChange = { [weak self] in
             self?.renderedKey = nil
@@ -102,7 +115,19 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         column.alignment = .leading
         column.spacing = 0
         column.translatesAutoresizingMaskIntoConstraints = false
+        mode.target = self
+        mode.action = #selector(switchGuideMode)
+        mode.selectedSegment = 0
+        mode.segmentDistribution = .fillEqually
+        mode.setAccessibilityIdentifier("guide.mode")
+        mode.translatesAutoresizingMaskIntoConstraints = false
+        fileColumn = column
+        journeyHost.translatesAutoresizingMaskIntoConstraints = false
+        journeyHost.sizingOptions = []
+        journeyHost.isHidden = true
+        root.addSubview(mode)
         root.addSubview(column)
+        root.addSubview(journeyHost)
         for view in [header, statusRow, webView] as [NSView] {
             view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
@@ -110,7 +135,14 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         NSLayoutConstraint.activate([
             column.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             column.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            column.topAnchor.constraint(equalTo: root.topAnchor),
+            mode.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
+            mode.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+            mode.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
+            column.topAnchor.constraint(equalTo: mode.bottomAnchor, constant: 8),
+            journeyHost.leadingAnchor.constraint(equalTo: column.leadingAnchor),
+            journeyHost.trailingAnchor.constraint(equalTo: column.trailingAnchor),
+            journeyHost.topAnchor.constraint(equalTo: column.topAnchor),
+            journeyHost.bottomAnchor.constraint(equalTo: column.bottomAnchor),
             column.bottomAnchor.constraint(equalTo: root.bottomAnchor),
         ])
         view = root
@@ -123,6 +155,66 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
 
     @objc private func windowBecameKey(_ note: Notification) {
         guard (note.object as? NSWindow) === view.window else { return }
+        refresh()
+    }
+
+    func showJourneys() {
+        loadViewIfNeeded()
+        mode.selectedSegment = 1
+        switchGuideMode()
+    }
+
+    @objc private func switchGuideMode() {
+        fileColumn.isHidden = mode.selectedSegment == 1
+        journeyHost.isHidden = !fileColumn.isHidden
+        if journeyHost.isHidden {
+            onJourneyDismiss?()
+        } else if renderedKey != nil {
+            // Stop any file-guide playback before it can move the journey reader.
+            webView.loadHTMLString("", baseURL: nil)
+            renderedKey = nil
+        }
+        refresh()
+    }
+
+    private(set) var readerNote: NSHostingView<JourneyNote>?
+
+    func hideReaderNote() {
+        readerNote?.removeFromSuperview()
+        readerNote = nil
+    }
+
+    func showReaderNote(_ step: Journey.Step, in reader: NSView) {
+        hideReaderNote()
+        guard let stack = reader as? NSStackView else { return }
+        let note = NSHostingView(rootView: JourneyNote(
+            panel: self, item: step, canAsk: journeyHost.rootView.blocker == nil, inReader: true))
+        note.sizingOptions = []
+        note.appearance = view.appearance
+        stack.addArrangedSubview(note)
+        let height = note.heightAnchor.constraint(equalToConstant: 124)
+        height.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            height, note.heightAnchor.constraint(lessThanOrEqualTo: stack.heightAnchor, multiplier: 0.36),
+        ])
+        readerNote = note
+        stack.layoutSubtreeIfNeeded()
+    }
+
+    func updateJourneyNavigation(active: Bool, exploring: Bool, pending: Bool) {
+        var content = journeyHost.rootView
+        guard content.active != active || content.exploring != exploring || content.pending != pending else { return }
+        content.active = active
+        content.exploring = exploring
+        content.pending = pending
+        journeyHost.rootView = content
+    }
+
+    private func refresh() {
+        if isShowing, mode.selectedSegment == 1 {
+            journeys.show(AISnapshot(model: appModel))
+            journeyHost.rootView.blocker = journeys.blocker(project: journeys.snapshot?.root)
+        }
         update()
     }
 
@@ -136,6 +228,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
 
     private func applyTheme() {
         view.appearance = cairnAppearance(for: theme.variant)
+        readerNote?.appearance = view.appearance
         view.layer?.backgroundColor = theme.backgroundColor.cgColor
         header.layer?.backgroundColor = theme.chromeColor.cgColor
         fileLabel.textColor = theme.chromeSecondaryColor
@@ -155,6 +248,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             _ = guides.runningPath
             _ = appModel.selectedFile
             _ = appModel.currentSnapshotID
+            _ = appModel.currentRevision
             _ = appModel.fileTree
         } onChange: { [weak self] in
             Task { @MainActor in
@@ -177,7 +271,17 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     private var isShowing: Bool { view.window != nil && !view.isHiddenOrHasHiddenAncestor }
 
     private func update() {
-        guard isViewLoaded, isShowing else { return }
+        guard isViewLoaded else { return }
+        // Retire a run on project/snapshot changes even when another panel is visible.
+        if (journeys.snapshot != nil || (isShowing && mode.selectedSegment == 1)),
+           journeys.snapshot?.root != appModel.fileTree?.root.standardizedFileURL
+            || journeys.snapshot?.revision != appModel.currentRevision
+            || journeys.snapshot?.id != appModel.currentSnapshotID {
+            onJourneyDismiss?()
+            journeys.show(AISnapshot(model: appModel))
+            journeyHost.rootView.blocker = journeys.blocker(project: journeys.snapshot?.root)
+        }
+        guard isShowing, mode.selectedSegment == 0 else { return }
         followSelectedFile()
         let path = guides.path
         fileLabel.stringValue = path.map { ($0 as NSString).lastPathComponent } ?? ""
@@ -298,6 +402,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         let end = (body?["end"] as? NSNumber)?.intValue
         let playing = body?["play"] as? Bool ?? false
         MainActor.assumeIsolated {
+            guard mode.selectedSegment == 0 else { return }
             if let question {
                 onAsk?(question)
                 return

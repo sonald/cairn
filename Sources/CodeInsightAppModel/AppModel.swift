@@ -1847,6 +1847,17 @@ public final class AppModel {
         _ request: NavigationRequest,
         leaving current: JumpRecord? = nil
     ) {
+        navigate(request, leaving: current, stillWanted: { true }, completion: { _ in })
+    }
+
+    /// A panel can withdraw its request while a remote validation is in flight.
+    /// nil means superseded, false means the destination could not be verified.
+    package func navigate(
+        _ request: NavigationRequest,
+        leaving current: JumpRecord? = nil,
+        stillWanted: @escaping @MainActor () -> Bool,
+        completion: @escaping @MainActor (Bool?) -> Void
+    ) {
         // Index-derived positions carry the content identity of the bytes
         // that produced them. The shared entry verifies the destination
         // before committing viewport, history, or Trail changes; positions
@@ -1856,6 +1867,7 @@ public final class AppModel {
               let expectedContentID = request.destination.expectedContentID
         else {
             commitNavigation(request, leaving: current)
+            completion(true)
             return
         }
         let file = request.destination.file.standardizedFileURL
@@ -1869,19 +1881,23 @@ public final class AppModel {
                displayed.byteUTF16Map.utf16Offset(forByte: Int(byteOffset)) != nil
             {
                 commitNavigation(request, leaving: current)
+                completion(true)
             } else {
                 markStaleIndexNavigation(to: file)
+                completion(false)
             }
             return
         }
         // Slow path: verify the bytes the Reader will load, off the main
         // actor, and only publish while the request is still current.
-        guard let root = projectRoot else { return }
+        guard let root = projectRoot else { return completion(nil) }
         let workspaceGeneration = generation
         let navigationTokenAtRequest = navigationToken
         let source = documentSource
         semanticValidationTask?.cancel()
         semanticValidationTask = Task { [weak self] in
+            var result: Bool?
+            defer { completion(result) }
             let verified: Bool
             do {
                 verified = try await detachedValue {
@@ -1894,6 +1910,7 @@ public final class AppModel {
                 }
             } catch let failure as SSHTransport.Failure where failure.isConnectionLoss {
                 // Not a changed file: the window already says the link is lost.
+                if !Task.isCancelled, stillWanted() { result = false }
                 return
             } catch {
                 verified = false
@@ -1903,8 +1920,9 @@ public final class AppModel {
                   self.canPublishWorkspaceResult(
                       generation: workspaceGeneration,
                       root: root),
-                  self.navigationToken == navigationTokenAtRequest
+                  self.navigationToken == navigationTokenAtRequest, stillWanted()
             else { return }
+            result = verified
             if verified {
                 self.commitNavigation(request, leaving: current)
             } else {
@@ -3182,6 +3200,13 @@ public final class AppModel {
                 ),
                 generation: generation
             )
+        } catch CocoaError.featureUnsupported {
+            // An indexed language may have no Exact provider. Clear the
+            // previous file's session when crossing that boundary.
+            exactCoordinator.invalidate(generation: generation)
+            exactCoordinator.markUnavailable(localizedFormat(
+                "model.exact.unsupportedLanguage", String(describing: session.analysisProfile.language)
+            ))
         } catch {
             assertionFailure("Exact preflight failed for an installed profile: \(error)")
         }
@@ -3521,7 +3546,7 @@ public final class AppModel {
         resolutionExplanations.retain(readingTrail.referencedExplanationIDs)
     }
 
-    private func replay(
+    package func replay(
         _ record: NavigationRecord,
         onSuccess: (() -> Void)? = nil
     ) {

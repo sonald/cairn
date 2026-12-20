@@ -1041,3 +1041,30 @@
 "panel.search.allTextTip" = "Include documents and configuration. Semantic filters use indexed search.";
 "relation.pin" = "Pin the selected call path";
 "relation.returnPath" = "Return to this path. Click again to unpin.";
+
+/* Code Journey */
+"journey.file" = "File Guide";
+"journey.readingSet" = "Code Journey";
+"journey.freezeFailed" = "Couldn’t freeze this journey. Check that the source is unchanged and the excerpts fit the reading set limits.";
+"journey.saved" = "Saved journeys";
+"journey.close" = "Close";
+"journey.new" = "New question";
+"journey.noDraft" = "The model did not submit a valid journey.";
+"journey.stale" = "Source changed or could not be verified. Regenerate to open the steps.";
+"journey.limit" = "The model reached the tool limit. Try a more specific question.";
+"journey.retry" = "Retry";
+"journey.intro" = "Ask how something works in this project. The model reads the code and builds a route you can follow across files.";
+"journey.placeholder" = "How does cancellation work?";
+"journey.context" = "Use selection or symbol";
+"journey.seed" = "How does the code at %@ work across the project?";
+"journey.generate" = "Generate";
+"journey.missing" = "Select code or place the caret on a symbol in the reader.";
+"journey.freeze" = "Freeze to Reading Set";
+"journey.exit" = "Exit";
+"journey.return" = "Return to step %lld";
+"journey.start" = "Open step %lld";
+"journey.previous" = "Previous";
+"journey.next" = "Next";
+"journey.restart" = "Start over";
+"journey.tooLong" = "Shorten the question to 4 KiB or less.";
+"journey.actions" = "Journey actions";

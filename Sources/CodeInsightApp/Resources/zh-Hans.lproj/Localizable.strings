@@ -1041,3 +1041,30 @@
 "panel.search.allTextTip" = "含文档和配置，语义条件自动切回索引搜索。";
 "relation.pin" = "固定选中的调用路径";
 "relation.returnPath" = "返回此路径，再次点击取消固定。";
+
+/* Code Journey */
+"journey.file" = "文件导读";
+"journey.readingSet" = "主题导读";
+"journey.freezeFailed" = "无法冻结主题导读。请检查源码是否有变化，或片段是否超出阅读集的大小限制。";
+"journey.saved" = "我的导读";
+"journey.close" = "收起";
+"journey.new" = "新问题";
+"journey.noDraft" = "模型未提交有效的主题导读。";
+"journey.stale" = "源码有变动或无法核验。请重新生成后再定位。";
+"journey.limit" = "已达到工具调用上限，请尝试更具体的问题。";
+"journey.retry" = "重试";
+"journey.intro" = "提出一个项目问题，模型会阅读相关源码，带你跨文件逐步追踪。";
+"journey.placeholder" = "取消操作是如何生效的？";
+"journey.context" = "引用选区或符号";
+"journey.seed" = "%@ 处的代码在项目中如何运作？";
+"journey.generate" = "生成导读";
+"journey.missing" = "请先在阅读区选择代码，或将光标放在符号上。";
+"journey.freeze" = "存入阅读集";
+"journey.exit" = "退出";
+"journey.return" = "返回主线第 %lld 步";
+"journey.start" = "阅读第 %lld 步";
+"journey.previous" = "上一步";
+"journey.next" = "下一步";
+"journey.restart" = "从头回顾";
+"journey.tooLong" = "请将问题缩短至 4 KiB 以内。";
+"journey.actions" = "导读操作";
