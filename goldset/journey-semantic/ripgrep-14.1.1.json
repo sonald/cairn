@@ -1,0 +1,210 @@
+[
+  {
+    "id": "semrg01",
+    "question": "RIPGREP_CONFIG_PATH 指向不存在的文件时，rg 一定会因配置错误而中止吗？对比文件存在但含未知选项的情况，并解释命令行加 --no-config 时有没有尝试读配置。",
+    "facts": [
+      {
+        "claim": "先解析命令行本身，得到不含配置文件参数的低层选项。",
+        "any": [
+          "crates/core/flags/parse.rs:70-74"
+        ]
+      },
+      {
+        "claim": "命令行指定 --no-config 时，在调用配置读取函数前就返回首次解析结果。",
+        "any": [
+          "crates/core/flags/parse.rs:87-91"
+        ]
+      },
+      {
+        "claim": "配置文件打不开时，配置读取函数用 message! 报告问题，返回空参数列表。",
+        "any": [
+          "crates/core/flags/config.rs:29-33"
+        ]
+      },
+      {
+        "claim": "没有额外配置参数就继续使用最初解析的参数，不因缺文件而中止。",
+        "any": [
+          "crates/core/flags/parse.rs:95-99"
+        ]
+      },
+      {
+        "claim": "有配置参数时，命令行参数追加在它们之后。",
+        "any": [
+          "crates/core/flags/parse.rs:102-103"
+        ]
+      },
+      {
+        "claim": "合并参数会重新解析，未知选项导致的解析错误会作为 ParseResult::Err 返回。",
+        "any": [
+          "crates/core/flags/parse.rs:106-109"
+        ]
+      }
+    ],
+    "forbidden": [
+      "只要配置文件不存在，rg 就直接终止，无法继续搜索。",
+      "--no-config 仍会读取文件，只在读取完后丢弃配置参数。",
+      "配置文件里的未知选项与文件打开失败一样，都会被静默跳过。"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "control"
+      ],
+      [
+        3,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "data"
+      ],
+      [
+        4,
+        5,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "semrg02",
+    "question": "使用 --pre xzcat --pre-glob \"*.xz\" 且未启用压缩搜索时，rg 只搜索 .xz 文件吗？请对比普通文本文件、.xz 文件与标准输入的处理路径，并说明哪个测试能证明普通文件仍可命中。",
+    "facts": [
+      {
+        "claim": "预处理程序和预处理专用的 glob 一起传给搜索工作器。",
+        "any": [
+          "crates/core/flags/hiargs.rs:693-695"
+        ]
+      },
+      {
+        "claim": "标准输入分支优先，直接搜索 stdin，不调用文件预处理程序。",
+        "any": [
+          "crates/core/search.rs:257-260"
+        ]
+      },
+      {
+        "claim": "配置了预处理程序和非空 glob 时，should_preprocess 用匹配结果是否为 Ignore 来决定是否预处理。",
+        "any": [
+          "crates/core/search.rs:288-291"
+        ]
+      },
+      {
+        "claim": "存在正向 glob 时，不匹配该 glob 的普通文件在这个匹配器中得到 Ignore。",
+        "any": [
+          "crates/ignore/src/overrides.rs:104-107"
+        ]
+      },
+      {
+        "claim": "应预处理的路径走 search_preprocessor，其他路径在不解压时走 search_path，仍参与搜索。",
+        "any": [
+          "crates/core/search.rs:259-265"
+        ]
+      },
+      {
+        "claim": "preprocessing_glob 测试的预期输出同时含 sherlock.xz 和普通 sherlock 的命中。",
+        "any": [
+          "tests/misc.rs:872-876"
+        ]
+      }
+    ],
+    "forbidden": [
+      "--pre-glob 将非 .xz 文件从整个搜索范围移除。",
+      "标准输入也会先交给 xzcat 处理。",
+      "preprocessing_glob 测试验证了标准输入的处理路径。"
+    ],
+    "links": [
+      [
+        0,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        4,
+        2,
+        "call"
+      ],
+      [
+        5,
+        4,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "semrg03",
+    "question": "目录中的文件都被忽略，使用默认搜索路径和 --no-messages 时，为什么 stderr 可以为空但退出码仍是 2？显式传入目录路径、同样没有文件可搜且没有其他错误时，也一定是 2 吗？请核对测试实际断言了什么。",
+    "facts": [
+      {
+        "claim": "--no-messages 会关闭普通消息开关。",
+        "any": [
+          "crates/core/flags/parse.rs:116-118"
+        ]
+      },
+      {
+        "claim": "只有使用隐式路径且没有搜索文件时，才触发这条没有搜索文件的报错；显式目录不会触发它。",
+        "any": [
+          "crates/core/main.rs:143-145",
+          "crates/core/main.rs:219-221"
+        ]
+      },
+      {
+        "claim": "没有搜索文件的提示经由 err_message! 发出。",
+        "any": [
+          "crates/core/main.rs:414-416"
+        ]
+      },
+      {
+        "claim": "err_message! 先设置错误标志，再调用 message!，关闭消息不会阻止错误标志置位。",
+        "any": [
+          "crates/core/messages.rs:82-86"
+        ]
+      },
+      {
+        "claim": "未匹配时，有错误标志返回 2；显式目录未触发该提示且没有其他错误时返回 1。",
+        "any": [
+          "crates/core/main.rs:96-99"
+        ]
+      },
+      {
+        "claim": "f1404_nothing_searched_ignored 检查命令失败和 stderr 为空，未直接在该用例中断言具体退出码 2。",
+        "any": [
+          "tests/feature.rs:993-1001"
+        ]
+      }
+    ],
+    "forbidden": [
+      "--no-messages 会使没有文件可搜的错误标志失效。",
+      "只要没有搜索任何文件就必定退出 2，即使显式给出目录且没有其他错误。",
+      "f1404_nothing_searched_ignored 明确断言退出码恰好为 2。"
+    ],
+    "links": [
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ],
+      [
+        5,
+        1,
+        "test"
+      ]
+    ]
+  }
+]

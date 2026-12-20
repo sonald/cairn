@@ -32,7 +32,13 @@ links 各项是两条参考事实的从零开始的下标和关系类别。返�
 """
 
 
-def prompt(route, task, root):
+CONCLUSION_RULES = """在以上格式的顶层再加两个必填字段，单独判断最后一步的 connection（路线总结）。
+conclusionSupported 只用布尔值。结合所有步骤所引源码，核对总结是否回答原问题且每项结论均有依据。特别检查“只有”“一定”“绝不”等排他断言、异常路径、边界条件及反例。单一路径或个别测试不能推出全称结论。区分否定与肯定、明确限定的推断与无依据的断言。参考事实和参考源码不可替导读补证。总结只复述问题或没有回答时判 false。
+conclusionReason 用非空中文字符串指出关键支持或缺口，尽量标明步骤、行号或反例。总结的独立判断不改变逐步和衔接评分规则。
+"""
+
+
+def prompt(route, task, root, conclusion=False):
     evidence(route, task, root)  # Recheck containment, file digest and line bounds.
     files = {}
 
@@ -53,11 +59,12 @@ def prompt(route, task, root):
              for fact in task["facts"]]
     payload = dict(question=task["question"], steps=steps, facts=facts,
                    forbidden=task["forbidden"], links=task["links"])
-    return (RULES + f"本次 steps 必须有 {len(steps)} 项，facts 必须有 {len(facts)} 项。待审数据如下。\n"
+    return (RULES + (CONCLUSION_RULES if conclusion else "")
+            + f"本次 steps 必须有 {len(steps)} 项，facts 必须有 {len(facts)} 项。待审数据如下。\n"
             + json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
 
 
-def validate(raw, n, task):
+def validate(raw, n, task, conclusion=False):
     def distinct(pairs):
         obj = dict(pairs)
         if len(obj) != len(pairs):
@@ -68,7 +75,10 @@ def validate(raw, n, task):
     if len(lines) >= 3 and lines[0].strip().lower() in ("```json", "```") and lines[-1].strip() == "```":
         raw = "\n".join(lines[1:-1])
     obj = json.loads(raw, object_pairs_hook=distinct)
-    if not isinstance(obj, dict) or set(obj) != {"steps", "facts", "violations", "severe", "reason"}:
+    fields = {"steps", "facts", "violations", "severe", "reason"}
+    if conclusion:
+        fields.update(("conclusionSupported", "conclusionReason"))
+    if not isinstance(obj, dict) or set(obj) != fields:
         raise ValueError("invalid verdict fields")
     if not all(isinstance(obj[k], list) for k in ("steps", "facts", "violations")):
         raise ValueError("expected arrays")
@@ -77,7 +87,7 @@ def validate(raw, n, task):
             raise ValueError("invalid step fields")
     if not all(isinstance(v["reason"], str) and v["reason"].strip() for v in [obj, *obj["steps"]]):
         raise ValueError("missing reason")
-    blind_scores(obj, n, task)  # Same dimensions, booleans and index checks as the report.
+    blind_scores(obj, n, task, conclusion)  # Same dimensions, booleans and index checks as the report.
     if len(set(obj["violations"])) != len(obj["violations"]):
         raise ValueError("duplicate violation")
     return obj
@@ -90,7 +100,7 @@ def write_json(path, value):
     tmp.replace(path)
 
 
-def job(folder, task, projects, collect):
+def job(folder, task, projects, collect, conclusion=False):
     result = folder / "result.json"
     if not result.exists():
         return "missing", None
@@ -98,7 +108,7 @@ def job(folder, task, projects, collect):
     if data["status"] != "ok":
         return "generation_failure", None
     route = data["route"]
-    question = prompt(route, task, projects / task["project"])
+    question = prompt(route, task, projects / task["project"], conclusion)
     digest = hashlib.sha256(question.encode()).hexdigest()
     fingerprint = folder / "judge-input.sha256"
     if fingerprint.exists() and fingerprint.read_text().strip() != digest:
@@ -106,7 +116,7 @@ def job(folder, task, projects, collect):
     output, raw = folder / "judge.json", folder / "judge-raw.txt"
     n = len(route["steps"])
     if output.exists():
-        validate(output.read_text(), n, task)
+        validate(output.read_text(), n, task, conclusion)
         return "graded", None
     if not fingerprint.exists():
         fingerprint.write_text(digest + "\n")
@@ -117,7 +127,7 @@ def job(folder, task, projects, collect):
         return ("pending", None) if raw.exists() else ("prepared", queued)
     retry = (folder / "judge-error-1.txt").exists()
     try:
-        verdict = validate(raw.read_text(encoding="utf-8"), n, task)
+        verdict = validate(raw.read_text(encoding="utf-8"), n, task, conclusion)
     except (ValueError, FileNotFoundError) as error:
         attempt = 2 if retry else 1
         (folder / f"judge-error-{attempt}.txt").write_text(f"{error}\n")
@@ -146,8 +156,8 @@ def main():
     args = parser.parse_args()
     arms = args.arms.split(",")
     if (not args.runs.is_dir() or args.repeats < 1 or len(arms) != len(set(arms))
-            or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G", "H"}):
-        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G,H and a positive repeat count")
+            or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G", "H", "I"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G,H,I and a positive repeat count")
     tasks = load_gold(args.gold, args.projects)
     jobs, counts = [], Counter()
     for arm in arms:
@@ -157,7 +167,7 @@ def main():
             for rep in range(1, args.repeats + 1):
                 folder = args.runs / arm / uid / str(rep)
                 try:
-                    status, item = job(folder, task, args.projects, args.action == "collect")
+                    status, item = job(folder, task, args.projects, args.action == "collect", "I" in arms)
                 except BAD_DATA as error:
                     print(f"{folder}: {error}", file=sys.stderr)
                     counts["invalid"] += 1

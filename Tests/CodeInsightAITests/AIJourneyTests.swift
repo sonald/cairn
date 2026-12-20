@@ -13,12 +13,12 @@ struct AIJourneyTests {
         try .init(body: harness.toolUse(name, arguments, id: UUID().uuidString))
     }
 
-    private func submit(path: String = "a.txt", end: Int = 9) throws -> FakeProvider.Reply {
+    private func submit(path: String = "a.txt", end: Int = 9, conclusion: String = "This is the result.") throws -> FakeProvider.Reply {
         let steps: [[String: Any]] = [
             ["path": path, "startLine": 1, "endLine": end, "title": "Input",
              "explanation": "The input starts here.", "connection": "Compare with the output."],
             ["path": "b.txt", "startLine": 1, "endLine": 1, "title": "Output",
-             "explanation": "The output is beta.", "connection": "This is the result.", "followUp": "Why beta?"],
+             "explanation": "The output is beta.", "connection": conclusion, "followUp": "Why beta?"],
         ]
         return try reply("submit_journey", ["steps": steps])
     }
@@ -30,6 +30,30 @@ struct AIJourneyTests {
             apiKey: { "test-key" },
             directory: fixture.snapshot.root.appendingPathComponent("journeys")
         )
+    }
+
+    @Test(arguments: ["Only beta is possible.", "The file contains beta."])
+    func onlyStrongSummariesGetASeparateReview(_ conclusion: String) async throws {
+        let answer = FakeProvider.fixture("anthropic-2-answer")
+        let provider = try FakeProvider(replies: [
+            .init(body: answer), reply("read", ["path":"a.txt"]), reply("read", ["path":"b.txt"]),
+            submit(end: 1, conclusion: conclusion), .init(body: answer),
+        ])
+        defer { provider.stop() }
+        let fixture = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: fixture.snapshot.root) }
+        let writer = model(fixture, provider)
+        writer.show(fixture.snapshot)
+        writer.generate(question: "Compare", language: "English", strategy: .semantic)
+        try await harness.waitUntil { !writer.state.isRunning }
+        let route = try #require(writer.journey)
+        let strong = conclusion.hasPrefix("Only")
+        #expect(provider.requests.count == (strong ? 5 : 4))
+        #expect(route.steps.map(\.path) == ["a.txt", "b.txt"])
+        #expect(route.steps[0].connection == "Compare with the output.")
+        #expect(route.steps[1].explanation == "The output is beta.")
+        #expect((route.steps[1].connection != conclusion) == strong)
+        #expect(route.reviewSteps == nil)
     }
 
     @Test func recoveryRequiresAnExplicitTransientSignal() {

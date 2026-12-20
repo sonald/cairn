@@ -175,3 +175,20 @@ D 固定为 V1.2 规划检索，F 固定为 V1.3 快速规划。H 在 F 的首�
 firstFailure 记录首次失败类别，无失败为空字符串；retries 是再次发起的请求次数，recovered 要求重试后成功且通过离线复核。阶段预取和自动补证数不含故障恢复时重开的范围，恢复另记 reopened。模型工具统计保留两次尝试。缺失的恢复记录不作为成功。计划生成不可用而直接探索归为 planFallback，不算写作恢复。若采样期间未发生真实服务错误，不以本机注入结果推算线上恢复率。
 
 用 `swift test --no-parallel --filter 'AIJourneyTests|JourneyRetrievalTests'` 验证恢复和取证边界。实际 Rust helper 连接本地回放服务，分别注入 503、挂起、连续失败、鉴权和额度错误及退避期停止，核对新会话、重新读取、最多重试一次和旧任务不会复活。
+
+### V1.5 总结可靠性
+
+评估只使用[原题库](../goldset/journey)和[语义专项题库](../goldset/journey-semantic)。沿用上述项目和基准包。两套题分别生成、盲审和统计，不能用其中一套的分数填补另一套的失败。以下前四项使用 ChatGPT 额度；最后两项离线复算。
+
+```sh
+bash scripts/run-journey-eval.sh v15-original
+bash scripts/run-journey-eval.sh v15-special
+bash scripts/run-journey-eval.sh v15-original-judge
+bash scripts/run-journey-eval.sh v15-special-judge
+bash scripts/run-journey-eval.sh v15-original-report
+bash scripts/run-journey-eval.sh v15-special-report
+```
+
+默认目录分别为 `.build/journey-eval/runs-v15-original/` 和 `.build/journey-eval/runs-v15-special/`。D 是规划检索，H 是 V1.4 快速规划，I 是 V1.5 快速规划。均衡轮换，三组每题三次。三组均不使用 Jev。I 组的条件约束和针对强断言的独立总结检查一起测试，不能单独估计其中某项的因果贡献。检查只对末步 connection 生效，候选反例按内容摘要复核；最终盲审只看读者可见的引用。结果中 conclusionChecks 和 conclusionReads 记录额外请求与读数。总结改写、检查不可用分别见 conclusionChanged、conclusionUnavailable。
+
+手动调用 Python 脚本时，三组均使用 `--arms D,H,I`，原题和专项分别指定 gold 和 runs。评审为每条导读提供 conclusionSupported 和 conclusionReason。它们评价末步总结能否用整条路线的引用回答问题，独立于逐步解释、关键事实和衔接。比较前需确认各组已评数和成功数。评审和生成同源，不能把评审通过视作正确性证明。

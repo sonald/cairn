@@ -1,0 +1,218 @@
+[
+  {
+    "id": "semm01",
+    "question": "低层 MCP Server.call_tool(validate_input=False) 的已登记工具声明了 outputSchema，却只返回 TextContent 列表。关闭输入校验能让这次调用成功吗？沿服务端到客户端追踪，并找出覆盖缺少结构化输出的测试。",
+    "facts": [
+      {
+        "claim": "validate_input 控制输入模式校验，不包住后面的输出检查。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:456-458"
+        ]
+      },
+      {
+        "claim": "普通内容列表归入非结构化结果，结构化部分为 None。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:475-478"
+        ]
+      },
+      {
+        "claim": "已知工具有输出模式却缺失结构化内容时，返回输出校验错误。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:483-487"
+        ]
+      },
+      {
+        "claim": "_make_error_result 将错误文本包装为 isError 为真的 CallToolResult。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:403-407"
+        ]
+      },
+      {
+        "claim": "客户端对错误结果跳过本地输出校验并返回结果。",
+        "any": [
+          "src/mcp/client/session.py:308-311"
+        ]
+      },
+      {
+        "claim": "缺失结构化内容的测试检查错误标志和缺失输出的错误文本。",
+        "any": [
+          "tests/server/test_lowlevel_output_validation.py:245-249"
+        ]
+      }
+    ],
+    "forbidden": [
+      "validate_input=False 会一并关闭输出校验",
+      "TextContent 列表自动变成符合模式的结构化内容",
+      "这条错误结果必定在 ClientSession.call_tool 内抛出 RuntimeError"
+    ],
+    "links": [
+      [
+        0,
+        1,
+        "control"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "protocol"
+      ],
+      [
+        2,
+        5,
+        "test"
+      ]
+    ]
+  },
+  {
+    "id": "semm02",
+    "question": "低层 MCP Server 的工具返回可序列化字典，若字典不符合有效的 outputSchema，和 outputSchema 本身非法导致 SchemaError，是否都会得到相同的 Output validation error 前缀？请对比服务端两条异常路径和结果类型。",
+    "facts": [
+      {
+        "claim": "返回的字典作为结构化内容，另生成序列化的文本内容。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:471-474"
+        ]
+      },
+      {
+        "claim": "工具定义存在且 outputSchema 不为 None 时才进入输出校验分支。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:483-484"
+        ]
+      },
+      {
+        "claim": "校验抛出的 ValidationError 会被局部捕获并加上 Output validation error 前缀。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:490-492"
+        ]
+      },
+      {
+        "claim": "SchemaError 落入外层 Exception 处理，传入异常字符串，没有在该分支统一添加上述前缀。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:502-503"
+        ]
+      },
+      {
+        "claim": "两条分支共用错误结果包装，均得到带文本且 isError 为真的工具结果。",
+        "any": [
+          "src/mcp/server/lowlevel/server.py:403-407"
+        ]
+      }
+    ],
+    "forbidden": [
+      "服务端输出校验局部的 ValidationError 分支也专门处理 SchemaError",
+      "两个错误分支都保证添加相同的 Output validation error 前缀",
+      "SchemaError 必然越过服务端处理器直接抛给调用者"
+    ],
+    "links": [
+      [
+        0,
+        2,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        1,
+        3,
+        "control"
+      ],
+      [
+        2,
+        4,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "call"
+      ]
+    ]
+  },
+  {
+    "id": "semm03",
+    "question": "MCP 客户端未提供 list_roots_callback，服务端仍主动调用 ServerSession.list_roots。根列表为空和不支持列根目录是同一种结果吗？从请求分发追到调用者收到的结果。",
+    "facts": [
+      {
+        "claim": "ServerSession.list_roots 发起 roots/list 请求。",
+        "any": [
+          "src/mcp/server/session.py:249-253"
+        ]
+      },
+      {
+        "claim": "缺省时客户端采用 _default_list_roots_callback。",
+        "any": [
+          "src/mcp/client/session.py:132-132"
+        ]
+      },
+      {
+        "claim": "客户端处理 ListRootsRequest 时调用回调并交给 responder 响应。",
+        "any": [
+          "src/mcp/client/session.py:434-438"
+        ]
+      },
+      {
+        "claim": "默认回调返回带 INVALID_REQUEST 的 ErrorData，消息是 List roots not supported。",
+        "any": [
+          "src/mcp/client/session.py:86-89"
+        ]
+      },
+      {
+        "claim": "会话将 ErrorData 打包为对应请求 ID 的 JSONRPCError。",
+        "any": [
+          "src/mcp/shared/session.py:318-321"
+        ]
+      },
+      {
+        "claim": "发送端收到 JSONRPCError 后抛出 McpError，不会正常返回空的 ListRootsResult。",
+        "any": [
+          "src/mcp/shared/session.py:285-286"
+        ]
+      }
+    ],
+    "forbidden": [
+      "未配置回调时默认成功返回空数组",
+      "ServerSession.list_roots 在本地检查能力后一定会阻止发出请求",
+      "ErrorData 被封装为 isError 为真的 CallToolResult"
+    ],
+    "links": [
+      [
+        0,
+        2,
+        "protocol"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        2,
+        3,
+        "call"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ],
+      [
+        4,
+        5,
+        "protocol"
+      ]
+    ]
+  }
+]

@@ -1,11 +1,63 @@
 #if os(macOS)
 @testable import CodeInsightAI
 import CodeInsightAppModel
+import CodeInsightCore
 @testable import CodeInsightEngine
 import Foundation
 import Testing
 
 struct JourneyRetrievalTests {
+    @Test func conclusionReadsStayInTheSameFunctionAndRejectChangedBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let code = """
+        def previous():
+            return "previous"
+
+        def answer(request):
+            if request.expired:
+                raise Expired()
+            if request.ready:
+                return "yes"
+            else:
+                return "pending"
+
+        def next_function():
+            return "next"
+        """
+        let path = "answer.py"
+        let url = root.appendingPathComponent(path)
+        try code.write(to: url, atomically: true, encoding: .utf8)
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: [path], source: nil, sessions: [])
+        let digest = ContentID.sha256(of: Array(code.utf8))
+        let data = try JSONSerialization.data(withJSONObject: [
+            "id": UUID().uuidString, "question": "What happens?", "model": "test",
+            "createdAt": 1, "lastOpened": 1, "index": 0,
+            "contentIDs": [path: try JSONSerialization.jsonObject(with: JSONEncoder().encode(digest))],
+            "steps": [["title": "Success", "path": path, "startLine": 8, "endLine": 8,
+                       "explanation": "The branch returns yes.", "connection": "The operation completes."]]
+        ])
+        let route = try JSONDecoder().decode(Journey.self, from: data)
+        let reads = try await counterexampleReads(for: route, in: snapshot)
+        let text = reads.map(\.output).joined(separator: "\n")
+        #expect(text.contains("raise Expired") && text.contains("pending"))
+        #expect(!text.contains("previous") && !text.contains("next_function"))
+        #expect(!text.contains("return \"yes\""))
+        #expect(reads.flatMap(\.evidence).allSatisfy { $0.readContentID == digest })
+        #expect(reads.count <= 6 && text.utf8.count <= 8192)
+        try "def answer(request): return False".write(to: url, atomically: true, encoding: .utf8)
+        await #expect(throws: (any Error).self) {
+            _ = try await counterexampleReads(for: route, in: snapshot)
+        }
+    }
+
+    @Test func strongClaimsRecognizeExclusivityWithoutMatchingIdentifierFragments() {
+        #expect(strongJourneyClaim("只会触发一次"))
+        #expect(strongJourneyClaim("The task ALWAYS succeeds."))
+        #expect(!strongJourneyClaim("The caller invokes detectAllFrames when ready."))
+    }
+
     @Test func gapReadsFindGuardsCallEdgesAndAssertionsWithoutDuplicatingSource() async throws {
         let files = [
             "entry.swift": """

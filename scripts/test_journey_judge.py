@@ -42,6 +42,21 @@ class JudgeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "SHA-256"):
             judge.job(self.root, self.task, self.root, True)
 
+    def test_conclusion_job_is_uniform_and_requires_real_boolean_and_reason(self):
+        legacy = judge.prompt(self.route, self.task, self.root)
+        self.assertNotIn("conclusionSupported", legacy)
+        prompts = [judge.prompt(dict(self.route, arm=arm, conclusionReads=i), self.task, self.root, True)
+                   for i, arm in enumerate("DHI")]
+        self.assertEqual(len(set(prompts)), 1)
+        self.assertIn("conclusionSupported", prompts[0])
+        valid = dict(self.verdict, conclusionSupported=False, conclusionReason="反例")
+        self.assertEqual(judge.validate(json.dumps(valid), 1, self.task, True), valid)
+        for obj in [self.verdict, dict(valid, conclusionSupported=1), dict(valid, conclusionReason=" ")]:
+            with self.assertRaises(ValueError):
+                judge.validate(json.dumps(obj), 1, self.task, True)
+        with self.assertRaises(ValueError):
+            judge.validate(json.dumps(valid), 1, self.task)
+
     def test_bad_dimensions_flags_reason_and_duplicate_keys(self):
         for change in [dict(steps=[]), dict(steps=[dict(self.verdict["steps"][0], link=0)]),
                        dict(facts=[1]), dict(violations=[True]), dict(violations=[1]),

@@ -1080,10 +1080,11 @@
 "journey.stage.checking" = "正在用 TypeSafe Jev 核验…";
 "journey.stage.revising" = "正在修订导读…";
 "journey.jev.summary" = "引用的代码和解释将发给 TypeSafe Jev，仅在修订前筛查一次。";
-"journey.strategy.resilient" = "快速规划";
+"journey.strategy.semantic" = "快速规划";
 "journey.strategy.selective" = "快速规划 + Jev 筛查";
 "journey.reviewSteps" = "请核对未修订的步骤 %@。";
 "journey.jev.notice" = "此模式会用已保存的 Jev 密钥，将引用的代码、路径和解释发给 TypeSafe Jev。只筛查一次，最多修订两个高风险步骤，修订后不再评分。";
 "journey.stage.recovering" = "正在重新核对源码并重试一次…";
 "journey.timeout" = "重试后仍无响应，请稍后再试。";
 "journey.providerChanged" = "AI 设置已变更，请重新生成。";
+"journey.stage.conclusion" = "正在对照其他分支核对结论…";

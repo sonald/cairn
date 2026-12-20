@@ -53,7 +53,7 @@ enum JourneyEvaluation {
                                     try await evaluateAnswer(job.question, helper: helper, directory: dir)
                                 } else {
                                     guard let path = job.project, let snapshot = snapshots[path],
-                                          let arm = job.arm, ["A", "B", "C", "D", "E", "F", "G", "H"].contains(arm) else { exit(64) }
+                                          let arm = job.arm, ["A", "B", "C", "D", "E", "F", "G", "H", "I"].contains(arm) else { exit(64) }
                                     if try await generate(job, arm: arm, in: snapshot, directory: dir, settings: settings) {
                                         halted = true
                                     }
@@ -93,6 +93,7 @@ enum JourneyEvaluation {
             case "F": .fast
             case "G": .selective
             case "H": .resilient
+            case "I": .semantic
             default: .original
             }
             writer.generate(question: job.question, language: "Simplified Chinese", strategy: strategy)

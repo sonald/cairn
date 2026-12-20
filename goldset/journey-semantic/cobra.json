@@ -1,0 +1,216 @@
+[
+  {
+    "id": "semgo01",
+    "question": "Cobra 中把两个已定义的 flag 标成 MarkFlagsMutuallyExclusive，能保证用户恰好选一个吗？正常解析时怎样才能同时拒绝全不选和全选？",
+    "facts": [
+      {
+        "claim": "MarkFlagsMutuallyExclusive 将该组写入互斥注解。",
+        "any": [
+          "flag_groups.go:73-74"
+        ]
+      },
+      {
+        "claim": "MarkFlagsOneRequired 另写至少选一的注解，可标记同一组。",
+        "any": [
+          "flag_groups.go:56-57"
+        ]
+      },
+      {
+        "claim": "组中成员是否已设置由 pflag.Changed 决定。",
+        "any": [
+          "flag_groups.go:139-139"
+        ]
+      },
+      {
+        "claim": "至少选一与互斥检查依次执行，前一个出错就返回。",
+        "any": [
+          "flag_groups.go:102-106"
+        ]
+      },
+      {
+        "claim": "至少选一检查允许任意正数个成员被设置，零个会报错。",
+        "any": [
+          "flag_groups.go:177-179",
+          "flag_groups.go:182-183"
+        ]
+      },
+      {
+        "claim": "互斥检查允许零个或一个，超过一个才报错。",
+        "any": [
+          "flag_groups.go:198-200",
+          "flag_groups.go:203-204"
+        ]
+      }
+    ],
+    "forbidden": [
+      "仅标记互斥就会拒绝全不选",
+      "仅使用 MarkFlagsOneRequired 会拒绝多选",
+      "两种注解互相覆盖"
+    ],
+    "links": [
+      [
+        0,
+        2,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "data"
+      ],
+      [
+        3,
+        4,
+        "call"
+      ],
+      [
+        3,
+        5,
+        "call"
+      ],
+      [
+        2,
+        5,
+        "data"
+      ]
+    ]
+  },
+  {
+    "id": "semgo02",
+    "question": "Cobra 命令的 RunE 返回普通错误时，PostRun、PersistentPostRun 和 OnFinalize 都会执行吗？如果因 --help 提前返回，结论还相同吗？",
+    "facts": [
+      {
+        "claim": "OnFinalize 向全局 finalizers 追加函数。",
+        "any": [
+          "cobra.go:105-106"
+        ]
+      },
+      {
+        "claim": "正常解析出帮助请求时，execute 在注册清理操作前就返回 ErrHelp。",
+        "any": [
+          "command.go:934-936"
+        ]
+      },
+      {
+        "claim": "execute 使用 defer 注册小写的 postRun。",
+        "any": [
+          "command.go:961-961"
+        ]
+      },
+      {
+        "claim": "RunE 返回错误会直接退出 execute。",
+        "any": [
+          "command.go:1014-1017"
+        ]
+      },
+      {
+        "claim": "命令级和持久后置钩子位于该早退之后，出错路径跳过它们。",
+        "any": [
+          "command.go:1021-1025",
+          "command.go:1028-1031"
+        ]
+      },
+      {
+        "claim": "延迟执行的 postRun 遍历 finalizers，RunE 返回错误并不阻止这些清理回调。",
+        "any": [
+          "command.go:1053-1056"
+        ]
+      }
+    ],
+    "forbidden": [
+      "RunE 失败会执行命令级 PostRun 或 PersistentPostRun",
+      "RunE 返回普通错误时跳过所有 OnFinalize 回调",
+      "--help 早退前也已注册 postRun"
+    ],
+    "links": [
+      [
+        0,
+        5,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "control"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "control"
+      ],
+      [
+        2,
+        5,
+        "call"
+      ]
+    ]
+  },
+  {
+    "id": "semgo03",
+    "question": "已给 Cobra 子命令单独 SetContext，再用根命令 ExecuteContextC 传入另一个上下文并选中这个子命令，Run 会读到哪个？若子命令没有预设上下文呢？假设没有钩子改写。",
+    "facts": [
+      {
+        "claim": "SetContext 只写入接收命令的 ctx 字段。",
+        "any": [
+          "command.go:275-276"
+        ]
+      },
+      {
+        "claim": "根命令的 ExecuteContextC 先改写根自己的 ctx，再调用 ExecuteC。",
+        "any": [
+          "command.go:1078-1080"
+        ]
+      },
+      {
+        "claim": "根上下文为 nil 时 ExecuteC 补上 context.Background。",
+        "any": [
+          "command.go:1085-1087"
+        ]
+      },
+      {
+        "claim": "仅当选中命令的 ctx 为 nil 才拷贝根上下文，已有非空值保留。",
+        "any": [
+          "command.go:1144-1146"
+        ]
+      },
+      {
+        "claim": "Context 直接返回接收命令自身的 ctx。",
+        "any": [
+          "command.go:269-270"
+        ]
+      }
+    ],
+    "forbidden": [
+      "ExecuteContextC 会无条件覆盖整棵子命令树的上下文",
+      "子命令 Context 总是递归读取根命令的上下文",
+      "未设置上下文的子命令不会继承根命令的非空上下文"
+    ],
+    "links": [
+      [
+        0,
+        3,
+        "data"
+      ],
+      [
+        1,
+        2,
+        "call"
+      ],
+      [
+        2,
+        3,
+        "control"
+      ],
+      [
+        3,
+        4,
+        "data"
+      ]
+    ]
+  }
+]

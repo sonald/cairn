@@ -47,7 +47,7 @@ class ScoringTests(unittest.TestCase):
         return json.loads(out.read_text())
 
     def test_balanced_generation_order_and_no_reference_leakage(self):
-        for arms in ("A,D,E", "D,F,H"):
+        for arms in ("A,D,E", "D,F,H", "D,H,I"):
             with self.subTest(arms=arms):
                 self.check_three_arm_order(arms)
 
@@ -115,6 +115,29 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(h["eligible"]["evidenceReads"], 2)
         self.assertEqual(report["paired"]["F→H"]["timeSaved"]["estimate"], -.5)
         self.assertIn("|H|3 / 4|2 / 4|3|1 / 3|3 / 6|3.00|", score.markdown(report))
+
+    def test_conclusion_pairing_excludes_ungraded_runs_and_ignores_missing_counts(self):
+        base = dict(facts=[False, True], severe=False, violations=[], reason="review",
+                    steps=[dict(supported=True, relevant=True, link=True, reason="step")])
+        for arm in "DHI":
+            for rep in range(1, 3):
+                folder = self.root / arm / "q" / str(rep)
+                folder.mkdir(parents=True)
+                result = dict(status="ok", seconds=10, route=self.route)
+                if arm == "I" and rep == 1:
+                    result.update(conclusionReads=4, conclusionChecks=2)
+                (folder / "result.json").write_text(json.dumps(result))
+                verdict = dict(base)
+                if arm != "H" or rep != 2:
+                    verdict.update(conclusionSupported=(arm == "I"), conclusionReason="support")
+                (folder / "judge.json").write_text(json.dumps(verdict))
+        result = score.report(self.tasks, list("DHI"), 2, self.root, self.root)
+        self.assertEqual(result["arms"]["H"]["judged"], 1)
+        self.assertEqual(result["arms"]["I"]["mean"]["conclusionReads"], 4)
+        self.assertEqual(result["paired"]["H→I"]["conclusionSupported"]["pairs"], 1)
+        self.assertEqual(result["paired"]["D→I"]["conclusionSupported"]["estimate"], 1)
+        self.assertEqual(result["paired"]["D→I"]["support"]["estimate"], 0)
+        self.assertIn("|I|2 / 2|100.0%|4.00|2.00|", score.markdown(result))
 
     def test_fast_plan_diagnostics_do_not_count_missing_fields_as_zero(self):
         for i, fields in enumerate([{}, dict(planLocal=False, plannedTerms=4, patchSteps=2,

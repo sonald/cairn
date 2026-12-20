@@ -97,7 +97,7 @@ struct JourneyView: View {
             Menu {
                 Button(localized("journey.strategy.original")) { strategy = .original }
                 Button(localized("journey.strategy.planned")) { strategy = .planned }
-                Button(localized("journey.strategy.resilient")) { strategy = .resilient }
+                Button(localized("journey.strategy.semantic")) { strategy = .semantic }
                 Button(localized("journey.strategy.selective")) { confirmJev = true }
                     .disabled(!hasJev)
                 if !hasJev {

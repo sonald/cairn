@@ -130,14 +130,20 @@ def interval(by_question, statistic=mean):
     return {"estimate": statistic(values), "questions": len(values), "ci95": ci}
 
 
-def blind_scores(judgment, n, task):
+def blind_scores(judgment, n, task, conclusion=False):
     steps, claims, violations = (judgment[k] for k in ("steps", "facts", "violations"))
     if not (len(steps) == n and len(claims) == len(task["facts"])
             and all(type(i) is int and 0 <= i < len(task["forbidden"]) for i in violations)
             and all(type(b) is bool for b in claims + [judgment["severe"]])
             and all(type(step[key]) is bool for step in steps for key in ("supported", "relevant", "link"))):
         raise ValueError("judge dimensions, flags or violation indexes")
+    if conclusion and not (type(judgment.get("conclusionSupported")) is bool
+                           and isinstance(judgment.get("conclusionReason"), str)
+                           and judgment["conclusionReason"].strip()):
+        raise ValueError("missing or invalid conclusion verdict")
     return {
+        **({"conclusionSupported": judgment["conclusionSupported"],
+            "conclusionReason": judgment["conclusionReason"]} if conclusion else {}),
         "support": mean(step["supported"] for step in steps),
         "relevance": mean(step["relevant"] for step in steps),
         "link": mean(step["link"] for step in steps[:-1]) if n > 1 else None,
@@ -152,11 +158,12 @@ DIAGNOSTIC = ["prefetchCount", "prefetchGold", "prefetchOverlap", "prefetchFull"
 STAGES = ["planSeconds", "extraReads", "checkedClaims", "weakClaims", "decisionSeconds", "revised", "planFallback"]
 FAST_PLAN = ["planLocal", "plannedTerms", "patchSteps", "repairFallback"]
 RECOVERY = ["retries", "recovered", "evidenceReads"]
+CONCLUSION = ["conclusionReads", "conclusionChecks"]
 FLAGS = {"revised", "planFallback", "planLocal", "repairFallback", "recovered"}
 BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, OSError)
 
 
-def score(folder, task, projects):
+def score(folder, task, projects, conclusion=False):
     row = {"ok": False, "judged": False, "status": "missing"}
     result = folder / "result.json"
     if not result.exists():
@@ -174,7 +181,7 @@ def score(folder, task, projects):
                 if not isinstance(raw[key], str):
                     raise ValueError(f"invalid {key}")
                 row[key] = raw[key]
-        for key in STAGES + FAST_PLAN + RECOVERY:
+        for key in STAGES + FAST_PLAN + RECOVERY + CONCLUSION:
             value = raw.get(key)
             if value is None:
                 continue
@@ -195,7 +202,7 @@ def score(folder, task, projects):
         if row["seconds"] <= 0:
             raise ValueError("invalid duration")
         metrics = evidence(raw["route"], task, projects / task["project"])
-        if raw.get("arm") in ("B", "C", "D", "E", "F", "G", "H") and "prefetched" in raw:
+        if raw.get("arm") in ("B", "C", "D", "E", "F", "G", "H", "I") and "prefetched" in raw:
             metrics.update(prefetch_metrics(raw["route"], task, raw["prefetched"]))
     except BAD_DATA as error:
         row.update(status="invalid", error=str(error))
@@ -204,7 +211,7 @@ def score(folder, task, projects):
     judge = folder / "judge.json"
     if judge.exists():
         try:
-            row.update(blind_scores(json.loads(judge.read_text()), len(metrics["lines"]), task), judged=True)
+            row.update(blind_scores(json.loads(judge.read_text()), len(metrics["lines"]), task, conclusion), judged=True)
         except BAD_DATA as error:
             row.update(judgeError=str(error))
     return row
@@ -230,7 +237,8 @@ def recovery_counts(rows):
 def summarize(rows):
     valid = [r for r in rows if r["ok"]]
     values = lambda k: [r[k] for r in valid if r.get(k) is not None]
-    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES + FAST_PLAN + ["evidenceReads"] if values(key)]
+    optional = STAGES + FAST_PLAN + ["evidenceReads", "conclusionSupported"] + CONCLUSION
+    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in optional if values(key)]
     times = values("seconds")
     lines = [size for r in valid for size in r["lines"]]
     return {
@@ -262,7 +270,7 @@ def compare(before, after):
         diffs["coverageAll"][question].append(b.get("coverage", 0) - a.get("coverage", 0))
         if a["ok"] and b["ok"]:
             diffs["timeSaved"][question].append(1 - b["seconds"] / a["seconds"])
-            for name in COSTS + PROXIES + SEMANTIC:
+            for name in COSTS + PROXIES + SEMANTIC + ["conclusionSupported"]:
                 if a.get(name) is not None and b.get(name) is not None:
                     diffs[name][question].append(b[name] - a[name])
     outcome = {}
@@ -275,7 +283,7 @@ def compare(before, after):
 
 
 def report(tasks, arms, repeats, projects, runs):
-    grouped = {arm: {(uid, rep): score(runs / arm / uid / str(rep), task, projects)
+    grouped = {arm: {(uid, rep): score(runs / arm / uid / str(rep), task, projects, "I" in arms)
                      for uid, task in tasks.items() for rep in range(1, repeats + 1)} for arm in arms}
     projects_used = sorted({t["project"] for t in tasks.values()})
     return {
@@ -322,6 +330,17 @@ def markdown(data):
         out.append(f"|{arm}|{s['judged']} / {s['ok']}|"
                    + "|".join(show(s["mean"][k], True) for k in SEMANTIC[:-1]) + f"|{flags}|")
     out.extend(["", "只纳入存在且格式有效的 judge.json。逐条路线先算步骤或事实比例，再算平均。衔接不含最后一步，单步路线无该项。模型判断仍需抽检。", ""])
+    if "I" in data["arms"]:
+        out.extend(["## 路线总结", "",
+                    "|组别|已评 / 成功|总结有据|平均总结补读数|平均总结核验数|",
+                    "|---|---|---|---|---|"])
+        for arm, summary in data["arms"].items():
+            n = summary["eligible"].get("conclusionSupported", 0)
+            metrics = [show(summary["mean"].get("conclusionSupported"), True)]
+            metrics.extend(show(summary["mean"].get(k)) for k in CONCLUSION)
+            out.append(f"|{arm}|{n} / {summary['ok']}|" + "|".join(metrics) + "|")
+        out.extend(["", "用整条路线引用的源码独立核对最后一步的总结，包括排他断言、异常和反例。"
+                    "补读与核验仅统计成功且上报该项的运行，缺失不计为零。", ""])
     if "H" in data["arms"]:
         out.extend(["## 首轮与恢复", "",
                     "|组别|首轮失败 / 已报首轮|重试运行 / 已报重试|重试次数|恢复成功 / 已报恢复的首轮失败|最终未成功 / 计划|平均补证段数|",
@@ -336,22 +355,24 @@ def markdown(data):
                        + show(summary["mean"].get("evidenceReads")) + "|")
         out.extend(["", "首轮与重试统计包括最终失败的运行。恢复须通过本地复核。最终未成功含缺失、超时和本地复核失败。"
                     "补证段数按成功且已报样本平均。配对使用含重试的完整耗时，每个计划单元只计一次。", ""])
-    if {"D", "E", "F", "G", "H"} & data["arms"].keys():
+    if {"D", "E", "F", "G", "H", "I"} & data["arms"].keys():
         out.extend(["## 检索与修订诊断", "",
                     "|组别|规划秒|补读段数|核验断言数|证据弱的断言数|决策秒|修订率|规划回退率|",
                     "|---|---|---|---|---|---|---|---|"])
         for arm, summary in data["arms"].items():
-            if arm in ("D", "E", "F", "G", "H"):
+            if arm in ("D", "E", "F", "G", "H", "I"):
                 values = [show(summary["mean"].get(k), k in FLAGS) for k in STAGES]
                 out.append(f"|{arm}|" + "|".join(values) + "|")
-        if {"F", "G", "H"} & data["arms"].keys():
+        if {"F", "G", "H", "I"} & data["arms"].keys():
             out.extend(["", "|组别|本地规划率|规划词数|补丁步数|修订回退率|",
                         "|---|---|---|---|---|"])
             for arm, summary in data["arms"].items():
-                if arm in ("D", "F", "G", "H"):
+                if arm in ("D", "F", "G", "H", "I"):
                     values = [show(summary["mean"].get(k), k in FLAGS) for k in FAST_PLAN]
                     out.append(f"|{arm}|" + "|".join(values) + "|")
-            if "H" in data["arms"]:
+            if "I" in data["arms"]:
+                description = "D 为 V1.2 默认规划，H 为 V1.4 恢复与补证，I 为 V1.5 总结核验。"
+            elif "H" in data["arms"]:
                 description = "D 为 V1.2 默认规划，F 为 V1.3 快速规划，H 在快速规划上加入恢复与补证。"
             else:
                 description = "A 为同期原版，D 使用 V1.2 检索规划，F 使用 V1.3 快速规划，G 在 F 上加入选择性核验。"
@@ -374,6 +395,8 @@ def markdown(data):
     labels = {"timeSaved": "相对节时", "seconds": "耗时差（秒）", "completion": "完成率差",
               "coverageAll": "全计划命中差", "coverage": "命中差", "support": "解释有依据差",
               "relevance": "相关步骤差", "facts": "事实覆盖差", "link": "衔接成立差", "severe": "严重错误率差"}
+    if "I" in data["arms"]:
+        labels["conclusionSupported"] = "总结有据差"
     for pair, result in data["paired"].items():
         for key, label in labels.items():
             item = result.get(key, {})
@@ -408,8 +431,8 @@ def main():
         return
     arms = args.arms.split(",")
     if (not args.runs or not args.runs.is_dir() or args.repeats < 1
-            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G", "H"}):
-        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G,H and a positive repeat count")
+            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G", "H", "I"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G,H,I and a positive repeat count")
     data = report(tasks, arms, args.repeats, args.projects, args.runs)
     directory = args.output or args.runs
     directory.mkdir(parents=True, exist_ok=True)
