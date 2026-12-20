@@ -10,7 +10,7 @@ struct JourneyView: View {
     var active = false
     var exploring = false
     var pending = false
-    @State private var strategy: AIJourneyModel.Strategy = .original
+    @State private var strategy: AIJourneyModel.Strategy = .planned
     @State private var hasJev = false
     @State private var confirmJev = false
     @State private var question = ""
@@ -65,7 +65,7 @@ struct JourneyView: View {
         .alert(localized("journey.jev.confirm"), isPresented: $confirmJev) {
             Button(localized("app.cancel"), role: .cancel) {}
             Button(localized("journey.jev.enable")) {
-                if AIKeychain.jev.exists() { strategy = .checked }
+                if AIKeychain.jev.exists() { strategy = .selective }
             }
         } message: {
             Text(localized("journey.jev.notice"))
@@ -75,7 +75,7 @@ struct JourneyView: View {
         }
         .onChange(of: model.snapshot?.root) {
             confirmJev = false
-            strategy = .original
+            strategy = .planned
             question = ""
             composing = false
             missingContext = false
@@ -90,14 +90,15 @@ struct JourneyView: View {
         hasJev = AIKeychain.jev.exists()
     }
 
-    private var canGenerate: Bool { blocker == nil && (strategy != .checked || hasJev) }
+    private var canGenerate: Bool { blocker == nil && (strategy != .selective || hasJev) }
 
     private var strategyMenu: some View {
         VStack(alignment: .leading, spacing: 5) {
             Menu {
                 Button(localized("journey.strategy.original")) { strategy = .original }
                 Button(localized("journey.strategy.planned")) { strategy = .planned }
-                Button(localized("journey.strategy.checked")) { confirmJev = true }
+                Button(localized("journey.strategy.fast")) { strategy = .fast }
+                Button(localized("journey.strategy.selective")) { confirmJev = true }
                     .disabled(!hasJev)
                 if !hasJev {
                     Divider()
@@ -108,7 +109,7 @@ struct JourneyView: View {
             }
             .menuStyle(.borderlessButton).fixedSize().controlSize(.small)
             .accessibilityIdentifier("journey.strategy")
-            if strategy == .checked {
+            if strategy == .selective {
                 Text(localized(hasJev ? "journey.jev.summary" : "journey.jev.setup"))
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
@@ -233,7 +234,7 @@ struct JourneyView: View {
     }
 
     private func generate(_ text: String) {
-        if strategy == .checked { refreshJevAvailability() }
+        if strategy == .selective { refreshJevAvailability() }
         guard canGenerate, !model.state.isRunning else { return }
         panel?.onJourneyDismiss?()
         composing = false
@@ -248,6 +249,10 @@ struct JourneyView: View {
             Text(route.question).font(.system(size: 15, weight: .semibold))
                 .lineSpacing(3).lineLimit(4).fixedSize(horizontal: false, vertical: true)
                 .help(route.question).textSelection(.enabled)
+            if let flagged = route.reviewSteps, !flagged.isEmpty {
+                Text(localizedFormat("journey.reviewSteps", flagged.map { String($0 + 1) }.joined(separator: ", ")))
+                    .foregroundStyle(.orange).font(.callout)
+            }
             if model.isStale {
                 Label(localized("journey.stale"), systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)

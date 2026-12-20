@@ -1,9 +1,46 @@
 #if os(macOS)
 @testable import CodeInsightAI
+import CodeInsightAppModel
+@testable import CodeInsightEngine
 import Foundation
 import Testing
 
 struct JourneyRetrievalTests {
+    @MainActor
+    @Test func remoteRankingSkipsCacheMissesAndCannotAuthorizeChangedSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("dispatch.py")
+        try "def dispatchFrame():\n    return 1\n".write(to: file, atomically: true, encoding: .utf8)
+
+        // Supply an actual RemoteSnapshot backed by a local shell, without
+        // creating a user-visible remote project or requiring a network.
+        let model = AppModel()
+        await model.openProject(root: root).value
+        let link = try SSHTransport(remotePath: root.path,
+                                    commandPrefix: ["/bin/sh", "-c", "exec /bin/zsh -c \"$*\"", "ssh"])
+        defer { link.close() }
+        let queries = [JourneyQuery(claim: "entry", terms: ["dispatchFrame"])]
+        model.projectSearch.setTextSnapshot(try RemoteSnapshot(transport: link))
+        let cold = try #require(AISnapshot(model: model)).forJourney()
+        let coldRanges = try await journeyRanges(in: cold, queries: queries, excluding: [])
+        #expect(coldRanges.isEmpty)
+        // Direct reads still work, even when there is no speculative cache.
+        #expect(try AITools.read("dispatch.py", from: 1, to: 2, step: 1, in: cold).count == 2)
+
+        model.projectSearch.setTextSnapshot(try RemoteSnapshot(transport: link, sourceBytes: SourceByteCache()))
+        let warm = try #require(AISnapshot(model: model)).forJourney()
+        let reads = try await journeyReads(in: warm, queries: queries, excluding: [])
+        #expect(reads.first?.evidence.first?.path == "dispatch.py")
+        try "def replacement():\n    return 2\n".write(to: file, atomically: true, encoding: .utf8)
+        let hints = try await journeyIndexHints(in: warm, question: "dispatchFrame")
+        #expect(hints.contains("dispatch.py:1"))
+        #expect(!hints.contains("dispatchFrame"))
+        let stale = try await journeyReads(in: warm, queries: queries, excluding: [])
+        #expect(stale.isEmpty)
+    }
+
     @Test func crossLanguagePlanIncludesBranchesTestsAndAnUnpredictedHelper() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

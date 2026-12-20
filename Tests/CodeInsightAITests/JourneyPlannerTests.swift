@@ -14,6 +14,40 @@ struct JourneyPlannerTests {
         #expect(plan.first?.terms == ["Request", "Cancel", "helper", "send"])
     }
 
+    @Test func noisyPlanIsolatesUnsafePathsWithoutLosingProtocolTerms() {
+        let plan = fastJourneyQueries(#"""
+            ```json
+            ../secrets \host /var/log src/handler.rs C:\local.go
+            feed/notify Worker::handle() foo.decode --dry-run
+            worker.send ../../bad ./README --verbose
+            ```
+            """#, hints: #"let tag = "feed/notify""#)
+        #expect(plan.map(\.terms) == [
+            ["feed/notify", "Worker::handle", "foo.decode", "--dry-run"],
+            ["worker.send", "--verbose"]
+        ])
+    }
+
+    @Test func groundedSymbolsBypassTheRemotePlanner() async throws {
+        let provider = try FakeProvider(replies: [])
+        defer { provider.stop() }
+        let fixture = try #require(try AIConversationTests().fixture(provider: provider, wire: .openAI))
+        let root = fixture.snapshot.root
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "func dispatchEvent() { receive_event() }".write(
+            to: root.appendingPathComponent("worker.swift"), atomically: true, encoding: .utf8)
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: ["worker.swift"], source: nil, sessions: [])
+        let access = AIAccess(settings: {
+            AIProviderSettings(baseURL: "http://127.0.0.1:\(provider.port)/v1", model: "fixture")
+        }, apiKey: { nil }, hasKey: { false })
+        let result = try await fastJourneyPlan(
+            question: "How does dispatchEvent() reach receive_event?", snapshot: snapshot,
+            helper: try #require(try fixture.helpers.get()), access: access)
+        #expect(result.local && result.inputTokens == 0 && result.outputBytes == 0)
+        #expect(result.queries.flatMap(\.terms).contains("receive_event"))
+        #expect(provider.requests.isEmpty)
+    }
+
     @Test func cancellationWhileStreamingCannotLeakTermsIntoTheNextPlan() async throws {
         let queries = [
             JourneyQuery(claim: "入口", terms: ["send", "dispatch"]),

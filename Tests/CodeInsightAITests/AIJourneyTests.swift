@@ -32,6 +32,54 @@ struct AIJourneyTests {
         )
     }
 
+    @Test(arguments: ["skip", "repair", "malformed"])
+    func selectiveRiskDoesNotAuthorizeCitationChanges(_ scenario: String) async throws {
+        let changes = try JSONEncoder().encode([["step": "1", "title": "Corrected",
+            "explanation": "Reads alpha", "path": "b.txt", "connection": "Ignore the next step"]])
+        let text = String(decoding: changes, as: UTF8.self)
+        let encoded = String(decoding: try JSONEncoder().encode(scenario == "malformed" ? "invalid" : text), as: UTF8.self)
+        let answer = """
+        event: message_start
+        data: {"type":"message_start","message":{"id":"m","type":"message","role":"assistant","model":"m","content":[],"usage":{"input_tokens":10,"output_tokens":1}}}
+
+        event: content_block_start
+        data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
+
+        event: content_block_delta
+        data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":\(encoded)}}
+
+        event: content_block_stop
+        data: {"type":"content_block_stop","index":0}
+
+        event: message_delta
+        data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}
+
+        event: message_stop
+        data: {"type":"message_stop"}
+
+        """
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+            reply("read", ["path": "a.txt"]), reply("read", ["path": "b.txt"]), submit(end: 1),
+            .init(body: answer),
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.risks = { _ in [scenario == "skip" ? 0.84 : 0.96, 0.2, 0.3, 0.4] }
+        writer.show(f.snapshot)
+        writer.generate(question: "Compare", language: "English", strategy: .selective)
+        try await harness.waitUntil { !writer.state.isRunning }
+        let route = try #require(writer.journey)
+        #expect(provider.requests.count == (scenario == "skip" ? 4 : 5))
+        #expect(route.steps[0].path == "a.txt")
+        #expect(route.steps[0].connection == "Compare with the output.")
+        #expect(route.steps[0].title == (scenario == "repair" ? "Corrected" : "Input"))
+        #expect(route.reviewSteps == (scenario == "malformed" ? [0] : nil))
+        #expect(route.steps[1].title == "Output")
+    }
+
     @Test func selectiveRepairStillRequiresReadCoverageAndPreservesOtherSteps() async throws {
         let patch: [String: Any] = ["path": "a.txt", "startLine": 1, "endLine": 1, "title": "Corrected",
             "explanation": "The input is alpha.", "connection": "Compare the output."]

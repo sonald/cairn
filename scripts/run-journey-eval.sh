@@ -10,6 +10,10 @@ phase="${1:-help}"
 arms=A,B,C
 default_runs="$q/runs"
 case "$phase" in
+    v13|v13-judge|v13-report)
+        arms=A,D,F,G
+        default_runs="$q/runs-v13"
+        ;;
     v12|v12-judge|v12-report)
         arms=A,D,E
         default_runs="$q/runs-v12"
@@ -34,15 +38,17 @@ case "$phase" in
         prepare_jobs B,C BC
         dispatch generate BC
         ;;
-    v12)
-        if [[ -d "$runs/B" || -d "$runs/C" ]]; then
-            echo "Choose a fresh JOURNEY_RUNS directory for V1.2" >&2
-            exit 64
-        fi
-        prepare_jobs "$arms" ADE
-        dispatch generate ADE
+    v12|v13)
+        for group in B C E F G; do
+            if [[ -d "$runs/$group" && "$arms" != *"$group"* ]]; then
+                echo "Choose a fresh JOURNEY_RUNS directory for $phase" >&2
+                exit 64
+            fi
+        done
+        prepare_jobs "$arms" "${arms//,/}"
+        dispatch generate "${arms//,/}"
         ;;
-    judge|v12-judge)
+    judge|v12-judge|v13-judge)
         python3 -B scripts/journey_judge.py prepare "${common[@]}" --arms "$arms" --out "$runs/blind.json"
         dispatch judge blind
         python3 -B scripts/journey_judge.py collect "${common[@]}" --arms "$arms" --out "$runs/retry.json"
@@ -51,8 +57,8 @@ case "$phase" in
             python3 -B scripts/journey_judge.py collect "${common[@]}" --arms "$arms" --out "$runs/remaining.json"
         fi
         ;;
-    report|v12-report) ;;
-    *) echo "Usage: $0 baseline|compare|judge|report|v12|v12-judge|v12-report (reports are offline)" >&2; exit 64 ;;
+    report|v12-report|v13-report) ;;
+    *) echo "Usage: $0 baseline|compare|judge|report|v12|v12-judge|v12-report|v13|v13-judge|v13-report (reports are offline)" >&2; exit 64 ;;
 esac
 if [[ "$phase" != baseline ]]; then
     python3 -B scripts/journey_score.py "${common[@]}" --arms "$arms"

@@ -36,15 +36,18 @@ class ScoringTests(unittest.TestCase):
             "contentIDs": {self.file.name: {"algorithm": 1, "bytes": list(hashlib.sha256(raw).digest())}},
         }
 
-    def test_balanced_generation_order_and_no_reference_leakage(self):
+    def generation_jobs(self, arms):
         gold = self.gold / "project.json"
         sample = json.loads(gold.read_text())[0]
         gold.write_text(json.dumps([dict(sample, id=f"q{i}", question=f"Question {i}") for i in range(30)]))
         out = self.root / "jobs.json"
         subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("journey_jobs.py")),
                         "--gold", str(self.gold), "--projects", str(self.root), "--runs", str(self.root),
-                        "--arms", "A,D,E", "--out", str(out)], check=True, capture_output=True)
-        jobs = json.loads(out.read_text())
+                        "--arms", arms, "--out", str(out)], check=True, capture_output=True)
+        return json.loads(out.read_text())
+
+    def test_balanced_generation_order_and_no_reference_leakage(self):
+        jobs = self.generation_jobs("A,D,E")
         self.assertEqual(len(set(j["output"] for j in jobs)), 270)
         firsts = defaultdict(set)
         for offset in range(0, len(jobs), 90):
@@ -60,6 +63,46 @@ class ScoringTests(unittest.TestCase):
                 firsts[group[0]["question"]].add(group[0]["arm"])
             self.assertEqual(sorted(orders.values()), [5] * 6)
         self.assertTrue(all(len(arms) == 3 for arms in firsts.values()))
+
+    def test_four_way_rotations_balance_positions_and_orders(self):
+        jobs = self.generation_jobs("A,D,F,G")
+        self.assertEqual(len({j["output"] for j in jobs}), 360)
+        orders = Counter()
+        locations = defaultdict(set)
+        for offset in range(0, len(jobs), 120):
+            positions = [Counter() for _ in range(4)]
+            for i in range(offset, offset + 120, 4):
+                group = jobs[i:i + 4]
+                arms = tuple(job["arm"] for job in group)
+                self.assertEqual(set(arms), set("ADFG"))
+                self.assertEqual(len({job["question"] for job in group}), 1)
+                orders[arms] += 1
+                for pos, arm in enumerate(arms):
+                    locations[group[0]["question"], arm].add(pos)
+                    positions[pos][arm] += 1
+            for counts in positions:
+                self.assertEqual(sorted(counts.values()), [7, 7, 8, 8])
+        self.assertEqual(len(orders), 24)
+        self.assertEqual(set(orders.values()), {3, 4})
+        self.assertTrue(all(len(positions) == 3 for positions in locations.values()))
+
+    def test_fast_plan_diagnostics_do_not_count_missing_fields_as_zero(self):
+        for i, fields in enumerate([{}, dict(planLocal=False, plannedTerms=4, patchSteps=2,
+                                             repairFallback=False, planFailure="timeout"),
+                                     dict(planLocal=True, plannedTerms=6, repairFallback=True)], 1):
+            target = self.root / "G/q" / str(i)
+            target.mkdir(parents=True)
+            (target / "result.json").write_text(json.dumps(dict(status="ok", arm="G", seconds=6,
+                                                                  route=self.route, **fields)))
+        result = score.report(self.tasks, list("ADFG"), 3, self.root, self.root)
+        stats = result["arms"]["G"]
+        self.assertEqual(stats["planFailures"], {"timeout": 1})
+        self.assertEqual(stats["eligible"]["patchSteps"], 1)
+        self.assertEqual(stats["mean"]["planLocal"], .5)
+        self.assertEqual(stats["mean"]["plannedTerms"], 5)
+        self.assertEqual(stats["mean"]["repairFallback"], .5)
+        self.assertEqual(len(result["paired"]), 6)
+        self.assertIn("|G|50.0%|5.00|2.00|50.0%|", score.markdown(result))
 
     def test_extra_metrics_use_only_reported_successes(self):
         for i, fields in enumerate([{}, dict(planSeconds=0, extraReads=3, checkedClaims=8, weakClaims=1,

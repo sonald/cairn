@@ -68,6 +68,33 @@ import Testing
     }
 
     #if os(macOS)
+    @Test func journeyRiskIsASeparateDecisionNotInvertedSupport() async throws {
+        let reply = Data(#"{"answers":{"p1":{"noul":0.96},"p0":{"noul":0.07}}}"#.utf8)
+        let (client, _) = client([.echo(0.1), .status(200, reply)])
+        let pairs = [
+            (claim: "Inspect the handler next.", evidence: "send(event)"),
+            (claim: "The test passed.", evidence: "assert(result == 1)"),
+        ]
+        let support = try await client.journeySupport(pairs)
+        let risks = try await client.journeyRisks(pairs)
+        #expect(support == [0.1, 0.1])
+        #expect(risks == [0.07, 0.96])
+        let requests = StubLoader.requests()
+        try #require(requests.count == 2)
+        let payloads = try requests.map { request in
+            try #require(JSONSerialization.jsonObject(with: request.body) as? [String: Any])
+        }
+        #expect(payloads[0]["state"] as? String == payloads[1]["state"] as? String)
+        let questions = try payloads.map { body in
+            try #require(body["questions"] as? [String: [String: String]])
+        }
+        for id in ["p0", "p1"] {
+            let instruction = try #require(questions[1][id]?["instructions"])
+            #expect(instruction != questions[0][id]?["instructions"])
+            #expect(instruction.contains(id))
+        }
+    }
+
     @Test func journeySupportKeepsEachAssertionWithItsOwnEvidence() async throws {
         let reply = Data(#"{"answers":{"p1":{"noul":0.15},"p0":{"noul":0.95}}}"#.utf8)
         let (client, _) = client([.status(200, reply)])

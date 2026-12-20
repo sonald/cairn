@@ -1071,14 +1071,16 @@
 
 "journey.strategy.original" = "原版";
 "journey.strategy.planned" = "规划检索";
-"journey.strategy.checked" = "规划检索 + Jev 核验";
 "journey.jev.setup" = "在 AI 设置中配置 Jev 密钥…";
 "journey.jev.confirm" = "启用 TypeSafe Jev 核验？";
 "journey.jev.enable" = "启用 Jev 核验";
-"journey.jev.notice" = "只有此模式会使用 AI 设置中保存的 Jev 密钥，将引用的代码和解释发送给 TypeSafe Jev。每次生成只筛查一次证据，修订后不再核验，不能保证正确。";
 "journey.jev.failed" = "Jev 未能完成核验。请检查密钥和网络连接，或选择其他模式。";
 "journey.stage.planning" = "正在规划检索…";
 "journey.stage.reading" = "正在阅读源码…";
 "journey.stage.checking" = "正在用 TypeSafe Jev 核验…";
 "journey.stage.revising" = "正在修订导读…";
 "journey.jev.summary" = "引用的代码和解释将发给 TypeSafe Jev，仅在修订前筛查一次。";
+"journey.strategy.fast" = "快速规划";
+"journey.strategy.selective" = "快速规划 + Jev 筛查";
+"journey.reviewSteps" = "请核对未修订的步骤 %@。";
+"journey.jev.notice" = "此模式会用已保存的 Jev 密钥，将引用的代码、路径和解释发给 TypeSafe Jev。只筛查一次，最多修订两个高风险步骤，修订后不再评分。";

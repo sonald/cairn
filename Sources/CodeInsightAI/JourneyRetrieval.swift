@@ -1,10 +1,22 @@
 #if os(macOS)
 import CodeInsightCore
+import CodeInsightEngine
 import Foundation
 
 struct JourneyQuery: Codable, Sendable {
     let claim: String
     let terms: [String]
+}
+
+// Ranking is speculative. Never turn an SSH cache miss into a per-file
+// request. Only AITools.read may promote a selected range to evidence, after
+// re-reading the remote file and checking it against the snapshot digest.
+private func candidateBytes(_ path: String, in snapshot: AISnapshot) -> [UInt8]? {
+    if let remote = snapshot.journeySource as? RemoteSnapshot {
+        guard snapshot.contains(path) else { return nil }
+        return remote.capturedBytes(path: path)
+    }
+    return try? snapshot.bytes(of: path)
 }
 
 private typealias Location = (path: String, first: Int, last: Int)
@@ -42,7 +54,7 @@ func journeyRanges(
         var calls = [String: Int]()
         for (path, first, last) in excluding.prefix(16) {
             try Task.checkCancellation()
-            guard let bytes = try? snapshot.bytes(of: path) else { continue }
+            guard let bytes = candidateBytes(path, in: snapshot.forJourney()) else { continue }
             let starts = LineTable(bytes: bytes).lineStarts
             guard first > 0, first <= last, last <= starts.count else { continue }
             let end = last < starts.count ? Int(starts[last]) : bytes.count
@@ -118,7 +130,7 @@ private func searchGoals(_ goals: [[String: Int]], in snapshot: AISnapshot, excl
                 for i in stride(from: lane, to: paths.count, by: 4) {
                     try Task.checkCancellation()
                     let path = paths[i]
-                    guard let bytes = try? source.bytes(of: path), bytes.count <= min(budget, 1_048_576),
+                    guard let bytes = candidateBytes(path, in: source), bytes.count <= min(budget, 1_048_576),
                           !bytes.contains(0), let text = String(bytes: bytes, encoding: .utf8) else { continue }
                     budget -= bytes.count
                     // Scan each file once, grouping the ordered UTF-16 matches
@@ -168,7 +180,11 @@ private func searchGoals(_ goals: [[String: Int]], in snapshot: AISnapshot, excl
                         guard !excluding.contains(where: { overlaps(loc, $0) }) else { continue }
                         let bytes = lines[span].reduce(path.utf8.count + 160) { $0 + $1.utf8.count + 9 }
                         guard bytes <= 4096 else { continue }
-                        let hint = "\(path):\(n) \(lines[line].trimmingCharacters(in: .whitespaces).prefix(116))"
+                        // A remote capture may no longer match the server. Do
+                        // not send its unverified source text to the planner.
+                        let hint = source.journeySource is RemoteSnapshot
+                            ? "\(path):\(n)"
+                            : "\(path):\(n) \(lines[line].trimmingCharacters(in: .whitespaces).prefix(116))"
                         fileHits.append(Hit(goal: goal, score: score, location: loc, bytes: bytes, hint: hint, role: role))
                     }
                     result += fileHits

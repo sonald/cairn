@@ -150,6 +150,8 @@ PROXIES = ["coverage", "contained", "endpoints", "unmatched"]
 SEMANTIC = ["support", "relevance", "link", "facts", "severe"]
 DIAGNOSTIC = ["prefetchCount", "prefetchGold", "prefetchOverlap", "prefetchFull"]
 STAGES = ["planSeconds", "extraReads", "checkedClaims", "weakClaims", "decisionSeconds", "revised", "planFallback"]
+FAST_PLAN = ["planLocal", "plannedTerms", "patchSteps", "repairFallback"]
+FLAGS = {"revised", "planFallback", "planLocal", "repairFallback"}
 BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, OSError)
 
 
@@ -166,11 +168,15 @@ def score(folder, task, projects):
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError(f"invalid {key}")
                 row[key] = value
-        for key in STAGES:
+        if raw.get("planFailure") is not None:
+            if not isinstance(raw["planFailure"], str):
+                raise ValueError("invalid planFailure")
+            row["planFailure"] = raw["planFailure"]
+        for key in STAGES + FAST_PLAN:
             value = raw.get(key)
             if value is None:
                 continue
-            if key in ("revised", "planFallback"):
+            if key in FLAGS:
                 valid = type(value) is bool
             elif key.endswith("Seconds"):
                 valid = type(value) in (int, float) and math.isfinite(value) and value >= 0
@@ -187,7 +193,7 @@ def score(folder, task, projects):
         if row["seconds"] <= 0:
             raise ValueError("invalid duration")
         metrics = evidence(raw["route"], task, projects / task["project"])
-        if raw.get("arm") in ("B", "C", "D", "E") and "prefetched" in raw:
+        if raw.get("arm") in ("B", "C", "D", "E", "F", "G") and "prefetched" in raw:
             metrics.update(prefetch_metrics(raw["route"], task, raw["prefetched"]))
     except BAD_DATA as error:
         row.update(status="invalid", error=str(error))
@@ -205,10 +211,12 @@ def score(folder, task, projects):
 def summarize(rows):
     valid = [r for r in rows if r["ok"]]
     values = lambda k: [r[k] for r in valid if r.get(k) is not None]
-    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES if values(key)]
+    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES + FAST_PLAN if values(key)]
     times = values("seconds")
     lines = [size for r in valid for size in r["lines"]]
     return {
+        **({"planFailures": dict(Counter(r["planFailure"] for r in rows if r.get("planFailure")))}
+           if any("planFailure" in r for r in rows) else {}),
         "planned": len(rows), "ok": len(valid), "judged": sum(r["judged"] for r in rows),
         "statuses": dict(Counter(r["status"] for r in rows)),
         "eligible": {k: len(values(k)) for k in metrics},
@@ -293,16 +301,25 @@ def markdown(data):
         out.append(f"|{arm}|{s['judged']} / {s['ok']}|"
                    + "|".join(show(s["mean"][k], True) for k in SEMANTIC[:-1]) + f"|{flags}|")
     out.extend(["", "只纳入存在且格式有效的 judge.json。逐条路线先算步骤或事实比例，再算平均。衔接不含最后一步，单步路线无该项。模型判断仍需抽检。", ""])
-    if {"D", "E"} & data["arms"].keys():
+    if {"D", "E", "F", "G"} & data["arms"].keys():
         out.extend(["## 检索与修订诊断", "",
                     "|组别|规划秒|补读段数|核验断言数|证据弱的断言数|决策秒|修订率|规划回退率|",
                     "|---|---|---|---|---|---|---|---|"])
         for arm, summary in data["arms"].items():
-            if arm in ("D", "E"):
-                values = [show(summary["mean"].get(k), k in ("revised", "planFallback")) for k in STAGES]
+            if arm in ("D", "E", "F", "G"):
+                values = [show(summary["mean"].get(k), k in FLAGS) for k in STAGES]
                 out.append(f"|{arm}|" + "|".join(values) + "|")
-        out.extend(["", "A 为同期原版，D 加入检索规划、并行召回和补读，E 在 D 上加入断言核验与至多一次修订。"
-                    "按成功且上报该项的运行取均值，未上报不作零处理。决策分数不参与盲评。", ""])
+        if {"F", "G"} & data["arms"].keys():
+            out.extend(["", "|组别|本地规划率|规划词数|补丁步数|修订回退率|",
+                        "|---|---|---|---|---|"])
+            for arm, summary in data["arms"].items():
+                if arm in ("D", "F", "G"):
+                    values = [show(summary["mean"].get(k), k in FLAGS) for k in FAST_PLAN]
+                    out.append(f"|{arm}|" + "|".join(values) + "|")
+            description = "A 为同期原版，D 使用 V1.2 检索规划，F 使用 V1.3 快速规划，G 在 F 上加入选择性核验。"
+        else:
+            description = "A 为同期原版，D 加入检索规划、并行召回和补读，E 在 D 上加入断言核验与至多一次修订。"
+        out.extend(["", description + "按成功且上报该项的运行取均值，未上报不作零处理。决策分数不参与盲评。", ""])
     if any(s["eligible"]["prefetchCount"] for s in data["arms"].values()):
         out.extend(["## 预读诊断", "",
                     "|组别|样本|平均预读段数|参考事实行命中|与最终步骤相交|完整覆盖最终步骤|",
@@ -331,6 +348,9 @@ def markdown(data):
                 "## 失败与缺失", ""])
     for arm, s in data["arms"].items():
         out.append(f"- {arm}　" + "，".join(f"{status} {n}" for status, n in s["statuses"].items()))
+        if s.get("planFailures"):
+            out.append("  - 规划失败原因（含回退后成功）　" +
+                       "，".join(f"{reason} {n}" for reason, n in s["planFailures"].items()))
     return "\n".join(out) + "\n"
 
 
@@ -350,8 +370,8 @@ def main():
         return
     arms = args.arms.split(",")
     if (not args.runs or not args.runs.is_dir() or args.repeats < 1
-            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E"}):
-        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E and a positive repeat count")
+            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G and a positive repeat count")
     data = report(tasks, arms, args.repeats, args.projects, args.runs)
     directory = args.output or args.runs
     directory.mkdir(parents=True, exist_ok=True)

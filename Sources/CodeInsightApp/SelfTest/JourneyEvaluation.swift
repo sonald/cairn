@@ -53,7 +53,7 @@ enum JourneyEvaluation {
                                     try await evaluateAnswer(job.question, helper: helper, directory: dir)
                                 } else {
                                     guard let path = job.project, let snapshot = snapshots[path],
-                                          let arm = job.arm, ["A", "B", "C", "D", "E"].contains(arm) else { exit(64) }
+                                          let arm = job.arm, ["A", "B", "C", "D", "E", "F", "G"].contains(arm) else { exit(64) }
                                     if try await generate(job, arm: arm, in: snapshot, directory: dir, settings: settings) {
                                         halted = true
                                     }
@@ -87,8 +87,14 @@ enum JourneyEvaluation {
                 (count, jev, ranges) = try await writer.prepareReads(question: job.question, jev: arm == "C")
                 warm = clock.systemUptime - start
             }
-            writer.generate(question: job.question, language: "Simplified Chinese",
-                            strategy: arm == "E" ? .checked : arm == "D" ? .planned : .original)
+            let strategy: AIJourneyModel.Strategy = switch arm {
+            case "D": .planned
+            case "E": .checked
+            case "F": .fast
+            case "G": .selective
+            default: .original
+            }
+            writer.generate(question: job.question, language: "Simplified Chinese", strategy: strategy)
             while writer.state.isRunning && clock.systemUptime - start < 240 {
                 try await Task.sleep(for: .milliseconds(50))
             }
