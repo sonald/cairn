@@ -151,7 +151,8 @@ SEMANTIC = ["support", "relevance", "link", "facts", "severe"]
 DIAGNOSTIC = ["prefetchCount", "prefetchGold", "prefetchOverlap", "prefetchFull"]
 STAGES = ["planSeconds", "extraReads", "checkedClaims", "weakClaims", "decisionSeconds", "revised", "planFallback"]
 FAST_PLAN = ["planLocal", "plannedTerms", "patchSteps", "repairFallback"]
-FLAGS = {"revised", "planFallback", "planLocal", "repairFallback"}
+RECOVERY = ["retries", "recovered", "evidenceReads"]
+FLAGS = {"revised", "planFallback", "planLocal", "repairFallback", "recovered"}
 BAD_DATA = (ValueError, TypeError, KeyError, AttributeError, OSError)
 
 
@@ -168,11 +169,12 @@ def score(folder, task, projects):
                 if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
                     raise ValueError(f"invalid {key}")
                 row[key] = value
-        if raw.get("planFailure") is not None:
-            if not isinstance(raw["planFailure"], str):
-                raise ValueError("invalid planFailure")
-            row["planFailure"] = raw["planFailure"]
-        for key in STAGES + FAST_PLAN:
+        for key in ("planFailure", "firstFailure"):
+            if raw.get(key) is not None:
+                if not isinstance(raw[key], str):
+                    raise ValueError(f"invalid {key}")
+                row[key] = raw[key]
+        for key in STAGES + FAST_PLAN + RECOVERY:
             value = raw.get(key)
             if value is None:
                 continue
@@ -193,7 +195,7 @@ def score(folder, task, projects):
         if row["seconds"] <= 0:
             raise ValueError("invalid duration")
         metrics = evidence(raw["route"], task, projects / task["project"])
-        if raw.get("arm") in ("B", "C", "D", "E", "F", "G") and "prefetched" in raw:
+        if raw.get("arm") in ("B", "C", "D", "E", "F", "G", "H") and "prefetched" in raw:
             metrics.update(prefetch_metrics(raw["route"], task, raw["prefetched"]))
     except BAD_DATA as error:
         row.update(status="invalid", error=str(error))
@@ -208,13 +210,32 @@ def score(folder, task, projects):
     return row
 
 
+def recovery_counts(rows):
+    # Include unsuccessful attempts. A missing diagnostic is not a negative.
+    first = [r for r in rows if "firstFailure" in r]
+    failures = [r for r in first if r["firstFailure"]]
+    recoveries = [r for r in failures if "recovered" in r]
+    retries = [r["retries"] for r in rows if "retries" in r]
+    return {
+        "firstReported": len(first), "firstFailures": len(failures),
+        "firstReasons": dict(Counter(r["firstFailure"] for r in failures)),
+        "retryReported": len(retries), "retried": sum(n > 0 for n in retries),
+        "retries": sum(retries),
+        "recoveryReported": len(recoveries),
+        "recovered": sum(r["recovered"] and r["ok"] for r in recoveries),
+        "finalFailures": sum(not r["ok"] for r in rows),
+    }
+
+
 def summarize(rows):
     valid = [r for r in rows if r["ok"]]
     values = lambda k: [r[k] for r in valid if r.get(k) is not None]
-    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES + FAST_PLAN if values(key)]
+    metrics = COSTS + PROXIES + SEMANTIC + DIAGNOSTIC + [key for key in STAGES + FAST_PLAN + ["evidenceReads"] if values(key)]
     times = values("seconds")
     lines = [size for r in valid for size in r["lines"]]
     return {
+        **({"recovery": recovery_counts(rows)}
+           if any("firstFailure" in r or "retries" in r or "recovered" in r for r in rows) else {}),
         **({"planFailures": dict(Counter(r["planFailure"] for r in rows if r.get("planFailure")))}
            if any("planFailure" in r for r in rows) else {}),
         "planned": len(rows), "ok": len(valid), "judged": sum(r["judged"] for r in rows),
@@ -301,22 +322,39 @@ def markdown(data):
         out.append(f"|{arm}|{s['judged']} / {s['ok']}|"
                    + "|".join(show(s["mean"][k], True) for k in SEMANTIC[:-1]) + f"|{flags}|")
     out.extend(["", "只纳入存在且格式有效的 judge.json。逐条路线先算步骤或事实比例，再算平均。衔接不含最后一步，单步路线无该项。模型判断仍需抽检。", ""])
-    if {"D", "E", "F", "G"} & data["arms"].keys():
+    if "H" in data["arms"]:
+        out.extend(["## 首轮与恢复", "",
+                    "|组别|首轮失败 / 已报首轮|重试运行 / 已报重试|重试次数|恢复成功 / 已报恢复的首轮失败|最终未成功 / 计划|平均补证段数|",
+                    "|---|---|---|---|---|---|---|"])
+        for arm, summary in data["arms"].items():
+            c = summary.get("recovery")
+            counts = ([f"{c['firstFailures']} / {c['firstReported']}",
+                       f"{c['retried']} / {c['retryReported']}", str(c["retries"]) if c["retryReported"] else "—",
+                       f"{c['recovered']} / {c['recoveryReported']}"] if c else ["—"] * 4)
+            out.append(f"|{arm}|" + "|".join(counts)
+                       + f"|{summary['planned'] - summary['ok']} / {summary['planned']}|"
+                       + show(summary["mean"].get("evidenceReads")) + "|")
+        out.extend(["", "首轮与重试统计包括最终失败的运行。恢复须通过本地复核。最终未成功含缺失、超时和本地复核失败。"
+                    "补证段数按成功且已报样本平均。配对使用含重试的完整耗时，每个计划单元只计一次。", ""])
+    if {"D", "E", "F", "G", "H"} & data["arms"].keys():
         out.extend(["## 检索与修订诊断", "",
                     "|组别|规划秒|补读段数|核验断言数|证据弱的断言数|决策秒|修订率|规划回退率|",
                     "|---|---|---|---|---|---|---|---|"])
         for arm, summary in data["arms"].items():
-            if arm in ("D", "E", "F", "G"):
+            if arm in ("D", "E", "F", "G", "H"):
                 values = [show(summary["mean"].get(k), k in FLAGS) for k in STAGES]
                 out.append(f"|{arm}|" + "|".join(values) + "|")
-        if {"F", "G"} & data["arms"].keys():
+        if {"F", "G", "H"} & data["arms"].keys():
             out.extend(["", "|组别|本地规划率|规划词数|补丁步数|修订回退率|",
                         "|---|---|---|---|---|"])
             for arm, summary in data["arms"].items():
-                if arm in ("D", "F", "G"):
+                if arm in ("D", "F", "G", "H"):
                     values = [show(summary["mean"].get(k), k in FLAGS) for k in FAST_PLAN]
                     out.append(f"|{arm}|" + "|".join(values) + "|")
-            description = "A 为同期原版，D 使用 V1.2 检索规划，F 使用 V1.3 快速规划，G 在 F 上加入选择性核验。"
+            if "H" in data["arms"]:
+                description = "D 为 V1.2 默认规划，F 为 V1.3 快速规划，H 在快速规划上加入恢复与补证。"
+            else:
+                description = "A 为同期原版，D 使用 V1.2 检索规划，F 使用 V1.3 快速规划，G 在 F 上加入选择性核验。"
         else:
             description = "A 为同期原版，D 加入检索规划、并行召回和补读，E 在 D 上加入断言核验与至多一次修订。"
         out.extend(["", description + "按成功且上报该项的运行取均值，未上报不作零处理。决策分数不参与盲评。", ""])
@@ -370,8 +408,8 @@ def main():
         return
     arms = args.arms.split(",")
     if (not args.runs or not args.runs.is_dir() or args.repeats < 1
-            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G"}):
-        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G and a positive repeat count")
+            or len(arms) != len(set(arms)) or not set(arms) <= {"A", "B", "C", "D", "E", "F", "G", "H"}):
+        parser.error("Provide --runs DIR, distinct arms from A,B,C,D,E,F,G,H and a positive repeat count")
     data = report(tasks, arms, args.repeats, args.projects, args.runs)
     directory = args.output or args.runs
     directory.mkdir(parents=True, exist_ok=True)

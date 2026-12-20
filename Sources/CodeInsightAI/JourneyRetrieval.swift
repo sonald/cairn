@@ -96,6 +96,106 @@ func journeyRanges(
     return picked
 }
 
+// Only chase gaps anchored in successful first-pass reads. A nearby guard
+// or assertion may have no search term in common with its call site.
+func journeyGapRanges(
+    in snapshot: AISnapshot, queries: [JourneyQuery], seen: [AIEvidence]
+) async throws -> [(path: String, first: Int, last: Int)] {
+    let previous: [Location] = seen.map { ($0.path, $0.startLine, $0.endLine) }
+    var adjacent: [(priority: Int, location: Location)] = []
+    var definitions = Set<String>(), calls = Set<String>(), names = Set<String>()
+    let declaration = #/\b(?:func|fn|function|def)\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z_0-9]*)/#
+    let decision = #/\b(?:guard|if|unless|case|switch|match|return|throw|raise|assert\w*|expect|require|default|config\w*|options?)\b|=>/#
+    let grouped = Dictionary(grouping: seen, by: \.path)
+    for path in grouped.keys.sorted() {
+        try Task.checkCancellation()
+        guard let bytes = candidateBytes(path, in: snapshot), bytes.count <= 1_048_576,
+              let available = grouped[path], ContentID.sha256(of: bytes) == available.first?.readContentID else { continue }
+        let lines = String(decoding: bytes, as: UTF8.self).components(separatedBy: "\n")
+        for item in available {
+            let start = item.startLine - 1, end = item.endLine - 1
+            guard start >= 0, start <= end, end < lines.count else { continue }
+            for line in lines[start...end] where line.utf8.count <= 1024 {
+                let code = line.trimmingCharacters(in: .whitespaces)
+                guard !code.hasPrefix("//"), !code.hasPrefix("# ") else { continue }
+                let defined = code.firstMatch(of: declaration).map { $0.1.lowercased() }
+                if let defined { definitions.insert(defined) }
+                for word in code.matches(of: #/[A-Za-z_][A-Za-z_0-9]*/#) { names.insert(word.output.lowercased()) }
+                for call in code.matches(of: #/\b([A-Za-z_][A-Za-z_0-9]{4,64})\s*\(/#) {
+                    let name = call.1.lowercased()
+                    if name != defined { calls.insert(name) }
+                }
+            }
+            // Stop at sibling declarations or an already cited line. Prefer
+            // a narrow hole between known ranges over speculative extension.
+            for delta in [-1, 1] {
+                let edge = delta == -1 ? start : end
+                if delta == -1 && lines[start].contains(declaration) { continue }
+                var priority = 0, bound = edge, size = 0
+                var hasCode = false, continuation = false
+                for distance in 1...16 {
+                    let i = edge + distance * delta
+                    guard lines.indices.contains(i) else { break }
+                    if available.contains(where: { $0.startLine <= i + 1 && i + 1 <= $0.endLine }) {
+                        if hasCode { priority = 4; bound = i - delta }
+                        break
+                    }
+                    let line = lines[i].trimmingCharacters(in: .whitespacesAndNewlines)
+                    let header = line.contains(declaration)
+                    if delta == 1 && header { break }
+                    if delta == -1 && line == "}" && distance == 1 { break }
+                    size += lines[i].utf8.count + 8
+                    if size > 1900 { break }
+                    if line.isEmpty || line.hasPrefix("//") || line.hasPrefix("# ") { continue }
+                    hasCode = true
+                    if header || continuation || line.contains(decision) {
+                        priority = max(priority, distance <= 5 ? 3 : 2)
+                        bound = i
+                        continuation = delta == 1 && [",", "(", "&&", "||", "="].contains(where: line.hasSuffix)
+                    }
+                    if delta == 1 && line == "}" && priority > 0 { bound = i }
+                    if header || (delta == 1 && lines[i].hasPrefix("}")) { break }
+                }
+                guard priority > 0, bound != edge else { continue }
+                adjacent.append((priority, (path, min(edge + delta, bound) + 1, max(edge + delta, bound) + 1)))
+            }
+        }
+    }
+
+    // Missing planner terms, plus the other side of a call or definition.
+    // Exact tokens avoid e.g. reading every 'reset' for a call to 'set'.
+    let wanted = Set(queries.flatMap(\.terms).map { $0.lowercased() }.filter { $0.count >= 4 })
+    let ignore: Set<String> = ["assert", "require", "expect", "print", "string", "error", "append", "unwrap", "clone"]
+    func weights(_ terms: Set<String>) -> [String: Int] {
+        let keys = terms.subtracting(ignore).sorted {
+            let a = wanted.contains($0), b = wanted.contains($1)
+            if a != b { return a }
+            return (-$0.count, $0) < (-$1.count, $1)
+        }.prefix(12)
+        return Dictionary(uniqueKeysWithValues: keys.map { ($0, wanted.contains($0) ? 20 : 10) })
+    }
+    let goals = [weights(wanted.subtracting(names)), weights(definitions.subtracting(calls)),
+                 weights(calls.subtracting(definitions))]
+    let hits = try await searchGoals(goals, in: snapshot, excluding: previous, exact: true)
+    var ranges: [Location] = []
+    func add(_ location: Location) {
+        if !ranges.contains(where: { overlaps($0, location) }) { ranges.append(location) }
+    }
+    for gap in adjacent.sorted(by: { $0.priority > $1.priority }) where ranges.count < 4 {
+        add(gap.location)
+    }
+    // Reserve space for caller, callee and test evidence when available.
+    if let missing = hits.first(where: { $0.goal == 0 }) { add(missing.location) }
+    if let caller = hits.first(where: { $0.goal == 1 && ($0.role == "use" || $0.role == "branch") }) {
+        add(caller.location)
+    }
+    if let callee = hits.first(where: { $0.goal == 2 && $0.role == "definition" }) { add(callee.location) }
+    if let test = hits.first(where: { $0.role == "test" }) { add(test.location) }
+    for hit in hits where ranges.count < 8 && hit.score >= 60 { add(hit.location) }
+    for gap in adjacent where ranges.count < 8 { add(gap.location) }
+    return ranges
+}
+
 func journeyIndexHints(in snapshot: AISnapshot, question: String) async throws -> String {
     let hits = try await searchGoals([journeyTerms(question)], in: snapshot, excluding: [])
     var result = ""
@@ -113,12 +213,13 @@ private func overlaps(_ a: Location, _ b: Location) -> Bool {
     a.path == b.path && a.first <= b.last && b.first <= a.last
 }
 
-private func searchGoals(_ goals: [[String: Int]], in snapshot: AISnapshot, excluding: [Location]) async throws -> [Hit] {
+private func searchGoals(_ goals: [[String: Int]], in snapshot: AISnapshot, excluding: [Location], exact: Bool = false) async throws -> [Hit] {
     let keys = Set(goals.flatMap(\.keys)).filter { (2...90).contains($0.utf8.count) }
     guard !keys.isEmpty else { return [] }
     let pattern = keys.sorted { (-$0.count, $0) < (-$1.count, $1) }.prefix(160)
         .map(NSRegularExpression.escapedPattern).joined(separator: "|")
-    let matcher = try NSRegularExpression(pattern: pattern, options: .caseInsensitive)
+    let literal = exact ? "(?<![A-Za-z_0-9])(?:\(pattern))(?![A-Za-z_0-9])" : pattern
+    let matcher = try NSRegularExpression(pattern: literal, options: .caseInsensitive)
     let source = snapshot.forJourney()
     let ext: Set<String> = ["swift","go","rs","py","js","ts","tsx","jsx","java","kt","h","c","cpp"]
     let paths = Array(source.files.lazy.filter { ext.contains(($0 as NSString).pathExtension.lowercased()) }.prefix(2048))
@@ -160,6 +261,7 @@ private func searchGoals(_ goals: [[String: Int]], in snapshot: AISnapshot, excl
                         else if code.contains("=>") || code.hasPrefix("case ") { role = "branch" }
                         else { role = "use" }
                         let comment = code.hasPrefix("//") || code.hasPrefix("# ") || code.hasPrefix("* ")
+                        if exact && comment { continue }
                         for (g, weights) in goals.enumerated() {
                             let score = tokens.reduce(0) { $0 + (weights[$1] ?? 0) }
                             guard score > 0 else { continue }

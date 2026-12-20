@@ -97,7 +97,7 @@ struct JourneyView: View {
             Menu {
                 Button(localized("journey.strategy.original")) { strategy = .original }
                 Button(localized("journey.strategy.planned")) { strategy = .planned }
-                Button(localized("journey.strategy.fast")) { strategy = .fast }
+                Button(localized("journey.strategy.resilient")) { strategy = .resilient }
                 Button(localized("journey.strategy.selective")) { confirmJev = true }
                     .disabled(!hasJev)
                 if !hasJev {
@@ -179,6 +179,8 @@ struct JourneyView: View {
 
     private func reason(_ message: String) -> String {
         switch message {
+        case "journeyTimeout": localized("journey.timeout")
+        case "providerChanged": localized("journey.providerChanged")
         case "decisionFailed": localized("journey.jev.failed")
         case "questionTooLong": localized("journey.tooLong")
         case "noDraft": localized("journey.noDraft")

@@ -6,6 +6,54 @@ import Foundation
 import Testing
 
 struct JourneyRetrievalTests {
+    @Test func gapReadsFindGuardsCallEdgesAndAssertionsWithoutDuplicatingSource() async throws {
+        let files = [
+            "entry.swift": """
+            func forwardFrame(_ frame: Frame) {
+                guard frame.ready else { return }
+                let result = dispatchFrame(frame)
+                return result
+            }
+            func unrelated() { return }
+            """,
+            "transport.swift": "func dispatchFrame(_ frame: Frame) {\n    consume(frame)\n}\n",
+            "caller.swift": "func receiveMessage() {\n    forwardFrame(message)\n}\n",
+            "tests.py": "def test_ready():\n    assert forwardFrame(message)\n",
+            "noise.swift": "func dispatchFrameLegacy() { return }",
+        ]
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (name, code) in files {
+            try code.write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: Array(files.keys), source: nil, sessions: []).forJourney()
+        let queries = [JourneyQuery(claim: "dispatch", terms: ["forwardFrame", "dispatchFrame"])]
+        let initial = try [1, 3].map { try AITools.read("entry.swift", from: $0, to: $0, step: $0, in: snapshot) }
+        let reads = try await journeyGapReads(in: snapshot, queries: queries, initial: initial)
+        let text = reads.map(\.output).joined(separator: "\n")
+        #expect(text.contains("guard frame.ready"))
+        #expect(text.contains("return result"))
+        #expect(text.contains("func dispatchFrame("))
+        #expect(text.contains("forwardFrame(message)"))
+        #expect(text.contains("assert forwardFrame"))
+        #expect(!text.contains("unrelated") && !text.contains("Legacy"))
+        let spans = reads.flatMap(\.evidence)
+        #expect(spans.contains { $0.path == "caller.swift" })
+        #expect(spans.allSatisfy { $0.readContentID != nil })
+        #expect(spans.filter { $0.path == "entry.swift" }.allSatisfy {
+            $0.startLine == 2 && $0.endLine == 2 || $0.startLine >= 4
+        })
+        #expect(reads.count <= 8 && text.utf8.count <= 12 * 1024)
+
+        // Changing the file after the initial read must never extend old
+        // evidence with adjacent lines from the new version.
+        try "func forwardFrame() { return }".write(
+            to: root.appendingPathComponent("entry.swift"), atomically: true, encoding: .utf8)
+        let changed = try await journeyGapReads(in: snapshot, queries: queries, initial: initial)
+        #expect(!changed.flatMap(\.evidence).contains { $0.path == "entry.swift" })
+    }
+
     @MainActor
     @Test func remoteRankingSkipsCacheMissesAndCannotAuthorizeChangedSource() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)

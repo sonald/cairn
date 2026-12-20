@@ -19,6 +19,30 @@ func journeyReads(
     return results
 }
 
+func journeyGapReads(
+    in snapshot: AISnapshot, queries: [JourneyQuery], initial: [AITools.Outcome]
+) async throws -> [AITools.Outcome] {
+    let source = snapshot.forJourney()
+    let seen = initial.flatMap(\.evidence).filter { $0.readContentID != nil }
+    guard !seen.isEmpty else { return [] }
+    let ranges = try await journeyGapRanges(in: source, queries: queries, seen: seen)
+    var results: [AITools.Outcome] = []
+    var remaining = 12 * 1024
+    for range in ranges.prefix(8) {
+        try Task.checkCancellation()
+        guard let read = try? AITools.read(range.path, from: range.first, to: range.last,
+                                          step: -(seen.count + results.count + 1), in: source),
+              let item = read.evidence.first, let id = item.readContentID,
+              item.startLine == range.first, item.endLine == range.last,
+              !seen.contains(where: { $0.path == item.path && $0.readContentID != id }),
+              read.output.utf8.count + 1 <= remaining else { continue }
+        remaining -= read.output.utf8.count + 1
+        results.append(read)
+    }
+    try Task.checkCancellation()
+    return results
+}
+
 // Supplement missing search goals, plus identifiers discovered by the
 // retriever in the actual first-pass source.
 func missingJourneyQueries(_ plan: [JourneyQuery], _ reads: [AITools.Outcome]) -> [JourneyQuery] {
@@ -59,5 +83,21 @@ func journeyRepairQueries(_ route: Journey, indices: [Int]) -> [JourneyQuery] {
         let terms = claim.matches(of: #/[A-Za-z_][A-Za-z_0-9]{3,}/#).map { String($0.output) }
         return JourneyQuery(claim: claim, terms: Array(terms.prefix(4)))
     }
+}
+
+func rereadJourneyWindows(_ previous: [AIEvidence], in snapshot: AISnapshot) async throws -> [AITools.Outcome] {
+    var captured: [AITools.Outcome] = []
+    var remaining = 32_768
+    for item in previous.prefix(20) {
+        try Task.checkCancellation()
+        guard let expected = item.readContentID else { continue }
+        let read = try AITools.read(item.path, from: item.startLine, to: min(item.startLine + 63, item.endLine),
+                                   step: -1 - captured.count, in: snapshot)
+        guard read.evidence.first?.readContentID == expected else { throw AIToolError("stale") }
+        guard read.output.utf8.count + 1 <= remaining else { continue }
+        remaining -= read.output.utf8.count + 1
+        captured.append(read)
+    }
+    return captured
 }
 #endif

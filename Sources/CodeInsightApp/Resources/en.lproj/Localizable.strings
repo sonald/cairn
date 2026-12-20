@@ -1080,7 +1080,10 @@
 "journey.stage.checking" = "Checking claims with TypeSafe Jev…";
 "journey.stage.revising" = "Revising the journey…";
 "journey.jev.summary" = "Cited code and explanations go to TypeSafe Jev for one check before revision.";
-"journey.strategy.fast" = "Fast planning";
+"journey.strategy.resilient" = "Fast planning";
 "journey.strategy.selective" = "Fast planning + Jev";
 "journey.reviewSteps" = "Check the unrevised steps %@.";
 "journey.jev.notice" = "This mode sends cited code, paths and explanations to TypeSafe Jev using your saved key. It screens once and revises at most two high-risk steps without rescoring.";
+"journey.stage.recovering" = "Reopening source and retrying once…";
+"journey.timeout" = "No progress after retrying. Try again later.";
+"journey.providerChanged" = "AI settings changed. Generate again to use the new provider.";

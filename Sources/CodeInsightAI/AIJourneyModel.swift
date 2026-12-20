@@ -69,7 +69,7 @@ extension AISnapshot {
 @MainActor
 @Observable
 public final class AIJourneyModel {
-    public enum Strategy: String, Sendable { case original, planned, checked, fast, selective }
+    public enum Strategy: String, Sendable { case original, planned, checked, fast, selective, resilient }
     public private(set) var stage: String?
     @ObservationIgnored private var strategy = Strategy.original
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -107,6 +107,12 @@ public final class AIJourneyModel {
     @ObservationIgnored private var preparedReads: [AITools.Outcome] = []
     #endif
     @ObservationIgnored private var nudged = false
+    @ObservationIgnored private var watchdog: Task<Void, Never>?
+    @ObservationIgnored private var lastProgress = ContinuousClock.now
+    @ObservationIgnored private var provider: AIProviderSettings?
+    @ObservationIgnored var idleLimit: Duration = .seconds(90)
+    @ObservationIgnored var retryDelay: Duration = .seconds(1)
+    @ObservationIgnored package private(set) var retryCause: String?
 
     public init(
         helper: @escaping @MainActor () throws -> AIHelper? = { try AIHelper.shared() },
@@ -196,7 +202,10 @@ public final class AIJourneyModel {
         guard let snapshot, !question.isEmpty, !state.isRunning else { return }
         self.question = question
         guard question.utf8.count <= 4096 else { return finish(.failed("questionTooLong")) }
-        model = access.settings().model
+        let settings = access.settings()
+        model = settings.model
+        retryCause = nil
+        provider = strategy == .resilient ? settings : nil
         steps = []
         state = .working
         nudged = false
@@ -239,6 +248,7 @@ public final class AIJourneyModel {
     }
 
     private func apply(_ update: AIRun.Update) {
+        if strategy == .resilient { lastProgress = .now }
         switch update {
         case .text, .tools: break
         case .stepStarted(let step): runningStep = step
@@ -249,6 +259,8 @@ public final class AIJourneyModel {
                 for item in evidence where item.readContentID != nil { reads[item.path, default: []].append(item) }
             }
         case .submitted:
+            watchdog?.cancel()
+            watchdog = nil
             guard let pending, let snapshot else { return finish(.failed("noDraft")) }
             if strategy == .checked || strategy == .selective, revision == nil {
                 stage = "checking"
@@ -262,11 +274,16 @@ public final class AIJourneyModel {
             nudged = true
             run.ask(revision == nil ? "Please hand in the complete journey now using submit_journey." : "Submit the requested replacements now.", in: snapshot,
                     system: Self.system, config: access.helperConfig)
-        case .failed(let message): finish(.failed(message))
+        case .failed(let message):
+            if let cause = Self.transientFailure(message), retry(cause) { return }
+            finish(.failed(message))
         }
     }
 
     private func finish(_ state: AIGuideModel.State) {
+        watchdog?.cancel()
+        watchdog = nil
+        provider = nil
         work?.cancel()
         work = nil
         revision = nil
@@ -395,7 +412,7 @@ public final class AIJourneyModel {
         do {
             guard let helper = try helper() else { throw AIToolError("helperMissing") }
             let plan: (queries: [JourneyQuery], inputTokens: Int, outputBytes: Int, local: Bool)
-            if strategy == .fast || strategy == .selective {
+            if strategy == .fast || strategy == .selective || strategy == .resilient {
                 plan = try await fastJourneyPlan(question: question, snapshot: snapshot, helper: helper, access: access)
             } else {
                 let legacy = try await planJourney(question: question, snapshot: snapshot, helper: helper, access: access)
@@ -413,11 +430,17 @@ public final class AIJourneyModel {
             stage = "reading"
             let first = try await journeyReads(in: snapshot, queries: plan.queries, excluding: [])
             let seen = first.flatMap(\.evidence)
-            let gaps = missingJourneyQueries(plan.queries, first)
-            let extra = seen.isEmpty ? [] : try await journeyReads(in: snapshot, queries: gaps, excluding: seen)
+            let extra: [AITools.Outcome]
+            if strategy == .resilient {
+                extra = try await journeyGapReads(in: snapshot, queries: plan.queries, initial: first)
+            } else {
+                let gaps = missingJourneyQueries(plan.queries, first)
+                extra = seen.isEmpty ? [] : try await journeyReads(in: snapshot, queries: gaps, excluding: seen)
+            }
             try Task.checkCancellation()
             #if JOURNEY_EVAL
             evaluation["extraReads"] = extra.count
+            if strategy == .resilient { evaluation["evidenceReads"] = extra.count }
             evaluation["prefetched"] = (first+extra).flatMap(\.evidence).map { "\($0.path):\($0.startLine)-\($0.endLine)" }
             #endif
             context = register(first + extra)
@@ -438,6 +461,10 @@ public final class AIJourneyModel {
         #if JOURNEY_EVAL
         evaluation["prefetchSeconds"] = ProcessInfo.processInfo.systemUptime - start
         #endif
+        writeJourney(snapshot: snapshot, context: context)
+    }
+
+    private func writeJourney(snapshot: AISnapshot, context: String) {
         stage = nil
         let prompt = """
         \(snapshot.overview())
@@ -446,8 +473,93 @@ public final class AIJourneyModel {
         Do not repeat available reads. Identify gaps and batch all necessary lookups together; submit as soon as ready.
         \(context)
         """
-        run.ask(prompt, in: snapshot, system: Self.system + Self.grounding, config: access.helperConfig)
+        let system = Self.system + Self.grounding + (strategy == .resilient ? Self.evidenceInstructions : "")
+        if strategy == .resilient {
+            guard provider == access.settings() else { return finish(.failed("providerChanged")) }
+            watchForStall()
+        }
+        run.ask(prompt, in: snapshot, system: system, config: access.helperConfig)
     }
+
+    // Parse the helper's transport envelope, never arbitrary numbers in a
+    // provider's response body, model name, request identifier or quota error.
+    package nonisolated static func transientFailure(_ message: String) -> String? {
+        let lower = message.lowercased()
+        guard !["quota", "usage_limit", "rate_limit", "unauthorized", "forbidden",
+                "chatgptsignin", "chatgptplannotshared"].contains(where: lower.contains) else { return nil }
+        for raw in lower.split(separator: "\n", maxSplits: 5).prefix(4) {
+            var line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.hasPrefix("cause: ") { line.removeFirst(7) }
+            if line.hasPrefix("web stream error for model ") || line.hasPrefix("web call failed for ") ||
+                line == "http error." { continue }
+            if line == "model response headers timed out" || line == "model response body read timed out" {
+                return "timeout"
+            }
+            guard let match = line.firstMatch(of: #/^(?:status:\s*|request failed with status code ')(502|503|504)\b/#)
+            else { return nil }
+            return String(match.1)
+        }
+        return nil
+    }
+
+    private func watchForStall() {
+        lastProgress = .now
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            while let deadline = self.map({ $0.lastProgress + $0.idleLimit }) {
+                do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+                guard !Task.isCancelled, let self, run.isRunning else { return }
+                if ContinuousClock.now >= lastProgress + idleLimit {
+                    if !retry("idle") { finish(.failed("journeyTimeout")) }
+                    return
+                }
+            }
+        }
+    }
+
+    /// A single fresh conversation on the pinned snapshot. Reopen recent
+    /// source windows; the abandoned conversation grants no citation rights.
+    private func retry(_ cause: String) -> Bool {
+        guard strategy == .resilient, retryCause == nil, state.isRunning,
+              let snapshot, provider == access.settings() else { return false }
+        retryCause = cause
+        stage = "recovering"
+        watchdog?.cancel()
+        watchdog = nil
+        run.reset()
+        let recent = reads.values.flatMap { $0 }.sorted { $0.step > $1.step }
+        reads.removeAll()
+        pending = nil
+        runningStep = nil
+        nudged = false
+        let delay = retryDelay
+        work = Task { [weak self] in
+            do {
+                try await Task.sleep(for: delay)
+                let fresh = try await rereadJourneyWindows(recent, in: snapshot)
+                guard !Task.isCancelled, let self, state.isRunning else { return }
+                #if JOURNEY_EVAL
+                evaluation["retries"] = 1
+                evaluation["reopened"] = fresh.count
+                #endif
+                writeJourney(snapshot: snapshot, context: register(fresh))
+            } catch {
+                if !Task.isCancelled { self?.finish(.failed("stale")) }
+            }
+        }
+        return true
+    }
+
+    private static let evidenceInstructions = """
+
+    Before submitting, check each step against only the lines it highlights. Include the enclosing loop or
+    guard when it determines behavior, both sides of a compound condition, and the assignment or return
+    that establishes the effect. A definition alone cannot prove a call, registration, default, ordering,
+    dispatch, or absence. For a test cite its setup and actual assertions, and say what it does not exercise.
+    A transition should name an observed edge, or invite comparison without implying a call. If evidence is
+    missing, batch a targeted read for that gap, widen to adjacent lines within the same block, or narrow
+    the statement. Preserve the decisive facts and exceptions, including in the final answer. No generic caveats.
+    """
 
     private static let grounding = """
 

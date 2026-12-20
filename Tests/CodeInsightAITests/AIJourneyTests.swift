@@ -32,6 +32,99 @@ struct AIJourneyTests {
         )
     }
 
+    @Test func recoveryRequiresAnExplicitTransientSignal() {
+        #expect(AIJourneyModel.transientFailure("HTTP error.\nStatus: 503 Service Unavailable\nBody: busy") == "503")
+        #expect(AIJourneyModel.transientFailure("Web stream error for model 'fixture'.\nCause: model response body read timed out") != nil)
+        for message in ["chatgptSignIn", "chatgptPlanNotShared", "roundLimit", "contextLimit",
+                        "the model's reply was cut off at the output limit", "unknown failure 503",
+                        "HTTP error.\nStatus: 400 Bad Request\nBody: request id 503",
+                        "HTTP error.\nStatus: 503 Service Unavailable\nBody: insufficient_quota"] {
+            #expect(AIJourneyModel.transientFailure(message) == nil)
+        }
+    }
+
+    private func unavailable(_ status: String = "503 Service Unavailable", code: String = "busy") -> FakeProvider.Reply {
+        .init(body: #"{"error":{"code":"\#(code)","message":"request id 503"}}"#,
+              contentType: "application/json", status: status)
+    }
+
+    @Test(arguments: ["503", "idle"])
+    func recoveryReopensReadEvidenceInAFreshConversation(_ cause: String) async throws {
+        let answer = FakeProvider.fixture("anthropic-2-answer")
+        let provider = try FakeProvider(replies: [
+            .init(body: answer), // planning
+            .init(body: FakeProvider.fixture("anthropic-1-tools")), // read both files
+            cause == "idle" ? .init(body: answer, hangAfterEvents: 1) : unavailable(),
+            submit(end: 1), // no new tool calls: the retry must carry both reads
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.retryDelay = .milliseconds(10)
+        if cause == "idle" { writer.idleLimit = .milliseconds(600) }
+        writer.show(f.snapshot)
+        writer.generate(question: "Compare", language: "English", strategy: .resilient)
+        try await harness.waitUntil { !writer.state.isRunning }
+        #expect(writer.retryCause == cause)
+        #expect(writer.state == .done)
+        #expect(writer.journey?.steps.map(\.path) == ["a.txt", "b.txt"])
+        let requests = provider.requests
+        try #require(requests.count == 4)
+        let messages = try #require(requests[3].json["messages"] as? [[String: Any]])
+        #expect(messages.compactMap { $0["role"] as? String } == ["user"])
+        let prompt = String(decoding: try JSONSerialization.data(withJSONObject: messages), as: UTF8.self)
+        #expect(prompt.contains("alpha") && prompt.contains("beta"))
+    }
+
+    @Test(arguments: ["401 Unauthorized", "403 Forbidden", "429 Too Many Requests", "quota", "twice"])
+    func recoveryNeverLoopsOrRetriesAuthenticationAndQuotaFailures(_ scenario: String) async throws {
+        let first = switch scenario {
+        case "quota": unavailable(code: "subscription_sharing_usage_limit_exceeded")
+        case "twice": unavailable()
+        default: unavailable(scenario)
+        }
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")), first, unavailable(),
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.retryDelay = .milliseconds(10)
+        writer.show(f.snapshot)
+        writer.generate(question: "Compare", language: "English", strategy: .resilient)
+        try await harness.waitUntil { !writer.state.isRunning }
+        guard case .failed = writer.state else { Issue.record("Expected provider failure"); return }
+        #expect(writer.retryCause == (scenario == "twice" ? "503" : nil))
+        #expect(provider.requests.count == (scenario == "twice" ? 3 : 2))
+        #expect(writer.journeys.isEmpty)
+    }
+
+    @Test func stoppingDuringBackoffCannotSendOrPublishTheOldAttempt() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("anthropic-2-answer")), unavailable(),
+            .init(body: FakeProvider.fixture("anthropic-1-tools")), submit(end: 1),
+        ])
+        defer { provider.stop() }
+        let f = try #require(try harness.fixture(provider: provider, wire: .anthropic))
+        defer { try? FileManager.default.removeItem(at: f.snapshot.root) }
+        let writer = model(f, provider)
+        writer.retryDelay = .milliseconds(250)
+        writer.show(f.snapshot)
+        writer.generate(question: "Interrupted", language: "English", strategy: .resilient)
+        try await harness.waitUntil { writer.stage == "recovering" || !writer.state.isRunning }
+        try #require(writer.stage == "recovering")
+        writer.cancel()
+        #expect(writer.state == .cancelled)
+        writer.generate(question: "Replacement", language: "English")
+        try await harness.waitUntil { !writer.state.isRunning }
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(provider.requests.count == 4)
+        #expect(writer.journeys.map(\.question) == ["Replacement"])
+        #expect(writer.retryCause == nil)
+    }
+
     @Test(arguments: ["skip", "repair", "malformed"])
     func selectiveRiskDoesNotAuthorizeCitationChanges(_ scenario: String) async throws {
         let changes = try JSONEncoder().encode([["step": "1", "title": "Corrected",

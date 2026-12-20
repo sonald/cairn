@@ -53,7 +53,7 @@ enum JourneyEvaluation {
                                     try await evaluateAnswer(job.question, helper: helper, directory: dir)
                                 } else {
                                     guard let path = job.project, let snapshot = snapshots[path],
-                                          let arm = job.arm, ["A", "B", "C", "D", "E", "F", "G"].contains(arm) else { exit(64) }
+                                          let arm = job.arm, ["A", "B", "C", "D", "E", "F", "G", "H"].contains(arm) else { exit(64) }
                                     if try await generate(job, arm: arm, in: snapshot, directory: dir, settings: settings) {
                                         halted = true
                                     }
@@ -92,6 +92,7 @@ enum JourneyEvaluation {
             case "E": .checked
             case "F": .fast
             case "G": .selective
+            case "H": .resilient
             default: .original
             }
             writer.generate(question: job.question, language: "Simplified Chinese", strategy: strategy)
@@ -119,6 +120,9 @@ enum JourneyEvaluation {
             "model": settings.model, "arm": arm, "timestamp": Date().timeIntervalSince1970,
             "trace": writer.steps.map { ["kind": $0.kind.rawValue, "count": $0.count ?? -1] as [String: Any] }
         ]
+        result["firstFailure"] = writer.retryCause ?? (status == "ok" ? "" : failure.isEmpty ? status : failure)
+        result["retries"] = 0
+        result["recovered"] = writer.retryCause != nil && status == "ok"
         result.merge(writer.evaluation) { _, new in new }
         if let duration = writer.evaluation["decisionSeconds"] { result["jevSeconds"] = duration }
         if let route = writer.journey, status == "ok" {
@@ -129,8 +133,9 @@ enum JourneyEvaluation {
     }
 
     static func failureCode(_ message: String) -> String {
-        ["chatgptSignIn", "chatgptPlanNotShared", "subscription_sharing_usage_limit_exceeded",
-         "helperMissing", "noDraft", "stale", "roundLimit", "contextLimit",
+        if let code = AIJourneyModel.transientFailure(message) { return code }
+        return ["chatgptSignIn", "chatgptPlanNotShared", "subscription_sharing_usage_limit_exceeded",
+         "helperMissing", "journeyTimeout", "noDraft", "stale", "roundLimit", "contextLimit",
          "401", "403", "429", "400", "500", "502", "503", "timeout"]
             .first { message.localizedCaseInsensitiveContains($0) } ?? "provider"
     }

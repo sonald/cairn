@@ -47,14 +47,19 @@ class ScoringTests(unittest.TestCase):
         return json.loads(out.read_text())
 
     def test_balanced_generation_order_and_no_reference_leakage(self):
-        jobs = self.generation_jobs("A,D,E")
+        for arms in ("A,D,E", "D,F,H"):
+            with self.subTest(arms=arms):
+                self.check_three_arm_order(arms)
+
+    def check_three_arm_order(self, arms):
+        jobs = self.generation_jobs(arms)
         self.assertEqual(len(set(j["output"] for j in jobs)), 270)
         firsts = defaultdict(set)
         for offset in range(0, len(jobs), 90):
             orders = Counter()
             for i in range(offset, offset + 90, 3):
                 group = jobs[i:i + 3]
-                self.assertEqual({j["arm"] for j in group}, {"A", "D", "E"})
+                self.assertEqual({j["arm"] for j in group}, set(arms.split(",")))
                 self.assertEqual(len({j["question"] for j in group}), 1)
                 for job in group:
                     self.assertEqual(set(job), {"project", "arm", "question", "output"})
@@ -85,6 +90,31 @@ class ScoringTests(unittest.TestCase):
         self.assertEqual(len(orders), 24)
         self.assertEqual(set(orders.values()), {3, 4})
         self.assertTrue(all(len(positions) == 3 for positions in locations.values()))
+
+    def test_recovery_counts_include_final_failures_and_keep_combined_time(self):
+        cases = [
+            dict(firstFailure="", recovered=False, retries=0, evidenceReads=2),
+            dict(firstFailure="timeout", recovered=True, retries=1, evidenceReads=4),
+            dict(status="error", firstFailure="provider", recovered=False, retries=2),
+            dict(status="timeout", firstFailure="timeout", recovered=False, retries=0),
+            {},
+        ]
+        for i, fields in enumerate(cases, 1):
+            target = self.root / "H/q" / str(i)
+            target.mkdir(parents=True)
+            raw = dict(status="ok", arm="H", seconds=15 if i == 2 else 5, route=self.route)
+            raw.update(fields)
+            (target / "result.json").write_text(json.dumps(raw))
+        target = self.root / "F/q/2"
+        target.mkdir(parents=True)
+        (target / "result.json").write_text(json.dumps(dict(status="ok", arm="F", seconds=10, route=self.route)))
+        report = score.report(self.tasks, ["D", "F", "H"], 6, self.root, self.root)
+        h = report["arms"]["H"]
+        self.assertEqual(h["recovery"]["firstReasons"], {"timeout": 2, "provider": 1})
+        self.assertEqual(h["recovery"]["finalFailures"], 3)
+        self.assertEqual(h["eligible"]["evidenceReads"], 2)
+        self.assertEqual(report["paired"]["F→H"]["timeSaved"]["estimate"], -.5)
+        self.assertIn("|H|3 / 4|2 / 4|3|1 / 3|3 / 6|3.00|", score.markdown(report))
 
     def test_fast_plan_diagnostics_do_not_count_missing_fields_as_zero(self):
         for i, fields in enumerate([{}, dict(planLocal=False, plannedTerms=4, patchSteps=2,
