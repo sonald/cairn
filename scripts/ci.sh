@@ -223,6 +223,9 @@ filter="^($(IFS='|'; echo "${filters[*]}"))"
 # Shared font state, native mouse input and process-wide work counters require
 # a fresh process.
 isolated=(
+    # This native reader test enables process-wide enhanced accessibility
+    # and drives a key window. Keep that state out of the Journey tests.
+    'CodeInsightAppTests\.archaeologyReaderPeekCompareAndReturn'
     'CodeInsightEngineTests\.readonlyCallOwnershipRepeatedQueriesHaveNoRegionScanOrRebuild'
     'CodeInsightReaderUITests\.nativeMouseDragKeepsOperatorSelectionInsteadOfActivatingClick'
     'CodeInsightReaderUITests\.nativeBlankClicksKeepTheReadingPositionAndFoldState'

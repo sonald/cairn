@@ -69,6 +69,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     let model: AppModel
     private let sidebarController = SidebarViewController()
+    private var archaeology: ArchaeologyController?
     private let readerController: ReaderViewController
     private let secondaryReaderController: ReaderViewController
     private let contextController: ContextWindowViewController
@@ -493,7 +494,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
             [weak self, weak window] event in
-            guard event.keyCode == 53, let self else { return event }
+            guard event.keyCode == 53, let self, self.archaeology == nil else { return event }
             // The card closes first, whichever view holds focus, including
             // the card itself after a click inside it.
             if event.window === window || self.symbolDocCard.contains(event.window),
@@ -570,6 +571,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 guard let self, let reader else { return }
                 handleReaderTypeDefinition(offset: offset, from: reader)
             }
+            reader.canTraceHistory = { [weak self, weak reader] in
+                guard let self, let reader else { return false }
+                return canTraceHistory(in: reader)
+            }
+            reader.onTraceHistory = { [weak self, weak reader] line, scope in
+                guard let self, let reader else { return }
+                traceHistory(in: reader, line: line, scope: scope)
+            }
             reader.onShowRelation = { [weak self, weak reader] offset, direction in
                 guard let self, let reader else { return }
                 handleReaderRelation(offset: offset, direction: direction, from: reader)
@@ -639,6 +648,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         symbolDocCard.onEscape = { [weak self] in self?.model.symbolHover.dismiss() }
         secondaryReaderController.onDocumentChange = { [weak self] _, _ in
+            if self?.archaeology?.reader === self?.secondaryReaderController { self?.archaeology?.dismiss() }
             self?.model.symbolHover.dismiss()
         }
         symbolDocCard.onOpenLink = { [weak self] url in self?.openSymbolDocLink(url) }
@@ -777,6 +787,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         readerController.onDocumentChange = { [weak self] file, document in
             guard let self else { return }
             model.symbolHover.dismiss()
+            if archaeology?.reader === readerController { archaeology?.dismiss() }
             model.tabStrip.setActiveDocument(document, for: file)
             captureActiveTabState()
             model.scheduleSessionCheckpoint(panelPreset: panelPreset)
@@ -2395,6 +2406,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func beginTeardown(runFinalCheckpoint: Bool) {
         guard !isClosing else { return }
         isClosing = true
+        archaeology?.dismiss()
         journeyRequest = nil
         guideController.journeys.cancel()
         activationObserver.map(NotificationCenter.default.removeObserver)
@@ -2799,6 +2811,35 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     var canFindInFile: Bool { readerController.canFindInFile }
     var isShowingSkeleton: Bool { readerController.isShowingSkeleton }
+
+    private func canTraceHistory(in reader: ReaderViewController) -> Bool {
+        guard archaeology == nil, contentSurfaceMode == .source, !readingSetLayoutActive,
+              model.remoteOrigin == nil, !model.commitPicker.commits.isEmpty, window?.attachedSheet == nil,
+              reader === readerController || isReferenceActive,
+              reader.historyLine != nil, let file = reader.displayedFile,
+              let path = projectPath(for: file), !path.isEmpty else { return false }
+        return true
+    }
+
+    var canTraceHistory: Bool { canTraceHistory(in: focusedPaneReader) }
+
+    func traceHistory() {
+        guard let line = focusedPaneReader.historyLine else { return }
+        traceHistory(in: focusedPaneReader, line: line)
+    }
+
+    private func traceHistory(in reader: ReaderViewController, line: Int, scope: String = "fn") {
+        guard canTraceHistory(in: reader), let window, let root = model.projectRoot,
+              let file = reader.displayedFile, let path = projectPath(for: file),
+              let document = reader.caretDocument else { return }
+        model.symbolHover.dismiss()
+        let active = ArchaeologyController(reader: reader, workspace: outerSplitController.view)
+        archaeology = active
+        active.present(in: window, root: root, revision: model.currentRevision ?? "HEAD",
+                       path: path, bytes: document.bytes, line: line, mode: document.languageMode, scope: scope) {
+            [weak self] in self?.archaeology = nil
+        }
+    }
 
     var canToggleBookmark: Bool {
         // The model keeps the last source caret; over the Overview skeleton
@@ -3211,6 +3252,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         if displayedGeneration != model.generation
             || displayedSnapshotID != model.currentSnapshotID
         {
+            archaeology?.dismiss()
             if journeyLanding != nil || journeyRequest != nil { dismissJourney() }
             sidebarController.display(model.fileTree)
             displayedGeneration = model.generation

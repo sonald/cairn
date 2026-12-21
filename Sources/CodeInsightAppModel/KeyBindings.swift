@@ -193,6 +193,7 @@ extension CommandID {
     public static let viewReadingHeightStructure = CommandID(rawValue: "view.readingHeight.structure")
     public static let viewReadingHeightOverview = CommandID(rawValue: "view.readingHeight.overview")
     public static let viewFocusCurrentScope = CommandID(rawValue: "view.focusCurrentScope")
+    public static let viewArchaeology = CommandID(rawValue: "view.archaeology")
     public static let viewToggleBookmark = CommandID(rawValue: "view.toggleBookmark")
     public static let viewShowBookmarks = CommandID(rawValue: "view.showBookmarks")
     public static let viewHideBookmarks = CommandID(rawValue: "view.hideBookmarks")
@@ -427,6 +428,9 @@ public extension KeyBindingScheme {
             ]),
             def(.viewFocusCurrentScope, .view, "app.menu.focus.current.scope", [
                 keyboard([.option, .command], .character("f")),
+            ]),
+            def(.viewArchaeology, .view, "app.menu.archaeology", [
+                keyboard([.option, .command], .character("a")),
             ]),
             def(.viewToggleBookmark, .view, "app.menu.toggle.bookmark", [
                 keyboard([.command, .shift], .character("m")),

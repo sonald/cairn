@@ -1437,6 +1437,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         _ = projectCommandTarget()?.toggleFoldAtSelection()
     }
 
+    @objc func traceHistory(_ sender: Any?) {
+        projectCommandTarget()?.traceHistory()
+    }
+
     @objc func toggleBookmark(_ sender: Any?) {
         projectCommandTarget()?.toggleBookmark()
     }
@@ -1554,6 +1558,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
             return target?.canShowReadingTrail == true
         case #selector(toggleFold(_:)):
             return target?.canToggleFoldAtSelection == true
+        case #selector(traceHistory(_:)):
+            return target?.canTraceHistory == true
         case #selector(toggleBookmark(_:)):
             let help = target?.bookmarkCommandAccessibilityHelp
             menuItem.toolTip = help
@@ -1790,6 +1796,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
             #selector(AppDelegate.useOverviewReadingHeight(_:))
         ),
         .viewFocusCurrentScope: CommandAction(#selector(AppDelegate.focusCurrentScope(_:))),
+        .viewArchaeology: CommandAction(#selector(AppDelegate.traceHistory(_:))),
         .viewToggleBookmark: CommandAction(#selector(AppDelegate.toggleBookmark(_:))),
         .viewShowBookmarks: CommandAction(#selector(AppDelegate.showBookmarks(_:))),
         .viewHideBookmarks: CommandAction(#selector(AppDelegate.closeBookmarks(_:))),
@@ -2088,6 +2095,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         foldingItem.submenu = foldingMenu
         viewMenu.addItem(foldingItem)
         viewMenu.addItem(.separator())
+        appendMenuItem(for: .viewArchaeology, to: viewMenu)
         appendMenuItem(for: .viewToggleBookmark, to: viewMenu)
         appendMenuItem(for: .viewShowBookmarks, to: viewMenu)
         appendMenuItem(for: .viewHideBookmarks, to: viewMenu)

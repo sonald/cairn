@@ -283,3 +283,12 @@
 "search.query.error.missingPositiveTerm" = "请至少添加一个包含条件。";
 "search.query.error.emptyTerm" = "搜索词不能为空。";
 "search.query.error.unsupportedGrouping" = "暂不支持括号分组。";
+"model.arch.worktree" = "工作区";
+"model.arch.snapshot" = "版本快照";
+"model.arch.boundary" = "最早匹配";
+"model.arch.rename" = "可能改名";
+"model.arch.move" = "路径变化";
+"model.arch.signature" = "签名变化";
+"model.arch.changed" = "代码变化";
+"model.arch.delta" = "%@ → %@。与第一父版本相比，此处新增或改写 %ld 行，删除或替换 %ld 行。";
+"model.arch.line" = "行内容变化";

@@ -283,3 +283,12 @@
 "search.query.error.missingPositiveTerm" = "Add at least one included search term.";
 "search.query.error.emptyTerm" = "A search term cannot be empty.";
 "search.query.error.unsupportedGrouping" = "Parenthesized groups are not supported.";
+"model.arch.worktree" = "Working tree";
+"model.arch.snapshot" = "Snapshot";
+"model.arch.boundary" = "Earliest match";
+"model.arch.rename" = "Possible rename";
+"model.arch.move" = "Path changed";
+"model.arch.signature" = "Signature changed";
+"model.arch.changed" = "Code changed";
+"model.arch.delta" = "%@ → %@. Compared with the first parent, this excerpt adds or changes %ld lines and removes or replaces %ld lines.";
+"model.arch.line" = "Line changed";

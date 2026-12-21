@@ -4114,6 +4114,31 @@ public final class ReaderTextView {
         return result
     }
 
+    package func scrollSourceLineToVisible(_ line: Int) {
+        guard let starts = displayedDocument?.lineTable.lineStarts,
+              line > 0, starts.indices.contains(line - 1),
+              let offset = visibleDisplayOffset(forByte: starts[line - 1]) else { return }
+        view.scrollRangeToVisible(NSRange(location: offset, length: 0))
+    }
+
+    /// Map the visible text fragments back to source lines, including folded projections.
+    package func visibleSourceRows(in surface: NSView) -> [(line: Int, rect: NSRect)] {
+        guard !isCommittingProjection else { return [] }
+        var rows: [(Int, NSRect)] = []
+        enumerateVisibleLayoutFragments { fragment, line in
+            guard var row = ReaderViewportGeometry.firstVisualRowRect(ofFragment: fragment, in: view) else { return }
+            if let last = fragment.textLineFragments.last {
+                row.size.height = max(row.height, fragment.layoutFragmentFrame.minY
+                    + view.textContainerOrigin.y + last.typographicBounds.maxY - row.minY)
+            }
+            var rect = surface.convert(row, from: view)
+            rect.origin.x = 0
+            rect.size.width = surface.bounds.width
+            if rect.intersects(surface.bounds) { rows.append((line, rect)) }
+        }
+        return rows
+    }
+
     private func enumerateVisibleLayoutFragments(
         _ body: (NSTextLayoutFragment, Int) -> Void
     ) {

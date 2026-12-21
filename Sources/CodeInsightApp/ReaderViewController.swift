@@ -339,6 +339,36 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     var onCopyPathLine: ((URL, UInt32) -> Void)?
     var onRevealInFinder: ((URL) -> Void)?
     var onEditReadingSet: ((Int, Int?) -> Void)?
+    var onTraceHistory: ((Int, String) -> Void)?
+    private var historyHover: ArchaeologyHover?
+    var archaeologySurface: NSView { readerArea }
+    var archaeologyScroll: NSScrollView? { scrollView }
+    private var archaeologyBottom: NSLayoutConstraint?
+    private var archaeologyRight: NSLayoutConstraint?
+    func archaeologyInsets(right: CGFloat, bottom: CGFloat) {
+        archaeologyRight?.constant = -right
+        archaeologyBottom?.constant = -bottom
+    }
+
+    func archaeologyLine(atWindowPoint point: NSPoint) -> Int? {
+        let local = readerArea.convert(point, from: nil)
+        guard readerArea.visibleRect.contains(local), historyLine != nil else { return nil }
+        return textView.visibleSourceRows(in: readerArea).first { $0.rect.contains(local) }?.line
+    }
+
+    func archaeologyReveal(_ line: Int) {
+        if archaeologyLineRect(line) == nil { textView.scrollSourceLineToVisible(line) }
+    }
+
+    func archaeologyLineRect(_ line: Int) -> NSRect? {
+        textView.visibleSourceRows(in: readerArea).first { $0.line == line }?.rect
+    }
+    var canTraceHistory: (() -> Bool)?
+    var historyLine: Int? {
+        guard !isShowingSkeleton, previewView == nil, displayedDocument != nil else { return nil }
+        return textView.selectedLineNumber
+    }
+
     var onCollectSource: ((URL, ReaderDocument, Int, Int) -> Void)?
     var onOpenReadingSetExcerpt: ((Int) -> Void)?
     var onExpandReadingSetExcerpt: ((Int) -> Void)?
@@ -444,7 +474,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     private var displayedSnapshotID: SnapshotID?
     private var displayedLanguageMode: LanguageMode?
-    private var displayedDocument: ReaderDocument?
+    private var displayedDocument: ReaderDocument? { didSet { historyHover?.dismiss() } }
 
     /// P3.2: caret-follow reads the currently displayed document.
     var caretDocument: ReaderDocument? { displayedDocument }
@@ -697,12 +727,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         readerArea.addSubview(label)
         previewArea.translatesAutoresizingMaskIntoConstraints = false
         previewArea.wantsLayer = true
+        let bottom = scrollView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor)
+        let trailing = scrollView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor)
+        archaeologyBottom = bottom
+        archaeologyRight = trailing
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
             // The ruler floats over the scroller's edge so its marks never reflow text.
-            scrollView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
+            trailing,
             scrollView.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
+            bottom,
             overviewRuler.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
             overviewRuler.topAnchor.constraint(equalTo: readerArea.topAnchor),
             overviewRuler.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
@@ -768,6 +802,17 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             ])
             view = stack
         }
+        let hover = ArchaeologyHover(frame: readerArea.bounds)
+        hover.autoresizingMask = [.width, .height]
+        hover.context = { [weak self] in
+            guard let self, canTraceHistory?() == true, let displayedDocument, let displayedFile else { return nil }
+            return (displayedDocument, displayedFile.lastPathComponent, textView.visibleSourceRows(in: readerArea))
+        }
+        hover.choose = { [weak self] line, scope in self?.onTraceHistory?(line, scope) }
+        readerArea.addSubview(hover)
+        historyHover = hover
+        NotificationCenter.default.addObserver(hover, selector: #selector(ArchaeologyHover.viewportChanged(_:)),
+                                               name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         focusBar.wantsLayer = true
         focusBar.isHidden = true
         focusBar.translatesAutoresizingMaskIntoConstraints = false
@@ -903,6 +948,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             action: #selector(askAIFromMenu(_:)),
             keyEquivalent: ""
         ))
+        relationMenu.addItem(NSMenuItem(
+            title: localized("app.menu.archaeology"),
+            action: #selector(traceFromMenu(_:)), keyEquivalent: ""
+        ))
         if onCollectSource != nil || !showsCompareControls {
             relationMenu.addItem(NSMenuItem(
                 title: localized("readingSet.add"),
@@ -935,6 +984,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 item.isEnabled = if item.action == #selector(toggleHighlightFromMenu(_:)) || item.submenu != nil
                     || dashItem {
                     highlightName != nil
+                } else if item.action == #selector(traceFromMenu(_:)) {
+                    location != nil && canTraceHistory?() == true
                 } else if item.action == #selector(revealInFinder(_:)) {
                     location.map {
                         FileManager.default.fileExists(atPath: $0.file.path)
@@ -3614,6 +3665,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
               let identifier = textView.identifier(atByteOffset: offset)
         else { return }
         onOpenInDash?(identifier, offset, document)
+    }
+
+    @objc private func traceFromMenu(_ sender: Any?) {
+        guard let location = contextMenuLocation() else { return }
+        let clicked = Int(location.line)
+        if let span = textView.selectedSourceSpan, (span.startLine...span.endLine).contains(clicked) {
+            onTraceHistory?(span.startLine, "fn")
+        } else {
+            onTraceHistory?(clicked, "fn")
+        }
     }
 
     @objc private func collectSource(_ sender: Any?) {
