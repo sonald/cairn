@@ -180,6 +180,62 @@ func replaceMovesBindingAtomically() throws {
         .commands(boundTo: binding) == [.findInProject])
 }
 
+/// The default of one command, given to another by the user, belongs to the
+/// other: at launch, after an update adds a default, and after one reset.
+@Test
+func aDefaultGivesWayToTheUsersBindingUntilItIsFree() {
+    let binding = KeyBinding.keyboard(KeyChord(modifiers: [.command, .shift], key: .character("f")))
+    let defaults = KeyBindingTable(scheme: .default)
+    // Loaded as stored, before or after a version that adds the default.
+    var table = KeyBindingTable(scheme: .default, overrides: [.findInFile: [binding]])
+    #expect(table.commands(boundTo: binding) == [.findInFile])
+    #expect(table.conflicts().isEmpty)
+    #expect(table.withheld(for: .findInProject) == [.init(binding: binding, owner: .findInFile)])
+    #expect(table.overrides == [.findInFile: [binding]], "giving way is not stored")
+
+    // Resetting the owner frees it.
+    table.reset(.findInFile)
+    #expect(table.bindings(for: .findInProject) == defaults.bindings(for: .findInProject))
+    #expect(table.withheld(for: .findInProject).isEmpty)
+
+    // Replaced, then the old owner reset alone: still one command.
+    table.replace(binding, for: .findInFile, takingFrom: .findInProject)
+    table.reset(.findInProject)
+    #expect(table.commands(boundTo: binding) == [.findInFile])
+
+    // Taken back: the default applies as it was, and is no customization.
+    table.replace(binding, for: .findInProject, takingFrom: .findInFile)
+    #expect(table.commands(boundTo: binding) == [.findInProject])
+    #expect(table.bindings(for: .findInProject) == defaults.bindings(for: .findInProject))
+    #expect(table.overrides[.findInProject] == nil)
+    #expect(table.withheld(for: .findInFile).isEmpty)
+}
+
+@Test
+func onlyTheOccupiedBindingGivesWay() throws {
+    let both = try #require(KeyBindingScheme.default.commands.first { command in
+        command.defaults.count == 2 && command.defaults.allSatisfy {
+            if case .keyboard = $0 { true } else { false }
+        }
+    })
+    let table = KeyBindingTable(scheme: .default, overrides: [.viewHideBookmarks: [both.defaults[0]]])
+    #expect(table.bindings(for: both.id) == [both.defaults[1]])
+    #expect(table.withheld(for: both.id).map(\.owner) == [.viewHideBookmarks])
+}
+
+@Test
+func storedOverridesShareNoBindingAndNoLockedChord() {
+    let shared = KeyBinding.keyboard(KeyChord(modifiers: [.command, .option], key: .character("9")))
+    let quit = KeyBinding.keyboard(KeyChord(modifiers: [.command], key: .character("q")))
+    // An older version could save both; the earlier command keeps it.
+    let table = KeyBindingTable(scheme: .default, overrides: [
+        .fileOpenProject: [shared, quit], .viewHideBookmarks: [shared],
+    ])
+    #expect(table.commands(boundTo: shared) == [.fileOpenProject])
+    #expect(table.withheld(for: .viewHideBookmarks) == [.init(binding: shared, owner: .fileOpenProject)])
+    #expect(table.commands(boundTo: quit) == [.appQuit])
+}
+
 @Test
 func keyBindingStoreDropsUnknownCommandsAndKeepsTheRest() throws {
     let suiteName = NSTemporaryDirectory() + "KeyBindingStoreTests-\(UUID().uuidString)"

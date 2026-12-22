@@ -360,6 +360,24 @@ import Testing
     }
 }
 
+/// A gesture whose click another command holds has none, rather than its
+/// default; the settings row can take it back.
+@MainActor
+@Test
+func aWithheldGestureDoesNotFallBackToItsDefault() throws {
+    let command = KeyBinding.click([.command])
+    var committed = KeyBindingTable(scheme: .default, overrides: [.readerGestureSymbolDoc: [command]])
+    #expect(committed.definitionClickFlags == nil)
+    #expect(committed.symbolDocClickFlags == .command)
+    #expect(ReaderClickGesture.action(for: .command, table: committed) == .symbolDoc)
+
+    let model = KeyBindingSettingsModel(table: committed) { committed = $0 }
+    let withheld = try #require(model.table.withheld(for: .readerGestureDefinition).first)
+    model.takeBack(withheld, for: .readerGestureDefinition)
+    #expect(committed.definitionClickFlags == .command)
+    #expect(committed.symbolDocClickFlags == nil)
+}
+
 /// Only an arrow key in a list counts as browsing it; a click, Return and
 /// the next/previous result command are steps of their own.
 @MainActor

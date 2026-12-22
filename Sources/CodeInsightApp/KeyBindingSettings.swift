@@ -310,6 +310,13 @@ final class KeyBindingSettingsModel {
         pendingConflict = nil
     }
 
+    /// Gives a command back a binding another one holds.
+    func takeBack(_ withheld: KeyBindingTable.Withheld, for id: CommandID) {
+        commit { $0.replace(withheld.binding, for: id, takingFrom: withheld.owner) }
+        endRecording()
+        rowError = nil
+    }
+
     func reset(_ id: CommandID) {
         commit { $0.reset(id) }
         rowError = nil
@@ -595,6 +602,15 @@ private struct KeyBindingRow: View {
             }
             if let pending = model.pendingConflict, pending.command == definition.id {
                 conflictBar(pending)
+            } else {
+                ForEach(model.table.withheld(for: definition.id), id: \.self) { withheld in
+                    assignedBar(withheld.binding, to: withheld.owner) {
+                        Button(localized("keybinding.takeBack")) {
+                            model.takeBack(withheld, for: definition.id)
+                        }
+                        .accessibilityIdentifier("keybinding.takeBack.\(definition.id.rawValue)")
+                    }
+                }
             }
         }
         .accessibilityElement(children: .contain)
@@ -656,17 +672,7 @@ private struct KeyBindingRow: View {
     }
 
     private func conflictBar(_ pending: KeyBindingSettingsModel.PendingConflict) -> some View {
-        HStack(spacing: 8) {
-            Text(localizedFormat(
-                "keybinding.conflict.format",
-                model.table.displayString(pending.binding),
-                localized(
-                    model.table.titleKey(for: pending.other) ?? pending.other.rawValue
-                )
-            ))
-            .font(.caption)
-            .lineLimit(2)
-            Spacer()
+        assignedBar(pending.binding, to: pending.other) {
             Button(localized("keybinding.conflict.replace")) {
                 model.replaceConflict()
             }
@@ -675,6 +681,24 @@ private struct KeyBindingRow: View {
                 model.cancelConflict()
             }
             .accessibilityIdentifier("keybinding.conflict.cancel")
+        }
+        .accessibilityIdentifier("keybinding.conflict")
+    }
+
+    /// Names the command that holds `binding`, with what can be done about it.
+    private func assignedBar(
+        _ binding: KeyBinding, to owner: CommandID, @ViewBuilder actions: () -> some View
+    ) -> some View {
+        HStack(spacing: 8) {
+            Text(localizedFormat(
+                "keybinding.conflict.format",
+                model.table.displayString(binding),
+                localized(model.table.titleKey(for: owner) ?? owner.rawValue)
+            ))
+            .font(.caption)
+            .lineLimit(2)
+            Spacer()
+            actions()
         }
         .padding(8)
         .background(
@@ -686,7 +710,6 @@ private struct KeyBindingRow: View {
                 .stroke(Color.yellow.opacity(0.55), lineWidth: 1)
         )
         .padding(.horizontal, 12)
-        .accessibilityIdentifier("keybinding.conflict")
     }
 
     private func keycapIdentifier(_ binding: KeyBinding) -> String {

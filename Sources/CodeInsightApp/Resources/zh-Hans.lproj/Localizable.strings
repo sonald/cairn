@@ -645,6 +645,7 @@
 "keybinding.conflict.format" = "%1$@ 已分配给「%2$@」";
 "keybinding.conflict.replace" = "替换";
 "keybinding.conflict.cancel" = "取消";
+"keybinding.takeBack" = "取回";
 "keybinding.error.needsModifier" = "需要带 ⌘、⌃ 或 ⌥ 之一";
 "keybinding.error.locked" = "系统通用快捷键，不可修改";
 "keybinding.error.duplicate" = "已分配给这条命令";

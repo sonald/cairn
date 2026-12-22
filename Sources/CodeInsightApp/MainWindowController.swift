@@ -38,20 +38,22 @@ func appKeyBindingTable() -> KeyBindingTable {
 }
 
 extension KeyBindingTable {
-    /// Flags of the `reader.gesture.symbolDoc` click gesture (⌥ by default).
-    var symbolDocClickFlags: NSEvent.ModifierFlags {
+    /// Flags of the `reader.gesture.symbolDoc` click gesture (⌥ by default);
+    /// nil while it has none.
+    var symbolDocClickFlags: NSEvent.ModifierFlags? {
         if case let .click(modifiers)? = bindings(for: .readerGestureSymbolDoc).first {
             return modifiers.eventFlags
         }
-        return [.option]
+        return nil
     }
 
-    /// Flags of the `reader.gesture.definition` click gesture (⌘ by default).
-    var definitionClickFlags: NSEvent.ModifierFlags {
+    /// Flags of the `reader.gesture.definition` click gesture (⌘ by default);
+    /// nil while it has none.
+    var definitionClickFlags: NSEvent.ModifierFlags? {
         if case let .click(modifiers)? = bindings(for: .readerGestureDefinition).first {
             return modifiers.eventFlags
         }
-        return [.command]
+        return nil
     }
 }
 
