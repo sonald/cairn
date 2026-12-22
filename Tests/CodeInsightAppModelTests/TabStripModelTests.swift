@@ -207,6 +207,87 @@ func readingSetsShareFileTabLifecycleWithoutPretendingToBeFiles() {
     #expect(model.tabs.compactMap(\.fileURL) == [fileC, fileD])
 }
 
+@Test
+@MainActor
+func fullStripClosesFilesAndNeverReadingSets() {
+    let model = TabStripModel(maximumCount: 3)
+    func file(_ name: String) -> URL { URL(fileURLWithPath: "/tmp/\(name).rs") }
+    #expect(model.openReadingSet(title: "one", excerpts: []))
+    model.open(file("a"), inNewTab: true)
+    model.open(file("b"), inNewTab: true)
+    // The Reading Set is the least recently used tab.
+    model.open(file("c"), inNewTab: true)
+    #expect(model.tabs.map(\.title) == ["one", "b.rs", "c.rs"])
+    #expect(model.openReadingSet(title: "two", excerpts: []))
+    #expect(model.tabs.map(\.title) == ["one", "c.rs", "two"])
+    // One place is always left for a file; an open Reading Set still activates.
+    #expect(!model.openReadingSet(title: "three", excerpts: []))
+    #expect(model.tabs.map(\.title) == ["one", "c.rs", "two"])
+    #expect(model.activeTab?.title == "two")
+    #expect(model.openReadingSet(title: "one", excerpts: []))
+    #expect(model.activeTab?.title == "one")
+    model.open(file("d"), inNewTab: true)
+    #expect(model.tabs.map(\.title) == ["one", "two", "d.rs"])
+}
+
+@Test
+@MainActor
+func stripRestoredWithOnlyReadingSetsStillOpensFiles() {
+    let model = TabStripModel(maximumCount: 3)
+    model.beginRestoredBatch()
+    for title in ["one", "two", "three"] {
+        model.installRestoredReadingSetTab(
+            title: title, excerpts: [], skippedReasons: [], scrollOffset: nil, activationRank: nil)
+    }
+    model.endRestoredBatch(activating: 0)
+    for name in ["a", "b"] {
+        model.open(URL(fileURLWithPath: "/tmp/\(name).rs"), inNewTab: true)
+        #expect(model.tabs.map(\.title) == ["one", "two", "three", "\(name).rs"])
+        #expect(model.activeIndex == 3)
+    }
+}
+
+/// Random opens, activations and closes: only an explicit close removes a
+/// Reading Set, the strip stays within its size, and a file always opens.
+@Test(arguments: UInt64(1)...20)
+@MainActor
+func readingSetsLeaveTheStripOnlyWhenClosed(seed: UInt64) {
+    var state = seed
+    func next(_ bound: Int) -> Int {
+        state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+        return Int((state >> 33) % UInt64(bound))
+    }
+    let model = TabStripModel(maximumCount: 1 + next(6))
+    var sets: Set<String> = []
+    for step in 0..<400 {
+        switch next(6) {
+        case 0, 1, 2:
+            let file = URL(fileURLWithPath: "/tmp/\(next(12)).rs")
+            model.open(file, inNewTab: next(2) == 0)
+            #expect(model.activeTab?.fileURL == file, "step \(step)")
+        case 3:
+            let title = "set \(next(8))"
+            let fits = sets.contains(title) || sets.count < model.maximumCount - 1
+            #expect(model.openReadingSet(title: title, excerpts: []) == fits, "step \(step)")
+            if fits {
+                sets.insert(title)
+                #expect(model.activeTab?.title == title, "step \(step)")
+            }
+        case 4 where !model.tabs.isEmpty:
+            let index = next(model.tabs.count)
+            if model.tabs[index].fileURL == nil { sets.remove(model.tabs[index].title) }
+            model.close(index)
+        default:
+            if !model.tabs.isEmpty { model.activate(next(model.tabs.count)) }
+        }
+        #expect(Set(model.tabs.filter { $0.fileURL == nil }.map(\.title)) == sets, "step \(step)")
+        #expect(model.readingSetCount == sets.count, "step \(step)")
+        #expect(model.tabs.count <= model.maximumCount, "step \(step)")
+        #expect(model.tabs.filter(\.isPreview).count <= 1, "step \(step)")
+        #expect(model.activeIndex.map(model.tabs.indices.contains) ?? model.tabs.isEmpty, "step \(step)")
+    }
+}
+
 private func readingSetExcerpt() -> ReadingSetExcerpt {
     let capturedAt = Date(timeIntervalSince1970: 1_786_200_000)
     let source = "pub fn spawn() {}\n"

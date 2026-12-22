@@ -595,7 +595,8 @@ public final class AppModel {
         )
         self.sessionStore = SessionCheckpointStore(
             legacyURL: sessionURL.standardizedFileURL,
-            maximumTabCount: tabStrip.maximumCount
+            // See `TabStripModel.install`: old sessions may hold only Reading Sets.
+            maximumTabCount: tabStrip.maximumCount + 1
         )
         self.pathRulesStore = ProjectPathRulesStore(
             directory: sessionURL.standardizedFileURL.deletingLastPathComponent()
@@ -2035,23 +2036,26 @@ public final class AppModel {
         selectFile(url, byteOffset: selectionByteOffset)
     }
 
+    /// false when the strip holds as many Reading Sets as it can.
+    @discardableResult
     package func openReadingSet(
         title: String,
         excerpts: [ReadingSetExcerpt],
         skippedReasons: [String] = [],
         collectionID: UUID? = nil,
         collectionNote: String? = nil
-    ) {
-        sessionRestoreWritesSuspended = false
-        replayTask?.cancel()
-        tabStrip.openReadingSet(
+    ) -> Bool {
+        guard tabStrip.openReadingSet(
             title: title,
             excerpts: excerpts,
             skippedReasons: skippedReasons,
             collectionID: collectionID,
             collectionNote: collectionNote
-        )
+        ) else { return false }
+        sessionRestoreWritesSuspended = false
+        replayTask?.cancel()
         selectReadingSet()
+        return true
     }
 
     /// nil when the file is absent or cannot be read back; callers that

@@ -874,7 +874,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                   excerpts.indices.contains(index)
             else { return }
             captureActiveTabState()
-            let mayEvictTab = model.tabStrip.tabs.count == model.tabStrip.maximumCount
+            let mayEvictTab = model.tabStrip.isFull
             if mayEvictTab { model.cancelPendingSessionCheckpoint() }
             model.openReadingSetExcerpt(excerpts[index])
             pendingTabRestore = model.tabStrip.activeTab
@@ -907,19 +907,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         trailView.onOpenReadingSet = { [weak self, weak model] id in
             guard let self, let model else { return }
             let frozen = model.trailReadingSet(to: id)
-            captureActiveTabState()
-            let evictsTab = model.tabStrip.tabs.count == model.tabStrip.maximumCount
-            if evictsTab { model.cancelPendingSessionCheckpoint() }
-            model.openReadingSet(
-                title: frozen.title,
-                excerpts: frozen.excerpts,
-                skippedReasons: frozen.skippedReasons
-            )
-            pendingTabRestore = model.tabStrip.activeTab
-            render()
-            if evictsTab {
-                checkpointSessionSynchronously(allowsPendingTopology: true)
-            }
+            openFrozenSet(frozen.title, frozen.excerpts, frozen.skippedReasons)
         }
         profileButton.translatesAutoresizingMaskIntoConstraints = false
         // Bounded instead of fixed so a long analysis-profile title cannot
@@ -4298,18 +4286,29 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func openFrozenSet(_ title: String, _ excerpts: [ReadingSetExcerpt], _ skippedReasons: [String]) {
         captureActiveTabState()
-        let evictsTab = model.tabStrip.tabs.count == model.tabStrip.maximumCount
+        let evictsTab = model.tabStrip.isFull
         if evictsTab { model.cancelPendingSessionCheckpoint() }
-        model.openReadingSet(
+        let opened = model.openReadingSet(
             title: title,
             excerpts: excerpts,
             skippedReasons: skippedReasons
         )
-        pendingTabRestore = model.tabStrip.activeTab
-        render()
+        if opened {
+            pendingTabRestore = model.tabStrip.activeTab
+            render()
+        }
         if evictsTab {
             checkpointSessionSynchronously(allowsPendingTopology: true)
         }
+        if !opened { showReadingSetLimit() }
+    }
+
+    private func showReadingSetLimit() {
+        guard let window else { return }
+        let alert = NSAlert()
+        alert.messageText = localizedFormat("readingSet.limit", Int64(model.tabStrip.maximumReadingSetCount))
+        alert.informativeText = localized("readingSet.limitHint")
+        alert.beginSheetModal(for: window, completionHandler: nil)
     }
 
     private func collect(_ excerpt: ReadingSetExcerpt?) {
@@ -4340,17 +4339,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard !title.isEmpty, title.utf8.count <= 4096 else { NSSound.beep(); return }
         captureActiveTabState()
         model.cancelPendingSessionCheckpoint()
+        var opened = true
         if let index = destinations.first(where: { model.tabStrip.tabs[$0].content.title == title }),
            case .readingSet(_, var items) = model.tabStrip.tabs[index].content {
             items.append(excerpt)
             model.activateTab(index)
             model.tabStrip.setActiveReadingSetExcerpts(items)
         } else {
-            model.openReadingSet(title: title, excerpts: [excerpt])
+            opened = model.openReadingSet(title: title, excerpts: [excerpt])
         }
-        pendingTabRestore = model.tabStrip.activeTab
-        render()
+        if opened {
+            pendingTabRestore = model.tabStrip.activeTab
+            render()
+        }
         checkpointSessionSynchronously(allowsPendingTopology: true)
+        if !opened { showReadingSetLimit() }
     }
 
     /// Ask AI about the selection, or the declaration at the caret: the
@@ -5247,7 +5250,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             $0.fileURL?.standardizedFileURL == file.standardizedFileURL
         }
         let evictsTab = opensNewTab
-            && model.tabStrip.tabs.count == model.tabStrip.maximumCount
+            && model.tabStrip.isFull
         if evictsTab { model.cancelPendingSessionCheckpoint() }
         model.openInNewTab(file)
         pendingTabRestore = model.tabStrip.activeTab
