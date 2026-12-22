@@ -842,8 +842,7 @@ mod tests {
         serve(&listener, &rejection).await;
         serve_round(&listener, &cut_off_tool_call()).await;
         assert_cut_off(&round_end(&mut rx).await, [3210, 3000, 32000]);
-        let again = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
-        assert!(again.is_err(), "the cut-off round was sent again");
+        assert!(conversations.lock().await["c"].round.is_none(), "the cut-off round is still running");
         assert!(rx.try_recv().is_err());
     }
 
