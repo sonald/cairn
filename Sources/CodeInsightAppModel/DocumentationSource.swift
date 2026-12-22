@@ -31,6 +31,20 @@ public struct DocumentationCandidate: Hashable, Sendable {
         self.platform = platform
         self.matchesLanguage = matchesLanguage
     }
+
+    /// Whether this is the entry `page` showed in `docset`, perhaps in an
+    /// earlier run of the source: its port and the docset's number change.
+    func isEntry(at page: URL, docset: String) -> Bool {
+        self.docset == docset && loadURL.placeInDocset == page.placeInDocset
+            && loadURL.fragment(percentEncoded: true) == page.fragment(percentEncoded: true)
+    }
+}
+
+extension URL {
+    /// A documentation page's path without `/Dash/<number>/`, as written.
+    package var placeInDocset: String {
+        path(percentEncoded: true).split(separator: "/").dropFirst(2).joined(separator: "/")
+    }
 }
 
 public enum DocumentationAvailability: Equatable, Sendable {
@@ -45,6 +59,9 @@ public enum DocumentationSourceError: Error, Equatable, Sendable {
     case apiDisabled
     case trialExpired
     case http(Int)
+    /// The page is not where the source serves its pages now.
+    case outdatedPage
+    case tooLarge
 }
 
 /// A local documentation browser the documentation panel can search.
@@ -55,6 +72,8 @@ public protocol DocumentationSource: Sendable {
     func search(_ query: String, language: LanguageID?) async throws -> [DocumentationCandidate]
     /// Whether `candidate` is the entry `query` names, not just a fuzzy hit.
     func isExactMatch(_ candidate: DocumentationCandidate, for query: String) -> Bool
+    /// The HTML of a result's page.
+    func page(_ candidate: DocumentationCandidate) async throws -> Data
 }
 
 /// Dash's local HTTP API (Dash 8): `status.json` names the port; `/health`,
@@ -67,6 +86,12 @@ public actor DashDocumentationSource: DocumentationSource {
     private let statusFile: URL
     private let session: URLSession
     private var docsets: (port: Int, identifiers: [String])?
+    /// Dash serves its pages on another port than the API; the latest results
+    /// of the API on `api` name it.
+    private var pagePort: (api: Int, pages: Int)?
+
+    /// Above the largest reference pages (Rust's `Iterator`: under 1 MB).
+    static let maxPageBytes = 8 << 20
 
     public static let defaultStatusFile = FileManager.default.homeDirectoryForCurrentUser
         .appending(path: "Library/Application Support/Dash/.dash_api_server/status.json")
@@ -83,6 +108,8 @@ public actor DashDocumentationSource: DocumentationSource {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        // Nor may any request reach a proxy.
+        configuration.connectionProxyDictionary = [:]
         session = URLSession(configuration: configuration)
     }
 
@@ -110,7 +137,24 @@ public actor DashDocumentationSource: DocumentationSource {
         if results.isEmpty, cached != nil {
             results = try await search(query, port: port, identifiers: identifiers(port: port))
         }
+        if let pages = results.first(where: { Self.isLocal($0.loadURL) })?.loadURL.port { pagePort = (port, pages) }
         return Self.ranked(results, language: language)
+    }
+
+    /// Only from this Mac, and only from the port the latest results were on:
+    /// after Dash restarts, something else may answer on the old one.
+    public func page(_ candidate: DocumentationCandidate) async throws -> Data {
+        let url = candidate.loadURL
+        guard Self.isLocal(url), let pagePort, url.port == pagePort.pages, port() == pagePort.api else {
+            throw DocumentationSourceError.outdatedPage
+        }
+        let data = try await load(url, timeout: 10)
+        guard data.count <= Self.maxPageBytes else { throw DocumentationSourceError.tooLarge }
+        return data
+    }
+
+    private static func isLocal(_ url: URL) -> Bool {
+        url.scheme == "http" && url.host() == "127.0.0.1" && url.user() == nil && url.password() == nil
     }
 
     /// Dash platforms that document each language.
@@ -232,10 +276,27 @@ public actor DashDocumentationSource: DocumentationSource {
         components.path = "/" + path
         if !query.isEmpty { components.queryItems = query }
         guard let url = components.url else { throw DocumentationSourceError.apiDisabled }
-        let (data, response) = try await session.data(for: URLRequest(url: url, timeoutInterval: timeout))
+        return try await load(url, timeout: timeout)
+    }
+
+    private func load(_ url: URL, timeout: TimeInterval) async throws -> Data {
+        let (data, response) = try await session.data(
+            for: URLRequest(url: url, timeoutInterval: timeout), delegate: SameServerRedirects())
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if Self.isTrialExpired(status: status, body: data) { throw DocumentationSourceError.trialExpired }
         guard status == 200 else { throw DocumentationSourceError.http(status) }
         return data
+    }
+}
+
+/// Follows a redirect only to the server that was asked; any other leaves
+/// the redirect itself as the answer.
+private final class SameServerRedirects: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        let asked = task.originalRequest?.url, next = request.url
+        completionHandler(next?.scheme == asked?.scheme && next?.host() == asked?.host() && next?.port == asked?.port
+            ? request : nil)
     }
 }

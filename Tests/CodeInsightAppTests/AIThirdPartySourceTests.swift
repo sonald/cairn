@@ -69,6 +69,26 @@ func aThirdPartyDefinitionIsNumberedWhenItsDirectoryIsKnown(known: Bool) async t
     #expect(link(at: "@2") == nil && link(at: "@1:9") == nil)
 }
 
+/// A documentation entry is cited like source; it has no line to show.
+@MainActor
+@Test
+func aDocumentationEntryIsLinkedAndListedByItsDocset() {
+    var snapshot = AISnapshot(root: URL(fileURLWithPath: "/p"), revision: nil, id: nil, files: [], source: nil, sessions: [])
+    let sources = AISources()
+    snapshot.sources = sources
+    let source = sources.add(documentation: "os.getenv", docset: "Python", query: "os.getenv",
+                             page: URL(string: "http://127.0.0.1:1/Dash/x/os.html#a")!, text: "os.getenv(key)\nReturns it.\n")
+    let text = NSMutableAttributedString(string: "See @1:2 or @1:3.")
+    AITurnView.linkCitations(in: text, snapshot: snapshot, color: .red)
+    #expect((text.attribute(.link, at: 4, effectiveRange: nil) as? URL)?.absoluteString == "cairn-ai://source/@1:2-2")
+    #expect(text.attribute(.toolTip, at: 4, effectiveRange: nil) as? String == "os.getenv · Python")
+    #expect(text.attribute(.link, at: 12, effectiveRange: nil) == nil)
+    let page = GuideHTML.page(GuideDraft(title: "", blocks: []), resolve: { _ in nil },
+                              theme: ReaderTheme(settings: ReaderSettings()), sources: [source])
+    #expect(page.contains("os.getenv · Python</li>") && !page.contains("127.0.0.1"))
+    #expect(AITurnView.describe(AIToolStep(kind: .docs, subject: "os.getenv", count: 1)).contains("os.getenv"))
+}
+
 @MainActor
 @Test
 func aGuidePageLinksAndListsItsThirdPartySources() throws {

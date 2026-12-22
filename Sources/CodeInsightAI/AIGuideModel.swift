@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CryptoKit
 import Foundation
 import Observation
@@ -67,11 +68,13 @@ public final class AIGuideModel {
     /// The snapshot the shown file is read from.
     public private(set) var snapshot: AISnapshot?
 
-    private static let system = AIGuide.system
-        + "\n\n<third-party>\n" + AISources.rules
+    private static func system(for snapshot: AISnapshot) -> String {
+        AIGuide.system
+        + "\n\n<third-party>\n" + AISources.rules + (snapshot.docs == nil ? "" : "\n\n" + AIDocs.rules)
         + " Such a citation belongs in prose and explains what the library does; steps, roles and the other "
         + "anchors of components always name this project's code.\n</third-party>"
         + "\n\n<budget>\n" + AIRun.budgetRules(finish: "hand in the guide") + "\n</budget>"
+    }
 
     @ObservationIgnored private let access: AIAccess
     @ObservationIgnored private let directory: URL
@@ -153,6 +156,7 @@ public final class AIGuideModel {
         guard let path, var snapshot, runningPath == nil else { return }
         // Numbers of an earlier run mean nothing to this one.
         snapshot.sources = snapshot.sources.map { _ in AISources() }
+        snapshot.docs = snapshot.docs?.fresh(for: LanguageMode.classify(path: path)?.language)
         statePath = path
         rejected = nil
         guard !AISnapshot.mayHoldSecrets(path) else {
@@ -175,7 +179,7 @@ public final class AIGuideModel {
         runningStep = nil
         nudged = false
         run.reset()
-        run.ask(AIGuide.request(for: file, language: language), in: snapshot, system: Self.system,
+        run.ask(AIGuide.request(for: file, language: language), in: snapshot, system: Self.system(for: snapshot),
                 config: access.helperConfig)
     }
 
@@ -228,7 +232,7 @@ public final class AIGuideModel {
                     }
                 } else {
                     errors.append("L\(index + 1): no tool gave the source @\(cited.number). "
-                        + "Fix: use a number symbol returned, or leave the citation out")
+                        + "Fix: use a number a tool returned, or leave the citation out")
                 }
             }
         }
@@ -288,7 +292,7 @@ public final class AIGuideModel {
             guard !nudged, let snapshot = runFile?.file.snapshot else { return finish(.failed("noDraft")) }
             nudged = true
             run.ask("You ended without handing in the guide. Call submit_guide with the whole draft now.",
-                    in: snapshot, system: Self.system, continuing: true, config: access.helperConfig)
+                    in: snapshot, system: Self.system(for: snapshot), continuing: true, config: access.helperConfig)
         case .failed(let message):
             finish(.failed(message))
         }

@@ -355,7 +355,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         if question == nil { input.string = "" }
         input.didChangeText()
         conversation.ask(text, about: selection, newConversation: newConversation || selection != nil,
-                         snapshot: AISnapshot(model: appModel))
+                         snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
         update()
         scrollToBottom()
     }
@@ -717,7 +717,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
                   let source = sources[cited.number], let lines = cited.lines(in: source),
                   let url = URL(string: "cairn-ai://source/@\(cited.number):\(lines.lowerBound)-\(lines.upperBound)")
             else { continue }
-            text.addAttributes([.link: url, .foregroundColor: color, .toolTip: "\(source.label):\(lines.lowerBound)"],
+            text.addAttributes([.link: url, .foregroundColor: color, .toolTip: source.docset == nil ? "\(source.label):\(lines.lowerBound)" : source.title],
                                range: cited.range)
         }
     }
@@ -754,10 +754,13 @@ private final class AIStepRow: NSButton {
         if let evidence {
             let range = evidence.startLine == evidence.endLine
                 ? "\(evidence.startLine)" : "\(evidence.startLine)–\(evidence.endLine)"
-            // A read names its lines; a lookup or history says what it was.
-            text = step.kind == .read
-                ? "\(number)  \(evidence.path):\(range)"
-                : "\(number)  \(AITurnView.describe(step)) → \(evidence.path):\(range)"
+            // A read names its lines; a lookup or history says what it was. A
+            // documentation entry's lines mean nothing in the panel it opens in.
+            text = switch step.kind {
+            case .read: "\(number)  \(evidence.path):\(range)"
+            case .docs: "\(number)  \(AITurnView.describe(step))"
+            default: "\(number)  \(AITurnView.describe(step)) → \(evidence.path):\(range)"
+            }
             toolTip = evidence.excerpt
             target = self
             action = #selector(clicked(_:))

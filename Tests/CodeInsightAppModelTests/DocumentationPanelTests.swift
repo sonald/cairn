@@ -193,6 +193,8 @@ private actor StubSource: DocumentationSource {
     nonisolated func isExactMatch(_ candidate: DocumentationCandidate, for query: String) -> Bool {
         DashDocumentationSource.isExactMatch(name: candidate.name, loadURL: candidate.loadURL, query: query)
     }
+
+    func page(_ candidate: DocumentationCandidate) async throws -> Data { Data() }
 }
 
 @MainActor
@@ -284,6 +286,23 @@ func documentationPanelModelFallsBackToTheSymbolDocWithoutAnExactEntry() async {
     #expect(model.fallbackDoc == nil, "A doc with no content is not a fallback")
 }
 
+/// Dash's port and a docset's number change between runs; the rest of the
+/// address finds a cited entry again, and only that one loads.
+@MainActor
+@Test
+func documentationPanelModelShowsTheCitedEntryAgain() async {
+    let model = DocumentationPanelModel(source: StubSource(results: ["acquire": acquireResults, "lone": [threadingResults[0]]]))
+    let saved = URL(string: "http://127.0.0.1:1234/Dash/old/doc/library/asyncio-sync.html#//apple_ref/Method/asyncio.Lock.acquire")!
+    model.show(query: "acquire", cited: (saved, "Python"))
+    #expect(await settled(model) == .showing(acquireResults[4], acquireResults))
+    model.show(query: "acquire", cited: (saved, "Python 2"))
+    #expect(await settled(model) == .candidates(acquireResults))
+    model.show(query: "lone", cited: (saved, "Python"))
+    #expect(await settled(model) == .candidates([threadingResults[0]]), "Another entry is not shown in its place")
+    model.show(query: "nothing", cited: (saved, "Python"))
+    #expect(await settled(model) == .unavailable(.noResults))
+}
+
 @MainActor
 @Test
 func documentationPanelModelDropsTheResultOfASupersededSearch() async {
@@ -334,6 +353,9 @@ func dashSourceSearchesTheLocalDashAPI() async throws {
     let exact = try #require(results.first { source.isExactMatch($0, for: "threading.Thread.start") })
     #expect(exact.loadURL.host == "127.0.0.1")
     #expect(exact.loadURL.fragment?.contains("threading.Thread.start") == true)
+    // The page is on another port than the API, and holds the anchor as written.
+    let page = String(decoding: try await source.page(exact), as: UTF8.self)
+    #expect(page.contains("\"\(exact.loadURL.fragment(percentEncoded: true) ?? "?")\""))
     #expect(try await source.search("zzzqqq-no-such-symbol", language: nil).isEmpty)
     // Live ranking: Python's `getenv` comes first for a Python file.
     let getenv = try await source.search("getenv", language: .python)
