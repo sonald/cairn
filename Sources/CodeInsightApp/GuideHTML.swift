@@ -9,8 +9,14 @@ import CodeInsightReaderUI
 /// page loads nothing (its CSP allows only its own inline style and script).
 @MainActor
 enum GuideHTML {
-    static func page(_ draft: GuideDraft, resolve: (String) -> GuideTarget?, theme: ReaderTheme) -> String {
+    /// `problems`: what was wrong in a draft that was not accepted, listed first.
+    static func page(_ draft: GuideDraft, resolve: (String) -> GuideTarget?, theme: ReaderTheme,
+                     problems: [String] = []) -> String {
         var body = ""
+        if !problems.isEmpty {
+            let items = problems.map { "<li>\(escape($0))</li>" }.joined()
+            body = "<p><strong>\(escape(localized("guide.draft.problems")))</strong></p><ul>\(items)</ul><hr>"
+        }
         if !draft.title.isEmpty { body += "<h1>\(inline(draft.title, resolve))</h1>" }
         for block in draft.blocks {
             switch block {

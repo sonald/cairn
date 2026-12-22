@@ -1,13 +1,20 @@
 import CProcessGuard
 import Foundation
 
+/// What one model round used, as the provider reports it (all 0 when it does
+/// not). `input` counts everything sent, history and `cached` part included.
+public struct AIRoundUsage: Equatable, Sendable {
+    public var input = 0
+    public var cached = 0
+    public var output = 0
+}
+
 /// What the helper reports about one conversation.
 public enum AIHelperEvent: Sendable {
     case text(String)
     case reasoning(String)
-    /// `inputTokens`: what the round sent, history included.
-    case toolCalls([AIToolCall], inputTokens: Int)
-    case done(inputTokens: Int, outputTokens: Int)
+    case toolCalls([AIToolCall], usage: AIRoundUsage)
+    case done(usage: AIRoundUsage)
     /// The answer to a model list request.
     case models([String])
     case failed(String)
@@ -117,14 +124,17 @@ public final class AIHelper: @unchecked Sendable {
         }
     }
 
+    private static func usage(_ object: [String: Any]) -> AIRoundUsage {
+        func count(_ key: String) -> Int { (object[key] as? NSNumber)?.intValue ?? 0 }
+        return AIRoundUsage(input: count("input_tokens"), cached: count("cached_tokens"), output: count("output_tokens"))
+    }
+
     static func event(_ object: [String: Any]) -> AIHelperEvent? {
         switch object["type"] as? String {
         case "text": return .text(object["delta"] as? String ?? "")
         case "reasoning": return .reasoning(object["delta"] as? String ?? "")
         case "done":
-            return .done(
-                inputTokens: (object["input_tokens"] as? NSNumber)?.intValue ?? 0,
-                outputTokens: (object["output_tokens"] as? NSNumber)?.intValue ?? 0)
+            return .done(usage: usage(object))
         case "error": return .failed(object["message"] as? String ?? "")
         case "models": return .models(object["models"] as? [String] ?? [])
         case "tool_calls":
@@ -135,7 +145,7 @@ public final class AIHelper: @unchecked Sendable {
                 } ?? Data("{}".utf8)
                 return AIToolCall(callID: id, name: name, arguments: arguments)
             }
-            return .toolCalls(calls, inputTokens: (object["input_tokens"] as? NSNumber)?.intValue ?? 0)
+            return .toolCalls(calls, usage: usage(object))
         default: return nil
         }
     }

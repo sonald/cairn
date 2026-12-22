@@ -131,9 +131,8 @@ public final class AIJourneyModel {
         if let index = tools.firstIndex(where: { $0["name"] as? String == "search" }) {
             tools[index]["description"] = "Search project text across languages and file types. Use read to verify each match."
         }
-        run = AIRun(helper: helper, tools: tools + [Self.submitTool], maxRounds: 24,
+        run = AIRun(helper: helper, tools: tools + [Self.submitTool], maxRounds: AIConversationModel.maxRounds,
                     answerAbove: AIConversationModel.answerAbove, trimAbove: AIConversationModel.trimAbove,
-                    whenOverBudget: "call submit_journey now with what you have read",
                     terminal: AIRun.Terminal(name: "submit_journey") { [weak self] in self?.check($0) })
         run.update = { [weak self] in self?.apply($0) }
     }
@@ -283,7 +282,7 @@ public final class AIJourneyModel {
             guard !nudged, let snapshot else { return finish(.failed("noDraft")) }
             nudged = true
             run.ask(revision == nil ? "Please hand in the complete journey now using submit_journey." : "Submit the requested replacements now.", in: snapshot,
-                    system: Self.system, config: access.helperConfig)
+                    system: Self.system, continuing: true, config: access.helperConfig)
         case .failed(let message):
             if let cause = Self.transientFailure(message), retry(cause) { return }
             finish(.failed(message))
@@ -806,7 +805,8 @@ public final class AIJourneyModel {
     and test names. Prefer a regression test that actually exercises both over a nearby test of a different state.
     Cite the action and assertion lines, clearly distinguish what the test simulates from what it verifies.
     If the overview says Git is unavailable, skip history.
-    """
+
+    """ + AIRun.budgetRules(finish: "call submit_journey")
 }
 
 

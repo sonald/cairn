@@ -961,8 +961,11 @@
 "ai.status.answering" = "回答中…";
 "ai.status.stopped" = "已停止。";
 "ai.status.failed" = "失败：";
-"ai.error.roundLimit" = "模型用了 %d 轮工具仍在查找，已停止。";
-"ai.error.contextLimit" = "对话已经太长，模型仍在调用工具，已停止。";
+"ai.error.roundLimit" = "模型用完 %d 轮工具和收尾机会仍没有结束，已停止。";
+"ai.error.contextLimit" = "对话已经太长，模型用完收尾机会仍没有结束，已停止。";
+"ai.link.confirm" = "打开 %@ 的网页？";
+"ai.link.open" = "在浏览器中打开";
+"ai.link.cancel" = "取消";
 "ai.error.helperExited" = "AI 辅助程序已停止。再次提问会重新启动它。";
 "ai.summary.searches" = "查找 %d 次";
 "ai.summary.reads" = "读取 %d 次";
@@ -1031,6 +1034,9 @@
 "guide.written" = "由 %@ 写于 %@";
 "guide.otherFile" = "正在为 %@ 写导读…";
 "guide.error.noDraft" = "模型没有交回导读。";
+"guide.draft.show" = "查看最后一稿（%d 处问题）";
+"guide.draft.hide" = "收起草稿";
+"guide.draft.problems" = "这一稿没有通过核对，也没有保存。核对发现的问题：";
 "guide.error.withheldFile" = "这类文件可能含有密钥，不会发给模型。";
 "guide.play" = "▶ 播放";
 "guide.from" = "入口：";

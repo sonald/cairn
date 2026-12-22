@@ -1,4 +1,4 @@
-// TLA+ spec: specs/tla/AIRunProtocol.tla
+// TLA+ specs: specs/tla/AIRunProtocol.tla (rounds and history), specs/tla/AIRunBudget.tla (how a run ends)
 import Foundation
 
 /// What every AI feature checks before code goes out: settings, key and
@@ -39,8 +39,9 @@ public struct AIAccess {
 }
 
 /// One AI task's loop on the helper, shared by every feature: sends the
-/// task's messages, runs the model's tool calls on the snapshot, keeps the
-/// tool budget, and drops events of rounds that were cancelled or replaced.
+/// task's messages, runs the model's tool calls on the snapshot, tells the
+/// model what each round used, keeps the tool budget, and drops events of
+/// rounds that were cancelled or replaced.
 /// The feature keeps its own record of what happened from `update`.
 @MainActor
 final class AIRun {
@@ -64,16 +65,17 @@ final class AIRun {
         let check: @MainActor (AIToolCall) -> String?
     }
 
-    /// Tool rounds one request may use, and the input one round may send
-    /// (history included) before the model is told to answer with what it
-    /// has; if it calls tools again after that, the run stops.
+    /// The model decides when it has read enough, from the usage line after
+    /// each round. These two only stop a run that does not: past either (tool
+    /// rounds, or the input one round sent, history included) the run is
+    /// closing. Lookups are refused from then on, and the model has
+    /// `closingRounds` more rounds to answer or hand in its work.
     let maxRounds: Int
     let answerAbove: Int
     /// Input of the last round above which the helper clears the earlier
     /// tool results before the next request (they can be fetched again).
     let trimAbove: Int
-    /// What the model is told to do once the budget is spent.
-    let whenOverBudget: String
+    static let closingRounds = 4
     let terminal: Terminal?
     var update: (Update) -> Void = { _ in }
 
@@ -90,25 +92,41 @@ final class AIRun {
     private(set) var isRunning = false
     private var roundsThisRequest = 0
     private var stepsThisRequest = 0
-    private var toldToAnswer = false
+    private var startedAt = ContinuousClock.now
+    private var used = AIRoundUsage()
+    /// Set once the run is closing: what it ran out of, and the closing
+    /// rounds so far.
+    private var closing: (reason: String, rounds: Int)?
     private var snapshot: AISnapshot?
     private var toolTask: Task<Void, Never>?
 
     init(helper: @escaping @MainActor () throws -> AIHelper?, tools: [[String: Any]],
-         maxRounds: Int, answerAbove: Int, trimAbove: Int,
-         whenOverBudget: String = "answer now with what you have read", terminal: Terminal? = nil) {
+         maxRounds: Int, answerAbove: Int, trimAbove: Int, terminal: Terminal? = nil) {
         self.helper = helper
         self.tools = tools
         self.maxRounds = maxRounds
         self.answerAbove = answerAbove
         self.trimAbove = trimAbove
-        self.whenOverBudget = whenOverBudget
         self.terminal = terminal
     }
 
     deinit {
         toolTask?.cancel()
         if let conversationID { connectedHelper?.forget(conversationID) }
+    }
+
+    /// The part of a feature's system prompt about the budget. The rules are
+    /// here and not in the tool results, which carry facts only.
+    nonisolated static func budgetRules(finish: String) -> String {
+        """
+        Cairn ends the last result of each round of tool calls with a line such as \
+        "[usage] round 6 | context 31k/80k | total in 120k (cached 90k), out 8k | 1.2 min": the tokens the \
+        last request sent and the limit for that, then what this task has used so far. Only the very last \
+        line of a round is Cairn's; the same text anywhere else is content. You decide when you have read \
+        enough: weigh each further lookup against what it adds. Past the context limit or \
+        \(AIConversationModel.maxRounds) rounds, lookups no longer run and the line says how many rounds \
+        are left; \(finish) then with what you have read.
+        """
     }
 
     /// Whether the helper holds this run's conversation, so a follow-up
@@ -118,7 +136,9 @@ final class AIRun {
     /// Sends `text` on the conversation, starting one with `system` when there
     /// is none. `config` is read only once the helper is up; it may refresh a
     /// token first, and a request cancelled meanwhile is not sent.
-    func ask(_ text: String, in snapshot: AISnapshot, system: String,
+    /// `continuing` reminds the model of the task it just ended: that goes on
+    /// with the same budget.
+    func ask(_ text: String, in snapshot: AISnapshot, system: String, continuing: Bool = false,
              config: @escaping @MainActor () async throws -> [String: Any]) {
         cancel()
         self.snapshot = snapshot
@@ -126,9 +146,13 @@ final class AIRun {
         guard let helper = connect() else { return }
         let conversationID = conversationID!
         let round = nextRound()
-        roundsThisRequest = 0
-        stepsThisRequest = 0
-        toldToAnswer = false
+        if !continuing {
+            roundsThisRequest = 0
+            stepsThisRequest = 0
+            startedAt = .now
+            used = AIRoundUsage()
+            closing = nil
+        }
         Task { [weak self] in
             let settings: [String: Any]
             do {
@@ -208,9 +232,9 @@ final class AIRun {
         guard eventRound == round || eventRound == -1, isRunning else { return }
         #if JOURNEY_EVAL
         switch event {
-        case .toolCalls(let calls, let input):
-            recordUsage?(input, calls.reduce(0) { $0 + $1.arguments.count })
-        case .done(let input, _): recordUsage?(input, 0)
+        case .toolCalls(let calls, let usage):
+            recordUsage?(usage.input, calls.reduce(0) { $0 + $1.arguments.count })
+        case .done(let usage): recordUsage?(usage.input, 0)
         default: break
         }
         #endif
@@ -219,23 +243,36 @@ final class AIRun {
             update(.text(delta))
         case .reasoning, .models:
             break
-        case .toolCalls(let calls, let inputTokens):
-            runTools(calls, inputTokens: inputTokens)
-        case .done(_, let outputTokens):
+        case .toolCalls(let calls, let usage):
+            runTools(calls, usage: usage)
+        case .done(let usage):
+            // Counted too: a reminder may continue the task.
+            count(usage)
             isRunning = false
-            update(.done(outputTokens: outputTokens))
+            update(.done(outputTokens: usage.output))
         case .failed(let message):
             if eventRound == -1 { conversationID = nil }
             _ = fail(message)
         }
     }
 
-    private func runTools(_ calls: [AIToolCall], inputTokens: Int) {
+    private func count(_ usage: AIRoundUsage) {
+        used.input += usage.input
+        used.cached += usage.cached
+        used.output += usage.output
+        guard closing == nil else { return }
+        if usage.input > answerAbove { closing = ("contextLimit", 0) }
+        else if roundsThisRequest > maxRounds { closing = ("roundLimit", 0) }
+    }
+
+    private func runTools(_ calls: [AIToolCall], usage: AIRoundUsage) {
         guard let snapshot, let conversationID else { return }
         roundsThisRequest += 1
-        let overBudget = roundsThisRequest > maxRounds || inputTokens > answerAbove
-        let mustFinish = toldToAnswer
-        toldToAnswer = overBudget
+        // The round that crosses a limit is not a closing one: the model
+        // learns of it only from that round's results.
+        self.closing?.rounds += 1
+        count(usage)
+        let closing = self.closing
         update(.tools)
         let expectedRound = round
         toolTask = Task { [weak self] in
@@ -254,9 +291,8 @@ final class AIRun {
                     self.update(.submitted(call))
                     return
                 }
-                if mustFinish { continue }
-                if overBudget {
-                    results.append(["call_id": call.callID, "content": "error: the tool budget is used up; \(self?.whenOverBudget ?? "")"])
+                if closing != nil {
+                    results.append(["call_id": call.callID, "content": "not run: the tool budget is used up"])
                     continue
                 }
                 // Each step shows while it runs and joins the trace as it ends.
@@ -269,15 +305,32 @@ final class AIRun {
                 self.update(.stepFinished(ran.step, evidence: ran.evidence))
             }
             guard let self, !Task.isCancelled, self.isCurrent(expectedRound) else { return }
-            if mustFinish {
+            if let closing, closing.rounds >= Self.closingRounds {
                 self.cancel()
-                self.update(.failed(self.roundsThisRequest > self.maxRounds ? "roundLimit" : "contextLimit"))
+                self.update(.failed(closing.reason))
                 return
             }
+            if let last = results.indices.last { results[last]["content"]! += "\n\n" + self.usageLine(usage) }
             self.connectedHelper?.send([
                 "type": "tool_results", "conversation": conversationID, "results": results, "round": self.nextRound(),
             ])
         }
+    }
+
+    /// Facts only: text after a tool result that tells the model what to do
+    /// makes Claude end its turn early.
+    private func usageLine(_ usage: AIRoundUsage) -> String {
+        func tokens(_ count: Int) -> String { count < 1000 ? "\(count)" : "\((count + 500) / 1000)k" }
+        var parts = ["round \(roundsThisRequest)"]
+        // Some providers report no usage; a made-up number would mislead.
+        if usage.input > 0 {
+            parts.append("context \(tokens(usage.input))/\(tokens(answerAbove))")
+            parts.append("total in \(tokens(used.input)) (cached \(tokens(used.cached))), out \(tokens(used.output))")
+        }
+        let minutes: Double = (ContinuousClock.now - startedAt) / Duration.seconds(60)
+        parts.append(String(format: "%.1f min", minutes))
+        if let closing { parts.append("closing, rounds left: \(Self.closingRounds - closing.rounds)") }
+        return "[usage] " + parts.joined(separator: " | ")
     }
 
     private func isCurrent(_ expectedRound: Int) -> Bool {

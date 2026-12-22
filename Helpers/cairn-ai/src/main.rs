@@ -23,9 +23,11 @@
 //!
 //! Out (helper → Cairn), each carrying "conversation" and "round":
 //!   {"type":"text","delta":S} · {"type":"reasoning","delta":S}
-//!   {"type":"tool_calls","calls":[{"call_id":S,"name":S,"arguments":{...}}],"input_tokens":N}
-//!                                                                            round ended, run these
-//!   {"type":"done","input_tokens":N,"output_tokens":N}                        round ended with the answer
+//!   {"type":"tool_calls","calls":[{"call_id":S,"name":S,"arguments":{...}}],
+//!    "input_tokens":N,"cached_tokens":N,"output_tokens":N}                   round ended, run these
+//!       `input_tokens` counts everything the round sent, `cached_tokens` the part of it read from
+//!       the provider's cache; all are 0 when the provider reports no usage.
+//!   {"type":"done","input_tokens":N,"cached_tokens":N,"output_tokens":N}      round ended with the answer
 //!   {"type":"models","models":[S]}                                           answer to list_models, sorted
 //!   {"type":"error","message":S}
 //!
@@ -34,7 +36,7 @@
 use futures::StreamExt;
 use genai::adapter::AdapterKind;
 use genai::chat::{
-    ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, StopReason, Tool, ToolResponse,
+    CacheControl, ChatMessage, ChatOptions, ChatRequest, ChatRole, ChatStreamEvent, ContentPart, StopReason, Tool, ToolResponse,
 };
 use genai::resolver::{AuthData, Endpoint, ProviderConfig, ServiceTargetResolver};
 use genai::{Client, ModelIden, ServiceTarget};
@@ -217,6 +219,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     };
     let usage = end.captured_usage.clone();
     let tokens = |f: fn(&genai::chat::Usage) -> Option<i32>| usage.as_ref().and_then(f).unwrap_or(0);
+    let cached = tokens(|u| u.prompt_tokens_details.as_ref().and_then(|d| d.cached_tokens));
     let truncated = matches!(end.captured_stop_reason, Some(StopReason::MaxTokens(_)));
     let calls: Vec<Value> = end
         .captured_tool_calls()
@@ -252,18 +255,28 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
         send(&out, &id, json!({
             "type": "done",
             "input_tokens": tokens(|u| u.prompt_tokens),
+            "cached_tokens": cached,
             "output_tokens": tokens(|u| u.completion_tokens),
         }));
     } else {
-        send(&out, &id, json!({"type": "tool_calls", "calls": calls, "input_tokens": tokens(|u| u.prompt_tokens)}));
+        send(&out, &id, json!({
+            "type": "tool_calls",
+            "calls": calls,
+            "input_tokens": tokens(|u| u.prompt_tokens),
+            "cached_tokens": cached,
+            "output_tokens": tokens(|u| u.completion_tokens),
+        }));
     }
 }
 
 /// Streams one request, forwarding text and reasoning as they come.
 async fn stream_round(
-    config: &Config, request: ChatRequest, options: &ChatOptions, out: &Out, id: &str, round: u64,
+    config: &Config, mut request: ChatRequest, options: &ChatOptions, out: &Out, id: &str, round: u64,
 ) -> genai::Result<Option<genai::chat::StreamEnd>> {
     let send = |event: Value| send(out, id, round, event);
+    if config.protocol == "anthropic" {
+        mark_cache_breakpoints(&mut request);
+    }
     let mut stream = client(config)?.exec_chat_stream(&config.model, request, Some(options)).await?.stream;
     while let Some(event) = stream.next().await {
         match event? {
@@ -274,6 +287,17 @@ async fn stream_round(
         }
     }
     Ok(None)
+}
+
+/// Anthropic caches a prefix only up to a marked block. Marks the last two messages Cairn sent:
+/// the newest stores this round's prefix, the one before finds the last round's even when many
+/// parallel results came between (Claude looks back only 20 blocks from a mark). The marks go on
+/// the copy that is sent, so the history stays free of them.
+fn mark_cache_breakpoints(request: &mut ChatRequest) {
+    let sent = request.messages.iter_mut().rev().filter(|m| matches!(m.role, ChatRole::User | ChatRole::Tool));
+    for message in sent.take(2) {
+        message.options = Some(CacheControl::Ephemeral.into());
+    }
 }
 
 /// Whether the provider refused the request for being longer than the model's context.
@@ -664,5 +688,84 @@ mod tests {
             )
             .await,
         );
+    }
+
+    /// Reads one HTTP request from `listener`, answers it with `events` and returns its JSON body.
+    async fn serve_round(listener: &tokio::net::TcpListener, events: &[Value]) -> Value {
+        use tokio::io::AsyncReadExt;
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        let body = loop {
+            let mut chunk = [0; 4096];
+            let count = socket.read(&mut chunk).await.unwrap();
+            assert!(count > 0, "the request ended early");
+            received.extend_from_slice(&chunk[..count]);
+            let text = String::from_utf8_lossy(&received);
+            let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+            let length = head
+                .lines()
+                .find_map(|line| line.to_lowercase().strip_prefix("content-length:")?.trim().parse::<usize>().ok())
+                .unwrap();
+            if body.len() >= length {
+                break serde_json::from_str(body).unwrap();
+            }
+        };
+        let mut response =
+            "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n".to_string();
+        for event in events {
+            response += &format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap());
+        }
+        socket.write_all(response.as_bytes()).await.unwrap();
+        body
+    }
+
+    #[tokio::test]
+    async fn an_anthropic_round_caches_its_prefix_and_reports_what_it_used() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let round = [
+            json!({"type": "message_start", "message": {
+                "id": "m", "type": "message", "role": "assistant", "model": "m", "content": [],
+                "usage": {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000,
+                          "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "{\"path\":\"a\"}"}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}}),
+            json!({"type": "message_stop"}),
+        ];
+        let ask = json!({
+            "type": "ask", "conversation": "c", "round": 1, "text": "q", "system": "s",
+            "config": {"protocol": "anthropic", "base_url": format!("http://{}", listener.local_addr().unwrap()),
+                       "model": "m", "api_key": "k"},
+            "tools": [{"name": "read", "description": "d", "schema": {"type": "object"}}],
+        });
+        handle(&ask.to_string(), &conversations, &out).await;
+        serve_round(&listener, &round).await;
+        let event = rx.recv().await.flatten().unwrap();
+        assert_eq!(event["type"], "tool_calls", "{event}");
+        assert_eq!(
+            [&event["input_tokens"], &event["cached_tokens"], &event["output_tokens"]],
+            [&json!(3210), &json!(3000), &json!(7)]
+        );
+
+        let results =
+            json!({"type": "tool_results", "conversation": "c", "round": 2, "results": [{"call_id": "t1", "content": "x"}]});
+        handle(&results.to_string(), &conversations, &out).await;
+        let body = serve_round(&listener, &round).await;
+        // The question and its results: the last two messages Cairn sent, never the model's own.
+        let marked: Vec<bool> = body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["content"].as_array().is_some_and(|parts| parts.last().unwrap()["cache_control"].is_object()))
+            .collect();
+        assert_eq!(marked, [true, false, true], "{body}");
+        rx.recv().await.flatten().unwrap();
+        let map = conversations.lock().await;
+        assert!(map["c"].request.messages.iter().all(|m| m.options.is_none()));
     }
 }
