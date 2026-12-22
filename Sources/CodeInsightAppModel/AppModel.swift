@@ -346,6 +346,11 @@ public final class AppModel {
     /// when it starts, but only bumps `navigationGeneration` once it lands,
     /// so the reader never re-follows the old selection in between.
     @ObservationIgnored private var navigationToken: UInt64 = 0
+    /// Where browsing a list last landed. The next browse of the same kind
+    /// goes on with it while nothing else has navigated since.
+    @ObservationIgnored private var browseLanding: (
+        cause: NavigationCause, token: UInt64, trailNodeID: TrailNodeID?
+    )?
     public private(set) var activeNavigationRequest: NavigationRequest?
     public private(set) var replayNotice: String?
     /// Set when the latest session checkpoint write failed; the status bar
@@ -1949,19 +1954,32 @@ public final class AppModel {
         if request.cause != .historyReplay { replayNotice = nil }
         if request.destination.expectedContentID != nil { staleIndexNotice = nil }
         var currentTrailNodeID = readingTrail.activeNodeID
+        // Decided here, not when the key is pressed: a jump still being
+        // verified may be superseded, and the first one to land must be the
+        // one that records where the reader came from.
+        let continuesBrowsing = request.isBrowsing
+            && browseLanding?.cause == request.cause
+            && browseLanding?.token == navigationToken
+            && (!request.policy.recordInTrail || browseLanding?.trailNodeID == currentTrailNodeID)
+        var browseNodeID = continuesBrowsing ? browseLanding?.trailNodeID : nil
         if request.policy.recordInTrail,
            let destination = trailJump(for: request.destination)
         {
-            _ = readingTrail.recordNavigation(
-                from: current,
-                to: destination,
-                cause: request.cause,
-                explanation: request.explanation
-            )
-            currentTrailNodeID = currentTrailNodeID
-                ?? readingTrail.edges.last?.from
+            if continuesBrowsing {
+                readingTrail.moveActiveNode(to: destination)
+            } else {
+                _ = readingTrail.recordNavigation(
+                    from: current,
+                    to: destination,
+                    cause: request.cause,
+                    explanation: request.explanation
+                )
+                currentTrailNodeID = currentTrailNodeID
+                    ?? readingTrail.edges.last?.from
+                browseNodeID = readingTrail.activeNodeID
+            }
         }
-        if let current {
+        if let current, !continuesBrowsing {
             navigationHistory.push(NavigationRecord(
                 jump: current,
                 trailNodeID: currentTrailNodeID
@@ -1977,7 +1995,13 @@ public final class AppModel {
             request.destination.file,
             byteOffset: request.destination.byteOffset
         )
+        browseLanding = request.isBrowsing
+            ? (request.cause, navigationToken, browseNodeID) : nil
     }
+
+    /// The reader took over at the previewed place: browsing after this
+    /// records it like any other departure.
+    package func endBrowsing() { browseLanding = nil }
 
     private func markStaleIndexNavigation(to file: URL) {
         markStaleIndexContent()

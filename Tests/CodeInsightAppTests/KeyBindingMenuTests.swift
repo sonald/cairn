@@ -359,3 +359,23 @@ import Testing
         #expect(!delegate.handleMonitoredKeyEquivalent(try event([.option, .shift], character: "z")))
     }
 }
+
+/// Only an arrow key in a list counts as browsing it; a click, Return and
+/// the next/previous result command are steps of their own.
+@MainActor
+@Test
+func onlyArrowKeysBrowseAList() throws {
+    func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: 0
+        ))
+    }
+    #expect(MainWindowController.isListBrowsing(try key("\u{F701}", [.function, .numericPad])))
+    #expect(MainWindowController.isListBrowsing(try key("\u{F700}")))
+    #expect(!MainWindowController.isListBrowsing(try key("\r")))
+    #expect(!MainWindowController.isListBrowsing(try key("g", [.command, .option])))
+    #expect(!MainWindowController.isListBrowsing(try key("\u{F701}", [.command, .function])))
+    #expect(!MainWindowController.isListBrowsing(nil))
+}

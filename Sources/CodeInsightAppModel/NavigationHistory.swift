@@ -592,17 +592,22 @@ public struct NavigationRequest: Sendable {
     public let cause: NavigationCause
     public let policy: NavigationPolicy
     public let explanation: NavigationExplanation?
+    /// Arrow keys moving through a list that previews each row: a run of
+    /// these is one step in the history and one node in the Trail.
+    public let isBrowsing: Bool
 
     public init(
         destination: SourceDestination,
         cause: NavigationCause,
         policy: NavigationPolicy,
-        explanation: NavigationExplanation? = nil
+        explanation: NavigationExplanation? = nil,
+        isBrowsing: Bool = false
     ) {
         self.destination = destination
         self.cause = cause
         self.policy = policy
         self.explanation = explanation
+        self.isBrowsing = isBrowsing
     }
 }
 
@@ -769,6 +774,11 @@ public final class ReadingTrail {
         activeNodeID = destinationID
         trimToNodeLimit()
         return destinationID
+    }
+
+    /// Browsing a list went on: the visit it started is now at `jump`.
+    func moveActiveNode(to jump: JumpRecord) {
+        if let activeNodeID { nodes[activeNodeID]?.jump = jump }
     }
 
     public func restore(_ id: TrailNodeID?) {

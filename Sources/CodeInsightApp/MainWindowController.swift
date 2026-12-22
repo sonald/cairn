@@ -513,7 +513,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             }
         }
         sidebarController.onOpenFile = { [weak self] url in
-            self?.navigate(to: url)
+            self?.navigate(to: url, isBrowsing: Self.isListBrowsing(NSApp.currentEvent))
         }
         sidebarController.onChooseProject = onChooseProject
         sidebarController.onOpenFileInSecondary = { [weak self] url in
@@ -530,7 +530,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 return
             }
             guard let file = model.selectedFile else { return }
-            navigate(to: file, byteOffset: offset, cause: .outline)
+            navigate(to: file, byteOffset: offset, cause: .outline, isBrowsing: Self.isListBrowsing(NSApp.currentEvent))
         }
         sidebarController.onOpenFileToSide = { [weak self] url in self?.openReference(url) }
         readerController.onOpenToSide = { [weak self] url in self?.openReference(url) }
@@ -1982,12 +1982,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let panel = SearchPanel(appModel: model, onOpen: { [weak self] file, range, contentID, focusReader in
             guard let self else { return }
             if self.model.selectedFile?.standardizedFileURL != file.standardizedFileURL || self.model.selectedByteOffset != range.lowerBound {
-                self.navigate(to: file, byteOffset: range.lowerBound, cause: .search, expectedContentID: contentID)
+                self.navigate(to: file, byteOffset: range.lowerBound, cause: .search, expectedContentID: contentID,
+                              isBrowsing: !focusReader && Self.isListBrowsing(NSApp.currentEvent))
             }
             self.readerController.revealProjectSearchMatch(range, expectedContentID: contentID)
             self.refreshProjectSearchHits()
-            if focusReader { self.readerController.focusText() }
-        }, onReturnToReader: { [weak self] in self?.readerController.focusText() })
+            if focusReader { self.returnFocusToReader() }
+        }, onReturnToReader: { [weak self] in self?.returnFocusToReader() })
         panel.onResultsChanged = { [weak self] in self?.refreshProjectSearchHits() }
         searchPanel = panel
         model.projectSearch.onStateChanged = { [weak self] in
@@ -4971,6 +4972,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     /// Q5.3: the side the user last clicked, typed or moved the caret in.
     private func noteFocus(_ pane: Pane) {
+        model.endBrowsing()
         let pane = isReferenceActive ? pane : .primary
         guard pane != focusedPane else { return }
         focusedPane = pane
@@ -5284,13 +5286,25 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
 
+    /// Whether a list that opens the row it selects moved there by an arrow
+    /// key. A click picks a row, and next/previous result is a command:
+    /// commands always carry ⌘, ⌃ or ⌥.
+    static func isListBrowsing(_ event: NSEvent?) -> Bool {
+        guard let event, event.type == .keyDown,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]),
+              let key = event.specialKey
+        else { return false }
+        return [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key)
+    }
+
     private func navigate(
         to file: URL,
         byteOffset: UInt32? = nil,
         cause: NavigationCause = .fileSelection,
         explanation: NavigationExplanation? = nil,
         symbolAnchor: String? = nil,
-        expectedContentID: ContentID? = nil
+        expectedContentID: ContentID? = nil,
+        isBrowsing: Bool = false
     ) {
         let current = currentJumpRecord()
         captureActiveTabState()
@@ -5309,7 +5323,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             ),
             cause: cause,
             policy: byteOffset == nil ? .passive : .explicitSemantic,
-            explanation: explanation
+            explanation: explanation,
+            isBrowsing: isBrowsing
         )
         model.navigate(
             request,
@@ -5565,7 +5580,8 @@ extension MainWindowController: ProjectSymbolsPanelHost {
         let file = root.appendingPathComponent(path)
         if model.selectedFile?.standardizedFileURL != file.standardizedFileURL
             || model.selectedByteOffset != nameRange.lowerBound {
-            navigate(to: file, byteOffset: nameRange.lowerBound, cause: .search, expectedContentID: contentID)
+            navigate(to: file, byteOffset: nameRange.lowerBound, cause: .search, expectedContentID: contentID,
+                     isBrowsing: !focusReader && Self.isListBrowsing(NSApp.currentEvent))
         }
         readerController.revealProjectSearchMatch(nameRange, expectedContentID: contentID)
         // B4.1: programmatic opens report no caret move, and a file not yet
@@ -5581,7 +5597,7 @@ extension MainWindowController: ProjectSymbolsPanelHost {
             // (handleReaderCaretReport).
             handleReaderCaret(offset: nameRange.lowerBound, from: readerController)
         }
-        if focusReader { readerController.focusText() }
+        if focusReader { returnFocusToReader() }
     }
 
     func openProjectSymbolToSide(path: String, offset: UInt32) {
@@ -5617,5 +5633,8 @@ extension MainWindowController: ProjectSymbolsPanelHost {
         return (path, caret.offset)
     }
 
-    func returnFocusToReader() { readerController.focusText() }
+    func returnFocusToReader() {
+        model.endBrowsing()
+        readerController.focusText()
+    }
 }
