@@ -639,6 +639,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 guard let self, let reader else { return }
                 askAI(in: reader)
             }
+            reader.onCopyPathLine = { [weak model] file, line in
+                guard let model else { return }
+                let value = Self.pathLineText(
+                    for: file,
+                    under: model.fileTree?.root,
+                    line: line
+                )
+                let pasteboard = NSPasteboard.general
+                pasteboard.clearContents()
+                pasteboard.writeObjects([value as NSString])
+            }
+            reader.onRevealInFinder = { file in
+                NSWorkspace.shared.activateFileViewerSelecting([file])
+            }
         }
         symbolDocCard.onPointerEntered = { [weak self] in
             self?.model.symbolHover.pointerEnteredCard()
@@ -800,20 +814,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             guard let self else { return }
             model.tabStrip.updateActiveReadingSetScroll(offset)
             model.scheduleSessionCheckpoint(panelPreset: panelPreset)
-        }
-        readerController.onCopyPathLine = { [weak model] file, line in
-            guard let model else { return }
-            let value = Self.pathLineText(
-                for: file,
-                under: model.fileTree?.root,
-                line: line
-            )
-            let pasteboard = NSPasteboard.general
-            pasteboard.clearContents()
-            pasteboard.writeObjects([value as NSString])
-        }
-        readerController.onRevealInFinder = { file in
-            NSWorkspace.shared.activateFileViewerSelecting([file])
         }
         secondaryReaderController.onChooseCompareVersion = { [weak self] in
             self?.showCompareCommitPicker()
@@ -3669,14 +3669,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
 
+    private func compareCommit(_ revision: String) -> (sha: String, commit: CommitInfo?) {
+        let commit = model.commitPicker.commits.first {
+            $0.fullSHA == revision || $0.shortSHA == revision
+        }
+        return (commit?.shortSHA ?? String(revision.prefix(7)), commit)
+    }
+
     private var compareVersionTitle: String {
         guard let revision = model.compare.rightRevision else {
             return localized("main.choose.comparison.version")
         }
-        let commit = model.commitPicker.commits.first {
-            $0.fullSHA == revision || $0.shortSHA == revision
-        }
-        let sha = commit?.shortSHA ?? String(revision.prefix(7))
+        let (sha, commit) = compareCommit(revision)
         return commit.map { "⎇ \(sha) \(Self.truncated($0.summary, limit: 28))" }
             ?? "⎇ \(sha)"
     }
@@ -4369,8 +4373,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             NSSound.beep()
             return
         }
+        // Compare's right side shows another commit than the one the AI tools read.
+        let revision = reader === secondaryReaderController && !isReferenceActive
+            ? model.compare.rightRevision.map { compareCommit($0).sha } : nil
         let selection = AIConversationModel.Selection(
-            path: path, startLine: target.span.startLine, endLine: target.span.endLine, text: target.span.text)
+            path: path, startLine: target.span.startLine, endLine: target.span.endLine, text: target.span.text,
+            revision: revision)
         model.symbolHover.dismiss()
         AIAskPopover.show(relativeTo: target.anchor, of: target.view) { [weak self] question in
             guard let self else { return }
@@ -4876,19 +4884,51 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     private func renderReference(_ pane: ReferencePaneState) {
         openSecondaryReader()
-        let needsReveal = secondaryReaderController.displayedFile?.standardizedFileURL
-            != pane.file.standardizedFileURL
+        // In Compare the same reader may have shown this file at the other commit.
+        let continues = secondaryReaderController.isReferenceMode
+            && secondaryReaderController.displayedFile?.standardizedFileURL == pane.file.standardizedFileURL
         secondaryReaderController.setReferenceMode(
             true,
             title: projectPath(for: pane.file) ?? pane.file.lastPathComponent
         )
         secondaryReaderController.setDiffMarkers([:])
-        if needsReveal {
+        if !continues {
             window?.contentView?.layoutSubtreeIfNeeded()
             revealInReference(pane.file, byteOffset: pane.byteOffset)
+        } else {
+            reloadReference(pane)
         }
         if let document = secondaryReaderController.caretDocument {
             secondaryReaderController.setBookmarkMarkers(model.bookmarkMarkers(for: pane.file, document: document))
+        }
+    }
+
+    /// A switched commit or a refresh reloads the pane too; changed text keeps
+    /// the place as the primary reader does, by symbol and then by line.
+    private func reloadReference(_ pane: ReferencePaneState) {
+        let languageMode = model.languageMode(for: pane.file)
+        guard !secondaryReaderController.isDisplaying(
+            pane.file, snapshotID: model.currentSnapshotID, languageMode: languageMode
+        ) else { return }
+        let position = secondaryReaderController.readingPosition(at: pane.byteOffset)
+        let place = JumpRecord(
+            path: pane.file.path,
+            contentID: position?.contentID,
+            byteOffset: pane.byteOffset,
+            line: position?.line ?? 0,
+            column: position?.column ?? 0,
+            symbolAnchor: position?.symbolAnchor,
+            snapshotID: nil
+        )
+        secondaryReaderController.reload(
+            pane.file,
+            snapshotID: model.currentSnapshotID,
+            source: readerSource(for: pane.file),
+            languageMode: languageMode
+        ) { document in
+            // `.regular`: a large file has no outline yet; its line stands in
+            // rather than parsing it here on the main thread.
+            AppModel.replayOffset(place, document: document, tier: .regular).offset
         }
     }
 

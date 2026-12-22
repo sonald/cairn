@@ -2867,7 +2867,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 bytes = Array(try Data(contentsOf: file, options: .mappedIfSafe))
             }
         } catch {
-            displayPreviewError(localizedFormat("main.open.failure", file.lastPathComponent))
+            displayPreviewError(openFailureText(file, error))
             return
         }
         defer { previewContentID = ContentID.sha256(of: bytes) }
@@ -3289,9 +3289,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         if let pending = remoteRead, file == pending.file, snapshotID == pending.snapshot,
            languageMode == pending.mode { return }
         cancelRemoteRead()
-        guard file != displayedFile || snapshotID != displayedSnapshotID
-                || languageMode != displayedLanguageMode || loadedRemoteGeneration != remoteGeneration
-        else { return }
+        guard !isDisplaying(file, snapshotID: snapshotID, languageMode: languageMode) else { return }
         if remoteGeneration != nil, let file, let source {
             // Never hand a transport-backed source to synchronous AppKit code.
             // Clear the old document before the selection can act on its text.
@@ -3315,12 +3313,46 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         displayLoaded(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
     }
 
+    func isDisplaying(_ file: URL?, snapshotID: SnapshotID?, languageMode: LanguageMode?) -> Bool {
+        file == displayedFile && snapshotID == displayedSnapshotID
+            && languageMode == displayedLanguageMode && loadedRemoteGeneration == remoteGeneration
+    }
+
+    /// Shows `file`, already on screen, as another version has it. The same
+    /// bytes keep the reader as it is; new ones land where `landing` says.
+    func reload(
+        _ file: URL,
+        snapshotID: SnapshotID?,
+        source: DocumentLoader.ContentSource?,
+        languageMode: LanguageMode?,
+        landing: @escaping (ReaderDocument) -> UInt32
+    ) {
+        let previous = displayedDocument?.contentID
+        display(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
+        let land = { [weak self] in
+            guard let self, let document = displayedDocument, document.contentID != previous else { return }
+            revealLoaded(landing(document))
+        }
+        if remoteRead != nil {
+            afterRemoteRead = { success in if success { land() } }
+        } else {
+            land()
+        }
+    }
+
     @concurrent
     static func readRemote(_ file: URL, source: DocumentLoader.ContentSource) async -> Result<[UInt8], Error> {
         Result {
             try Task.checkCancellation()
             return try source(file)
         }
+    }
+
+    /// The reference pane stays on its file while versions change under it,
+    /// so there a missing file is a fact about the version.
+    private func openFailureText(_ file: URL, _ error: any Error) -> String {
+        let missing = isReferenceMode && (error as? CocoaError)?.code == .fileReadNoSuchFile
+        return localizedFormat(missing ? "main.split.missing" : "main.open.failure", file.lastPathComponent)
     }
 
     private func displayLoaded(
@@ -3487,7 +3519,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             }
             displayedDocument = nil
             onDocumentChange?(file, nil)
-            label.stringValue = localizedFormat("main.open.failure", file.lastPathComponent)
+            label.stringValue = openFailureText(file, error)
             label.isHidden = false
             textView.clear()
             hideScopeHeader()
