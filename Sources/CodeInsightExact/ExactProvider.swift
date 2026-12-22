@@ -392,12 +392,19 @@ public protocol ExactProvider: Sendable {
     var language: LanguageID { get }
     var capabilities: ExactCapabilities { get }
     var toolVersion: String { get }
+    /// Where the user's tools keep the dependency source this server names:
+    /// always outside the project. Empty when unknown.
+    var dependencyRoots: [URL] { get }
 
     func prepare(
         snapshot: any Snapshot,
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession
+}
+
+extension ExactProvider {
+    public var dependencyRoots: [URL] { [] }
 }
 
 public final class ExactRequestBatch: @unchecked Sendable {

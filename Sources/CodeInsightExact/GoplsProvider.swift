@@ -120,6 +120,26 @@ public final class GoplsProvider: @unchecked Sendable {
         return found
     }
 
+    public var dependencyRoots: [URL] {
+        Self.dependencyRoots(
+            goURL: goURL,
+            environment: ProcessInfo.processInfo.environment.merging(environmentOverrides) { $1 }
+        )
+    }
+
+    /// The module cache and the toolchain's standard library.
+    /// ponytail: a `GOMODCACHE` set with `go env -w` is not seen; ask
+    /// `go env`, as the remote probe does, if that turns out to matter.
+    static func dependencyRoots(goURL: URL, environment: [String: String]) -> [URL] {
+        // Modules go to the first directory of a GOPATH list.
+        let first = environment["GOPATH"]?.split(separator: ":").first.map(String.init)
+        let gopath = toolDirectory("GOPATH", in: ["GOPATH": first ?? ""], default: "go")
+        let modules = environment["GOMODCACHE"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? gopath.appendingPathComponent("pkg/mod")
+        let goroot = goURL.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        return [modules, goroot.appendingPathComponent("src")]
+    }
+
     static func requireOutsideProject(_ url: URL, projectURL: URL) throws {
         let tool = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let project = projectURL.resolvingSymlinksInPath().standardizedFileURL

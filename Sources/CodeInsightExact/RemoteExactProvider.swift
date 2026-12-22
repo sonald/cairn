@@ -374,6 +374,20 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         guard let bytes else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path]) }
         return bytes
     }
+
+    /// For the AI tools: the probed dependency roots only, links followed on
+    /// the host. What lies in the project (`node_modules`, `.venv`) is
+    /// refused: a link there can lead to a file whose real name, which may
+    /// be a secret's, only the host sees.
+    public var dependencyReader: DependencyReader {
+        DependencyReader(isLocal: false) { [connection, projectRoot, roots = toolchain.dependencyRoots] path in
+            guard !URL(fileURLWithPath: path).standardizedFileURL.pathComponents.starts(with: projectRoot.pathComponents) else {
+                throw DependencyReader.Refused(description: "dependencies inside a remote project cannot be read yet")
+            }
+            guard let bytes = try connection.readAbsolute(path, roots) else { throw DependencyReader.Refused.notInstalled }
+            return (path, bytes)
+        }
+    }
 }
 
 func remoteExactLastLine(_ output: [UInt8]) -> String? {

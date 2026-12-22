@@ -125,6 +125,12 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
         }
     }
 
+    /// TypeScript's own declarations (`lib.dom.d.ts` and the like); a
+    /// project's packages are in its `node_modules`.
+    public var dependencyRoots: [URL] {
+        [typescriptPackageURL.deletingLastPathComponent().appendingPathComponent("lib")]
+    }
+
     @usableFromInline
     package static func tsserverURL(
         fromLanguageServer languageServerURL: URL

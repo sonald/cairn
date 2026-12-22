@@ -658,8 +658,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             model.navigate(to: url, byteOffset: byteOffset, leaving: currentJumpRecord())
             readerController.focusText()
         }
+        aiController.onOpenSource = { [weak self] source, lines in self?.openSource(source, lines: lines) }
+        guideController.onOpenSource = { [weak self] source, lines, opening in
+            self?.openSource(source, lines: lines, opening: opening)
+        }
         aiController.onCollect = { [weak self] turn in
-            self?.collect(.aiAnswer(question: turn.question, answer: turn.answer, capturedAt: Date()))
+            self?.collect(.aiAnswer(question: turn.question, answer: turn.answerWithSources, capturedAt: Date()))
         }
         readerController.onCollectSource = { [weak self] file, document, first, last in
             guard let self, let path = projectPath(for: file),
@@ -5153,6 +5157,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 ? nil
                 : model.indexedContentID(forPath: path)
         )
+    }
+
+    /// Opens the third-party file an answer or a guide cites and marks its
+    /// lines. Read off the main thread: a remote project's is on its host.
+    private func openSource(_ source: AISource, lines: ClosedRange<Int>, opening: @escaping @MainActor () -> Void = {}) {
+        let file = URL(fileURLWithPath: source.path)
+        let read = model.dependencySource ?? { Array(try Data(contentsOf: $0)) }
+        let root = model.projectRoot
+        Task { [weak self] in
+            let range = await Task.detached { () -> ByteRange? in
+                guard let bytes = try? read(file) else { return nil }
+                let starts = LineTable(bytes: bytes).lineStarts
+                guard starts.indices.contains(lines.lowerBound - 1) else { return nil }
+                let end = starts.indices.contains(lines.upperBound) ? starts[lines.upperBound] : UInt32(bytes.count)
+                return ByteRange(lowerBound: starts[lines.lowerBound - 1], upperBound: end)
+            }.value
+            guard let self, model.projectRoot == root else { return }
+            guard let range else { NSSound.beep(); return }
+            opening()
+            navigate(to: file, byteOffset: range.lowerBound)
+            if readerController.displayedFile?.standardizedFileURL == file.standardizedFileURL {
+                readerController.revealProjectSearchMatch(range, expectedContentID: readerController.displayedContentID)
+            }
+            readerController.focusText()
+        }
     }
 
     private func showRelations(

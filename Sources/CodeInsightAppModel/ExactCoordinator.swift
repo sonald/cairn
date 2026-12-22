@@ -341,6 +341,14 @@ public final class ExactCoordinator {
         return { try provider.readDependency($0) }
     }
 
+    /// Reads the dependency source this analysis names, for the AI tools;
+    /// it refuses every other file. Nil without an active analysis.
+    public var dependencyReader: DependencyReader? {
+        guard let provider = active?.provider else { return nil }
+        if let remote = provider as? RemoteExactProvider { return remote.dependencyReader }
+        return .local(installed: provider.dependencyRoots, borrowed: dependencyRoots)
+    }
+
     /// Where the provider finds dependencies: the interpreter Pyright is
     /// told to use, and whether a commit borrows the workspace's.
     private struct DependencyContext: Equatable, Sendable {

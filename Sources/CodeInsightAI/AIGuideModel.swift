@@ -27,6 +27,17 @@ public final class AIGuideModel {
         public let draft: String
         public let createdAt: Date
         public internal(set) var referenceHashes: [String: String]?
+        /// The third-party sources the draft cites.
+        public internal(set) var sources: [AISource]?
+
+        /// What a code span citing one of `sources` points at.
+        public func sourceTarget(_ text: String) -> GuideTarget? {
+            guard let cited = AISourceCitation.exactly(text), let source = source(cited.number),
+                  let lines = cited.lines(in: source) else { return nil }
+            return GuideTarget(path: source.label, start: lines.lowerBound, end: lines.upperBound, source: source.number)
+        }
+
+        public func source(_ number: Int) -> AISource? { sources?.first { $0.number == number } }
     }
 
     /// The last draft of a run that failed before one was accepted, with
@@ -57,6 +68,9 @@ public final class AIGuideModel {
     public private(set) var snapshot: AISnapshot?
 
     private static let system = AIGuide.system
+        + "\n\n<third-party>\n" + AISources.rules
+        + " Such a citation belongs in prose and explains what the library does; steps, roles and the other "
+        + "anchors of components always name this project's code.\n</third-party>"
         + "\n\n<budget>\n" + AIRun.budgetRules(finish: "hand in the guide") + "\n</budget>"
 
     @ObservationIgnored private let access: AIAccess
@@ -136,7 +150,9 @@ public final class AIGuideModel {
 
     /// Writes a guide for the file in front. The caller checks `blocker` first.
     public func generate(language: String) {
-        guard let path, let snapshot, runningPath == nil else { return }
+        guard let path, var snapshot, runningPath == nil else { return }
+        // Numbers of an earlier run mean nothing to this one.
+        snapshot.sources = snapshot.sources.map { _ in AISources() }
         statePath = path
         rejected = nil
         guard !AISnapshot.mayHoldSecrets(path) else {
@@ -169,6 +185,7 @@ public final class AIGuideModel {
     }
 
     @ObservationIgnored private var referenceHashes: [String: String] = [:]
+    @ObservationIgnored private var citedSources: [AISource] = []
     @ObservationIgnored private(set) var verification: Task<Void, Never>?
 
     private func verify(_ saved: Guide, in snapshot: AISnapshot) {
@@ -180,28 +197,56 @@ public final class AIGuideModel {
             isStale = saved.draft.contains(#/`[\w./-]+\.\w+:\d+(?:-\d+)?`/#)
             return
         }
-        guard !expected.isEmpty else { return }
+        let sources = saved.sources ?? []
+        guard !expected.isEmpty || !sources.isEmpty else { return }
         isStale = true
         verification = Task { [weak self] in
             let changed = await Task.detached {
                 expected.contains { cited, version in
                     guard let path = snapshot.resolve(cited: cited), let bytes = try? snapshot.bytes(of: path) else { return true }
                     return version != path + "\n" + Self.hash(bytes)
-                }
+                } || sources.contains(where: \.hasChanged)
             }.value
             guard !Task.isCancelled else { return }
             self?.isStale = changed
         }
     }
 
+    /// The third-party sources `draft` cites, and what is wrong with a
+    /// citation: a number no tool gave, or lines the file does not have.
+    nonisolated static func checkSources(
+        in draft: String, against known: AISources?
+    ) -> (sources: [AISource], errors: [String]) {
+        guard let known else { return ([], []) }
+        var sources: [AISource] = [], errors: [String] = []
+        for (index, line) in draft.components(separatedBy: "\n").enumerated() {
+            for cited in AISourceCitation.all(in: line) {
+                if let source = known[cited.number] {
+                    if cited.lines(in: source) == nil {
+                        errors.append("L\(index + 1): @\(source.number) has \(source.lineCount) lines. Fix: cite lines you read")
+                    } else if !sources.contains(source) {
+                        sources.append(source)
+                    }
+                } else {
+                    errors.append("L\(index + 1): no tool gave the source @\(cited.number). "
+                        + "Fix: use a number symbol returned, or leave the citation out")
+                }
+            }
+        }
+        return (sources.sorted { $0.number < $1.number }, errors)
+    }
+
     private func check(_ call: AIToolCall) -> String? {
         guard let runFile else { return "error: nothing is being written" }
         let draft = (try? JSONSerialization.jsonObject(with: call.arguments) as? [String: Any])?["draft"] as? String ?? ""
         referenceHashes.removeAll()
-        let errors = GuideDraft.check(draft, in: runFile.file) { cited, path, bytes in
+        var errors = GuideDraft.check(draft, in: runFile.file) { cited, path, bytes in
             guard path != runFile.file.path, referenceHashes[cited] == nil else { return }
             referenceHashes[cited] = path + "\n" + Self.hash(bytes)
         }.errors
+        let cited = Self.checkSources(in: draft, against: runFile.file.snapshot.sources)
+        citedSources = cited.sources
+        errors += cited.errors
         rejected = errors.isEmpty ? nil
             : RejectedDraft(draft: draft, problems: errors,
                             root: runFile.file.snapshot.root, contentHash: runFile.hash)
@@ -228,6 +273,7 @@ public final class AIGuideModel {
             var written = Guide(path: runFile.file.path, contentHash: runFile.hash, promptVersion: AIGuide.promptVersion,
                                 model: runFile.model, draft: draft, createdAt: Date())
             written.referenceHashes = referenceHashes
+            written.sources = citedSources
             do {
                 try save(written, project: runFile.file.snapshot.root)
             } catch {

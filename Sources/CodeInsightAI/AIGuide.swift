@@ -9,7 +9,7 @@ import Foundation
 public enum AIGuide {
     /// Bumped when the prompt or format changes, so cached guides written
     /// for the old one show as out of date.
-    public static let promptVersion = "guide-2"
+    public static let promptVersion = "guide-3"
     /// For the iOS app's own loop; the Mac app's budget is in `AIRun`, which
     /// iOS does not build.
     public static let maxRounds = 15
@@ -235,6 +235,20 @@ public struct GuideTarget: Sendable, Equatable {
     public let path: String
     public let start: Int
     public let end: Int
+    /// The number of a third-party source; `path` is then only its label.
+    public var source: Int? = nil
+
+    init(path: String, start: Int, end: Int, source: Int? = nil) {
+        self.path = path
+        self.start = start
+        self.end = end
+        self.source = source
+    }
+
+    /// The definition a source was numbered for.
+    public init(_ source: AISource) {
+        self.init(path: source.label, start: source.line, end: source.line, source: source.number)
+    }
 }
 
 /// What a guide about one file may cite: its lines and outline (nil when
@@ -338,6 +352,9 @@ public struct GuideFile: Sendable {
     func resolveStrictly(_ text: String, record: (String, String, [UInt8]) -> Void = { _, _, _ in }) -> Resolution {
         let resolved = resolve(text, record: record)
         guard resolved == .code else { return resolved }
+        if AISourceCitation.exactly(text) != nil {
+            return .invalid("`\(text)` is outside the project", fix: "name this project's code here and cite `\(text)` in the prose")
+        }
         if symbols == nil {
             return .invalid("`\(text)` is not an anchor; this file has no outline", fix: "write `\(text):a-b` with its lines")
         }
