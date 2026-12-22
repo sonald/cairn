@@ -2305,8 +2305,23 @@ public final class AppModel {
             )
             return
         }
-        documentSource = source
-        publishProjectState(projectState, root: root)
+        // A commit already reads these bytes, and so does a local file that is
+        // unchanged since indexing (a remote one is not awaited here). Otherwise
+        // hold this one file at its captured bytes: the others keep reading as
+        // before, including those outside the index such as a README.
+        let current: DocumentLoader.ContentSource = documentSource ?? { Array(try Data(contentsOf: $0)) }
+        let readsCapturedBytes = switch record.snapshot {
+        case .commit: true
+        case .worktree: remoteOrigin == nil
+            && (try? current(file)).map { ContentID.sha256(of: $0) } == record.contentID
+        }
+        if !readsCapturedBytes {
+            let path = record.path
+            documentSource = { file in
+                try Self.relativePath(of: file, under: root) == path ? source(file) : current(file)
+            }
+            publishProjectState(projectState, root: root)
+        }
         navigate(to: file, byteOffset: targetOffset, leaving: original)
         bookmarkModel.clearAttempt()
     }

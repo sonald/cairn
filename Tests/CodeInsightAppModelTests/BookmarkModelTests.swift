@@ -889,6 +889,8 @@ func appModelStrictSameSnapshotBookmarkNavigationUsesCapturedBytesExactlyOnce() 
     let historyCount = model.navigationHistory.records.count
     sink.values.removeAll()
     try "fn changed_on_disk() {}\n".write(to: file, atomically: true, encoding: .utf8)
+    let readme = root.appendingPathComponent("README.md")
+    try "# Notes\n".write(to: readme, atomically: true, encoding: .utf8)
 
     model.openStrictBookmark(record, leaving: original)
 
@@ -903,6 +905,8 @@ func appModelStrictSameSnapshotBookmarkNavigationUsesCapturedBytesExactlyOnce() 
     let document = try DocumentLoader(source: source).load(file: file).document
     #expect(document.contentID == record.contentID)
     #expect(document.bytes == captured.bytes)
+    // Only the bookmarked file is held; files outside the index still open.
+    #expect(try source(readme) == Array("# Notes\n".utf8))
 
     sink.values.removeAll()
     model.goBack(from: JumpRecord(
@@ -920,6 +924,34 @@ func appModelStrictSameSnapshotBookmarkNavigationUsesCapturedBytesExactlyOnce() 
     #expect(model.activeNavigationRequest?.cause == .historyReplay)
     #expect(sink.values.last?.0 == file.standardizedFileURL)
     #expect(sink.values.last?.1 == 0)
+}
+
+@MainActor
+@Test
+func openingAnUnchangedWorktreeBookmarkLeavesOtherFilesReadingFromDisk() async throws {
+    let root = try bookmarkModelTemporaryGitProject(source: "fn target() {}\n")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("src/main.rs")
+    let model = AppModel(indexService: ProjectIndexService())
+    await model.openProject(root: root).value
+    let captured = try #require(model.capturedProjectSource(at: "src/main.rs"))
+    model.navigate(to: file, byteOffset: 3)
+    model.tabStrip.setActiveDocument(ReaderDocument(bytes: captured.bytes), for: file)
+    let record = try #require(model.captureCurrentBookmark())
+
+    model.openStrictBookmark(record, leaving: JumpRecord(
+        path: "src/main.rs",
+        contentID: record.contentID,
+        byteOffset: 0,
+        line: 1,
+        column: 1,
+        symbolAnchor: nil,
+        snapshotID: model.currentSnapshotID
+    ))
+
+    #expect(model.selectedByteOffset == record.byteOffset)
+    #expect(model.bookmarkModel.lastAttemptMessage == nil)
+    #expect(model.documentSource == nil, "the working tree keeps reading the disk")
 }
 
 @MainActor
