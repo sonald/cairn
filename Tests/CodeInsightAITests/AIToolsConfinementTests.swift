@@ -28,6 +28,7 @@ struct AIToolsConfinementTests {
 
     /// `.env` and keys are often ignored by Git but present in the working
     /// tree. No tool lists or reads them; ordinary neighbours stay readable.
+    @MainActor
     @Test func filesThatMayHoldSecretsAreWithheld() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-secrets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
