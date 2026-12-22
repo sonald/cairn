@@ -395,6 +395,8 @@
 "readingSet.confirmRemove" = "从阅读集中移除此项？";
 "readingSet.tooLarge" = "内容过长。源码最多 16 KiB，问题最多 4 KiB，回答最多 64 KiB。";
 "readingSet.choose" = "选择打开的阅读集或输入新名称。每个阅读集最多 50 项，关闭标签后将从会话中移除。";
+"readingSet.limit" = "最多同时打开 %lld 个阅读集";
+"readingSet.limitHint" = "请先导出需要的内容，再关闭一个阅读集。";
 "readingSet.new" = "新阅读集名称";
 "readingSet.open" = "打开文件";
 "readingSet.project" = "项目 · %@";

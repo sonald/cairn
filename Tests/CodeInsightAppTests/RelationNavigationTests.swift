@@ -950,6 +950,25 @@ func sessionCheckpointCapturesTwoAnchorsAndSynchronizesCloseAndLRU() async throw
         guard case .file(let file) = tab else { return nil }
         return file.path
     } == (1...fixture.model.tabStrip.maximumCount).map { "generated\($0).rs" })
+
+    // An old session may restore a strip of Reading Sets only. The file opened
+    // next evicts none of them, and the session still saves.
+    let strip = fixture.model.tabStrip
+    strip.reset()
+    strip.beginRestoredBatch()
+    for index in 0..<strip.maximumCount {
+        strip.installRestoredReadingSetTab(
+            title: "set \(index)", excerpts: [], skippedReasons: [], scrollOffset: nil, activationRank: index)
+    }
+    strip.endRestoredBatch(activating: 0)
+    fixture.controller.openFileInNewTabForSelfTest(fixture.root.appendingPathComponent("generated0.rs"))
+    #expect(strip.readingSetCount == strip.maximumCount)
+    snapshot = try SessionCodec.decode(
+        Data(contentsOf: perProjectURL),
+        maximumTabCount: strip.maximumCount + 1,
+        dependencyAllowed: { _ in false }
+    )
+    #expect(snapshot.tabs.count == strip.maximumCount + 1)
 }
 
 @MainActor

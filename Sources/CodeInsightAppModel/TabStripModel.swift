@@ -27,6 +27,12 @@ public final class TabStripModel {
     public private(set) var activeIndex: Int?
     public private(set) var activeDocument: ReaderDocument?
     public let maximumCount: Int
+    /// Reading Sets exist only in their tabs, so none is ever evicted; one
+    /// place stays free for a file.
+    package var maximumReadingSetCount: Int { maximumCount - 1 }
+    package var readingSetCount: Int { tabs.count { $0.fileURL == nil } }
+    /// Opening one more tab closes the least recently used file.
+    package var isFull: Bool { tabs.count >= maximumCount }
 
     public var activeTab: Tab? {
         guard let activeIndex else { return nil }
@@ -168,13 +174,15 @@ public final class TabStripModel {
         install(tab)
     }
 
+    /// false, with nothing changed, when no further Reading Set fits.
+    @discardableResult
     package func openReadingSet(
         title: String,
         excerpts: [ReadingSetExcerpt],
         skippedReasons: [String] = [],
         collectionID: UUID? = nil,
         collectionNote: String? = nil
-    ) {
+    ) -> Bool {
         if let existing = tabs.firstIndex(where: { tab in
             guard case .readingSet(let openTitle, let openExcerpts) = tab.content,
                   openTitle == title,
@@ -192,8 +200,9 @@ public final class TabStripModel {
             }
         }) {
             activate(existing)
-            return
+            return true
         }
+        guard readingSetCount < maximumReadingSetCount else { return false }
 
         activationClock &+= 1
         let tab = Tab(
@@ -211,6 +220,7 @@ public final class TabStripModel {
             lastActivated: activationClock
         )
         install(tab)
+        return true
     }
 
     private func install(_ tab: Tab) {
@@ -219,10 +229,11 @@ public final class TabStripModel {
             tabs[preview] = tab
             activeIndex = preview
         } else {
-            if tabs.count == maximumCount {
-                let lru = tabs.indices.min {
-                    tabs[$0].lastActivated < tabs[$1].lastActivated
-                }!
+            // A session saved before Reading Sets had a limit may hold nothing
+            // else. Its first file then takes one place more than usual.
+            if isFull, let lru = tabs.indices.filter({ tabs[$0].fileURL != nil }).min(by: {
+                tabs[$0].lastActivated < tabs[$1].lastActivated
+            }) {
                 tabs.remove(at: lru)
             }
             tabs.append(tab)

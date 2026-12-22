@@ -1851,3 +1851,32 @@ func readingTransferRoundTripPreservesOrderAndMergesOnce() async throws {
     #expect(result.collections.map(\.note) == ["复查"])
     #expect(result.collections.first?.items.map(\.sourceText) == [source, answer.sourceText, source])
 }
+
+@MainActor
+@Test
+func readingTransferKeepsAPlaceForAFile() async throws {
+    let root = try bookmarkModelTemporaryGitProject(source: "fn main() {}\n")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let model = AppModel(indexService: ProjectIndexService())
+    model.openProject(root: root)
+    try #require(await testWaitUntil("ready for transfer") { model.snapshotPhase == .fullReady })
+    let project = try #require(model.projectRoot)
+    model.tabStrip.reset()
+    func transfer(_ count: Int) -> ReadingTransfer {
+        ReadingTransfer(project: "Test", bookmarks: [], collections: (0..<count).map { index in
+            .init(id: UUID(), title: "Set \(index)", items: [
+                .init(path: "", revision: nil, line: 0, byteOffset: 0, contentID: nil,
+                      sourceText: "Answer \(index)", symbol: "Question", isAnswer: true),
+            ], note: "")
+        })
+    }
+    let limit = model.tabStrip.maximumReadingSetCount
+    #expect(throws: CocoaError.self) { try model.mergeReading(transfer(limit + 1), into: project) }
+    #expect(model.tabStrip.tabs.isEmpty)
+    try model.mergeReading(transfer(limit), into: project)
+    #expect(model.tabStrip.readingSetCount == limit)
+    #expect(model.openReadingSet(title: "One more", excerpts: []) == false)
+    model.navigate(to: root.appendingPathComponent("src/main.rs"))
+    #expect(model.tabStrip.readingSetCount == limit)
+    #expect(model.tabStrip.activeTab?.fileURL?.lastPathComponent == "main.rs")
+}
