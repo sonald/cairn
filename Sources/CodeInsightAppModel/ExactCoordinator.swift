@@ -341,10 +341,10 @@ public final class ExactCoordinator {
         return { try provider.readDependency($0) }
     }
 
-    /// Reads the dependency source this analysis names, for the AI tools;
-    /// it refuses every other file. Nil without an active analysis.
-    public var dependencyReader: DependencyReader? {
-        guard let provider = active?.provider else { return nil }
+    /// Reads the dependency source the analysis of `coverage` names, for the
+    /// AI tools; it refuses every other file. Nil once another is active.
+    public func dependencyReader(for coverage: Coverage) -> DependencyReader? {
+        guard coverage == self.coverage, let provider = active?.provider else { return nil }
         if let remote = provider as? RemoteExactProvider { return remote.dependencyReader }
         return .local(installed: provider.dependencyRoots, borrowed: dependencyRoots)
     }
@@ -1186,7 +1186,7 @@ public final class ExactCoordinator {
     /// active. Requests about other snapshots (another `generation`) or other
     /// analysis units come back empty, so a caller outside the reader checks
     /// this first.
-    public struct Coverage: Sendable {
+    public struct Coverage: Equatable, Sendable {
         /// The analysis unit's project-relative directory; "" for the root.
         public let unitPrefix: String
         public let unitName: String

@@ -7,6 +7,7 @@ public struct DependencyReader: Sendable {
     public struct Refused: Error, CustomStringConvertible {
         public let description: String
         static let notInstalled = Refused(description: "not in a known dependency directory")
+        static let unreadable = Refused(description: "the file cannot be read")
     }
 
     /// The file `path` leads to once links are followed, and its bytes.
@@ -27,19 +28,37 @@ public struct DependencyReader: Sendable {
         installed: [URL], borrowed: [URL], home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) -> Self {
         Self(isLocal: true) { path in
-            let file = resolved(URL(fileURLWithPath: path))
-            let roots = installed.map(resolved) + borrowed.map(resolved).filter(isPackageDirectory)
-            guard contains(file.pathComponents, roots: roots.map(\.pathComponents), home: resolved(home).pathComponents)
+            guard let file = resolved(path) else { throw Refused.unreadable }
+            let roots = installed.compactMap { resolved($0.path) }
+                + borrowed.compactMap { resolved($0.path) }.filter(isPackageDirectory)
+            guard contains(components(file), roots: roots.map(components), home: components(resolved(home.path) ?? home.path))
             else { throw Refused.notInstalled }
-            return (file.path, Array(try Data(contentsOf: file)))
+            return (file, try bytes(ofResolved: file))
         }
     }
 
-    private static func resolved(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
+    /// Reads a path without links in it. One put there since it was checked
+    /// makes the open fail instead of leading elsewhere.
+    static func bytes(ofResolved path: String) throws -> [UInt8] {
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard descriptor >= 0 else { throw Refused.unreadable }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { throw Refused.unreadable }
+        return Array(try file.readToEnd() ?? Data())
+    }
 
-    private static func isPackageDirectory(_ url: URL) -> Bool {
-        url.lastPathComponent == "node_modules"
-            || FileManager.default.fileExists(atPath: url.appendingPathComponent("pyvenv.cfg").path)
+    /// `realpath`, because Foundation leaves the link `/var` in place.
+    private static func resolved(_ path: String) -> String? {
+        guard let real = realpath(path, nil) else { return nil }
+        defer { free(real) }
+        return String(cString: real)
+    }
+
+    private static func components(_ path: String) -> [String] { ["/"] + path.split(separator: "/").map(String.init) }
+
+    private static func isPackageDirectory(_ path: String) -> Bool {
+        path.hasSuffix("/node_modules") || FileManager.default.fileExists(atPath: path + "/pyvenv.cfg")
     }
     #endif
 

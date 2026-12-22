@@ -440,7 +440,9 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 return
             }
             if source > 0 {
-                guard let cited = guides.guide?.source(source), let start, let end, start <= end else { return }
+                // A click in the page of an earlier guide can arrive late.
+                guard let cited = guides.guide?.source(source), cited.label == path,
+                      let start, let end, start <= end else { return }
                 onOpenSource?(cited, start...end) { [weak self] in
                     guard let self else { return }
                     shownFile = (URL(fileURLWithPath: cited.path).standardizedFileURL, appModel.currentSnapshotID)

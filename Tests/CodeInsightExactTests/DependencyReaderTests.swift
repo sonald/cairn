@@ -95,6 +95,16 @@ func dependencyReaderFollowsLinksBeforeItDecides() throws {
     #expect(try shared.read(sharedModules.appendingPathComponent("pkg/index.d.ts").path).bytes.isEmpty == false)
     let wide = DependencyReader.local(installed: [home, base], borrowed: [], home: home)
     #expect(throws: DependencyReader.Refused.self) { try wide.read(diary.path) }
+
+    // A link that appears after the check, in any part of the path, stops the read.
+    let real = try #require(realpath(base.path, nil).map { pointer in
+        defer { free(pointer) }
+        return String(cString: pointer)
+    })
+    #expect(try DependencyReader.bytes(ofResolved: real + "/home/documents/diary.txt") == Array("private\n".utf8))
+    for path in ["/home/project/node_modules/evil/index.d.ts", "/home/other/node_modules/diary.txt", "/home/documents"] {
+        #expect(throws: DependencyReader.Refused.self, "\(path)") { try DependencyReader.bytes(ofResolved: real + path) }
+    }
 }
 
 @Test
@@ -107,6 +117,13 @@ func providersNameWhereTheirDependenciesAreInstalled() throws {
     #expect(GoplsProvider.dependencyRoots(goURL: go, environment: ["GOMODCACHE": "/m", "GOPATH": "/one"]).first?.path == "/m")
     let home = FileManager.default.homeDirectoryForCurrentUser
     #expect(GoplsProvider.dependencyRoots(goURL: go, environment: [:]).first?.path == home.path + "/go/pkg/mod")
+    // `go env -w` fills what the environment leaves open.
+    let saved = FileManager.default.temporaryDirectory.appendingPathComponent("goenv-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: saved) }
+    try "GOPATH=/saved\nGOMODCACHE=/cache\n".write(to: saved, atomically: true, encoding: .utf8)
+    let merged = GoplsProvider.withSavedSettings(["GOENV": saved.path, "GOPATH": "/set", "GOMODCACHE": ""])
+    #expect(merged["GOPATH"] == "/set" && merged["GOMODCACHE"] == "/cache")
+    #expect(GoplsProvider.withSavedSettings(["GOENV": "off"]) == ["GOENV": "off"])
 
     let base = FileManager.default.temporaryDirectory.appendingPathComponent("py-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: base) }

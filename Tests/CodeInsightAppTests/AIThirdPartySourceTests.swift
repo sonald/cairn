@@ -40,6 +40,12 @@ func aThirdPartyDefinitionIsNumberedWhenItsDirectoryIsKnown(known: Bool) async t
     let deadline = Date(timeIntervalSinceNow: 30)
     while coordinator.readiness != .ready, Date() < deadline { try await Task.sleep(for: .milliseconds(20)) }
     let snapshot = try #require(AISnapshot(model: model))
+    // Another analysis reads other directories: its reader is not handed out.
+    let coverage = try #require(coordinator.coverage)
+    #expect(coordinator.dependencyReader(for: coverage) != nil)
+    #expect(coordinator.dependencyReader(for: .init(
+        unitPrefix: coverage.unitPrefix, unitName: coverage.unitName, provider: coverage.provider,
+        generation: coverage.generation + 1)) == nil)
 
     let answer = try await AITools.symbol("helper", path: "lib.rs", line: 1, relation: nil, step: 1, in: snapshot)
     #expect(!answer.output.contains(base.path))

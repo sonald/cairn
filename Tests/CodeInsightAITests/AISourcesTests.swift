@@ -59,6 +59,32 @@ struct AISourcesTests {
         #expect(sources[1] == nil)
     }
 
+    /// Its line numbers belong to the text it was numbered in.
+    @Test func aChangedOrMissingSourceIsNotRead() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("dep-\(UUID().uuidString).rs")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try "fn a() {}\n".write(to: file, atomically: true, encoding: .utf8)
+        let disk = DependencyReader(isLocal: false) { ($0, Array(try Data(contentsOf: URL(fileURLWithPath: $0)))) }
+        let sources = AISources()
+        let old = try sources.add(file.path, line: 1, label: "dep.rs", reader: disk)
+        #expect(try sources.bytes(of: old) == Array("fn a() {}\n".utf8))
+
+        try "\nfn a() {}\n".write(to: file, atomically: true, encoding: .utf8)
+        #expect(throws: AIToolError.self) { try sources.bytes(of: old) }
+        let new = try sources.add(file.path, line: 1, label: "dep.rs", reader: disk)
+        #expect(new.number == 2)
+        #expect(try sources.bytes(of: new) == Array("\nfn a() {}\n".utf8))
+
+        // The model reads the reason; the path on this Mac is not its business.
+        try FileManager.default.removeItem(at: file)
+        do {
+            _ = try sources.bytes(of: new)
+            Issue.record("a missing file was read")
+        } catch {
+            #expect(!"\(error)".contains(file.lastPathComponent), "\(error)")
+        }
+    }
+
     @Test func citationsAreFoundInProseButNotInVersionsOrAddresses() {
         func found(_ text: String) -> [String] {
             AISourceCitation.all(in: text).map { "\($0.number)|\($0.start ?? 0)|\($0.end ?? 0)" }
@@ -76,7 +102,7 @@ struct AISourcesTests {
         #expect(good.sources == [dep] && good.errors.isEmpty)
         let bad = AIGuideModel.checkSources(in: "ok\nInvented (`@7`), too far (@1:301), reversed (@1:9-3).", against: sources)
         #expect(bad.sources.isEmpty && bad.errors.count == 3 && bad.errors.allSatisfy { $0.hasPrefix("L2:") }, "\(bad.errors)")
-        #expect(AIGuideModel.checkSources(in: "`@7`", against: nil).errors.isEmpty)
+        #expect(AIGuideModel.checkSources(in: "`@7`", against: nil).errors.count == 1)
     }
 
     /// Steps and roles are about the guided file: a source there is refused.

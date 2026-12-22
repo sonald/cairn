@@ -886,15 +886,13 @@ enum AITools {
                     let label = outsidePath(target.file)
                     var access = "not readable"
                     #if os(macOS)
-                    if let sources = snapshot.sources, let reader = await exact.dependencyReader {
+                    if let sources = snapshot.sources, let reader = await exact.dependencyReader(for: coverage) {
                         do {
                             let source = try sources.add(target.file, line: target.line, label: label, reader: reader)
                             externalSource = source
                             access = "source @\(source.number)"
                         } catch {
-                            // Only our own reasons: a system error names the full path.
-                            let reason = (error as? AIToolError)?.description ?? (error as? DependencyReader.Refused)?.description
-                            if let reason { access += ": " + reason }
+                            access += ": \(error)"
                         }
                     }
                     #endif

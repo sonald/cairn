@@ -5160,25 +5160,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     /// Opens the third-party file an answer or a guide cites and marks its
-    /// lines. Read off the main thread: a remote project's is on its host.
+    /// lines, unless the file is no longer the one the model was shown. Read
+    /// off the main thread: a remote project's is on its host.
     private func openSource(_ source: AISource, lines: ClosedRange<Int>, opening: @escaping @MainActor () -> Void = {}) {
         let file = URL(fileURLWithPath: source.path)
         let read = model.dependencySource ?? { Array(try Data(contentsOf: $0)) }
         let root = model.projectRoot
         Task { [weak self] in
-            let range = await Task.detached { () -> ByteRange? in
-                guard let bytes = try? read(file) else { return nil }
+            let found = await Task.detached { () -> (range: ByteRange, contentID: ContentID)? in
+                guard let bytes = try? read(file), source.matches(bytes) else { return nil }
                 let starts = LineTable(bytes: bytes).lineStarts
                 guard starts.indices.contains(lines.lowerBound - 1) else { return nil }
                 let end = starts.indices.contains(lines.upperBound) ? starts[lines.upperBound] : UInt32(bytes.count)
-                return ByteRange(lowerBound: starts[lines.lowerBound - 1], upperBound: end)
+                return (ByteRange(lowerBound: starts[lines.lowerBound - 1], upperBound: end), ContentID.sha256(of: bytes))
             }.value
             guard let self, model.projectRoot == root else { return }
-            guard let range else { NSSound.beep(); return }
+            guard let found else { NSSound.beep(); return }
             opening()
-            navigate(to: file, byteOffset: range.lowerBound)
+            navigate(to: file, byteOffset: found.range.lowerBound)
             if readerController.displayedFile?.standardizedFileURL == file.standardizedFileURL {
-                readerController.revealProjectSearchMatch(range, expectedContentID: readerController.displayedContentID)
+                readerController.revealProjectSearchMatch(found.range, expectedContentID: found.contentID)
             }
             readerController.focusText()
         }

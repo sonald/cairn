@@ -217,11 +217,10 @@ public final class AIGuideModel {
     nonisolated static func checkSources(
         in draft: String, against known: AISources?
     ) -> (sources: [AISource], errors: [String]) {
-        guard let known else { return ([], []) }
         var sources: [AISource] = [], errors: [String] = []
         for (index, line) in draft.components(separatedBy: "\n").enumerated() {
             for cited in AISourceCitation.all(in: line) {
-                if let source = known[cited.number] {
+                if let source = known?[cited.number] {
                     if cited.lines(in: source) == nil {
                         errors.append("L\(index + 1): @\(source.number) has \(source.lineCount) lines. Fix: cite lines you read")
                     } else if !sources.contains(source) {

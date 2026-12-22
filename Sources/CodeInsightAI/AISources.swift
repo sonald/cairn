@@ -12,14 +12,18 @@ public struct AISource: Codable, Equatable, Sendable {
     public let path: String
     public let line: Int
     public let lineCount: Int
-    /// SHA-256 of the file; nil when it is not on this Mac.
-    let contentHash: String?
+    /// SHA-256 of the file.
+    let contentHash: String
+    let isLocal: Bool
 
     /// Whether the file is not what it was. Files on another host are not judged.
     var hasChanged: Bool {
-        guard let contentHash else { return false }
-        return (try? Data(contentsOf: URL(fileURLWithPath: path))).map { Self.hash(Array($0)) } != contentHash
+        isLocal && (try? Data(contentsOf: URL(fileURLWithPath: path))).map { matches(Array($0)) } != true
     }
+
+    /// Whether `bytes` are what the model was shown; its line numbers mean
+    /// nothing in any other text.
+    public func matches(_ bytes: [UInt8]) -> Bool { Self.hash(bytes) == contentHash }
 
     static func hash(_ bytes: [UInt8]) -> String {
         ContentID.sha256(of: bytes).bytes.map { String(format: "%02x", $0) }.joined()
@@ -39,15 +43,18 @@ public final class AISources: @unchecked Sendable {
     }
 
     /// Numbers a definition the language server gave, if `reader` can read
-    /// it. The same place keeps its number.
+    /// it. The same place in the same text keeps its number.
     func add(_ path: String, line: Int, label: String, reader: DependencyReader) throws -> AISource {
         let bytes = try Self.read(path, reader)
+        let hash = AISource.hash(bytes)
         return lock.withLock {
-            if let known = entries.first(where: { $0.source.path == path && $0.source.line == line }) { return known.source }
+            if let known = entries.first(where: {
+                $0.source.path == path && $0.source.line == line && $0.source.contentHash == hash
+            }) { return known.source }
             let source = AISource(
                 number: entries.count + 1, label: label, path: path, line: line,
                 lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)),
-                contentHash: reader.isLocal ? AISource.hash(bytes) : nil)
+                contentHash: hash, isLocal: reader.isLocal)
             entries.append((source, reader))
             return source
         }
@@ -55,14 +62,23 @@ public final class AISources: @unchecked Sendable {
 
     func bytes(of source: AISource) throws -> [UInt8] {
         guard let entry = entry(source.number) else { throw AIToolError("no source @\(source.number)") }
-        return try Self.read(entry.source.path, entry.reader)
+        let bytes = try Self.read(entry.source.path, entry.reader)
+        guard entry.source.matches(bytes) else {
+            throw AIToolError("the file of @\(source.number) has changed; symbol gives a new number for it")
+        }
+        return bytes
     }
 
-    /// Withheld names are checked before and after links are followed.
+    /// Withheld names are checked before and after links are followed. The
+    /// model reads the errors, so a system error, which names the full path,
+    /// is not passed on.
     private static func read(_ path: String, _ reader: DependencyReader) throws -> [UInt8] {
         let name = (path as NSString).lastPathComponent
         if AISnapshot.mayHoldSecrets(path) { throw AIToolError.withheld(name) }
-        let file = try reader.read(path)
+        let file: (path: String, bytes: [UInt8])
+        do { file = try reader.read(path) } catch {
+            throw AIToolError((error as? DependencyReader.Refused)?.description ?? "the file cannot be read")
+        }
         if AISnapshot.mayHoldSecrets(file.path) { throw AIToolError.withheld(name) }
         return file.bytes
     }
