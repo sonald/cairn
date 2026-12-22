@@ -1025,6 +1025,7 @@
 "guide.written" = "Written by %@ on %@";
 "guide.otherFile" = "Writing the guide for %@…";
 "guide.error.noDraft" = "the model did not hand in a guide.";
+"guide.error.withheldFile" = "files like this may hold secrets and are not sent to the model.";
 "guide.play" = "▶ Play";
 "guide.from" = "From:";
 "guide.role.main" = "main";

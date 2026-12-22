@@ -318,6 +318,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 case "roundLimit": localizedFormat("ai.error.roundLimit", AIGuide.maxRounds)
                 case "contextLimit": localized("ai.error.contextLimit")
                 case "noDraft": localized("guide.error.noDraft")
+                case "withheldFile": localized("guide.error.withheldFile")
                 case "helperMissing": localized("ai.helper.missing")
                 case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
                 case let usage where usage.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")

@@ -23,7 +23,9 @@ public struct AISnapshot: Sendable {
     /// nil for the working tree.
     public let revision: String?
     public let id: SnapshotID?
+    /// Without the files that usually hold secrets (see `mayHoldSecrets`).
     let files: [String]
+    private let withheldCount: Int
     private let fileSet: Set<String>
     private var textSnapshot: (any Snapshot)?
     private(set) var isJourney = false
@@ -53,8 +55,9 @@ public struct AISnapshot: Sendable {
         self.root = root.standardizedFileURL
         self.revision = revision
         self.id = id
-        self.files = files.sorted()
-        fileSet = Set(files)
+        self.files = files.filter { !Self.mayHoldSecrets($0) }.sorted()
+        withheldCount = files.count - self.files.count
+        fileSet = Set(self.files)
         self.source = source
         self.sessions = sessions
         self.exact = exact
@@ -92,6 +95,20 @@ public struct AISnapshot: Sendable {
 
     func contains(_ path: String) -> Bool { fileSet.contains(path) }
 
+    /// Environment files, private keys and credential stores, by file name.
+    /// They never reach a model on its own request. Code the reader selects
+    /// is still sent, and templates such as `.env.example` stay readable.
+    static func mayHoldSecrets(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        let suffix = (name as NSString).pathExtension
+        if name == ".env" || name.hasPrefix(".env.") {
+            return !["example", "sample", "template", "dist"].contains(suffix)
+        }
+        return ["env", "pem", "key", "p8", "p12", "pfx", "jks", "keystore"].contains(suffix)
+            || [".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", "credentials",
+                "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(name)
+    }
+
     /// The snapshot file a citation names: the exact path, or the one file
     /// whose path ends with it (models often cite `File.swift:12`).
     public func resolve(cited: String) -> String? {
@@ -112,6 +129,7 @@ public struct AISnapshot: Sendable {
     /// The file's bytes as the snapshot has them: indexed source first, then
     /// the snapshot's own reader (a commit's blobs), then the working tree.
     func bytes(of path: String) throws -> [UInt8] {
+        if Self.mayHoldSecrets(path) { throw AIToolError.withheld(path) }
         guard fileSet.contains(path) else { throw AIToolError("not a file in this snapshot: \(path)") }
         if let journeySource {
             if root.isFileURL && revision == nil { try checkLocation(path) }
@@ -182,6 +200,7 @@ public struct AISnapshot: Sendable {
         var top = shownDirectories.prefix(20).map { "\($0.key)/ (\($0.value))" } + topFiles.prefix(12)
         if shownDirectories.count > 20 || topFiles.count > 12 { top.append("…") }
         lines.append("Top level: " + top.joined(separator: ", ") + ".")
+        if withheldCount > 0 { lines.append("Not listed or readable: \(withheldCount) files that may hold secrets (.env, keys, credentials).") }
         return lines.joined(separator: "\n")
     }
 }
@@ -189,6 +208,10 @@ public struct AISnapshot: Sendable {
 struct AIToolError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
+
+    static func withheld(_ path: String) -> Self {
+        Self("\(path) is withheld: files with this name may hold secrets")
+    }
 }
 
 /// A tool call the model asked for.
@@ -442,6 +465,7 @@ enum AITools {
     static func file(_ raw: String, in snapshot: AISnapshot) throws -> String {
         let path = normalized(raw)
         if snapshot.contains(path) { return path }
+        if AISnapshot.mayHoldSecrets(path) { throw AIToolError.withheld(path) }
         if let resolved = snapshot.resolve(cited: path) { return resolved }
         let base = (path as NSString).lastPathComponent
         let similar = snapshot.files.filter { ($0 as NSString).lastPathComponent == base }.prefix(5)

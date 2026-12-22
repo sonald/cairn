@@ -1025,6 +1025,7 @@
 "guide.written" = "由 %@ 写于 %@";
 "guide.otherFile" = "正在为 %@ 写导读…";
 "guide.error.noDraft" = "模型没有交回导读。";
+"guide.error.withheldFile" = "这类文件可能含有密钥，不会发给模型。";
 "guide.play" = "▶ 播放";
 "guide.from" = "入口：";
 "guide.role.main" = "主线";

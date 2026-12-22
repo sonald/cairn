@@ -24,4 +24,42 @@ struct AIToolsConfinementTests {
         }
         #expect(throws: AIToolError.self) { try AITools.read("..", from: nil, to: nil, step: 1, in: snapshot) }
     }
+
+    /// `.env` and keys are often ignored by Git but present in the working
+    /// tree. No tool lists or reads them; ordinary neighbours stay readable.
+    @Test func filesThatMayHoldSecretsAreWithheld() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-secrets-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let withheld = [".env", "web/.env.local", "deploy/prod.env", "certs/Server.PEM", "certs/server.key",
+                        "home/id_ed25519", ".npmrc", ".aws/credentials"]
+        let readable = [".env.example", "web/.env.local.sample", "src/env.rs", "src/keys.py", "src/credentials.go",
+                        "home/id_ed25519.pub", ".env.d/readme.txt"]
+        for path in withheld + readable {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "TOKEN=\(path)\n".write(to: file, atomically: true, encoding: .utf8)
+        }
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: withheld + readable, source: nil, sessions: [])
+
+        #expect(snapshot.files == readable.sorted())
+        #expect(snapshot.overview().contains("\(readable.count) files."))
+        #expect(snapshot.overview().contains("\(withheld.count) files that may hold secrets"))
+        for path in readable {
+            #expect(try AITools.read(path, from: nil, to: nil, step: 1, in: snapshot).output.contains("TOKEN=\(path)"))
+        }
+        for path in withheld {
+            #expect(throws: AIToolError.self, "\(path)") { try snapshot.bytes(of: path) }
+            let error = #expect(throws: AIToolError.self, "\(path)") {
+                try AITools.read(path, from: nil, to: nil, step: 1, in: snapshot)
+            }
+            #expect(error?.description.contains("withheld") == true)
+            await #expect(throws: AIToolError.self, "\(path)") {
+                try await AITools.history(path, from: nil, to: nil, step: 1, in: snapshot)
+            }
+        }
+        for directory in ["", "certs", "deploy"] {
+            let listing = try? AITools.read(directory, from: nil, to: nil, step: 1, in: snapshot).output
+            #expect(listing?.contains("prod.env") != true && listing?.contains("server.key") != true)
+        }
+    }
 }
