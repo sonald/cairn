@@ -3,6 +3,7 @@ import AppKit
 @testable import CodeInsightApp
 @testable import CodeInsightAppModel
 import CodeInsightExact
+import CodeInsightGit
 import CodeInsightReaderCore
 import CodeInsightReaderUI
 import Foundation
