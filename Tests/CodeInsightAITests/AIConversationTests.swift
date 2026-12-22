@@ -356,6 +356,18 @@ struct AIConversationTests {
         #expect(head.lowercased().contains(wire == .openAI ? "authorization: bearer test-key" : "x-api-key: test-key"))
     }
 
+    /// Code from Compare's other side is not in the snapshot the tools read.
+    @Test func aSelectionFromAnotherCommitNamesIt() {
+        typealias Selection = AIConversationModel.Selection
+        let current = Selection(path: "a.rs", startLine: 3, endLine: 4, text: "x\ny\n")
+        #expect(current.prompt == "The user selected a.rs lines 3-4:\n```\nx\ny\n```")
+        let long = String(repeating: "x\n", count: AITools.maxSelectionLines + 1)
+        let old = Selection(path: "a.rs", startLine: 1, endLine: 1000, text: long, revision: "abc1234").prompt
+        #expect(old.hasPrefix("The user selected a.rs lines 1-1000 as of commit abc1234."))
+        #expect(old.contains("not the snapshot your tools read"))
+        #expect(!old.contains("read the file for the rest"))
+    }
+
     @Test func eventsOfAnEarlierRoundDoNotReachTheCurrentTurn() async throws {
         let provider = try FakeProvider(replies: [.init(body: "", hangAfterEvents: 0)])
         defer { provider.stop() }

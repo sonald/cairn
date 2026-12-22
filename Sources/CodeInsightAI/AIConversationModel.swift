@@ -26,12 +26,16 @@ public final class AIConversationModel {
         public let startLine: Int
         public let endLine: Int
         public let text: String
+        /// The commit the code was read at when it is not the conversation's
+        /// snapshot: Compare's right side.
+        public let revision: String?
 
-        public init(path: String, startLine: Int, endLine: Int, text: String) {
+        public init(path: String, startLine: Int, endLine: Int, text: String, revision: String? = nil) {
             self.path = path
             self.startLine = startLine
             self.endLine = endLine
             self.text = text
+            self.revision = revision
         }
 
         /// The selection as the model reads it, before the question.
@@ -41,9 +45,14 @@ public final class AIConversationModel {
             let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
             let kept = lines.prefix(AITools.maxSelectionLines).joined(separator: "\n")
             let more = lines.count > AITools.maxSelectionLines
-                ? "\n(selection cut at \(AITools.maxSelectionLines) lines; read the file for the rest)" : ""
+                ? "\n(selection cut at \(AITools.maxSelectionLines) lines\(revision == nil ? "; read the file for the rest" : ""))"
+                : ""
             let range = startLine == endLine ? "line \(startLine)" : "lines \(startLine)-\(endLine)"
-            return "The user selected \(path) \(range):\n```\n\(kept)\n```\(more)"
+            let version = revision.map {
+                " as of commit \($0). This is not the snapshot your tools read, where the file may differ or be missing; "
+                    + "these line numbers hold only at \($0)"
+            } ?? ""
+            return "The user selected \(path) \(range)\(version):\n```\n\(kept)\n```\(more)"
         }
     }
 

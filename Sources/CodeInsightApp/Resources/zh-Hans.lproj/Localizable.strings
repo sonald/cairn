@@ -729,6 +729,7 @@
 "app.menu.open.to.side" = "在右侧打开当前文件";
 "app.menu.close.split" = "关闭分屏";
 "main.split.projectOnly" = "只有项目内的文件可以在右侧打开";
+"main.split.missing" = "这个版本里没有 %@";
 "main.split.tooNarrow" = "窗口太窄，放不下两个阅读区";
 
 "app.menu.find.project.next" = "下一处项目搜索结果";

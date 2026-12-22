@@ -1,0 +1,42 @@
+name: TLA+ specs
+
+# Checks specs/tla with TLC when a spec, or a source file that names its spec in a
+# `TLA+ spec:` comment, changes. Add a newly modelled file to the list.
+on:
+  pull_request:
+    paths: &paths
+      - 'specs/tla/**'
+      - 'scripts/ci.sh'
+      - '.github/workflows/tla.yml'
+      - 'Helpers/cairn-ai/src/main.rs'
+      - 'Sources/CodeInsightAI/AIHelper.swift'
+      - 'Sources/CodeInsightAI/AIRun.swift'
+      - 'Sources/CodeInsightAppModel/ExactCoordinator.swift'
+      - 'Sources/CodeInsightExact/LSP.swift'
+      - 'Sources/CodeInsightExact/LSPLanguageSession.swift'
+      - 'Sources/CodeInsightExact/TrustRegistry.swift'
+      - 'Sources/CodeInsightGit/CheckoutRoot.swift'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  tlc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TLA2TOOLS_JAR: ${{ github.workspace }}/.build/tla2tools.jar
+      TMPDIR: ${{ github.workspace }}/.build
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download TLC
+        run: |
+          mkdir -p .build
+          curl -fsSL --retry 3 -o "$TLA2TOOLS_JAR" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  $TLA2TOOLS_JAR" | sha256sum -c
+      - name: Check the specs
+        run: bash scripts/ci.sh tla
