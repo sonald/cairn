@@ -27,7 +27,7 @@ package func evaluateAnswer(_ prompt: String, helper: AIHelper, directory: URL) 
             try Data(text.utf8).write(to: file, options: .atomic)
             try JSONEncoder().encode(["input": usage.input, "output": usage.output]).write(to: directory.appendingPathComponent("judge-usage.json"), options: .atomic)
             return
-        case .failed(let message):
+        case .failed(let message, _):
             if ["subscription_sharing_usage_limit_exceeded","401","403","429"].contains(where: message.contains) {
                 throw CocoaError(.userCancelled)
             }

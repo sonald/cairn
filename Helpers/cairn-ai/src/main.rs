@@ -30,6 +30,9 @@
 //!   {"type":"done","input_tokens":N,"cached_tokens":N,"output_tokens":N}      round ended with the answer
 //!   {"type":"models","models":[S]}                                           answer to list_models, sorted
 //!   {"type":"error","message":S}
+//!       A reply cut off at the output limit also carries the three token counts: it was paid for.
+//!       No other error does: a rejected request used nothing, and what a stream that broke off or
+//!       a cancelled round used is not known.
 //!
 //! The API key lives only in memory, for the conversation it came with; nothing is written to disk.
 
@@ -247,26 +250,19 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
         conversation.round = None;
         conversation.last_input = tokens(|u| u.prompt_tokens);
     }
-    if truncated {
+    let mut event = if truncated {
         // Streamed text remains visible. A cut-off tool call must not run;
         // the next ask drops the unanswered call.
-        send(&out, &id, json!({"type": "error", "message": "the model's reply was cut off at the output limit"}));
+        json!({"type": "error", "message": "the model's reply was cut off at the output limit"})
     } else if calls.is_empty() {
-        send(&out, &id, json!({
-            "type": "done",
-            "input_tokens": tokens(|u| u.prompt_tokens),
-            "cached_tokens": cached,
-            "output_tokens": tokens(|u| u.completion_tokens),
-        }));
+        json!({"type": "done"})
     } else {
-        send(&out, &id, json!({
-            "type": "tool_calls",
-            "calls": calls,
-            "input_tokens": tokens(|u| u.prompt_tokens),
-            "cached_tokens": cached,
-            "output_tokens": tokens(|u| u.completion_tokens),
-        }));
-    }
+        json!({"type": "tool_calls", "calls": calls})
+    };
+    event["input_tokens"] = json!(tokens(|u| u.prompt_tokens));
+    event["cached_tokens"] = json!(cached);
+    event["output_tokens"] = json!(tokens(|u| u.completion_tokens));
+    send(&out, &id, event);
 }
 
 /// Streams one request, forwarding text and reasoning as they come.
@@ -635,7 +631,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
         let conversations: Conversations = Arc::default();
-        let (out, _rx) = mpsc::unbounded_channel();
+        let (out, mut rx) = mpsc::unbounded_channel();
         let ask = |round: u64, text: &str| {
             json!({
                 "type": "ask", "conversation": "c", "round": round, "text": text,
@@ -655,8 +651,12 @@ mod tests {
         drop(first_socket);
         tokio::time::timeout(std::time::Duration::from_secs(10), first).await.expect("first round ends").unwrap();
 
+        while let Ok(Some(event)) = rx.try_recv() {
+            assert!(event.get("input_tokens").is_none(), "a replaced round reported usage: {event}");
+        }
         let map = conversations.lock().await;
         let conversation = map.get("c").unwrap();
+        assert_eq!(conversation.last_input, 0);
         (conversation.request.messages.clone(), conversation.round.is_some())
     }
 
@@ -681,6 +681,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_superseded_round_that_was_cut_off_reports_nothing() {
+        assert_only_second_question(
+            history_after_late_first_round(concat!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"stale\"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],",
+                "\"usage\":{\"prompt_tokens\":900,\"completion_tokens\":50}}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .await,
+        );
+    }
+
+    #[tokio::test]
     async fn a_superseded_round_that_fails_does_not_drop_the_new_question() {
         assert_only_second_question(
             history_after_late_first_round(
@@ -690,8 +704,8 @@ mod tests {
         );
     }
 
-    /// Reads one HTTP request from `listener`, answers it with `events` and returns its JSON body.
-    async fn serve_round(listener: &tokio::net::TcpListener, events: &[Value]) -> Value {
+    /// Reads one HTTP request from `listener`, answers it with `response` and returns its JSON body.
+    async fn serve(listener: &tokio::net::TcpListener, response: &str) -> Value {
         use tokio::io::AsyncReadExt;
         let (mut socket, _) = listener.accept().await.unwrap();
         let mut received = Vec::new();
@@ -710,13 +724,127 @@ mod tests {
                 break serde_json::from_str(body).unwrap();
             }
         };
+        socket.write_all(response.as_bytes()).await.unwrap();
+        body
+    }
+
+    /// `serve` with a stream of `events`, in the framing of the protocol they belong to.
+    async fn serve_round(listener: &tokio::net::TcpListener, events: &[Value]) -> Value {
         let mut response =
             "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n".to_string();
         for event in events {
-            response += &format!("event: {}\ndata: {event}\n\n", event["type"].as_str().unwrap());
+            match event["type"].as_str() {
+                Some(name) => response += &format!("event: {name}\ndata: {event}\n\n"),
+                None => response += &format!("data: {event}\n\n"),
+            }
         }
-        socket.write_all(response.as_bytes()).await.unwrap();
-        body
+        if events.iter().all(|event| event["type"].is_null()) {
+            response += "data: [DONE]\n\n";
+        }
+        serve(listener, &response).await
+    }
+
+    fn ask(listener: &tokio::net::TcpListener, protocol: &str, round: u64) -> String {
+        json!({
+            "type": "ask", "conversation": "c", "round": round, "text": "q",
+            "config": {"protocol": protocol, "base_url": format!("http://{}", listener.local_addr().unwrap()),
+                       "model": "m", "api_key": "k"},
+        })
+        .to_string()
+    }
+
+    /// The next event that ends a round.
+    async fn round_end(rx: &mut mpsc::UnboundedReceiver<Option<Value>>) -> Value {
+        loop {
+            let event = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await;
+            let event = event.expect("the round ends").flatten().unwrap();
+            if !matches!(event["type"].as_str(), Some("text" | "reasoning")) {
+                return event;
+            }
+        }
+    }
+
+    fn assert_cut_off(event: &Value, [input, cached, output]: [i32; 3]) {
+        assert_eq!(event["type"], "error", "{event}");
+        assert_eq!(event["message"], "the model's reply was cut off at the output limit");
+        assert_eq!(
+            [&event["input_tokens"], &event["cached_tokens"], &event["output_tokens"]],
+            [&json!(input), &json!(cached), &json!(output)],
+            "{event}"
+        );
+    }
+
+    /// An Anthropic reply cut off inside a tool call: the block never stops.
+    fn cut_off_tool_call() -> [Value; 5] {
+        [
+            json!({"type": "message_start", "message": {
+                "id": "m", "type": "message", "role": "assistant", "model": "m", "content": [],
+                "usage": {"input_tokens": 10, "cache_creation_input_tokens": 200, "cache_read_input_tokens": 3000,
+                          "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0,
+                   "content_block": {"type": "tool_use", "id": "t1", "name": "read", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0,
+                   "delta": {"type": "input_json_delta", "partial_json": "{\"path\":"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {"output_tokens": 32000}}),
+            json!({"type": "message_stop"}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn a_cut_off_tool_call_does_not_run_but_reports_what_it_used() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        handle(&ask(&listener, "anthropic", 1), &conversations, &out).await;
+        serve_round(&listener, &cut_off_tool_call()).await;
+        assert_cut_off(&round_end(&mut rx).await, [3210, 3000, 32000]);
+        let map = conversations.lock().await;
+        assert!(map["c"].request.messages.is_empty());
+        assert_eq!(map["c"].last_input, 3210);
+    }
+
+    /// OpenAI sends the usage after the finish reason, in a chunk of its own; some compatible
+    /// servers send none.
+    #[tokio::test]
+    async fn a_cut_off_answer_reports_what_it_used() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let answer = [
+            json!({"choices": [{"index": 0, "delta": {"content": "half an ans"}}]}),
+            json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}),
+            json!({"choices": [], "usage": {"prompt_tokens": 900, "completion_tokens": 50,
+                                             "prompt_tokens_details": {"cached_tokens": 640}}}),
+        ];
+        handle(&ask(&listener, "openai", 1), &conversations, &out).await;
+        serve_round(&listener, &answer).await;
+        assert_cut_off(&round_end(&mut rx).await, [900, 640, 50]);
+        assert_eq!(conversations.lock().await["c"].request.messages.len(), 2);
+
+        handle(&ask(&listener, "openai", 2), &conversations, &out).await;
+        serve_round(&listener, &answer[..2]).await;
+        assert_cut_off(&round_end(&mut rx).await, [0, 0, 0]);
+    }
+
+    /// The provider does not bill a request it rejects as too long, so only the second one counts;
+    /// it is sent once more, and a cut-off reply is not a reason to send it again.
+    #[tokio::test]
+    async fn a_round_retried_as_too_long_and_then_cut_off_is_counted_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        handle(&ask(&listener, "anthropic", 1), &conversations, &out).await;
+        let body = r#"{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long"}}"#;
+        let rejection = format!(
+            "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        serve(&listener, &rejection).await;
+        serve_round(&listener, &cut_off_tool_call()).await;
+        assert_cut_off(&round_end(&mut rx).await, [3210, 3000, 32000]);
+        let again = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+        assert!(again.is_err(), "the cut-off round was sent again");
+        assert!(rx.try_recv().is_err());
     }
 
     #[tokio::test]

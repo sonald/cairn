@@ -93,7 +93,9 @@ final class AIRun {
     private var roundsThisRequest = 0
     private var stepsThisRequest = 0
     private var startedAt = ContinuousClock.now
-    private var used = AIRoundUsage()
+    /// What the rounds of this request that ended used, as far as the
+    /// provider reported it; a cancelled round is not in it.
+    private(set) var used = AIRoundUsage()
     /// Set once the run is closing: what it ran out of, and the closing
     /// rounds so far.
     private var closing: (reason: String, rounds: Int)?
@@ -235,6 +237,7 @@ final class AIRun {
         case .toolCalls(let calls, let usage):
             recordUsage?(usage.input, calls.reduce(0) { $0 + $1.arguments.count })
         case .done(let usage): recordUsage?(usage.input, 0)
+        case .failed(_, let usage) where usage != AIRoundUsage(): recordUsage?(usage.input, 0)
         default: break
         }
         #endif
@@ -250,7 +253,8 @@ final class AIRun {
             count(usage)
             isRunning = false
             update(.done(outputTokens: usage.output))
-        case .failed(let message):
+        case .failed(let message, let usage):
+            count(usage)
             if eventRound == -1 { conversationID = nil }
             _ = fail(message)
         }
