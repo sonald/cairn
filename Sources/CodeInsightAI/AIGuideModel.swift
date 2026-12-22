@@ -115,6 +115,10 @@ public final class AIGuideModel {
     public func generate(language: String) {
         guard let path, let snapshot, runningPath == nil else { return }
         statePath = path
+        guard !AISnapshot.mayHoldSecrets(path) else {
+            state = .failed("withheldFile")
+            return
+        }
         let file: GuideFile
         let bytes: [UInt8]
         do {
