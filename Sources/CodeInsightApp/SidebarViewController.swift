@@ -9,10 +9,11 @@ import CodeInsightReaderUI
 /// placeholders. Their views are two independent panels (`filesController`,
 /// `outlineController`); this controller's own view is never shown.
 final class SidebarViewController: NSViewController,
-    NSOutlineViewDataSource, NSOutlineViewDelegate
+    NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuItemValidation
 {
     var onOpenFile: ((URL) -> Void)?
     var onOpenFileInSecondary: ((URL) -> Void)?
+    var canCompareVersions: (() -> Bool)?
     /// “Open to the Side”: the split reference pane.
     var onOpenFileToSide: ((URL) -> Void)?
     var onOpenFileInNewTab: ((URL) -> Void)?
@@ -552,6 +553,10 @@ final class SidebarViewController: NSViewController,
     @objc private func openFileInNewTab(_ sender: Any?) {
         guard let file = contextMenuFile() else { return }
         onOpenFileInNewTab?(file)
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        menuItem.action != #selector(openFileInRightReader(_:)) || canCompareVersions?() != false
     }
 
     private func contextMenuFile() -> URL? {

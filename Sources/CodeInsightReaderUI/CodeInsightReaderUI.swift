@@ -3468,7 +3468,12 @@ public final class ReaderTextView {
 
     /// The selection the gutter offers to ask about, and its first line.
     private var askMarkerRange: NSRange?
-    private var askMarkerLine: Int?
+    private var askMarkerLine: Int? {
+        didSet { if showsAskMarker { onAskMarkerShow?() } }
+    }
+    /// The gutter offers to ask about the selection, in place of a line number.
+    package var showsAskMarker: Bool { askMarkerLine != nil && lineNumbers }
+    package var onAskMarkerShow: (() -> Void)?
     package var onAskMarkerClick: (() -> Void)?
 
     private func setAskMarker(_ range: NSRange?) {

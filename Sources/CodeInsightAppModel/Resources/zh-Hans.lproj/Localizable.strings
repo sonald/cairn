@@ -60,6 +60,9 @@
 "model.bookmark.driftMessage" = "书签内容已发生变化。";
 "model.bookmark.empty" = "请在主阅读器中打开当前项目文件后添加书签。";
 "model.bookmark.exact" = "内容一致";
+"model.bookmark.full" = "书签已满：所有项目合计最多 %lld 个。请先删除一些。";
+"model.bookmark.readFailure" = "无法读取书签。原文件未修改。";
+"model.bookmark.saveFailure" = "无法保存书签的更改。";
 "model.bookmark.export.line" = "- 行：%lld";
 "model.bookmark.export.note" = "### 笔记";
 "model.bookmark.export.path" = "- 路径：%@";

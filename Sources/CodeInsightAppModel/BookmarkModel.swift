@@ -18,7 +18,7 @@ package final class SharedBookmarkStore {
     /// Set when the launch load failed for any reason (corrupt, unreadable,
     /// newer schema…): the file on disk may hold records memory lacks, so
     /// it must never be overwritten in this process (§8.1).
-    @ObservationIgnored private var loadFailed = false
+    @ObservationIgnored package private(set) var loadFailed = false
     @ObservationIgnored private var observers: [UUID: @MainActor () -> Void] = [:]
 
     package init(fileURL: URL) {
@@ -263,6 +263,19 @@ package final class BookmarkModel {
     package var storageError: BookmarkStoreError? {
         sharedStore?.storageError
     }
+
+    /// Why bookmarks could not be read or saved, for the panel and the command.
+    package var storageMessage: String? {
+        guard let storageError else { return nil }
+        if loadFailed { return localized("model.bookmark.readFailure") }
+        return switch storageError {
+        case .tooManyRecords, .encodedFileTooLarge:
+            localizedFormat("model.bookmark.full", Int64(BookmarkStore.maximumRecordCount))
+        default: localized("model.bookmark.saveFailure")
+        }
+    }
+
+    package var loadFailed: Bool { sharedStore?.loadFailed ?? false }
 
     package var rescueBytes: Data? {
         sharedStore?.rescueBytes

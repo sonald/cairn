@@ -192,3 +192,70 @@ func bothReadersCopyPathLineAndRevealInFinder() async throws {
     #expect(readers.count == 2)
     #expect(readers.allSatisfy { $0.onCopyPathLine != nil && $0.onRevealInFinder != nil })
 }
+
+/// A reading set shows no source position; Back still leaves it.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func backLeavesAReadingSet() async throws {
+    let (root, model, controller) = try await referenceCommandWindow(["a.rs": "fn a() {}\n", "b.rs": "fn b() {}\n"])
+    defer {
+        controller.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+    let first = root.appendingPathComponent("a.rs").standardizedFileURL
+    controller.openFileForSelfTest(first)
+    controller.openFileForSelfTest(root.appendingPathComponent("b.rs"))
+    controller.openFrozenSet("Set", [], [])
+    try #require(model.selectedFile == nil)
+    try #require(controller.canGoBack)
+    controller.goBack(nil)
+    #expect(await referenceCommandWaitUntil(model.selectedFile == first))
+    #expect(model.tabStrip.readingSetCount == 1)
+}
+
+/// Escape in the project symbols filter is the panel's; elsewhere it closes
+/// the reader's find bar.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func escapeInTheSymbolsFilterLeavesTheFindBarOpen() async throws {
+    let (root, _, controller) = try await referenceCommandWindow(["main.rs": "fn main() {}\n"])
+    defer {
+        controller.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    controller.showWindow(nil)
+    let window = try #require(controller.window)
+    window.setContentSize(NSSize(width: 1360, height: 860))
+    try #require(await referenceCommandWaitUntil(controller.canFindInFile))
+    #expect(controller.showFindBar())
+    controller.toggleProjectSymbols()
+    let escape = try #require(NSEvent.keyEvent(
+        with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+        charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53
+    ))
+    #expect(controller.handleEscape(escape) === escape)
+    #expect(controller.isFindBarVisible)
+    window.makeFirstResponder(nil)
+    #expect(controller.handleEscape(escape) == nil)
+    #expect(!controller.isFindBarVisible)
+}
+
+/// Without an analyzed language nothing can be indexed to compare with, and
+/// the session holding a reading set isn't saved.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func browseOnlyProjectsOfferNoComparisonAndWarnAboutReadingSets() async throws {
+    let (root, model, controller) = try await referenceCommandWindow(["main.c": "int main(void) { return 0; }\n"])
+    defer {
+        controller.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+    try #require(controller.isBrowseOnly)
+    controller.applyPanelPreset(.compare)
+    #expect(controller.selfTestPanelPreset != .compare)
+    controller.openFrozenSet("Set", [], [])
+    #expect(model.tabStrip.readingSetCount == 1)
+    #expect(controller.selfTestIndexStatusText.contains(localized("readingSet.browseOnly")))
+}

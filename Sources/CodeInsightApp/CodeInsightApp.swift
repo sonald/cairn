@@ -1580,7 +1580,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
             let id = (menuItem.representedObject as? String).flatMap(PanelID.init(rawValue:))
             menuItem.state = id.map { target?.isPanelShown($0) == true } == true ? .on : .off
             return target != nil
-        case #selector(showBookmarks(_:)), #selector(applyPanelPreset(_:)),
+        case #selector(applyPanelPreset(_:)):
+            let preset = (menuItem.representedObject as? String).flatMap(PanelPresetModel.init(rawValue:))
+            return target.map { preset?.opensReaderSplit != true || !$0.isBrowseOnly } ?? false
+        case #selector(showBookmarks(_:)),
             #selector(restoreDefaultLayout(_:)), #selector(previousContextCandidate(_:)),
             #selector(nextContextCandidate(_:)):
             return target != nil

@@ -104,6 +104,7 @@ func readerSettingsPersistRoundTripThroughInjectedUserDefaults() throws {
     #expect(missingKeys.lineNumbers)
     #expect(!missingKeys.wrapLines)
     #expect(missingKeys.indentGuides)
+    #expect(missingKeys.historyClock)
     #expect(missingKeys.tabWidth == 4)
     var expected = ReaderSettings(
         lineHeightMultiple: 1.6,
@@ -120,6 +121,7 @@ func readerSettingsPersistRoundTripThroughInjectedUserDefaults() throws {
     )
     expected.wrapLines = true
     expected.indentGuides = false
+    expected.historyClock = false
     expected.tabWidth = 8
     expected.tabWidth = 99
     #expect(expected.tabWidth == 8, "tab width clamps to its range")

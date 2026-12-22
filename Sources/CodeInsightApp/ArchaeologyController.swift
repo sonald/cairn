@@ -60,6 +60,10 @@ final class ArchaeologyController {
         guard let finish else { return }
         self.finish = nil
         let window = host?.window
+        // A panel clicked beside the annotation keeps the focus it took.
+        if let host, let current = window?.firstResponder as? NSView, !current.isDescendant(of: host) {
+            previous = nil
+        }
         host?.removeFromSuperview()
         boundsConstraints.removeAll()
         reader?.archaeologyInsets(right: 0, bottom: 0)

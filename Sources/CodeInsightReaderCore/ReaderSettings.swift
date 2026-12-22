@@ -148,6 +148,8 @@ public struct ReaderSettings: Equatable, Sendable {
     /// Show the symbol documentation card when the pointer rests on a symbol.
     /// Keyboard and ⌥-click requests work either way.
     public var hoverDocs: Bool
+    /// Show the code archaeology clock when the pointer rests on a line.
+    public var historyClock: Bool
     /// Name long blocks after their closing `}` (Rust, TypeScript).
     public var blockEndAnnotations: Bool
     /// Dotted lines down each block's body at its header's indent.
@@ -207,6 +209,7 @@ public struct ReaderSettings: Equatable, Sendable {
         wrapLines = false
         relativeLineNumbers = false
         hoverDocs = true
+        historyClock = true
         blockEndAnnotations = true
         indentGuides = true
         overviewRuler = true
@@ -274,6 +277,9 @@ public struct ReaderSettings: Equatable, Sendable {
         hoverDocs = (defaults.object(forKey: Keys.hoverDocs) as? NSNumber)?
             .boolValue
             ?? true
+        historyClock = (defaults.object(forKey: Keys.historyClock) as? NSNumber)?
+            .boolValue
+            ?? true
         blockEndAnnotations = (defaults.object(forKey: Keys.blockEndAnnotations) as? NSNumber)?
             .boolValue
             ?? true
@@ -326,6 +332,7 @@ public struct ReaderSettings: Equatable, Sendable {
         validated.wrapLines = wrapLines
         validated.relativeLineNumbers = relativeLineNumbers
         validated.hoverDocs = hoverDocs
+        validated.historyClock = historyClock
         validated.blockEndAnnotations = blockEndAnnotations
         validated.indentGuides = indentGuides
         validated.tabWidth = tabWidth
@@ -376,6 +383,7 @@ public struct ReaderSettings: Equatable, Sendable {
         defaults.set(validated.wrapLines, forKey: Keys.wrapLines)
         defaults.set(validated.relativeLineNumbers, forKey: Keys.relativeLineNumbers)
         defaults.set(validated.hoverDocs, forKey: Keys.hoverDocs)
+        defaults.set(validated.historyClock, forKey: Keys.historyClock)
         defaults.set(validated.blockEndAnnotations, forKey: Keys.blockEndAnnotations)
         defaults.set(validated.indentGuides, forKey: Keys.indentGuides)
         defaults.set(validated.tabWidth, forKey: Keys.tabWidth)
@@ -424,6 +432,7 @@ public struct ReaderSettings: Equatable, Sendable {
         static let wrapLines = "reader.wrapLines"
         static let relativeLineNumbers = "reader.relativeLineNumbers"
         static let hoverDocs = "reader.hoverDocs"
+        static let historyClock = "reader.historyClock"
         static let blockEndAnnotations = "reader.blockEndAnnotations"
         static let indentGuides = "reader.indentGuides"
         static let tabWidth = "reader.tabWidth"

@@ -205,6 +205,9 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         return editor.delegate as? NSSearchField === filterField
     }
 
+    /// The filter or the list: Escape belongs to this panel.
+    var hasFocus: Bool { filterHasFocus || view.window?.firstResponder === outlineView }
+
     func focusFilter() {
         view.window?.makeFirstResponder(filterField)
     }

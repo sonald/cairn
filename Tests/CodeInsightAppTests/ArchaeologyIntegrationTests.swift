@@ -179,4 +179,37 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     #expect(controller.selfTestLeftReaderBytes == Array(source.utf8))
     #expect(controller.selfTestPrimarySelectionRange == selection)
     #expect(model.currentRevision == nil)
+
+    // The setting and the question icon each keep the clock away.
+    func offersClock() -> Bool { hover.context?() != nil }
+    #expect(offersClock())
+    var hidden = ReaderSettings()
+    hidden.historyClock = false
+    controller.applyReaderSettings(hidden)
+    #expect(!offersClock())
+    controller.applyReaderSettings(ReaderSettings())
+    try #require(await mainWindowWaitUntil(offersClock()))
+    let again = try #require(hover.context?()?.2.first { $0.line == 2 })
+    try move(NSPoint(x: 130, y: again.rect.midY))
+    try #require(await mainWindowWaitUntil(!clock.isHidden))
+    func textViews(_ view: NSView) -> [NSTextView] {
+        [view].compactMap { $0 as? NSTextView } + view.subviews.flatMap(textViews)
+    }
+    let text = try #require(textViews(view).first { !$0.isFieldEditor && $0.string == source })
+    text.setSelectedRange(NSRange(location: 0, length: 10))
+    text.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.shift],
+        timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "\u{F703}",
+        charactersIgnoringModifiers: "\u{F703}", isARepeat: false, keyCode: 124)))
+    #expect(clock.isHidden)
+    #expect(!offersClock())
+
+    // A jump inside the same file closes the annotation instead of being undone by it.
+    controller.traceHistory()
+    try await wait("arch.replay")
+    let declaration = try #require(source.range(of: "clears_all"))
+    let target = UInt32(source[..<declaration.lowerBound].utf8.count)
+    controller.selfTestNavigate(to: file, byteOffset: target)
+    #expect(!view.subviews.contains { $0.accessibilityIdentifier() == "arch.workspace" })
+    #expect(model.selectedByteOffset == target)
+    #expect(await mainWindowWaitUntil(controller.canTraceHistory))
 }
