@@ -405,6 +405,7 @@ private final class ReadingSetExcerptView: NSView {
         header.orientation = .horizontal
         header.alignment = .centerY
         header.spacing = 8
+        header.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         roleLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
         symbolLabel.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
         pathLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
@@ -441,6 +442,7 @@ private final class ReadingSetExcerptView: NSView {
         actions.orientation = .horizontal
         actions.alignment = .centerY
         actions.spacing = 12
+        actions.edgeInsets = header.edgeInsets
         [openButton, expandButton, evidenceButton].forEach(actions.addArrangedSubview)
         for (title, move) in [("↑", -1), ("↓", 1), (localized("main.delete"), 0)] {
             let button = NSButton()

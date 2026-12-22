@@ -187,7 +187,7 @@ import Testing
 
         let helpers = lines.filter { $0.text.hasPrefix("fn ") && $0.text.hasSuffix(" { … }") }
         #expect(helpers.map { String($0.text.dropFirst(3).prefix { $0 != "(" }) }
-            == ["adapter_kind", "send", "owned_by_this_round", "too_long"])
+            == ["adapter_kind", "send", "owned_by_this_round", "mark_cache_breakpoints", "too_long"])
         // Type rows run together; a distilled function stands apart from them.
         let firstFunction = try #require(lines.firstIndex { $0.text.hasPrefix("fn endpoint(") })
         #expect(lines[firstFunction - 1].sourceLines == nil)

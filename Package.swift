@@ -403,6 +403,7 @@ let package = Package(
             name: "CodeInsightAITests",
             dependencies: [
                 "CodeInsightAI",
+                "CodeInsightGit",
                 "CodeInsightAppModel",
                 "CodeInsightCore",
                 "CodeInsightEngine",

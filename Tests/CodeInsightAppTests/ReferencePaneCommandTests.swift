@@ -177,6 +177,15 @@ func referencePaneFollowsRefreshAndCommitSwitches() async throws {
     #expect(await referenceCommandWaitUntil(
         controller.selfTestRightReaderBytes == Array(committed.utf8)
             && model.referencePane?.byteOffset == target))
+
+    // Compare says the same about a commit without the file.
+    controller.closeReference()
+    controller.openFileForSelfTest(other)
+    controller.applyPanelPreset(.compare)
+    try #require(controller.selectCompareCommit(commits[1].fullSHA))
+    #expect(await referenceCommandWaitUntil(
+        model.compare.rightSnapshotID != nil
+            && reader.selfTestPlaceholderText == localizedFormat("main.split.missing", "other.rs")))
 }
 
 /// The location actions of the context menu work on both sides of a split.
