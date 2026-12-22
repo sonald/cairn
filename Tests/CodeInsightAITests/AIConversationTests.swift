@@ -95,17 +95,66 @@ struct AIConversationTests {
         }
     }
 
-    @Test func aTruncatedAnswerKeepsTheTextAndReportsTheOutputLimit() async throws {
-        let body = FakeProvider.fixture("openai-2-answer").replacingOccurrences(
-            of: #""finish_reason":"stop""#, with: #""finish_reason":"length""#)
-        let provider = try FakeProvider(replies: [.init(body: body)])
+    /// The recorded answer, cut off at the output limit.
+    func cutOffAnswer(_ wire: AIProviderSettings.WireProtocol) -> String {
+        wire == .openAI
+            ? FakeProvider.fixture("openai-2-answer").replacingOccurrences(
+                of: #""finish_reason":"stop""#, with: #""finish_reason":"length""#)
+            : FakeProvider.fixture("anthropic-2-answer").replacingOccurrences(
+                of: #""stop_reason":"end_turn""#, with: #""stop_reason":"max_tokens""#)
+    }
+
+    /// The cut-off reply was paid for, so it counts with the rounds before
+    /// it; the next question starts from nothing.
+    @Test(arguments: [AIProviderSettings.WireProtocol.openAI, .anthropic])
+    func aTruncatedAnswerKeepsTheTextReportsTheOutputLimitAndCounts(wire: AIProviderSettings.WireProtocol) async throws {
+        let name = wire == .openAI ? "openai" : "anthropic"
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("\(name)-1-tools")),
+            .init(body: cutOffAnswer(wire)),
+            .init(body: FakeProvider.fixture("\(name)-2-answer")),
+        ])
         defer { provider.stop() }
-        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        guard let f = try fixture(provider: provider, wire: wire) else { return }
         f.model.ask("one answer", snapshot: f.snapshot)
         try await waitUntil { !f.model.isRunning }
         let turn = try #require(f.model.turns.last)
         #expect(!turn.answer.isEmpty)
         #expect(turn.state == .failed("the model's reply was cut off at the output limit"))
+        #expect(f.model.run.used == (wire == .openAI
+            ? AIRoundUsage(input: 380 + 506, cached: 0 + 256, output: 104 + 13)
+            : AIRoundUsage(input: 380 + 554, cached: 256 + 512, output: 152 + 21)))
+
+        f.model.ask("again", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        #expect(f.model.turns.last?.state == .done)
+        #expect(f.model.run.used == (wire == .openAI
+            ? AIRoundUsage(input: 506, cached: 256, output: 13) : AIRoundUsage(input: 554, cached: 512, output: 21)))
+    }
+
+    /// What a round reports after it was cancelled or replaced belongs to no
+    /// request, and a failure without usage adds nothing.
+    @Test func onlyTheCurrentRoundsFailureCounts() async throws {
+        let provider = try FakeProvider(replies: [.init(body: "", hangAfterEvents: 0), .init(body: "", hangAfterEvents: 0)])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        let usage = AIRoundUsage(input: 900, cached: 640, output: 50)
+        f.model.ask("first", snapshot: f.snapshot)
+        let first = f.model.run.round
+        f.model.cancel()
+        f.model.run.handle(.failed("late", usage: usage), round: first)
+        #expect(f.model.run.used == AIRoundUsage())
+        #expect(f.model.turns[0].state == .cancelled)
+
+        f.model.ask("second", snapshot: f.snapshot)
+        f.model.run.handle(.failed("late", usage: usage), round: first)
+        #expect(f.model.run.used == AIRoundUsage() && f.model.isRunning)
+        f.model.run.handle(.failed("cut off", usage: usage), round: f.model.run.round)
+        #expect(f.model.run.used == usage && f.model.turns[1].state == .failed("cut off"))
+        // The same event twice is counted once.
+        f.model.run.handle(.failed("cut off", usage: usage), round: f.model.run.round)
+        #expect(f.model.run.used == usage)
+        f.model.run.reset()
     }
 
     @Test func cancelledRoundLeavesItsAnswerAndTheNextQuestionWorks() async throws {
@@ -318,6 +367,8 @@ struct AIConversationTests {
         try await waitUntil { !f.model.isRunning }
 
         #expect(f.model.turns[1].state == .done)
+        // The rejected request used nothing; the one sent again counts once.
+        #expect(f.model.run.used == AIRoundUsage(input: 554, cached: 512, output: 21))
         let requests = provider.requests
         try #require(requests.count == 4)
         #expect(sentResults(requests[2], wire: .anthropic).results.allSatisfy { $0.contains("alpha") || $0.contains("beta") })

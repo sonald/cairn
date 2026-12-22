@@ -250,7 +250,7 @@ public final class AIConversationModel {
             switch event {
             case .toolCalls: .ok
             case .done: .noToolCalls
-            case .failed(let message): .failed(message)
+            case .failed(let message, _): .failed(message)
             case .text, .reasoning, .models: nil
             }
         }
@@ -270,7 +270,7 @@ public final class AIConversationModel {
         ]) { event in
             switch event {
             case .models(let names): .models(names)
-            case .failed(let message): .failed(message)
+            case .failed(let message, _): .failed(message)
             default: nil
             }
         }
