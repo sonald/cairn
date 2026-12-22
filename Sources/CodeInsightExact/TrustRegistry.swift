@@ -1,6 +1,7 @@
 // TLA+ spec: specs/tla/TrustRevocation.tla
 import CodeInsightCore
 import CodeInsightGit
+import Dispatch
 import Foundation
 
 public struct TrustedRepository: Identifiable, Equatable, Sendable {
@@ -55,6 +56,21 @@ public actor TrustRegistry {
         }.sorted { $0.path < $1.path }
     }
 
+    /// Yields after the file changes, whichever process changed it. Changes made
+    /// while the reader is busy arrive as one. Everything written after this
+    /// returns is reported.
+    public nonisolated func changes() -> AsyncStream<Void> {
+        let (stream, continuation) = AsyncStream.makeStream(
+            of: Void.self, bufferingPolicy: .bufferingNewest(1)
+        )
+        guard let watch = TrustFileWatch(fileURL: fileURL, onChange: { continuation.yield() }) else {
+            continuation.finish()
+            return stream
+        }
+        continuation.onTermination = { _ in watch.cancel() }
+        return stream
+    }
+
     private func change(_ body: (inout [String: Entry]) -> Void) throws {
         let lock = try siblingFileLock(for: fileURL)
         defer { close(lock) }
@@ -106,4 +122,41 @@ public actor TrustRegistry {
             isDirectory: false
         )
     }
+}
+
+/// Watches the directory, because each write replaces the file itself. Other files
+/// there change more often, so only new content counts.
+private final class TrustFileWatch: @unchecked Sendable {
+    private let fileURL: URL
+    private let source: any DispatchSourceFileSystemObject
+    /// Used on the source's queue once it is active.
+    private var seen: Data?
+
+    init?(fileURL: URL, onChange: @escaping @Sendable () -> Void) {
+        let directory = fileURL.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let descriptor = open(directory.path, O_EVTONLY | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        self.fileURL = fileURL
+        source = DispatchSource.makeFileSystemObjectSource(
+            fileDescriptor: descriptor,
+            eventMask: .write,
+            queue: DispatchQueue(label: "CodeInsight.TrustFileWatch")
+        )
+        seen = try? Data(contentsOf: fileURL)
+        let check: @Sendable () -> Void = { [weak self] in
+            guard let self else { return }
+            let data = try? Data(contentsOf: self.fileURL)
+            guard data != self.seen else { return }
+            self.seen = data
+            onChange()
+        }
+        // Registration is asynchronous: a write before it completes raises no event.
+        source.setRegistrationHandler(handler: check)
+        source.setEventHandler(handler: check)
+        source.setCancelHandler { close(descriptor) }
+        source.activate()
+    }
+
+    func cancel() { source.cancel() }
 }

@@ -116,6 +116,51 @@ func existingAppSettingsRefreshesSharedTrustOnEveryOpen() async throws {
     #expect(await appServicesEventually { delegate.trustListModel.repositories.count == 2 })
 }
 
+/// Another registry on the same file stands for another Cairn process.
+@MainActor
+@Test
+func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("AppFollowTrust-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project")
+    try appServicesMakeGitProject(at: project)
+    let trustFile = root.appendingPathComponent("trust.json")
+    let otherProcess = TrustRegistry(fileURL: trustFile)
+    try await otherProcess.grant(project, mode: .trusted)
+    let registry = TrustRegistry(fileURL: trustFile)
+    let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in InProcessExactProvider(location: nil) },
+        sandboxAvailable: { true },
+        trustRegistry: registry,
+        checkoutStore: store
+    )
+    let model = AppModel(
+        sessionURL: root.appendingPathComponent("session.json"),
+        exactCoordinator: coordinator
+    )
+    let delegate = AppDelegate(
+        startedAt: .now, model: model,
+        sharedTrustRegistry: registry, sharedCheckoutStore: store
+    )
+    let controller = MainWindowController(model: model, settings: ReaderSettings(), offscreen: true)
+    delegate.registerProjectWindow(controller)
+    delegate.followTrustFile()
+    defer { controller.window?.orderOut(nil); coordinator.shutdown() }
+    await model.openProject(root: project).value
+    try #require(await appServicesEventually {
+        coordinator.readiness == .ready && coordinator.trustMode == .trusted
+    })
+
+    try await otherProcess.revoke(project)
+    #expect(await appServicesEventually {
+        coordinator.readiness == .ready && coordinator.trustMode == .safe
+    })
+    #expect(await appServicesEventually { delegate.trustListModel.repositories.isEmpty })
+    await coordinator.shutdownAndWait()
+}
+
 @MainActor
 @Test
 func appTrustGrantRefreshesExistingSettingsAndOtherWindows() async throws {

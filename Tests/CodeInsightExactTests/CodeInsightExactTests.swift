@@ -4386,6 +4386,31 @@ func trustRegistryKeepsAnotherProcessesRevoke() async throws {
     #expect(modeName(await reloaded.query(granted)) == "trusted")
 }
 
+@Test(.timeLimit(.minutes(1)))
+func trustRegistryReportsAnotherProcessesChanges() async throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("trust.json")
+    let repository = root.appendingPathComponent("repo", isDirectory: true)
+    let other = TrustRegistry(fileURL: file)
+    let watching = TrustRegistry(fileURL: file)
+    var changes = watching.changes().makeAsyncIterator()
+
+    // Written at once, perhaps before the watch is registered.
+    try await other.grant(repository, mode: .trusted)
+    let granted: Void? = await changes.next()
+    try #require(granted != nil)
+    #expect(modeName(await watching.query(repository)) == "trusted")
+
+    // Another file in the directory is not a change of trust.
+    try Data("{}".utf8).write(to: root.appendingPathComponent("session.json"), options: .atomic)
+    try await Task.sleep(for: .milliseconds(200))
+    try await other.revoke(repository)
+    let revoked: Void? = await changes.next()
+    try #require(revoked != nil)
+    #expect(await watching.query(repository) == nil)
+}
+
 @Test
 func trustRegistriesSharingAFileLoseNoConcurrentGrant() async throws {
     let root = try temporaryTestDirectory()
