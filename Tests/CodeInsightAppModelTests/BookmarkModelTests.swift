@@ -1875,6 +1875,15 @@ func readingTransferKeepsAPlaceForAFile() async throws {
     #expect(model.tabStrip.tabs.isEmpty)
     try model.mergeReading(transfer(limit), into: project)
     #expect(model.tabStrip.readingSetCount == limit)
+    // A full strip does not stand in the way of notes alone, even when an old
+    // session restored more Reading Sets than can be opened now.
+    let strip = model.tabStrip
+    strip.beginRestoredBatch()
+    strip.installRestoredReadingSetTab(
+        title: "Extra", excerpts: [], skippedReasons: [], scrollOffset: nil, activationRank: nil)
+    strip.endRestoredBatch(activating: 0)
+    try model.mergeReading(transfer(0), into: project)
+    strip.close(limit)
     #expect(model.openReadingSet(title: "One more", excerpts: []) == false)
     model.navigate(to: root.appendingPathComponent("src/main.rs"))
     #expect(model.tabStrip.readingSetCount == limit)
