@@ -1035,22 +1035,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
-    /// Application-level trust revoke (§8.2): stops every window whose
-    /// project matches, waits for the providers to exit, then writes the
-    /// registry and refreshes all surfaces.
+    /// Application-level trust revoke (§8.2): writes the registry, stops
+    /// every window whose project matches, waits for the providers to exit
+    /// and refreshes all surfaces. The registry goes first: a window that
+    /// opens the project after the loop below then reads it as untrusted.
     private func revokeRepositoryTrustAppLevel(_ repositoryURL: URL) async {
         do {
             let canonical = repositoryURL.resolvingSymlinksInPath()
                 .standardizedFileURL.path
-            // Stop affected projects first; unaffected windows only need
-            // their trust lists refreshed afterwards.
+            try await sharedTrustRegistry.revoke(repositoryURL)
+            // Unaffected windows only need their trust lists refreshed.
             for controller in projectWindows {
                 guard let root = controller.projectURL,
                       root.path == canonical
                 else { continue }
                 try await controller.model.revokeRepositoryTrust(repositoryURL)
             }
-            try await sharedTrustRegistry.revoke(repositoryURL)
             for controller in projectWindows {
                 await controller.model.exactCoordinator.refreshTrust()
             }

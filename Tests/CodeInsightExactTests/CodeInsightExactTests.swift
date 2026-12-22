@@ -4364,6 +4364,64 @@ func trustRegistrySerializesConcurrentWrites() async throws {
     }
 }
 
+/// Two registries on one file stand for two Cairn processes.
+@Test
+func trustRegistryKeepsAnotherProcessesRevoke() async throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("trust.json")
+    let revoked = root.appendingPathComponent("revoked", isDirectory: true)
+    let granted = root.appendingPathComponent("granted", isDirectory: true)
+    try await TrustRegistry(fileURL: file).grant(revoked, mode: .trusted)
+    let first = TrustRegistry(fileURL: file)
+    let second = TrustRegistry(fileURL: file)
+    #expect(modeName(await second.query(revoked)) == "trusted")
+
+    try await first.revoke(revoked)
+    #expect(await second.query(revoked) == nil, "a running process must see the revoke")
+    try await second.grant(granted, mode: .trusted)
+
+    let reloaded = TrustRegistry(fileURL: file)
+    #expect(await reloaded.query(revoked) == nil, "another process's grant must not undo the revoke")
+    #expect(modeName(await reloaded.query(granted)) == "trusted")
+}
+
+@Test
+func trustRegistriesSharingAFileLoseNoConcurrentGrant() async throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("trust.json")
+    let registries = (0..<4).map { _ in TrustRegistry(fileURL: file) }
+    let repositories = (0..<48).map {
+        root.appendingPathComponent("repo-\($0)", isDirectory: true)
+    }
+
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for (index, repository) in repositories.enumerated() {
+            group.addTask {
+                try await registries[index % registries.count].grant(repository, mode: .trusted)
+            }
+        }
+        try await group.waitForAll()
+    }
+
+    #expect(await TrustRegistry(fileURL: file).trustedRepositories().count == repositories.count)
+}
+
+@Test
+func trustRegistryReportsARevokeItCouldNotMake() async throws {
+    let root = try temporaryTestDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // A directory in the file's place cannot be read.
+    let file = root.appendingPathComponent("trust.json", isDirectory: true)
+    try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+    let registry = TrustRegistry(fileURL: file)
+    let repository = root.appendingPathComponent("repo", isDirectory: true)
+
+    #expect(await registry.query(repository) == nil)
+    await #expect(throws: (any Error).self) { try await registry.revoke(repository) }
+}
+
 @Test(.enabled(if: RustAnalyzerProvider.findExecutable() != nil, "rust-analyzer is not installed"))
 func rustAnalyzerSafeMarkerControlWhenInstalled() throws {
     let executableURL = try #require(RustAnalyzerProvider.findExecutable())

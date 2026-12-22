@@ -353,17 +353,19 @@ ReleaseStandby(s) ==
 -----------------------------------------------------------------------------
 (* 4. revokeTrust / stopWorkspaces — ExactCoordinator.swift:1200-1242 *)
 
-(* L1204-1206: Suspend new prepares immediately *)
+(* Suspend new prepares and write the registry before stopping anything.
+   TrustRevocation.tla covers why the write goes first. *)
 RevokeBegin ==
     /\ shutdownPC = "idle"
     /\ trustReg = "trusted"
     /\ revokePC = "idle"
     /\ suspended' = TRUE
+    /\ trustReg' = "safe"
     /\ revokePC' = "stopping"
     /\ UNCHANGED <<
         nextSid, sessions, checkoutDir,
         slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, maintenance, shutdownDone,
+        maintenance, shutdownDone,
         closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
         prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
         restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
@@ -383,14 +385,13 @@ RevokeStopWorkspaces ==
                              \/ closeWaitsClear
            affects        == IF FixRevokeStopWorkspaces THEN affectsFixed ELSE affectsCurrent
        IN IF ~affects
-          THEN \* Returns early from stopWorkspaces -> immediately revokes registry!
-               /\ trustReg' = "safe"
+          THEN \* Returns early from stopWorkspaces -> the revoke is over
                /\ suspended' = FALSE
                /\ revokePC' = "idle"
                /\ UNCHANGED <<
                     nextSid, sessions, checkoutDir,
                     slots, active, taken, epoch, slotEpoch, prepareRootSet,
-                    maintenance, shutdownDone,
+                    trustReg, maintenance, shutdownDone,
                     closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
                     prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
                     restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
@@ -419,20 +420,19 @@ RevokeStopWorkspaces ==
                     clearPC, clearSessions, shutdownPC
                    >>
 
-(* L1207-1209: Once closeTask finishes, write trustRegistry.revoke & unsuspend *)
+(* Once closeTask finishes, unsuspend *)
 RevokeFinish ==
     /\ revokePC = "awaitClose"
     /\ CloseQueueDrained
     /\ ~closeWaitsPrepare
     /\ (~FixRestartTracking \/ ~closeWaitsRestart)
     /\ (~FixClearCheckoutsChain \/ ~closeWaitsClear)
-    /\ trustReg' = "safe"
     /\ suspended' = FALSE
     /\ revokePC' = "idle"
     /\ UNCHANGED <<
         nextSid, sessions, checkoutDir,
         slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        maintenance, shutdownDone,
+        trustReg, maintenance, shutdownDone,
         closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
         prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
         restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,

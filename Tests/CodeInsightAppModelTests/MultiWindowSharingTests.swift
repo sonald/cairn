@@ -432,7 +432,7 @@ func revocationBlocksNewProvidersAndRestartsCurrentGenerationSafely() async thro
     try #require(await testWaitUntil("provider close entered") { closeGate.entered })
     #expect(coordinator.prepareIsSuspended(for: root))
     #expect(!revokeFinished)
-    #expect(await registry.query(root) == .trusted)
+    #expect(await registry.query(root) == nil, "the registry is written before the server exits")
     model.switchFeatureSelection(.allFeatures)
     #expect(model.generation > previousGeneration)
     #expect(coordinator.readiness == .off("trust revoking"))
@@ -461,6 +461,42 @@ func revocationBlocksNewProvidersAndRestartsCurrentGenerationSafely() async thro
     )
     #expect(staleResult == nil)
     await model.closeProject()
+}
+
+/// A window that opens the project while a revoke still waits for the old
+/// server reads the repository as untrusted.
+@MainActor
+@Test
+func windowOpenedDuringRevocationStartsSafe() async throws {
+    let root = try multiWindowGitFixture(files: ["src/lib.rs": "pub fn target() {}\n"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let closeGate = MultiWindowProviderGate()
+    defer { closeGate.release() }
+    let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
+    let states = [ExactProviderState(), ExactProviderState()]
+    let coordinators = states.enumerated().map { index, state in
+        ExactCoordinator(
+            providerFactory: { _ in
+                MultiWindowGatedProvider(state: state, closeGate: index == 0 ? closeGate : nil)
+            },
+            sandboxAvailable: { true },
+            trustRegistry: registry
+        )
+    }
+    try await coordinators[0].grantTrust(root)
+    coordinators[0].prepare(projectURL: root, revision: nil, generation: 1)
+    try #require(await testWaitUntil("trusted provider ready") { coordinators[0].readiness == .ready })
+    #expect(states[0].trustModes == ["trusted"])
+
+    let revoke = Task { try await coordinators[0].revokeTrust(root) }
+    try #require(await testWaitUntil("provider close entered") { closeGate.entered })
+    coordinators[1].prepare(projectURL: root, revision: nil, generation: 1)
+    try #require(await testWaitUntil("second window ready") { coordinators[1].readiness == .ready })
+    #expect(states[1].trustModes == ["safe"])
+
+    closeGate.release()
+    try await revoke.value
+    for coordinator in coordinators { await coordinator.shutdownAndWait() }
 }
 
 /// W07: closing while prepare is in provider code waits for its late
