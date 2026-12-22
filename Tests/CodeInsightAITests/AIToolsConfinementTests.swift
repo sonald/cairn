@@ -109,6 +109,7 @@ struct AIToolsConfinementTests {
         let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
             (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
         }
+        #expect(sessions.count == 3, "Go has a session, without files")
         let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: Array(files.keys), source: nil, sessions: sessions)
 
         let overview = snapshot.overview()
