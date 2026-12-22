@@ -102,7 +102,11 @@ struct JourneyIntegrationTests {
             #expect(note.rootView.item == step)
             #expect(note.bounds.width > 0 && note.bounds.height > 0)
             let selection = try #require(window.selfTestJourneySelection)
-            #expect(panel.journeyContext?() == "\(step.path):\(step.startLine)-\(step.endLine)")
+            // A Markdown step is shown as source text in the preview, which
+            // offers no selection to ask about.
+            if target.pathExtension != "md" {
+                #expect(panel.journeyContext?() == "\(step.path):\(step.startLine)-\(step.endLine)")
+            }
             #expect(selection.trimmingCharacters(in: .newlines) == source.trimmingCharacters(in: .newlines))
         }
 
@@ -124,8 +128,15 @@ struct JourneyIntegrationTests {
         try await wait("exploration") { model.selectedFile == origin && panel.readerNote == nil }
         #expect(writer.journey?.index == last)
         try await visit(last)
+        // Hiding the panel takes the note along but keeps the journey's place.
+        window.setPanelVisible(.guide, false)
+        #expect(panel.readerNote == nil)
+        window.setPanelVisible(.guide, true)
+        #expect(panel.readerNote?.rootView.item == route.steps[last])
+        window.setPanelVisible(.guide, false)
+        window.setPanelVisible(.guide, true)
         panel.onJourneyExit?()
-        try await wait("exit") { model.selectedFile == origin && panel.readerNote == nil }
+        try await wait("exit") { model.selectedFile == origin && panel.readerNote == nil && !writer.isVerifying }
         panel.onFreeze?()
         try await wait("reading set") {
             if case .readingSet = model.tabStrip.activeTab?.content { return true }
