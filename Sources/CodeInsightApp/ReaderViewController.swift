@@ -3286,8 +3286,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     ) {
         guard !isClosing else { return }
         loadViewIfNeeded()
-        if let pending = remoteRead, file == pending.file, snapshotID == pending.snapshot,
-           languageMode == pending.mode { return }
+        guard !isReading(file, snapshotID: snapshotID, languageMode: languageMode) else { return }
         cancelRemoteRead()
         guard !isDisplaying(file, snapshotID: snapshotID, languageMode: languageMode) else { return }
         if remoteGeneration != nil, let file, let source {
@@ -3318,6 +3317,11 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             && languageMode == displayedLanguageMode && loadedRemoteGeneration == remoteGeneration
     }
 
+    private func isReading(_ file: URL?, snapshotID: SnapshotID?, languageMode: LanguageMode?) -> Bool {
+        guard let remoteRead else { return false }
+        return file == remoteRead.file && snapshotID == remoteRead.snapshot && languageMode == remoteRead.mode
+    }
+
     /// Shows `file`, already on screen, as another version has it. The same
     /// bytes keep the reader as it is; new ones land where `landing` says.
     func reload(
@@ -3327,6 +3331,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         languageMode: LanguageMode?,
         landing: @escaping (ReaderDocument) -> UInt32
     ) {
+        // Asked again while the host answers: a jump made meanwhile keeps its landing.
+        guard !isReading(file, snapshotID: snapshotID, languageMode: languageMode) else { return }
         let previous = displayedDocument?.contentID
         display(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
         let land = { [weak self] in
