@@ -13,7 +13,7 @@ private func appServicesMakeGitProject(at project: URL) throws {
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
     try "fn alpha() {}\n".write(to: project.appendingPathComponent("lib.rs"), atomically: true, encoding: .utf8)
     for arguments in [
-        ["init", "-q"], ["add", "lib.rs"],
+        ["init", "-q"], ["add", "-A"],
         ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"],
     ] {
         let process = Process()
@@ -124,6 +124,10 @@ func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
         .appendingPathComponent("AppFollowTrust-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let project = root.appendingPathComponent("project")
+    // A Rust project needs a manifest before its server can start.
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    try Data("[package]\nname='follow-trust'\nversion='0.1.0'\n".utf8)
+        .write(to: project.appendingPathComponent("Cargo.toml"))
     try appServicesMakeGitProject(at: project)
     let trustFile = root.appendingPathComponent("trust.json")
     let otherProcess = TrustRegistry(fileURL: trustFile)
