@@ -159,12 +159,19 @@ fn send(out: &Out, conversation: &str, round: u64, mut event: Value) {
     let _ = out.send(Some(event));
 }
 
+/// The conversation, if the calling task is still its running round. `abort()` stops a task only
+/// at its next yield, so a round that a later ask, cancel or close replaced can still get the
+/// lock; it must leave the history and the new round's handle alone.
+fn owned_by_this_round<'a>(map: &'a mut HashMap<String, Conversation>, id: &str) -> Option<&'a mut Conversation> {
+    map.get_mut(id).filter(|c| c.round.as_ref().is_some_and(|round| round.id() == tokio::task::id()))
+}
+
 /// Streams one round and records the assistant's turn in the history.
 async fn run_round(conversations: Conversations, out: Out, id: String, round: u64) {
     let send = |out: &Out, id: &str, event: Value| send(out, id, round, event);
     let (config, mut request) = {
-        let map = conversations.lock().await;
-        let Some(conversation) = map.get(&id) else { return };
+        let mut map = conversations.lock().await;
+        let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
         (conversation.config.clone(), conversation.request.clone())
     };
     let mut options = ChatOptions::default()
@@ -198,7 +205,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
             Err(error) if !retried && user_round && too_long(&error.to_string()) => {
                 retried = true;
                 let mut map = conversations.lock().await;
-                let Some(conversation) = map.get_mut(&id) else { return };
+                let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
                 trim(&mut conversation.request, &config.protocol);
                 request = conversation.request.clone();
             }
@@ -226,7 +233,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     let record_message = !(truncated && !calls.is_empty());
     {
         let mut map = conversations.lock().await;
-        let Some(conversation) = map.get_mut(&id) else { return };
+        let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
         if record_message {
             if let Some(message) = message {
                 conversation.request.messages.push(message);
@@ -346,7 +353,7 @@ fn drop_unanswered_tail(request: &mut ChatRequest) {
 
 async fn rollback_failed_round(conversations: &Conversations, id: &str) {
     let mut map = conversations.lock().await;
-    if let Some(conversation) = map.get_mut(id) {
+    if let Some(conversation) = owned_by_this_round(&mut map, id) {
         conversation.round = None;
         drop_unanswered_tail(&mut conversation.request);
     }
@@ -595,5 +602,67 @@ mod tests {
         let conv = map.get("conv-2").unwrap();
         assert_eq!(conv.request.messages.len(), 2);
         assert!(matches!(conv.request.messages[1].role, ChatRole::Assistant));
+    }
+
+    /// Asks twice while the first round's abort has not landed (tokio stops a task only when it
+    /// next yields), then lets the provider answer the first round with `response`.
+    /// Returns the history and whether the second round is still the running one.
+    async fn history_after_late_first_round(response: &'static str) -> (Vec<ChatMessage>, bool) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let conversations: Conversations = Arc::default();
+        let (out, _rx) = mpsc::unbounded_channel();
+        let ask = |round: u64, text: &str| {
+            json!({
+                "type": "ask", "conversation": "c", "round": round, "text": text,
+                "config": {"protocol": "openai", "base_url": base_url, "model": "m", "api_key": "k"},
+            })
+            .to_string()
+        };
+
+        handle(&ask(1, "first"), &conversations, &out).await;
+        let (mut first_socket, _) = listener.accept().await.unwrap();
+        // Taking the handle keeps the second ask's abort from reaching the first round.
+        let first = conversations.lock().await.get_mut("c").unwrap().round.take().unwrap();
+        handle(&ask(2, "second"), &conversations, &out).await;
+        // The second round is waiting for its answer when the first one's arrives.
+        let (_second_socket, _) = listener.accept().await.unwrap();
+        first_socket.write_all(response.as_bytes()).await.unwrap();
+        drop(first_socket);
+        tokio::time::timeout(std::time::Duration::from_secs(10), first).await.expect("first round ends").unwrap();
+
+        let map = conversations.lock().await;
+        let conversation = map.get("c").unwrap();
+        (conversation.request.messages.clone(), conversation.round.is_some())
+    }
+
+    fn assert_only_second_question((messages, second_is_running): (Vec<ChatMessage>, bool)) {
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(matches!(messages[0].role, ChatRole::User));
+        assert_eq!(messages[0].content.first_text(), Some("second"));
+        assert!(second_is_running, "the second round can no longer be cancelled");
+    }
+
+    #[tokio::test]
+    async fn a_superseded_round_does_not_record_its_answer() {
+        assert_only_second_question(
+            history_after_late_first_round(concat!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"stale\"}}]}\n\n",
+                "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n",
+            ))
+            .await,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_superseded_round_that_fails_does_not_drop_the_new_question() {
+        assert_only_second_question(
+            history_after_late_first_round(
+                "HTTP/1.1 500 Internal Server Error\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            )
+            .await,
+        );
     }
 }
