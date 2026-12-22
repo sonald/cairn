@@ -519,10 +519,14 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         shownSelection = turn.selection
         if let picked = turn.selection {
             let lines = picked.startLine == picked.endLine ? "\(picked.startLine)" : "\(picked.startLine)–\(picked.endLine)"
-            selection.attributedTitle = NSAttributedString(string: "\(picked.path):\(lines)", attributes: [
+            // Another commit's lines are not the reader's: name it, and do not link.
+            let version = picked.revision.map { " @ \($0)" } ?? ""
+            selection.attributedTitle = NSAttributedString(string: "\(picked.path):\(lines)\(version)", attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: theme.accentColor,
+                .foregroundColor: picked.revision == nil ? theme.accentColor : theme.chromeSecondaryColor,
             ])
+            selection.isEnabled = picked.revision == nil
+            selection.toolTip = picked.revision == nil ? localized("ai.card.open") : nil
         }
         selection.isHidden = turn.selection == nil
         question.stringValue = turn.question
