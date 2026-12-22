@@ -431,7 +431,8 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         MainActor.assumeIsolated {
             guard mode.selectedSegment == 0 else { return }
             if let question {
-                onAsk?(question)
+                // The question alone does not say which file it is about.
+                onAsk?((guides.path.map { $0 + "\n" } ?? "") + question)
                 return
             }
             // The page is the model's text: only snapshot files open.

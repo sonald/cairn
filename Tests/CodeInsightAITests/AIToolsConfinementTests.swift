@@ -1,5 +1,8 @@
 @testable import CodeInsightAI
 import CodeInsightAppModel
+import CodeInsightCore
+import CodeInsightEngine
+import CodeInsightGit
 import Foundation
 import Testing
 
@@ -87,5 +90,32 @@ struct AIToolsConfinementTests {
         let answer = try await AITools.symbol(
             "secret_token", path: nil, line: nil, relation: nil, step: 1, in: snapshot).output
         #expect(!answer.contains(".env.py"), "\(answer)")
+    }
+
+    /// Every language's manifest lists the whole snapshot; the model is told
+    /// only the files each one analyzes, and nothing about an empty unit.
+    @MainActor
+    @Test func fileCountsAreThoseOfEachLanguage() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-counts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let files = ["a.rs": "fn a() {}\n", "b.rs": "fn b() {}\n", "c.py": "def c():\n    pass\n"]
+        for (path, text) in files {
+            try text.write(to: root.appendingPathComponent(path), atomically: true, encoding: .utf8)
+        }
+        // One shared manifest for all languages, as a window indexes a project.
+        let prepared = try ProjectIndexer().prepareSnapshots(
+            WorktreeSnapshot(repositoryURL: root), into: ProjectIndexStore(), languages: [.rust, .python, .go])
+        let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
+            (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
+        }
+        let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: Array(files.keys), source: nil, sessions: sessions)
+
+        let overview = snapshot.overview()
+        #expect(overview.contains("(2 files); python unit"))
+        #expect(overview.contains("(1 files)."))
+        #expect(!overview.contains("go unit"))
+        let missed = try await AITools.search("nowhere", isRegex: false, path: nil, in: snapshot)
+        #expect(missed.output.contains("in the 3 analyzed source files"))
     }
 }

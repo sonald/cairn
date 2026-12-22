@@ -184,6 +184,12 @@ public struct AISnapshot: Sendable {
         return nil
     }
 
+    /// Every language's manifest lists the whole snapshot; only the files of
+    /// its own unit are searched.
+    static func searchedFileCount(_ source: any SnapshotContentSource) -> Int {
+        source.manifest.files.count { source.searchIncludes(pathID: $0.pathID) }
+    }
+
     /// What the model learns before its first tool call, so it does not
     /// spend rounds finding its way around.
     @MainActor
@@ -195,10 +201,12 @@ public struct AISnapshot: Sendable {
         let name = root.lastPathComponent
         #endif
         var lines = ["Project \(name), \(place), \(files.count) files. Git history: \(hasGit ? "available (history tool)" : "none, not a Git repository")."]
-        let units = sessions.map { session, _ in
+        let units = sessions.compactMap { session, _ -> String? in
+            let count = Self.searchedFileCount(session)
+            guard count > 0 else { return nil }
             let profile = session.analysisProfile
             let dir = session.paths.resolve(profile.projectRoot)
-            return "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(session.manifest.files.count) files)"
+            return "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(count) files)"
         }
         if journeySource != nil { lines.append("Search covers project text, including files without language analysis.") }
         let unavailable = journeySource != nil ? "No symbol index." : "No analyzed languages: search and symbol are unavailable; use read."
@@ -630,7 +638,7 @@ enum AITools {
         var truncated = false
         var searched = 0
         func consume(_ stream: AsyncThrowingStream<SearchBatch, Error>, from source: any SnapshotContentSource) async throws {
-            searched += source.manifest.files.count
+            searched += AISnapshot.searchedFileCount(source)
             for try await batch in stream {
                 if batch.completeness == .truncated { truncated = true }
                 for (pathID, matches) in batch.matchesByPath {
