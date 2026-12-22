@@ -1207,14 +1207,15 @@ public final class ExactCoordinator {
     }
 
     public func revokeTrust(_ repositoryURL: URL) async throws {
-        // From the first line, new prepares for this project are refused:
-        // waiting for old work to exit must not race a fresh trusted
-        // prepare that still reads the unrevoked registry (§8.2).
+        // The registry goes first: a prepare that starts anywhere while the
+        // old server is still closing must already read the repository as
+        // untrusted (§8.2). A failed write stops nothing. This project's own
+        // prepares are refused until its old work has exited.
         let suspendedRoot = Self.canonicalRepositoryPath(repositoryURL)
         suspendedPrepares.insert(suspendedRoot)
         defer { suspendedPrepares.remove(suspendedRoot) }
-        await stopWorkspaces(rootedAt: repositoryURL)
         try await trustRegistry.revoke(repositoryURL)
+        await stopWorkspaces(rootedAt: repositoryURL)
         await refreshTrust()
     }
 

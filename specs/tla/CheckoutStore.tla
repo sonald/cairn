@@ -5,7 +5,7 @@
  *
  * Models:
  *   - Two OS processes (P1, P2) sharing one checkout parent directory on disk,
- *     synchronized by `checkoutManagementLock` (flock on parent) and per-root
+ *     synchronized by `siblingFileLock` (flock on parent) and per-root
  *     `cairn.lock` (flock held by live CheckoutRoot, auto-released by OS on crash).
  *   - Borrowed dependency symlinks (`node_modules -> UserWorkspace`), in-memory
  *     `installedLinks`, `git_checkout_tree(FORCE)`, crash recovery, `remove()`,

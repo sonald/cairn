@@ -18,12 +18,13 @@ private func lockCheckoutFile(_ fd: Int32, path: String, wait: Bool) throws -> B
     return true
 }
 
-/// Synchronizes directory creation and deletion across stores and processes.
-/// The lock lives beside the checkout parent and survives clearing that parent.
-private func checkoutManagementLock(for parent: URL, wait: Bool = true) throws -> Int32 {
-    let container = parent.deletingLastPathComponent()
+/// Locks `item` (the checkout parent, or a file replaced as a whole) against other
+/// processes until the returned descriptor is closed. The lock is a file beside
+/// `item`, so it survives clearing or replacing it.
+package func siblingFileLock(for item: URL, wait: Bool = true) throws -> Int32 {
+    let container = item.deletingLastPathComponent()
     try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-    let path = container.appendingPathComponent(".\(parent.lastPathComponent).lock").path
+    let path = container.appendingPathComponent(".\(item.lastPathComponent).lock").path
     let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
     guard fd >= 0 else { throw checkoutPOSIXError(errno, path: path) }
     do {
@@ -94,7 +95,7 @@ public final class CheckoutRoot: @unchecked Sendable {
     /// can create a lock file. Both locations must be outside the source repository.
     public convenience init(directory: URL, source: URL) throws {
         let url = directory.standardizedFileURL
-        let fd = try checkoutManagementLock(for: url.deletingLastPathComponent())
+        let fd = try siblingFileLock(for: url.deletingLastPathComponent())
         defer { close(fd) }
         if try Self.isHeld(url) { throw CheckoutError.directoriesInUse([url.path]) }
         try removeCheckoutIfPresent(url)
@@ -393,7 +394,7 @@ public final class CheckoutRoot: @unchecked Sendable {
         operationLock.lock()
         defer { operationLock.unlock() }
         guard holdsDirectory else { return }
-        let fd = try checkoutManagementLock(for: url.deletingLastPathComponent())
+        let fd = try siblingFileLock(for: url.deletingLastPathComponent())
         defer { close(fd) }
         try removeUnderManagementLock()
     }
@@ -457,7 +458,7 @@ public final class CheckoutStore: @unchecked Sendable {
         if let existing, existing.holdsDirectory, existing.sourceRepositoryURL == source.standardizedFileURL {
             return existing
         }
-        let fd = try checkoutManagementLock(for: parentURL)
+        let fd = try siblingFileLock(for: parentURL)
         defer { close(fd) }
         try roots.removeValue(forKey: owner)?.removeUnderManagementLock()
         let directory = directory(for: owner)
@@ -475,7 +476,7 @@ public final class CheckoutStore: @unchecked Sendable {
         guard let root = roots[owner] else { return }
         root.operationLock.lock()
         defer { root.operationLock.unlock() }
-        let fd = try checkoutManagementLock(for: parentURL)
+        let fd = try siblingFileLock(for: parentURL)
         defer { close(fd) }
         try roots.removeValue(forKey: owner)?.removeUnderManagementLock()
     }
@@ -506,7 +507,7 @@ public final class CheckoutStore: @unchecked Sendable {
     public func removeAll() throws {
         lock.lock()
         defer { lock.unlock() }
-        let fd = try checkoutManagementLock(for: parentURL)
+        let fd = try siblingFileLock(for: parentURL)
         defer { close(fd) }
         let inUse = try children().filter(CheckoutRoot.isHeld).map(\.path).sorted()
         guard inUse.isEmpty else { throw CheckoutError.directoriesInUse(inUse) }
@@ -517,7 +518,7 @@ public final class CheckoutStore: @unchecked Sendable {
     public func removeUnowned() {
         guard lock.try() else { return }
         defer { lock.unlock() }
-        guard let fd = try? checkoutManagementLock(for: parentURL, wait: false) else { return }
+        guard let fd = try? siblingFileLock(for: parentURL, wait: false) else { return }
         defer { close(fd) }
         guard let candidates = try? children() else { return }
         for child in candidates where (try? CheckoutRoot.isHeld(child)) == false {

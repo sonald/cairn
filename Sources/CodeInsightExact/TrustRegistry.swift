@@ -1,4 +1,6 @@
+// TLA+ spec: specs/tla/TrustRevocation.tla
 import CodeInsightCore
+import CodeInsightGit
 import Foundation
 
 public struct TrustedRepository: Identifiable, Equatable, Sendable {
@@ -7,19 +9,20 @@ public struct TrustedRepository: Identifiable, Equatable, Sendable {
     public let grantedAt: Date
 }
 
+/// The user's trusted repositories, in one file that every Cairn process shares.
+/// Each query reads the file, and each change rewrites it under a lock from what it
+/// holds at that moment: a copy kept in memory would answer with, and write back,
+/// trust that another process has revoked.
 public actor TrustRegistry {
-    private struct Entry: Codable {
+    private struct Entry: Codable, Equatable {
         let mode: String
         let grantedAt: Date
     }
 
     private let fileURL: URL
-    private var entries: [String: Entry]
 
     public init(fileURL: URL? = nil) {
-        let fileURL = fileURL ?? Self.defaultFileURL
-        self.fileURL = fileURL
-        entries = Self.load(fileURL)
+        self.fileURL = fileURL ?? Self.defaultFileURL
     }
 
     public func grant(
@@ -27,30 +30,17 @@ public actor TrustRegistry {
         mode: TrustMode,
         grantedAt: Date = Date()
     ) throws {
-        let path = Self.canonicalPath(repositoryURL)
-        let previous = entries[path]
-        entries[path] = Entry(mode: Self.name(mode), grantedAt: grantedAt)
-        do {
-            try save()
-        } catch {
-            entries[path] = previous
-            throw error
+        try change {
+            $0[Self.canonicalPath(repositoryURL)] = Entry(mode: Self.name(mode), grantedAt: grantedAt)
         }
     }
 
     public func revoke(_ repositoryURL: URL) throws {
-        let path = Self.canonicalPath(repositoryURL)
-        guard let previous = entries.removeValue(forKey: path) else { return }
-        do {
-            try save()
-        } catch {
-            entries[path] = previous
-            throw error
-        }
+        try change { $0[Self.canonicalPath(repositoryURL)] = nil }
     }
 
     public func query(_ repositoryURL: URL) -> TrustMode? {
-        switch entries[Self.canonicalPath(repositoryURL)]?.mode {
+        switch (try? load())?[Self.canonicalPath(repositoryURL)]?.mode {
         case "safe": .safe
         case "trusted": .trusted
         default: nil
@@ -58,26 +48,35 @@ public actor TrustRegistry {
     }
 
     public func trustedRepositories() -> [TrustedRepository] {
-        entries.compactMap { path, entry in
+        ((try? load()) ?? [:]).compactMap { path, entry in
             entry.mode == "trusted"
                 ? TrustedRepository(path: path, grantedAt: entry.grantedAt)
                 : nil
         }.sorted { $0.path < $1.path }
     }
 
-    private func save() throws {
-        try FileManager.default.createDirectory(
-            at: fileURL.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
+    private func change(_ body: (inout [String: Entry]) -> Void) throws {
+        let lock = try siblingFileLock(for: fileURL)
+        defer { close(lock) }
+        let previous = try load()
+        var entries = previous
+        body(&entries)
+        guard entries != previous else { return }
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         try encoder.encode(entries).write(to: fileURL, options: .atomic)
     }
 
-    private static func load(_ fileURL: URL) -> [String: Entry] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [:] }
+    /// Damaged content counts as no trust. A file that cannot be read throws, so that
+    /// a change neither overwrites it nor reports a revoke that did not happen.
+    private func load() throws -> [String: Entry] {
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return [:]
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return (try? decoder.decode([String: Entry].self, from: data)) ?? [:]
