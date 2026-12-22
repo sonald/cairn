@@ -269,7 +269,7 @@ package final class BookmarkModel {
         guard let storageError else { return nil }
         if loadFailed { return localized("model.bookmark.readFailure") }
         return switch storageError {
-        case .tooManyRecords, .encodedFileTooLarge:
+        case .tooManyRecords:
             localizedFormat("model.bookmark.full", Int64(BookmarkStore.maximumRecordCount))
         default: localized("model.bookmark.saveFailure")
         }
