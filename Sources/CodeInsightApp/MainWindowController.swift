@@ -2500,9 +2500,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard chromes[id] != nil else { return false }
         switch contentSurfaceMode {
         case .noProject: return false
-        // Project symbols stay through a non-source preview (B5.4); so does
-        // AI, whose answers open Markdown and other non-source files.
-        case .nonSource: if id != .files && id != .symbols && id != .ai { return false }
+        // Project symbols stay through a non-source preview (B5.4); so do AI
+        // and the guide, whose answers and steps open Markdown and other
+        // non-source files.
+        case .nonSource: if ![.files, .symbols, .ai, .guide].contains(id) { return false }
         case .source, nil: break
         }
         // The split needs width; the bottom zone shares the reader's.
@@ -2611,7 +2612,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// their panel list changed, so heights do not reflow mid-drag; widths
     /// and heights are placed only for zones that appeared or changed.
     private func applyPanelLayout(forceGeometry: Bool = false) {
-        if !isPanelShown(.guide), journeyLanding != nil || journeyRequest != nil { dismissJourney() }
+        // The note under the reader leaves and returns with the panel. The
+        // journey itself keeps its place and its way back to the origin.
+        if !isPanelShown(.guide) { guideController.hideReaderNote() }
+        defer { restoreJourneyNote() }
         if contextHasContent { contextOpenedExplicitly = false }
         let searchWasShown = chromes[.search]?.superview != nil
         var desired: [PanelZone: [PanelChromeView]] = [:]
@@ -5137,6 +5141,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         )
     }
 
+    /// The panel is back while the reader still stands on the current step.
+    private func restoreJourneyNote() {
+        let journeys = guideController.journeys
+        guard isPanelShown(.guide), guideController.readerNote == nil,
+              journeyLanding == model.navigationGeneration, journeyRequest == nil,
+              !journeys.isStale, let route = journeys.journey, route.steps.indices.contains(route.index)
+        else { return }
+        guideController.showReaderNote(route.steps[route.index], in: readerController.view)
+    }
+
     private func openJourneyStep(_ index: Int) {
         let journeys = guideController.journeys
         guard let route = journeys.journey, let snapshot = journeys.snapshot,
@@ -5197,7 +5211,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 readerController.whenDisplayed { [weak self] success in
                     guard let self, current(), model.navigationGeneration == landed else { return finish(false) }
                     guard success else { return finish(true) }
-                    guideController.showReaderNote(step, in: readerController.view)
+                    if isPanelShown(.guide) { guideController.showReaderNote(step, in: readerController.view) }
                     guard readerController.revealJourney(range, in: file, bytes: bytes, expected: expected)
                     else { return finish(true) }
                     journeys.advance(to: index)

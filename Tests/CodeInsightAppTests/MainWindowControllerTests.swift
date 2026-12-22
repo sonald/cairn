@@ -965,8 +965,9 @@ func nonSourceSurfacesRetireSourcePanelsAndRestoreThemOnReturn() async throws {
     ))
     model.contextWindow.setMode(.pinned)
     controller.setPanelVisible(.ai, true)
+    controller.setPanelVisible(.guide, true)
 
-    // Non-source surface: file tree and AI stay, source panels retire.
+    // Non-source surface: file tree, AI and guide stay, source panels retire.
     controller.openFileForSelfTest(readme)
     #expect(await mainWindowWaitUntil(
         controller.displayedReaderFile?.standardizedFileURL
@@ -975,6 +976,7 @@ func nonSourceSurfacesRetireSourcePanelsAndRestoreThemOnReturn() async throws {
     controller.renderForSelfTest()
     #expect(!controller.selfTestSidebarPaneCollapsed, "file tree stays")
     #expect((controller.selfTestPanelWidths[.ai] ?? 0) > 0, "an AI answer can open a Markdown file; the panel stays")
+    #expect((controller.selfTestPanelWidths[.guide] ?? 0) > 0, "a journey step can open a Markdown file; the panel stays")
     #expect(controller.selfTestOutlineHidden)
     #expect(controller.selfTestContextPaneCollapsed)
     #expect(controller.selfTestRelationsPaneCollapsed)

@@ -23,6 +23,8 @@ fixtures = {
          "保留会话", "Rust 中止运行中的请求，清理未完成的消息，不删除会话。", "查看清理函数如何选择要丢弃的消息。"),
         ("Helpers/cairn-ai/src/main.rs", "fn drop_unanswered_tail(", 12,
          "清理未回答的尾部", "逐个移除缺少响应的工具调用和用户消息，直到遇到完整的历史。", "下一站是验证后续提问的测试，不是生产调用。"),
+        ("README.md", "## Build and run", 3,
+         "构建应用", "README 说明构建所需的工具链。", "这一步不是源码文件，导读面板和说明应保持可见。"),
         ("Tests/CodeInsightAITests/AIConversationTests.swift", "func askingAfterACancelDuringTools", 29,
          "下一问仍可完成", "测试在工具调用尚无结果时取消并再次提问，检查发给模型的历史仅有一个用户问题，没有未回答的工具调用。", "还可检查 Rust 的工具取消测试。"),
     ],
