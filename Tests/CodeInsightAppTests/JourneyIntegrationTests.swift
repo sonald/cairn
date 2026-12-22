@@ -42,7 +42,7 @@ struct JourneyIntegrationTests {
         let origin = root.appendingPathComponent("origin.rs")
         try "fn origin() {}\n".write(to: origin, atomically: true, encoding: .utf8)
 
-        func open() async throws -> (MainWindowController, AppModel, AIJourneyModel) {
+        func open(empty: Bool = false) async throws -> (MainWindowController, AppModel, AIJourneyModel) {
             let model = AppModel(indexService: ExactSelfTestIndexService())
             let writer = AIJourneyModel(
                 helper: { helper },
@@ -54,8 +54,10 @@ struct JourneyIntegrationTests {
                 model: model, settings: ReaderSettings(), offscreen: true, journeys: writer)
             window.openProject(root: root)
             try await wait("project") { model.snapshotPhase == .fullReady }
-            window.openFileForSelfTest(origin)
-            try await wait("origin") { model.selectedFile == origin && window.selfTestLeftReaderBytes != nil }
+            if !empty {
+                window.openFileForSelfTest(origin)
+                try await wait("origin") { model.selectedFile == origin && window.selfTestLeftReaderBytes != nil }
+            }
             window.setPanelVisible(.guide, true)
             window.guideController.showJourneys()
             try await wait("guide") { writer.snapshot != nil && !writer.isVerifying }
@@ -93,7 +95,7 @@ struct JourneyIntegrationTests {
             panel.onJourneyStep?(index)
             try await wait("step \(index) in \(step.path)") {
                 writer.isStale || (model.selectedFile == target && writer.journey?.index == index
-                    && window.selfTestJourneySelection != nil)
+                    && window.selfTestJourneySelection != nil && panel.readerNote != nil)
             }
             try #require(!writer.isStale)
             let note = try #require(panel.readerNote)
@@ -104,6 +106,10 @@ struct JourneyIntegrationTests {
             #expect(selection.trimmingCharacters(in: .newlines) == source.trimmingCharacters(in: .newlines))
         }
 
+        // A route the reader just asked for opens its first step by itself.
+        try await wait("first step after generation") {
+            model.selectedFile == root.appendingPathComponent(route.steps[0].path) && panel.readerNote != nil
+        }
         let before = model.navigationHistory.exportState().records.count
         try await visit(0)
         guard case .unavailable = model.exactCoordinator.readiness else {
@@ -137,16 +143,56 @@ struct JourneyIntegrationTests {
         closed = true
 
         let (reopened, current, restored) = try await open()
-        defer { reopened.close() }
         try #require(restored.journey?.id == route.id)
         #expect(restored.journey?.index == last)
         #expect(!restored.isStale)
         let changed = root.appendingPathComponent(route.steps[0].path)
+        let unchanged = try Data(contentsOf: changed)
         try "// changed\n".write(to: changed, atomically: true, encoding: .utf8)
         reopened.guideController.onJourneyStep?(0)
         try await wait("stale route") { restored.isStale }
         #expect(current.selectedFile == origin)
         #expect(restored.journey?.id == route.id)
         #expect(restored.journey?.index == last)
+        reopened.close()
+
+        // With no file in front, the whole card of the current step opens it:
+        // a real click on its explanation, below the 54 pt title row.
+        ReaderSettingsWindowController.selfTestEnableAccessibility()
+        try unchanged.write(to: changed, options: .atomic)
+        let (blank, _, saved) = try await open(empty: true)
+        defer { blank.close() }
+        blank.showWindow(nil)
+        let host = try #require(blank.window)
+        host.setContentSize(NSSize(width: 1500, height: 900))
+        let content = try #require(host.contentView)
+        func find(_ id: String, in element: AnyObject) -> AnyObject? {
+            if element.accessibilityIdentifier?() == id { return element }
+            for child in element.accessibilityChildren?() ?? [] {
+                if let found = find(id, in: child as AnyObject) { return found }
+            }
+            return nil
+        }
+        let id = "journey.step.\(last)"
+        try await wait("route in the panel") { content.layoutSubtreeIfNeeded(); return find(id, in: content) != nil }
+        try await Task.sleep(for: .milliseconds(300))
+        let card = try #require(find(id, in: content)?.accessibilityFrame?())
+        if let folder = ProcessInfo.processInfo.environment["CAIRN_JOURNEY_SCREENSHOTS"] {
+            let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: folder).appendingPathComponent("card-\(fixture).png"))
+        }
+        let point = host.convertPoint(fromScreen: NSPoint(x: card.midX, y: card.maxY - 75))
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            host.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        let landing = root.appendingPathComponent(route.steps[last].path)
+        try await wait("step from its explanation") {
+            saved.isStale || (blank.displayedReaderFile == landing && blank.guideController.readerNote != nil)
+        }
+        #expect(!saved.isStale)
     }
 }

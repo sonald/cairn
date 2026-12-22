@@ -81,7 +81,10 @@ struct JourneyView: View {
             missingContext = false
         }
         .onChange(of: model.journey?.id) {
-            if model.state == .done { question = "" }
+            guard model.state == .done else { return }
+            question = ""
+            // A route the reader just asked for starts at its source.
+            panel?.openGeneratedJourney()
         }
     }
 
@@ -294,8 +297,12 @@ struct JourneyView: View {
     private func step(_ item: Journey.Step, index: Int, current: Bool) -> some View {
         let location = "\(item.path):\(item.startLine)–\(item.endLine)"
         let filename = (item.path as NSString).lastPathComponent
+        let note = model.isStale || (current && (!active || exploring))
+            ? JourneyNote(panel: panel, item: item, canAsk: canOpen && blocker == nil) : nil
         return VStack(alignment: .leading, spacing: 8) {
+            // The explanation belongs to the button: a click on it opens the step too.
             Button { panel?.onJourneyStep?(index) } label: {
+              VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 9) {
                     Text("\(index + 1)")
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
@@ -316,14 +323,21 @@ struct JourneyView: View {
                     .padding(.top, 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(9).contentShape(Rectangle())
+                // A stale route cannot open: its text stays outside the disabled button.
+                if let note, !model.isStale { note.prose.multilineTextAlignment(.leading) }
+              }
+              .padding(9).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(!canOpen).help(location)
             .accessibilityLabel("\(index + 1). \(item.title), \(location)")
+            .accessibilityValue(note == nil || model.isStale ? "" : item.explanation + " " + item.connection)
             .accessibilityIdentifier("journey.step.\(index)")
-            if model.isStale || (current && (!active || exploring)) {
-                JourneyNote(panel: panel, item: item, canAsk: canOpen && blocker == nil)
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+            if let note, model.isStale || note.hasFollowUp {
+                VStack(alignment: .leading, spacing: 6) {
+                    if model.isStale { note.prose.textSelection(.enabled) }
+                    note.followUp
+                }
+                .padding(.horizontal, 10).padding(.bottom, 10)
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -364,7 +378,6 @@ struct JourneyNote: View {
     weak var panel: GuidePanelController?
     let item: Journey.Step
     let canAsk: Bool
-    var inReader = false
 
     // Older journeys may quote identifiers with Markdown delimiters.
     // Only style inline code. All other model text, including links, stays inert.
@@ -383,39 +396,44 @@ struct JourneyNote: View {
     }
 
     var body: some View {
-        if inReader {
-            VStack(spacing: 0) {
-                Divider()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Self.prose(item.title).font(.headline)
-                        explanation
+        VStack(spacing: 0) {
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 7) {
+                    Self.prose(item.title).font(.headline)
+                    VStack(alignment: .leading, spacing: 6) {
+                        prose.textSelection(.enabled)
+                        followUp
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 18).padding(.vertical, 12)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18).padding(.vertical, 12)
             }
-            .background(Color(nsColor: .windowBackgroundColor))
-        } else {
-            explanation
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    var prose: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Self.prose(item.explanation).lineSpacing(3)
+            Self.prose(item.connection).font(.callout).lineSpacing(2).foregroundStyle(.secondary)
         }
     }
 
-    private var explanation: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Self.prose(item.explanation).textSelection(.enabled).lineSpacing(3)
-            Self.prose(item.connection).font(.callout).lineSpacing(2)
-                .foregroundStyle(.secondary).textSelection(.enabled)
-            if let question = item.followUp, !question.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Button {
-                    panel?.onAsk?("\(item.path):\(item.startLine)–\(item.endLine)\n" + question)
-                } label: {
-                    Label { Self.prose(question) } icon: { Image(systemName: "bubble.left") }
-                        .font(.callout).multilineTextAlignment(.leading)
-                }
-                .buttonStyle(.plain).foregroundStyle(.tint).disabled(!canAsk)
+    var hasFollowUp: Bool {
+        item.followUp?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    @ViewBuilder var followUp: some View {
+        if hasFollowUp, let question = item.followUp {
+            Button {
+                panel?.onAsk?("\(item.path):\(item.startLine)–\(item.endLine)\n" + question)
+            } label: {
+                Label { Self.prose(question) } icon: { Image(systemName: "bubble.left") }
+                    .font(.callout).multilineTextAlignment(.leading)
             }
+            .buttonStyle(.plain).foregroundStyle(.tint).disabled(!canAsk)
         }
-        .fixedSize(horizontal: false, vertical: true)
     }
 }

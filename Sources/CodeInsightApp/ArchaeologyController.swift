@@ -39,18 +39,20 @@ final class ArchaeologyController {
         view.setAccessibilityIdentifier("arch.workspace")
         container.addSubview(view, positioned: .above, relativeTo: nil)
         host = view
-        NSLayoutConstraint.activate([view.trailingAnchor.constraint(equalTo: workspace.trailingAnchor),
-                                     view.bottomAnchor.constraint(equalTo: workspace.bottomAnchor)])
         expand(false)
         window.makeFirstResponder(view)
     }
 
     func expand(_ replay: Bool) {
+        // The annotation stays inside the reader, so the panels beside and below
+        // it keep working. Only the replay takes the whole workspace.
         guard let workspace, let host, let surface = reader?.archaeologySurface else { return }
         NSLayoutConstraint.deactivate(boundsConstraints)
         let anchor = replay ? workspace : surface
         boundsConstraints = [host.leadingAnchor.constraint(equalTo: anchor.leadingAnchor),
-                             host.topAnchor.constraint(equalTo: anchor.topAnchor)]
+                             host.topAnchor.constraint(equalTo: anchor.topAnchor),
+                             host.trailingAnchor.constraint(equalTo: anchor.trailingAnchor),
+                             host.bottomAnchor.constraint(equalTo: anchor.bottomAnchor)]
         NSLayoutConstraint.activate(boundsConstraints)
     }
 

@@ -5103,6 +5103,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guideController.onJourneyExit = { [weak self] in
             guard let self else { return }
             let origin = journeyOrigin
+            archaeology?.dismiss()
             dismissJourney()
             if let origin, origin.jump.snapshotID == model.currentSnapshotID {
                 captureActiveTabState()
@@ -5138,6 +5139,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard let route = journeys.journey, let snapshot = journeys.snapshot,
               !journeys.isStale, !journeys.isVerifying, route.steps.indices.contains(index)
         else { return }
+        // A step in the same file changes no document, so nothing else closes it.
+        archaeology?.dismiss()
         let step = route.steps[index]
         guard let expected = route.contentIDs[step.path] else { return journeys.invalidate() }
         let file = snapshot.url(of: step.path)

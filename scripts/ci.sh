@@ -224,8 +224,10 @@ filter="^($(IFS='|'; echo "${filters[*]}"))"
 # a fresh process.
 isolated=(
     # This native reader test enables process-wide enhanced accessibility
-    # and drives a key window. Keep that state out of the Journey tests.
+    # and drives a key window. The Journey test enables it for its last,
+    # real click. Keep that state out of each other and of the other tests.
     'CodeInsightAppTests\.archaeologyReaderPeekCompareAndReturn'
+    'CodeInsightAppTests\.JourneyIntegrationTests'
     'CodeInsightEngineTests\.readonlyCallOwnershipRepeatedQueriesHaveNoRegionScanOrRebuild'
     'CodeInsightReaderUITests\.nativeMouseDragKeepsOperatorSelectionInsteadOfActivatingClick'
     'CodeInsightReaderUITests\.nativeBlankClicksKeepTheReadingPositionAndFoldState'

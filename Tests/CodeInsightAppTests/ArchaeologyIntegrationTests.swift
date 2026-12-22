@@ -54,6 +54,7 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.openFileForSelfTest(file)
+    controller.setPanelVisible(.guide, true)
     controller.showWindow(nil)
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1360, height: 860))
@@ -120,6 +121,10 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     let fn = try #require(choices.first { $0.accessibilityIdentifier() == "arch.hover.fn" })
     fn.performClick(nil)
     try await wait("arch.evidence.0")
+    // The annotation stays in the reader: a panel beside it keeps working.
+    let overlay = try #require(view.subviews.first { $0.accessibilityIdentifier() == "arch.workspace" })
+    let guide = controller.guideController.view
+    #expect(!overlay.frame.intersects(guide.convert(guide.bounds, to: view)))
     try await capture("annotation")
     try await press("arch.evidence.0")
     try await wait("arch.peek.next")

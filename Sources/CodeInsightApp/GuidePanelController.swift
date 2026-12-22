@@ -164,6 +164,11 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         switchGuideMode()
     }
 
+    /// Not while the reader looks at the file guide or the panel is away.
+    func openGeneratedJourney() {
+        if isShowing, mode.selectedSegment == 1 { onJourneyStep?(0) }
+    }
+
     @objc private func switchGuideMode() {
         fileColumn.isHidden = mode.selectedSegment == 1
         journeyHost.isHidden = !fileColumn.isHidden
@@ -188,7 +193,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         hideReaderNote()
         guard let stack = reader as? NSStackView else { return }
         let note = NSHostingView(rootView: JourneyNote(
-            panel: self, item: step, canAsk: journeyHost.rootView.blocker == nil, inReader: true))
+            panel: self, item: step, canAsk: journeyHost.rootView.blocker == nil))
         note.sizingOptions = []
         note.appearance = view.appearance
         stack.addArrangedSubview(note)
