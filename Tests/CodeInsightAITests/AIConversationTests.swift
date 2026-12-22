@@ -247,7 +247,8 @@ struct AIConversationTests {
         guard let f = try fixture(provider: provider, wire: .openAI) else { return }
         f.model.ask("q", snapshot: f.snapshot)
         try await waitUntil { !f.model.isRunning }
-        let last = try #require(sentResults(try #require(provider.requests.last), wire: .openAI).results.last)
+        let answered = sentResults(try #require(provider.requests.last), wire: .openAI)
+        let last = try #require(answered.results.last)
         #expect(last.contains(#/\n\[usage\] round 1 \| 0\.\d min$/#), "\(last)")
     }
 
