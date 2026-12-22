@@ -120,7 +120,8 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     let choices = menu.subviews.compactMap { $0 as? NSButton }
     #expect(choices.map { $0.accessibilityIdentifier() } == ["arch.hover.line", "arch.hover.fn", "arch.hover.file"])
     let fn = try #require(choices.first { $0.accessibilityIdentifier() == "arch.hover.fn" })
-    fn.performClick(nil)
+    // Not performClick: its highlight spin stops the test runner's main run loop.
+    _ = fn.sendAction(fn.action, to: fn.target)
     try await wait("arch.evidence.0")
     // The annotation stays in the reader: a panel beside it keeps working.
     let overlay = try #require(view.subviews.first { $0.accessibilityIdentifier() == "arch.workspace" })
