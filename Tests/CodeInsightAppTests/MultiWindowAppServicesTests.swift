@@ -152,6 +152,7 @@ func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
     try #require(await appServicesEventually {
         coordinator.readiness == .ready && coordinator.trustMode == .trusted
     })
+    try #require(await appServicesEventually { delegate.trustListModel.repositories.count == 1 })
 
     try await otherProcess.revoke(project)
     #expect(await appServicesEventually {

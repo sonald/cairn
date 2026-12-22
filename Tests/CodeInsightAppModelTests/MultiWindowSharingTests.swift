@@ -546,6 +546,41 @@ func anotherProcessesRevokeStopsTrustedWork(whilePreparing: Bool) async throws {
     await coordinator.shutdownAndWait()
 }
 
+/// A trusted prepare that another project's prepare replaced is still stopped.
+@MainActor
+@Test
+func anotherProcessesRevokeStopsAReplacedTrustedPrepare() async throws {
+    let roots = try (0..<2).map { _ in
+        try multiWindowGitFixture(files: ["src/lib.rs": "pub fn target() {}\n"])
+    }
+    defer { for root in roots { try? FileManager.default.removeItem(at: root) } }
+    let gate = MultiWindowProviderGate()
+    defer { gate.release() }
+    let trustFile = roots[0].appendingPathComponent("trust.json")
+    let otherProcess = TrustRegistry(fileURL: trustFile)
+    try await otherProcess.grant(roots[0], mode: .trusted)
+    let state = ExactProviderState()
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in MultiWindowGatedProvider(state: state, prepareGate: gate) },
+        sandboxAvailable: { true },
+        trustRegistry: TrustRegistry(fileURL: trustFile)
+    )
+    coordinator.prepare(projectURL: roots[0], revision: nil, generation: 1)
+    try #require(await testWaitUntil("provider prepare entered") { gate.entered })
+    coordinator.prepare(projectURL: roots[1], revision: nil, generation: 2)
+
+    try await otherProcess.revoke(roots[0])
+    let stop = Task { await coordinator.stopRevokedWork() }
+    try #require(await testWaitUntil("stop started") { coordinator.prepareIsSuspended(for: roots[0]) })
+    gate.release()
+    #expect(await stop.value)
+    #expect(state.closedSessions.contains(1))
+    try #require(await testWaitUntil("second project ready") { coordinator.readiness == .ready })
+    #expect(state.trustModes == ["trusted", "safe"])
+    #expect(state.closedSessions == [1])
+    await coordinator.shutdownAndWait()
+}
+
 /// W07: closing while prepare is in provider code waits for its late
 /// session to close before releasing the commit directory reference.
 @MainActor

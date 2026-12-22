@@ -138,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
 
     func applicationDidBecomeActive(_ notification: Notification) {
         ReaderFontResolver.shared.refreshIfNeeded()
+        if launchFinished { followTrustFile() }
     }
 
     /// Normal application entry point; tests override storage locations only.
@@ -1063,17 +1064,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         return task
     }
 
-    /// Applies what other Cairn processes write to the shared trust file.
+    /// Applies what other Cairn processes write to the shared trust file. A watch
+    /// that could not start is tried again when the app becomes active.
     func followTrustFile() {
         guard trustFileFollower == nil else { return }
         let changes = sharedTrustRegistry.changes()
         trustFileFollower = Task { @MainActor [weak self] in
+            // The file may have changed before this watch started.
+            await self?.enqueueTrustFile().value
             for await _ in changes {
-                await self?.enqueueTrustWork { [weak self] in
-                    await self?.applyTrustFile()
-                }.value
+                await self?.enqueueTrustFile().value
             }
+            self?.trustFileFollower = nil
         }
+    }
+
+    private func enqueueTrustFile() -> Task<Void, Never> {
+        enqueueTrustWork { [weak self] in await self?.applyTrustFile() }
     }
 
     /// Restarts in Safe mode what still runs with trust the file no longer

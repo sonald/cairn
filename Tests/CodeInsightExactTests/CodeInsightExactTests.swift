@@ -4403,8 +4403,16 @@ func trustRegistryReportsAnotherProcessesChanges() async throws {
     #expect(modeName(await watching.query(repository)) == "trusted")
 
     // Another file in the directory is not a change of trust.
+    let unrelated = Task {
+        var changes = watching.changes().makeAsyncIterator()
+        return await changes.next() != nil
+    }
+    try await Task.sleep(for: .milliseconds(100))
     try Data("{}".utf8).write(to: root.appendingPathComponent("session.json"), options: .atomic)
-    try await Task.sleep(for: .milliseconds(200))
+    try await Task.sleep(for: .milliseconds(300))
+    unrelated.cancel()
+    #expect(await unrelated.value == false)
+
     try await other.revoke(repository)
     let revoked: Void? = await changes.next()
     try #require(revoked != nil)
