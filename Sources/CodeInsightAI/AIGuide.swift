@@ -10,6 +10,9 @@ public enum AIGuide {
     /// Bumped when the prompt or format changes, so cached guides written
     /// for the old one show as out of date.
     public static let promptVersion = "guide-2"
+    /// For the iOS app's own loop; the Mac app's budget is in `AIRun`, which
+    /// iOS does not build.
+    public static let maxRounds = 15
     static let components = ["path", "roles", "sequence", "state", "ask"]
     static let roles: Set<String> = ["main", "data", "setup", "helper", "error", "boilerplate", "test", "other"]
 
@@ -209,10 +212,7 @@ public enum AIGuide {
     Call submit_guide once with the whole draft. If it returns errors, fix only the lines
     it names and call it again; each error gives the draft line and how to fix it.
     </submit>
-
-    <budget>
-
-    """ + AIRun.budgetRules(finish: "hand in the guide") + "\n</budget>"
+    """
 }
 
 /// A declaration of the guided file, by its lines.

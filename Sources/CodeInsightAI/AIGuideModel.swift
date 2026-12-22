@@ -35,6 +35,7 @@ public final class AIGuideModel {
         public let draft: String
         public let problems: [String]
         let root: URL
+        let contentHash: String
     }
 
     /// The file in front, by project-relative path.
@@ -54,6 +55,9 @@ public final class AIGuideModel {
     public private(set) var runningStep: AIToolStep?
     /// The snapshot the shown file is read from.
     public private(set) var snapshot: AISnapshot?
+
+    private static let system = AIGuide.system
+        + "\n\n<budget>\n" + AIRun.budgetRules(finish: "hand in the guide") + "\n</budget>"
 
     @ObservationIgnored private let access: AIAccess
     @ObservationIgnored private let directory: URL
@@ -109,6 +113,11 @@ public final class AIGuideModel {
         self.snapshot = snapshot
         guide = nil
         isStale = false
+        // Its problems are about the lines the file had then.
+        if let rejected, path == statePath, rejected.root == snapshot.root,
+           (try? snapshot.bytes(of: path)).map(Self.hash) != rejected.contentHash {
+            self.rejected = nil
+        }
         guard let saved = try? Data(contentsOf: fileURL(project: snapshot.root, path: path)),
               let decoded = try? JSONDecoder().decode(Guide.self, from: saved)
         else { return }
@@ -150,7 +159,7 @@ public final class AIGuideModel {
         runningStep = nil
         nudged = false
         run.reset()
-        run.ask(AIGuide.request(for: file, language: language), in: snapshot, system: AIGuide.system,
+        run.ask(AIGuide.request(for: file, language: language), in: snapshot, system: Self.system,
                 config: access.helperConfig)
     }
 
@@ -194,7 +203,8 @@ public final class AIGuideModel {
             referenceHashes[cited] = path + "\n" + Self.hash(bytes)
         }.errors
         rejected = errors.isEmpty ? nil
-            : RejectedDraft(draft: draft, problems: errors, root: runFile.file.snapshot.root)
+            : RejectedDraft(draft: draft, problems: errors,
+                            root: runFile.file.snapshot.root, contentHash: runFile.hash)
         guard errors.isEmpty else {
             return "error: the draft has \(errors.count) problem\(errors.count == 1 ? "" : "s"):\n"
                 + errors.joined(separator: "\n") + "\nFix only these lines and call submit_guide again with the whole draft."
@@ -233,7 +243,7 @@ public final class AIGuideModel {
             guard !nudged, let snapshot = runFile?.file.snapshot else { return finish(.failed("noDraft")) }
             nudged = true
             run.ask("You ended without handing in the guide. Call submit_guide with the whole draft now.",
-                    in: snapshot, system: AIGuide.system, continuing: true, config: access.helperConfig)
+                    in: snapshot, system: Self.system, continuing: true, config: access.helperConfig)
         case .failed(let message):
             finish(.failed(message))
         }

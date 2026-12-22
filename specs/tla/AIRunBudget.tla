@@ -12,7 +12,8 @@
  *
  *   Normal  : lookups run.
  *   Closing : past the round or context limit. Lookups are refused, drafts are still checked,
- *             for at most MaxClosing rounds, the one that crossed the limit included.
+ *             for at most MaxClosing rounds after the one that crossed the limit: only that
+ *             round's results tell the model.
  *
  * Toggle the Fix* constants in the .cfg file:
  *   - All FALSE : before the closing phase (one round after the limit, and a reminder that
@@ -35,21 +36,22 @@ VARIABLES
     state,              \* "Running", "Ended" (answered or accepted), "Failed" (budget),
                         \* "NoDraft" (ended with text twice)
     rounds,             \* roundsThisRequest
-    closing,            \* closingRounds: 0 = Normal
+    isClosing,          \* a limit was crossed
+    closing,            \* closing rounds since
     reminded,           \* AIGuideModel.nudged
     total,              \* witness: tool rounds over the whole task, never reset
     everClosing,        \* witness: the task has been told to finish
     lookedUpInClosing   \* witness: a lookup ran after that
 
-vars == <<state, rounds, closing, reminded, total, everClosing, lookedUpInClosing>>
+vars == <<state, rounds, isClosing, closing, reminded, total, everClosing, lookedUpInClosing>>
 
-\* Rounds in closing before the run gives up. Before the fix: the round that is told to
-\* finish, and one more.
-ClosingLimit == IF FixClosingPhase THEN MaxClosing ELSE 2
+\* Closing rounds before the run gives up.
+ClosingLimit == IF FixClosingPhase THEN MaxClosing ELSE 1
 
 Init ==
     /\ state = "Running"
     /\ rounds = 0
+    /\ isClosing = FALSE
     /\ closing = 0
     /\ reminded = FALSE
     /\ total = 0
@@ -62,32 +64,37 @@ ToolRound(over, submits, good) ==
     /\ submits => HasTerminal
     /\ good => submits
     /\ LET r == rounds + 1
-           c == IF closing > 0 \/ r > MaxRounds \/ over THEN closing + 1 ELSE 0
+           is == isClosing \/ r > MaxRounds \/ over
+           c == IF isClosing THEN closing + 1 ELSE 0
        IN /\ rounds' = r
+          /\ isClosing' = is
           /\ closing' = c
-          /\ lookedUpInClosing' = (lookedUpInClosing \/ (~submits /\ c = 0 /\ everClosing))
-          /\ everClosing' = (everClosing \/ c > 0)
+          /\ lookedUpInClosing' = (lookedUpInClosing \/ (~submits /\ ~is /\ everClosing))
+          /\ everClosing' = (everClosing \/ is)
           /\ state' = IF good THEN "Ended"
                       ELSE IF c >= ClosingLimit THEN "Failed"
                       ELSE "Running"
     /\ total' = total + 1
     /\ UNCHANGED reminded
 
-(* The model ends with text: the answer when asking; otherwise it is reminded once. *)
-TextRound ==
+(* The model ends with text: the answer when asking; otherwise it is reminded once. The input
+   of this round counts too. *)
+TextRound(over) ==
     /\ state = "Running"
     /\ IF ~HasTerminal
-       THEN state' = "Ended" /\ UNCHANGED <<rounds, closing, reminded>>
+       THEN state' = "Ended" /\ UNCHANGED <<rounds, isClosing, closing, reminded, everClosing>>
        ELSE IF reminded
-       THEN state' = "NoDraft" /\ UNCHANGED <<rounds, closing, reminded>>
+       THEN state' = "NoDraft" /\ UNCHANGED <<rounds, isClosing, closing, reminded, everClosing>>
        ELSE /\ reminded' = TRUE
             /\ rounds' = IF FixReminderBudget THEN rounds ELSE 0
+            /\ isClosing' = (FixReminderBudget /\ (isClosing \/ over))
+            /\ everClosing' = (everClosing \/ over)
             /\ closing' = IF FixReminderBudget THEN closing ELSE 0
             /\ UNCHANGED state
-    /\ UNCHANGED <<total, everClosing, lookedUpInClosing>>
+    /\ UNCHANGED <<total, lookedUpInClosing>>
 
 Round ==
-    \/ TextRound
+    \/ \E over \in BOOLEAN : TextRound(over)
     \/ \E over, submits, good \in BOOLEAN : ToolRound(over, submits, good)
 
 Spec == Init /\ [][Round]_vars /\ WF_vars(Round)
@@ -96,10 +103,11 @@ Spec == Init /\ [][Round]_vars /\ WF_vars(Round)
 (* INV 1: once closing, always closing: no lookup runs again *)
 NoLookupInClosing == ~lookedUpInClosing
 
-ClosingIsFinal == [][closing > 0 => closing' > 0]_vars
+ClosingIsFinal == [][isClosing => isClosing']_vars
 
-(* INV 2: a task never uses more tool rounds than its budget and the closing rounds *)
-RoundsAreBounded == total <= MaxRounds + MaxClosing
+(* INV 2: a task never uses more tool rounds than its budget, the round that crosses it and
+   the closing rounds *)
+RoundsAreBounded == total <= MaxRounds + 1 + MaxClosing
 
 (* INV 3: a run fails for its budget only after every closing round was given *)
 FailsOnlyAfterAllClosingRounds == state = "Failed" => closing = MaxClosing

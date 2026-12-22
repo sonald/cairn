@@ -23,9 +23,9 @@ package func evaluateAnswer(_ prompt: String, helper: AIHelper, directory: URL) 
     for await event in events {
         switch event {
         case .text(let delta): text += delta
-        case .done(let input, let output):
+        case .done(let usage):
             try Data(text.utf8).write(to: file, options: .atomic)
-            try JSONEncoder().encode(["input": input, "output": output]).write(to: directory.appendingPathComponent("judge-usage.json"), options: .atomic)
+            try JSONEncoder().encode(["input": usage.input, "output": usage.output]).write(to: directory.appendingPathComponent("judge-usage.json"), options: .atomic)
             return
         case .failed(let message):
             if ["subscription_sharing_usage_limit_exceeded","401","403","429"].contains(where: message.contains) {

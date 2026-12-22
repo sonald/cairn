@@ -27,7 +27,7 @@
 //!    "input_tokens":N,"cached_tokens":N,"output_tokens":N}                   round ended, run these
 //!       `input_tokens` counts everything the round sent, `cached_tokens` the part of it read from
 //!       the provider's cache; all are 0 when the provider reports no usage.
-//!   {"type":"done","input_tokens":N,"output_tokens":N}                        round ended with the answer
+//!   {"type":"done","input_tokens":N,"cached_tokens":N,"output_tokens":N}      round ended with the answer
 //!   {"type":"models","models":[S]}                                           answer to list_models, sorted
 //!   {"type":"error","message":S}
 //!
@@ -219,6 +219,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     };
     let usage = end.captured_usage.clone();
     let tokens = |f: fn(&genai::chat::Usage) -> Option<i32>| usage.as_ref().and_then(f).unwrap_or(0);
+    let cached = tokens(|u| u.prompt_tokens_details.as_ref().and_then(|d| d.cached_tokens));
     let truncated = matches!(end.captured_stop_reason, Some(StopReason::MaxTokens(_)));
     let calls: Vec<Value> = end
         .captured_tool_calls()
@@ -254,6 +255,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
         send(&out, &id, json!({
             "type": "done",
             "input_tokens": tokens(|u| u.prompt_tokens),
+            "cached_tokens": cached,
             "output_tokens": tokens(|u| u.completion_tokens),
         }));
     } else {
@@ -261,7 +263,7 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
             "type": "tool_calls",
             "calls": calls,
             "input_tokens": tokens(|u| u.prompt_tokens),
-            "cached_tokens": tokens(|u| u.prompt_tokens_details.as_ref().and_then(|d| d.cached_tokens)),
+            "cached_tokens": cached,
             "output_tokens": tokens(|u| u.completion_tokens),
         }));
     }

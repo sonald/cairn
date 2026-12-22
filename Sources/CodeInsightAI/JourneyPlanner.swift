@@ -61,8 +61,8 @@ func journeyText(system: String, prompt: String, helper: AIHelper, access: AIAcc
         case .text(let delta):
             guard text.utf8.count + delta.utf8.count <= 8192 else { throw AIToolError("oversized plan") }
             text += delta
-        case .done(let inputTokens, _):
-            return (text, inputTokens)
+        case .done(let usage):
+            return (text, usage.input)
         case .reasoning: break
         case .failed, .models, .toolCalls: throw AIToolError("planning unavailable")
         }

@@ -69,7 +69,7 @@ final class AIRun {
     /// each round. These two only stop a run that does not: past either (tool
     /// rounds, or the input one round sent, history included) the run is
     /// closing. Lookups are refused from then on, and the model has
-    /// `closingRounds` rounds to answer or hand in its work.
+    /// `closingRounds` more rounds to answer or hand in its work.
     let maxRounds: Int
     let answerAbove: Int
     /// Input of the last round above which the helper clears the earlier
@@ -234,7 +234,7 @@ final class AIRun {
         switch event {
         case .toolCalls(let calls, let usage):
             recordUsage?(usage.input, calls.reduce(0) { $0 + $1.arguments.count })
-        case .done(let input, _): recordUsage?(input, 0)
+        case .done(let usage): recordUsage?(usage.input, 0)
         default: break
         }
         #endif
@@ -245,26 +245,33 @@ final class AIRun {
             break
         case .toolCalls(let calls, let usage):
             runTools(calls, usage: usage)
-        case .done(_, let outputTokens):
+        case .done(let usage):
+            // Counted too: a reminder may continue the task.
+            count(usage)
             isRunning = false
-            update(.done(outputTokens: outputTokens))
+            update(.done(outputTokens: usage.output))
         case .failed(let message):
             if eventRound == -1 { conversationID = nil }
             _ = fail(message)
         }
     }
 
-    private func runTools(_ calls: [AIToolCall], usage: AIRoundUsage) {
-        guard let snapshot, let conversationID else { return }
-        roundsThisRequest += 1
+    private func count(_ usage: AIRoundUsage) {
         used.input += usage.input
         used.cached += usage.cached
         used.output += usage.output
-        if self.closing == nil {
-            if usage.input > answerAbove { self.closing = ("contextLimit", 0) }
-            else if roundsThisRequest > maxRounds { self.closing = ("roundLimit", 0) }
-        }
+        guard closing == nil else { return }
+        if usage.input > answerAbove { closing = ("contextLimit", 0) }
+        else if roundsThisRequest > maxRounds { closing = ("roundLimit", 0) }
+    }
+
+    private func runTools(_ calls: [AIToolCall], usage: AIRoundUsage) {
+        guard let snapshot, let conversationID else { return }
+        roundsThisRequest += 1
+        // The round that crosses a limit is not a closing one: the model
+        // learns of it only from that round's results.
         self.closing?.rounds += 1
+        count(usage)
         let closing = self.closing
         update(.tools)
         let expectedRound = round

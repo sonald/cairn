@@ -14,7 +14,7 @@ public enum AIHelperEvent: Sendable {
     case text(String)
     case reasoning(String)
     case toolCalls([AIToolCall], usage: AIRoundUsage)
-    case done(inputTokens: Int, outputTokens: Int)
+    case done(usage: AIRoundUsage)
     /// The answer to a model list request.
     case models([String])
     case failed(String)
@@ -124,14 +124,17 @@ public final class AIHelper: @unchecked Sendable {
         }
     }
 
+    private static func usage(_ object: [String: Any]) -> AIRoundUsage {
+        func count(_ key: String) -> Int { (object[key] as? NSNumber)?.intValue ?? 0 }
+        return AIRoundUsage(input: count("input_tokens"), cached: count("cached_tokens"), output: count("output_tokens"))
+    }
+
     static func event(_ object: [String: Any]) -> AIHelperEvent? {
         switch object["type"] as? String {
         case "text": return .text(object["delta"] as? String ?? "")
         case "reasoning": return .reasoning(object["delta"] as? String ?? "")
         case "done":
-            return .done(
-                inputTokens: (object["input_tokens"] as? NSNumber)?.intValue ?? 0,
-                outputTokens: (object["output_tokens"] as? NSNumber)?.intValue ?? 0)
+            return .done(usage: usage(object))
         case "error": return .failed(object["message"] as? String ?? "")
         case "models": return .models(object["models"] as? [String] ?? [])
         case "tool_calls":
@@ -142,10 +145,7 @@ public final class AIHelper: @unchecked Sendable {
                 } ?? Data("{}".utf8)
                 return AIToolCall(callID: id, name: name, arguments: arguments)
             }
-            return .toolCalls(calls, usage: AIRoundUsage(
-                input: (object["input_tokens"] as? NSNumber)?.intValue ?? 0,
-                cached: (object["cached_tokens"] as? NSNumber)?.intValue ?? 0,
-                output: (object["output_tokens"] as? NSNumber)?.intValue ?? 0))
+            return .toolCalls(calls, usage: usage(object))
         default: return nil
         }
     }
