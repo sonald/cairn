@@ -195,4 +195,9 @@ cat > "$PYTHON_TARGET/VENDORED.md" <<EOF
 The generated \`parser.c\`, \`scanner.c\`, and \`node-types.json\` are vendored
 along with the generated \`tree_sitter/parser.h\` and
 \`tree_sitter/alloc.h\` headers needed to compile them without Node or Cargo.
+
+Local change: \`scanner.c\` checks for two free bytes before serializing each
+indent (\`size + 1 < TREE_SITTER_SERIALIZATION_BUFFER_SIZE\`). Upstream v0.25.0
+checks for one and can overflow the buffer. Reapply it after re-vendoring;
+\`parsesPythonNestedPastTheScannerStateBuffer\` covers it.
 EOF
