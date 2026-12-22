@@ -587,22 +587,32 @@ public struct NavigationPolicy: Equatable, Sendable {
     )
 }
 
+/// The lists that preview each row the arrow keys reach.
+public enum BrowsedList: Sendable {
+    case files, outline, symbols, searchResults
+}
+
 public struct NavigationRequest: Sendable {
     public let destination: SourceDestination
     public let cause: NavigationCause
     public let policy: NavigationPolicy
     public let explanation: NavigationExplanation?
+    /// The list the arrow keys are moving through, if any: a run of these in
+    /// one list is one step in the history and one node in the Trail.
+    public let browsing: BrowsedList?
 
     public init(
         destination: SourceDestination,
         cause: NavigationCause,
         policy: NavigationPolicy,
-        explanation: NavigationExplanation? = nil
+        explanation: NavigationExplanation? = nil,
+        browsing: BrowsedList? = nil
     ) {
         self.destination = destination
         self.cause = cause
         self.policy = policy
         self.explanation = explanation
+        self.browsing = browsing
     }
 }
 
@@ -769,6 +779,11 @@ public final class ReadingTrail {
         activeNodeID = destinationID
         trimToNodeLimit()
         return destinationID
+    }
+
+    /// Browsing a list went on: the visit it started is now at `jump`.
+    func moveActiveNode(to jump: JumpRecord) {
+        if let activeNodeID { nodes[activeNodeID]?.jump = jump }
     }
 
     public func restore(_ id: TrailNodeID?) {

@@ -520,14 +520,28 @@ public enum KeyBindingValidation: Equatable, Sendable {
     case conflict(with: CommandID)
 }
 
-/// Effective bindings for a scheme: defaults plus the override layer. The
+/// Effective bindings for a scheme: defaults plus the override layer. A
+/// binding the user gave one command is withheld from every other command
+/// that has it, as after an update adds a default or one command is reset;
+/// it comes back by itself once it is free. The
 /// model stays AppKit-free; NSEvent conversion lives in the App target.
 public struct KeyBindingTable: Sendable {
     public var displayString: @Sendable (KeyBinding) -> String
 
     private let scheme: KeyBindingScheme
-    public private(set) var overrides: [CommandID: [KeyBinding]]
+    /// What the user set, as stored; `bindings(for:)` is what applies.
+    public private(set) var overrides: [CommandID: [KeyBinding]] {
+        didSet { resolve() }
+    }
     private let definitionsByID: [CommandID: CommandDefinition]
+    private var effective: [CommandID: [KeyBinding]] = [:]
+    private var withheldByID: [CommandID: [Withheld]] = [:]
+
+    /// A binding of a command that another command holds.
+    public struct Withheld: Hashable, Sendable {
+        public let binding: KeyBinding
+        public let owner: CommandID
+    }
 
     public init(scheme: KeyBindingScheme, overrides: [CommandID: [KeyBinding]] = [:]) {
         self.scheme = scheme
@@ -535,6 +549,35 @@ public struct KeyBindingTable: Sendable {
         self.definitionsByID = Dictionary(
             uniqueKeysWithValues: scheme.commands.map { ($0.id, $0) })
         self.displayString = Self.defaultDisplayString
+        resolve()
+    }
+
+    /// Overrides claim their bindings first, in scheme order; defaults give
+    /// way to them. Locked chords stay with their command whatever is stored.
+    private mutating func resolve() {
+        var owners: [KeyBinding: CommandID] = [:]
+        effective = [:]
+        withheldByID = [:]
+        for command in scheme.commands {
+            guard let bindings = overrides[command.id] else { continue }
+            for binding in bindings where !isLocked(binding) || command.defaults.contains(binding) {
+                if let owner = owners[binding], owner != command.id {
+                    withheldByID[command.id, default: []].append(Withheld(binding: binding, owner: owner))
+                } else {
+                    owners[binding] = command.id
+                    effective[command.id, default: []].append(binding)
+                }
+            }
+        }
+        for command in scheme.commands where overrides[command.id] == nil {
+            for binding in command.defaults {
+                if let owner = owners[binding] {
+                    withheldByID[command.id, default: []].append(Withheld(binding: binding, owner: owner))
+                } else {
+                    effective[command.id, default: []].append(binding)
+                }
+            }
+        }
     }
 
     public var commands: [CommandDefinition] { scheme.commands }
@@ -547,12 +590,18 @@ public struct KeyBindingTable: Sendable {
         definitionsByID[id]?.titleKey
     }
 
-    /// Effective bindings: the override when present, otherwise the defaults.
+    /// Effective bindings: the override when present, otherwise the defaults,
+    /// without what another command holds.
     public func bindings(for id: CommandID) -> [KeyBinding] {
-        overrides[id] ?? definitionsByID[id]?.defaults ?? []
+        effective[id] ?? []
     }
 
-    /// Commands whose effective bindings differ from the scheme defaults.
+    /// The command's bindings that do not apply because another holds them.
+    public func withheld(for id: CommandID) -> [Withheld] {
+        withheldByID[id] ?? []
+    }
+
+    /// Commands the user customized.
     public var modifiedCommands: [CommandID] {
         scheme.commands
             .filter { command in overrides[command.id] != nil }
@@ -588,8 +637,9 @@ public struct KeyBindingTable: Sendable {
     ) {
         let otherBindings = bindings(for: other).filter { $0 != binding }
         setBindings(otherBindings, for: other)
+        // Free now, a withheld binding is already back in place.
         var ownBindings = bindings(for: id)
-        ownBindings.append(binding)
+        if !ownBindings.contains(binding) { ownBindings.append(binding) }
         setBindings(ownBindings, for: id)
     }
 

@@ -645,6 +645,7 @@
 "keybinding.conflict.format" = "%1$@ is assigned to “%2$@”";
 "keybinding.conflict.replace" = "Replace";
 "keybinding.conflict.cancel" = "Cancel";
+"keybinding.takeBack" = "Take Back";
 "keybinding.error.needsModifier" = "Needs ⌘, ⌃, or ⌥";
 "keybinding.error.locked" = "System shortcut, locked";
 "keybinding.error.duplicate" = "Already assigned to this command";

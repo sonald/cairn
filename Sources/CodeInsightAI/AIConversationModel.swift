@@ -60,6 +60,10 @@ public final class AIConversationModel {
         public let id: Int
         public let question: String
         public let selection: Selection?
+        /// What the tools read for this question; its citations open there.
+        public internal(set) var snapshot: AISnapshot
+        /// The model knows nothing of the turns before this one.
+        public let startsConversation: Bool
         public internal(set) var answer = ""
         public internal(set) var steps: [AIToolStep] = []
         public internal(set) var evidence: [AIEvidence] = []
@@ -108,18 +112,25 @@ public final class AIConversationModel {
         access.blocker(project: snapshot?.root ?? project, helperConnected: run.connectedHelper != nil)
     }
 
-    /// Starts a new conversation on `snapshot` when there is none, then asks.
-    /// The caller checks `blocker` first.
-    public func ask(_ question: String, about selection: Selection? = nil,
+    /// Asks, on a new conversation about `snapshot` when there is none or
+    /// `newConversation` says so. The turns before it stay to be read, but
+    /// the model no longer knows them. The caller checks `blocker` first.
+    public func ask(_ question: String, about selection: Selection? = nil, newConversation: Bool = false,
                     snapshot newSnapshot: @autoclosure () -> AISnapshot?) {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
         cancel()
-        if !run.hasConversation || snapshot == nil {
+        let starts = newConversation || !run.hasConversation || snapshot == nil
+        if starts {
             guard let fresh = newSnapshot() else { return }
+            run.reset()
             snapshot = fresh
+            for index in turns.indices where turns[index].snapshot.id != fresh.id {
+                turns[index].snapshot = turns[index].snapshot.withoutIndex()
+            }
         }
-        turns.append(Turn(id: turns.count, question: question, selection: selection, startedAt: Date()))
+        turns.append(Turn(id: turns.count, question: question, selection: selection, snapshot: snapshot!,
+                          startsConversation: starts, startedAt: Date()))
         let text = (selection.map { $0.prompt + "\n\n" + question } ?? question)
             + (Self.languageNote(for: question).map { "\n\n" + $0 } ?? "")
         run.ask(text, in: snapshot!, system: systemPrompt(), config: access.helperConfig)
@@ -155,7 +166,7 @@ public final class AIConversationModel {
         turns[last].elapsed = Date().timeIntervalSince(turns[last].startedAt)
     }
 
-    /// Forgets the conversation; the next question starts a new one on the
+    /// Clears every turn; the next question starts a new conversation on the
     /// snapshot showing then.
     public func reset() {
         cancel()

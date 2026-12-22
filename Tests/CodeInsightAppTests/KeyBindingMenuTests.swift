@@ -359,3 +359,41 @@ import Testing
         #expect(!delegate.handleMonitoredKeyEquivalent(try event([.option, .shift], character: "z")))
     }
 }
+
+/// A gesture whose click another command holds has none, rather than its
+/// default; the settings row can take it back.
+@MainActor
+@Test
+func aWithheldGestureDoesNotFallBackToItsDefault() throws {
+    let command = KeyBinding.click([.command])
+    var committed = KeyBindingTable(scheme: .default, overrides: [.readerGestureSymbolDoc: [command]])
+    #expect(committed.definitionClickFlags == nil)
+    #expect(committed.symbolDocClickFlags == .command)
+    #expect(ReaderClickGesture.action(for: .command, table: committed) == .symbolDoc)
+
+    let model = KeyBindingSettingsModel(table: committed) { committed = $0 }
+    let withheld = try #require(model.table.withheld(for: .readerGestureDefinition).first)
+    model.takeBack(withheld, for: .readerGestureDefinition)
+    #expect(committed.definitionClickFlags == .command)
+    #expect(committed.symbolDocClickFlags == nil)
+}
+
+/// Only an arrow key in a list counts as browsing it; a click, Return and
+/// the next/previous result command are steps of their own.
+@MainActor
+@Test
+func onlyArrowKeysBrowseAList() throws {
+    func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters,
+            isARepeat: false, keyCode: 0
+        ))
+    }
+    #expect(MainWindowController.isListBrowsing(try key("\u{F701}", [.function, .numericPad])))
+    #expect(MainWindowController.isListBrowsing(try key("\u{F700}")))
+    #expect(!MainWindowController.isListBrowsing(try key("\r")))
+    #expect(!MainWindowController.isListBrowsing(try key("g", [.command, .option])))
+    #expect(!MainWindowController.isListBrowsing(try key("\u{F701}", [.command, .function])))
+    #expect(!MainWindowController.isListBrowsing(nil))
+}

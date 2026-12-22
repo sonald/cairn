@@ -746,6 +746,130 @@ func readingTrailBranchesFromRestoredHistoryIdentity() async throws {
     #expect(model.readingTrail.edges.count == 2)
 }
 
+/// A project of four files, open on `start.rs`, for the list browsing tests.
+@MainActor
+private func browsingFixture() async throws -> (root: URL, model: AppModel, start: JumpRecord) {
+    let root = try temporaryProject([
+        "start.rs": "fn start() {}\n",
+        "a.rs": "fn a() {}\n",
+        "b.rs": "fn b() {}\n",
+        "c.rs": "fn c() {}\n",
+    ])
+    let model = AppModel(indexService: FailingIndexService())
+    model.openProject(root: root)
+    #expect(await testWaitUntil("model.fileTree != nil") { model.fileTree != nil })
+    model.navigate(to: root.appendingPathComponent("start.rs"))
+    return (root, model, jumpRecord("start.rs", offset: 3))
+}
+
+/// An arrow key previewing `name` from a list; `leaving` is the reader's place.
+private func browse(
+    _ root: URL, _ name: String, in list: BrowsedList = .searchResults, contentID: ContentID? = nil
+) -> NavigationRequest {
+    NavigationRequest(
+        destination: SourceDestination(
+            file: root.appendingPathComponent(name),
+            byteOffset: list == .files ? nil : 3,
+            expectedContentID: contentID
+        ),
+        cause: list == .files ? .fileSelection : .search,
+        policy: list == .files ? .passive : .explicitSemantic,
+        browsing: list
+    )
+}
+
+@MainActor
+@Test
+func browsingAListIsOneStepBackAndOneTrailNode() async throws {
+    let (root, model, start) = try await browsingFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    model.navigate(browse(root, "a.rs"), leaving: start)
+    model.navigate(browse(root, "b.rs"), leaving: jumpRecord("a.rs", offset: 3))
+    model.navigate(browse(root, "c.rs"), leaving: jumpRecord("b.rs", offset: 3))
+
+    #expect(model.navigationHistory.records == [start])
+    #expect(model.readingTrail.nodes.count == 2)
+    #expect(model.readingTrail.edges.count == 1)
+    let landed = try #require(model.readingTrail.activeNodeID)
+    #expect(model.readingTrail.nodes[landed]?.jump.path == "c.rs")
+
+    model.goBack(from: jumpRecord("c.rs", offset: 3))
+    #expect(await testWaitUntil("back to where browsing began") {
+        model.selectedFile?.lastPathComponent == "start.rs"
+    })
+    model.goForward()
+    #expect(await testWaitUntil("forward to where browsing stopped") {
+        model.selectedFile?.lastPathComponent == "c.rs"
+    })
+}
+
+@MainActor
+@Test
+func browsingStartsAgainAfterTheReaderOrAnotherJump() async throws {
+    let (root, model, start) = try await browsingFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let a = jumpRecord("a.rs", offset: 3)
+    let b = jumpRecord("b.rs", offset: 3)
+    let c = jumpRecord("c.rs", offset: 3)
+
+    model.navigate(browse(root, "a.rs"), leaving: start)
+    // Return, or a click in the reader.
+    model.endBrowsing()
+    model.navigate(browse(root, "b.rs"), leaving: a)
+    #expect(model.navigationHistory.records == [start, a])
+
+    // A clicked row is its own step, and so is the browse after it.
+    model.navigate(to: root.appendingPathComponent("c.rs"), byteOffset: 3, leaving: b)
+    model.navigate(browse(root, "a.rs"), leaving: c)
+    #expect(model.navigationHistory.records == [start, a, b, c])
+    #expect(model.readingTrail.edges.count == 4)
+
+    // Another list is another run, though both are searches.
+    model.navigate(browse(root, "b.rs", in: .symbols), leaving: a)
+    #expect(model.navigationHistory.records == [start, a, b, c, a])
+    #expect(model.readingTrail.edges.count == 5)
+}
+
+/// The file tree leaves no Trail nodes, so browsing on in the search results
+/// must add one rather than rewrite the node that was active before.
+@MainActor
+@Test
+func browsingTheFileTreeLeavesTheTrailAlone() async throws {
+    let (root, model, start) = try await browsingFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+    model.navigate(to: root.appendingPathComponent("a.rs"), byteOffset: 3, leaving: start)
+    let visit = try #require(model.readingTrail.activeNodeID)
+    let nodes = model.readingTrail.nodes.count
+
+    model.navigate(browse(root, "b.rs", in: .files), leaving: jumpRecord("a.rs", offset: 3))
+    model.navigate(browse(root, "c.rs", in: .files), leaving: jumpRecord("b.rs", offset: 0))
+    #expect(model.navigationHistory.records == [start, jumpRecord("a.rs", offset: 3)])
+    #expect(model.readingTrail.nodes.count == nodes)
+
+    model.navigate(browse(root, "b.rs"), leaving: jumpRecord("c.rs", offset: 0))
+    #expect(model.readingTrail.nodes[visit]?.jump.path == "a.rs")
+    #expect(model.readingTrail.nodes.count == nodes + 1)
+    #expect(model.navigationHistory.records.last == jumpRecord("c.rs", offset: 0))
+}
+
+/// Held down, a key supersedes jumps still being verified; the first one to
+/// land records where the reader came from.
+@MainActor
+@Test
+func aSupersededBrowseStillRecordsWhereItBegan() async throws {
+    let (root, model, start) = try await browsingFixture()
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    model.navigate(browse(root, "a.rs", contentID: .sha256(of: Array("fn a() {}\n".utf8))), leaving: start)
+    model.navigate(browse(root, "b.rs", contentID: .sha256(of: Array("fn b() {}\n".utf8))), leaving: start)
+    #expect(await testWaitUntil("the second preview lands") {
+        model.selectedFile?.lastPathComponent == "b.rs"
+    })
+    #expect(model.navigationHistory.records == [start])
+    #expect(model.readingTrail.edges.count == 1)
+}
+
 @MainActor
 @Test
 func trailExplanationSnapshotStaysFixedWhileStoreAdvances() throws {

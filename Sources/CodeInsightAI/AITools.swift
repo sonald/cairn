@@ -38,10 +38,20 @@ public struct AISnapshot: Sendable {
     }
 
     private let source: DocumentLoader.ContentSource?
-    private let sessions: [(EngineSession, QueryContext)]
+    private var sessions: [(EngineSession, QueryContext)]
     /// The window's exact analysis. It follows the reader, not the
     /// conversation, so every use checks what it covers now.
-    let exact: AIAnalysis?
+    private(set) var exact: AIAnalysis?
+
+    /// For the turns of an ended conversation on another snapshot: enough to
+    /// open what they cite, without keeping that snapshot's index alive.
+    func withoutIndex() -> Self {
+        var copy = self
+        copy.sessions = []
+        copy.exact = nil
+        copy.textSnapshot = nil
+        return copy
+    }
 
     init(
         root: URL,
