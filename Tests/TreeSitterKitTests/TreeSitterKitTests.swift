@@ -80,6 +80,28 @@ func returnsTreeForInvalidPythonSource() throws {
     #expect(tree.rootNode.hasError)
 }
 
+/// The Python scanner stores its indents in a 1024-byte buffer. A string open
+/// at 511 levels makes the stored size odd, so one more indent used to overflow.
+@Test
+func parsesPythonNestedPastTheScannerStateBuffer() throws {
+    func nestedSource(depth: Int) -> String {
+        let blocks = (0..<depth).map { String(repeating: " ", count: $0) + "if x:\n" }
+        return blocks.joined() + String(repeating: " ", count: depth) + "y = 'a'\n"
+    }
+
+    let parser = try #require(makePythonParser())
+    let fitting = try #require(parser.parse(Array(nestedSource(depth: 510).utf8)))
+    #expect(fitting.rootNode.hasError == false)
+
+    // Indents that do not fit are dropped, so only the absence of a crash and a
+    // usable parser afterwards are guaranteed.
+    for depth in [511, 512, 600] {
+        _ = try #require(parser.parse(Array(nestedSource(depth: depth).utf8)))
+    }
+    let next = try #require(parser.parse(Array("x = 1\n".utf8)))
+    #expect(next.rootNode.hasError == false)
+}
+
 private func makeRustParser() -> Parser? {
     guard let language = tree_sitter_rust() else { return nil }
     return Parser(language: language)
