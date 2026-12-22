@@ -392,11 +392,30 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     }
 
     private func openLink(_ url: URL, turn: Int) {
-        if url.scheme == "https" || url.scheme == "http" {
-            NSWorkspace.shared.open(url)
+        if let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) {
+            confirmOpening(url)
         } else if let cited = Self.citation(in: url) {
             open(path: cited.path, line: cited.line, turn: turn)
         }
+    }
+
+    /// The link's text and address both come from the model, and an address
+    /// can carry code it read: show it whole, and open it only on a click.
+    private func confirmOpening(_ url: URL) {
+        guard let window = view.window else { return }
+        let alert = Self.linkAlert(url)
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
+        }
+    }
+
+    static func linkAlert(_ url: URL) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = localizedFormat("ai.link.confirm", url.host() ?? "")
+        alert.informativeText = url.absoluteString
+        alert.addButton(withTitle: localized("ai.link.open"))
+        alert.addButton(withTitle: localized("ai.link.cancel"))
+        return alert
     }
 
     /// Models also cite as Markdown links: `[a.py:12](a.py:12)`,

@@ -961,8 +961,11 @@
 "ai.status.answering" = "Answering…";
 "ai.status.stopped" = "Stopped.";
 "ai.status.failed" = "Failed:";
-"ai.error.roundLimit" = "the model kept looking after %d rounds of tools.";
-"ai.error.contextLimit" = "the conversation grew too long while the model kept calling tools.";
+"ai.error.roundLimit" = "the model did not finish within %d rounds of tools and the closing rounds after them.";
+"ai.error.contextLimit" = "the conversation grew too long and the model did not finish in the closing rounds.";
+"ai.link.confirm" = "Open this page on %@?";
+"ai.link.open" = "Open in Browser";
+"ai.link.cancel" = "Cancel";
 "ai.error.helperExited" = "the AI helper stopped. Ask again to start it anew.";
 "ai.summary.searches" = "Lookups: %d";
 "ai.summary.reads" = "Reads: %d";
@@ -1031,6 +1034,9 @@
 "guide.written" = "Written by %@ on %@";
 "guide.otherFile" = "Writing the guide for %@…";
 "guide.error.noDraft" = "the model did not hand in a guide.";
+"guide.draft.show" = "View Last Draft (problems: %d)";
+"guide.draft.hide" = "Hide Draft";
+"guide.draft.problems" = "This draft was not accepted or saved. Problems the check found:";
 "guide.error.withheldFile" = "files like this may hold secrets and are not sent to the model.";
 "guide.play" = "▶ Play";
 "guide.from" = "From:";

@@ -29,6 +29,14 @@ public final class AIGuideModel {
         public internal(set) var referenceHashes: [String: String]?
     }
 
+    /// The last draft of a run that failed before one was accepted, with
+    /// what was wrong in it. It can be looked at but is never saved.
+    public struct RejectedDraft: Equatable, Sendable {
+        public let draft: String
+        public let problems: [String]
+        let root: URL
+    }
+
     /// The file in front, by project-relative path.
     public private(set) var path: String?
     /// The file's saved guide, if any; it may be out of date.
@@ -41,6 +49,7 @@ public final class AIGuideModel {
     public private(set) var state = State.idle
     /// The file the last run was for; `state` is about it.
     public private(set) var statePath: String?
+    private var rejected: RejectedDraft?
     public private(set) var steps: [AIToolStep] = []
     public private(set) var runningStep: AIToolStep?
     /// The snapshot the shown file is read from.
@@ -62,9 +71,8 @@ public final class AIGuideModel {
         access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() })
         self.directory = directory
         run = AIRun(
-            helper: helper, tools: AITools.specs + [AIGuide.submitTool], maxRounds: AIGuide.maxRounds,
+            helper: helper, tools: AITools.specs + [AIGuide.submitTool], maxRounds: AIConversationModel.maxRounds,
             answerAbove: AIConversationModel.answerAbove, trimAbove: AIConversationModel.trimAbove,
-            whenOverBudget: "call submit_guide now with what you have read",
             terminal: AIRun.Terminal(name: "submit_guide") { [weak self] call in self?.check(call) }
         )
         run.update = { [weak self] in self?.apply($0) }
@@ -81,6 +89,12 @@ public final class AIGuideModel {
     public var isRunningHere: Bool {
         guard let file = runFile?.file else { return false }
         return file.path == path && file.snapshot.root == snapshot?.root
+    }
+
+    /// The rejected draft of the file in front, once its run failed.
+    public var rejectedDraft: RejectedDraft? {
+        guard case .failed = state, statePath == path, let rejected, rejected.root == snapshot?.root else { return nil }
+        return rejected
     }
 
     public func blocker(project: URL?) -> AIAccess.Blocker? {
@@ -115,6 +129,7 @@ public final class AIGuideModel {
     public func generate(language: String) {
         guard let path, let snapshot, runningPath == nil else { return }
         statePath = path
+        rejected = nil
         guard !AISnapshot.mayHoldSecrets(path) else {
             state = .failed("withheldFile")
             return
@@ -178,6 +193,8 @@ public final class AIGuideModel {
             guard path != runFile.file.path, referenceHashes[cited] == nil else { return }
             referenceHashes[cited] = path + "\n" + Self.hash(bytes)
         }.errors
+        rejected = errors.isEmpty ? nil
+            : RejectedDraft(draft: draft, problems: errors, root: runFile.file.snapshot.root)
         guard errors.isEmpty else {
             return "error: the draft has \(errors.count) problem\(errors.count == 1 ? "" : "s"):\n"
                 + errors.joined(separator: "\n") + "\nFix only these lines and call submit_guide again with the whole draft."
@@ -216,7 +233,7 @@ public final class AIGuideModel {
             guard !nudged, let snapshot = runFile?.file.snapshot else { return finish(.failed("noDraft")) }
             nudged = true
             run.ask("You ended without handing in the guide. Call submit_guide with the whole draft now.",
-                    in: snapshot, system: AIGuide.system, config: access.helperConfig)
+                    in: snapshot, system: AIGuide.system, continuing: true, config: access.helperConfig)
         case .failed(let message):
             finish(.failed(message))
         }

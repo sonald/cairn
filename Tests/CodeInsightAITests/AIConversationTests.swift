@@ -189,10 +189,11 @@ struct AIConversationTests {
         #expect(f.helpers.current !== first)
     }
 
-    /// A model that never stops calling tools must not run up a bill: after
-    /// the budget it gets errors instead of results, then the turn stops.
+    /// A model that never stops calling tools must not run up a bill: past
+    /// the budget its lookups are refused, and after the closing rounds the
+    /// turn stops.
     @Test func aModelThatKeepsCallingToolsIsStoppedAfterTheBudget() async throws {
-        let rounds = AIConversationModel.maxRounds + 2
+        let rounds = AIConversationModel.maxRounds + AIRun.closingRounds
         let provider = try FakeProvider(replies: Array(repeating: .init(body: FakeProvider.fixture("openai-1-tools")), count: rounds + 3))
         defer { provider.stop() }
         guard let f = try fixture(provider: provider, wire: .openAI) else { return }
@@ -207,7 +208,46 @@ struct AIConversationTests {
         #expect(requests.count == rounds)
         let lastResults = (requests.last?.json["messages"] as? [[String: Any]] ?? [])
             .suffix(2).compactMap { $0["content"] as? String }
-        #expect(lastResults.count == 2 && lastResults.allSatisfy { $0.contains("budget") })
+        #expect(lastResults.count == 2 && lastResults.allSatisfy { $0.hasPrefix("not run: the tool budget is used up") })
+        #expect(lastResults.last?.hasSuffix("| closing, rounds left: 1") == true)
+    }
+
+    /// The model sees what it used after each round, once, as the last line
+    /// of the round's last result, and nothing there tells it what to do.
+    @Test(arguments: [AIProviderSettings.WireProtocol.openAI, .anthropic])
+    func eachRoundEndsWithWhatItUsed(wire: AIProviderSettings.WireProtocol) async throws {
+        let name = wire == .openAI ? "openai" : "anthropic"
+        let provider = try FakeProvider(replies: [
+            .init(body: reporting(29_800, "\(name)-1-tools")),
+            .init(body: reporting(40_000, "\(name)-1-tools")),
+            .init(body: FakeProvider.fixture("\(name)-2-answer")),
+        ])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: wire) else { return }
+        f.model.ask("q", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        #expect(f.model.turns.last?.state == .done)
+
+        let results = sentResults(try #require(provider.requests.last), wire: wire).results
+        try #require(results.count == 4)
+        #expect(!results[0].contains("[usage]") && !results[2].contains("[usage]"))
+        let lines = [results[1], results[3]].map { $0.split(separator: "\n").last.map(String.init) ?? "" }
+        #expect(lines[0].hasPrefix("[usage] round 1 | context 30k/80k | total in 30k (cached "), "\(lines)")
+        #expect(lines[1].hasPrefix("[usage] round 2 | context 40k/80k | total in 70k (cached "), "\(lines)")
+        #expect(lines.allSatisfy { $0.hasSuffix(" min") }, "\(lines)")
+    }
+
+    /// Some providers report no usage; the line then leaves the tokens out.
+    @Test func aRoundWithoutReportedUsageShowsNoTokens() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: reporting(0, "openai-1-tools")), .init(body: FakeProvider.fixture("openai-2-answer")),
+        ])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        f.model.ask("q", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        let last = try #require(sentResults(try #require(provider.requests.last), wire: .openAI).results.last)
+        #expect(last.contains("\n[usage] round 1 | 0.") && !last.contains("context"), "\(last)")
     }
 
     /// A recorded stream reporting `tokens` of input instead of what it used.
@@ -228,7 +268,7 @@ struct AIConversationTests {
                 blocks.contains { $0["type"] as? String == "thinking" })
     }
 
-    /// A round whose input is over the budget gets "answer now" instead of
+    /// A round whose input is over the budget gets refusals instead of
     /// results; the next question goes out with the old results cleared and,
     /// on Anthropic, without the earlier thinking, which Claude would reject
     /// once an earlier message changed (a 400, measured 2026-11-21).
@@ -348,6 +388,60 @@ struct AIConversationTests {
         try "alpha changed\n".write(to: f.snapshot.root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         model.show(path: "a.txt", in: f.snapshot)
         #expect(model.guide?.draft == good && model.isStale)
+    }
+
+    /// Out of budget, a draft can still be fixed until the closing rounds are
+    /// used up; then the last one is kept to look at, not saved.
+    @Test func aGuideThatRunsOutOfBudgetKeepsItsLastDraftUnsaved() async throws {
+        let bad = "---\ntitle: a.txt\n---\nAlpha at `L9`.\n```ask\nWhy?\n```\n"
+        let over = AIConversationModel.answerAbove + 1
+        let provider = try FakeProvider(replies: try (1...AIRun.closingRounds + 1).map {
+            .init(body: try toolUse("submit_guide", ["draft": bad], id: "t\($0)", inputTokens: over))
+        })
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .anthropic) else { return }
+        let directory = f.snapshot.root.appendingPathComponent("guides")
+        let model = AIGuideModel(
+            helper: { try f.helpers.get() },
+            settings: { AIProviderSettings(wireProtocol: .anthropic, baseURL: "http://127.0.0.1:\(provider.port)", model: "m") },
+            apiKey: { "k" }, directory: directory)
+        model.show(path: "a.txt", in: f.snapshot)
+        model.generate(language: "English")
+        #expect(model.rejectedDraft == nil)
+        try await waitUntil { !model.state.isRunning }
+
+        #expect(model.state == .failed("contextLimit"))
+        #expect(provider.requests.count == AIRun.closingRounds)
+        #expect(model.rejectedDraft?.draft == bad)
+        #expect(model.rejectedDraft?.problems.count == 1)
+        #expect(model.guide == nil && !FileManager.default.fileExists(atPath: directory.path))
+        model.show(path: "b.txt", in: f.snapshot)
+        #expect(model.rejectedDraft == nil)
+    }
+
+    /// The reminder to hand in the guide continues the task: it does not
+    /// give the model a fresh budget.
+    @Test func theReminderToHandInAGuideDoesNotRestartTheBudget() async throws {
+        let over = AIConversationModel.answerAbove + 1
+        let provider = try FakeProvider(replies: [
+            .init(body: try toolUse("read", ["path": "a.txt"], id: "t1", inputTokens: over)),
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+            .init(body: try toolUse("read", ["path": "a.txt"], id: "t2")),
+            .init(body: try toolUse("submit_guide", ["draft": "Alpha at `L1`.\n```ask\nWhy?\n```"], id: "t3")),
+        ])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .anthropic) else { return }
+        let model = AIGuideModel(
+            helper: { try f.helpers.get() },
+            settings: { AIProviderSettings(wireProtocol: .anthropic, baseURL: "http://127.0.0.1:\(provider.port)", model: "m") },
+            apiKey: { "k" }, directory: f.snapshot.root.appendingPathComponent("guides"))
+        model.show(path: "a.txt", in: f.snapshot)
+        model.generate(language: "English")
+        try await waitUntil { !model.state.isRunning }
+        #expect(model.state == .done && model.steps.isEmpty)
+        let results = sentResults(try #require(provider.requests.last), wire: .anthropic).results
+        #expect(results.count == 2 && results.allSatisfy { $0.hasPrefix("not run:") })
+        #expect(results.last?.hasSuffix("rounds left: 2") == true)
     }
 
     @Test func aGuideFinishesInItsOriginalProjectAfterSwitchingProjects() async throws {

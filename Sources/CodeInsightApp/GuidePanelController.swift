@@ -40,6 +40,9 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     private let actionButton = NSButton()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
     private let settingsButton = NSButton()
+    private let draftButton = NSButton()
+    /// The page shows the failed run's last draft instead of the saved guide.
+    private var showsDraft = false
     private var webView: WKWebView!
     private var shownFile: (url: URL?, snapshot: SnapshotID?)?
     private var renderedKey: String?
@@ -93,7 +96,11 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         settingsButton.controlSize = .small
         settingsButton.target = self
         settingsButton.action = #selector(showSettings(_:))
-        let statusRow = NSStackView(views: [statusLabel, settingsButton])
+        draftButton.bezelStyle = .rounded
+        draftButton.controlSize = .small
+        draftButton.target = self
+        draftButton.action = #selector(toggleDraft(_:))
+        let statusRow = NSStackView(views: [statusLabel, settingsButton, draftButton])
         statusRow.orientation = .vertical
         statusRow.alignment = .leading
         statusRow.spacing = 6
@@ -248,6 +255,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             _ = guides.guide
             _ = guides.isStale
             _ = guides.state
+            _ = guides.rejectedDraft
             _ = guides.steps
             _ = guides.runningStep
             _ = guides.runningPath
@@ -315,7 +323,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 status = localizedFormat("guide.otherFile", (other as NSString).lastPathComponent)
             } else if guides.statePath == path, case .failed(let message) = guides.state {
                 let reason = switch message {
-                case "roundLimit": localizedFormat("ai.error.roundLimit", AIGuide.maxRounds)
+                case "roundLimit": localizedFormat("ai.error.roundLimit", AIConversationModel.maxRounds)
                 case "contextLimit": localized("ai.error.contextLimit")
                 case "noDraft": localized("guide.error.noDraft")
                 case "withheldFile": localized("guide.error.withheldFile")
@@ -339,6 +347,11 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         statusLabel.stringValue = status ?? ""
         statusLabel.superview?.isHidden = status == nil
         settingsButton.isHidden = !showsSettings
+        let rejected = blocker == nil ? guides.rejectedDraft : nil
+        if rejected == nil { showsDraft = false }
+        draftButton.isHidden = rejected == nil
+        draftButton.title = showsDraft
+            ? localized("guide.draft.hide") : localizedFormat("guide.draft.show", rejected?.problems.count ?? 0)
 
         if runningHere { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         let title: String
@@ -368,21 +381,24 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     /// Rebuilds the page only when the guide or the theme changed.
     private func render() {
         let guide = guides.guide
-        let key = guide.map { "\($0.path)|\($0.createdAt.timeIntervalSince1970)" } ?? ""
+        let rejected = showsDraft ? guides.rejectedDraft : nil
+        let key = rejected.map { "draft|\(guides.path ?? "")|\($0.draft.hashValue)" }
+            ?? guide.map { "\($0.path)|\($0.createdAt.timeIntervalSince1970)" } ?? ""
         guard key != renderedKey else { return }
         renderedKey = key
-        guard let guide, let snapshot = guides.snapshot else {
+        guard let path = rejected == nil ? guide?.path : guides.path, let text = rejected?.draft ?? guide?.draft,
+              let snapshot = guides.snapshot else {
             webView.loadHTMLString("", baseURL: nil)
             return
         }
-        let file = try? GuideFile(path: guide.path, in: snapshot)
-        let draft = file.map { GuideDraft.check(guide.draft, in: $0).draft }
+        let file = try? GuideFile(path: path, in: snapshot)
+        let draft = file.map { GuideDraft.check(text, in: $0).draft }
         var html = ""
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             html = draft.map {
                 GuideHTML.page($0, resolve: { text in
                     if case .target(let target) = file?.resolve(text) { target } else { nil }
-                }, theme: theme)
+                }, theme: theme, problems: rejected?.problems ?? [])
             } ?? ""
         }
         webView.loadHTMLString(html, baseURL: nil)
@@ -399,6 +415,11 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     }
 
     @objc private func showSettings(_ sender: Any?) { onShowSettings?() }
+
+    @objc private func toggleDraft(_ sender: Any?) {
+        showsDraft.toggle()
+        update()
+    }
 
     nonisolated func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let body = message.body as? [String: Any]

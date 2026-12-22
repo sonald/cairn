@@ -1,12 +1,19 @@
 import CProcessGuard
 import Foundation
 
+/// What one model round used, as the provider reports it (all 0 when it does
+/// not). `input` counts everything sent, history and `cached` part included.
+public struct AIRoundUsage: Equatable, Sendable {
+    public var input = 0
+    public var cached = 0
+    public var output = 0
+}
+
 /// What the helper reports about one conversation.
 public enum AIHelperEvent: Sendable {
     case text(String)
     case reasoning(String)
-    /// `inputTokens`: what the round sent, history included.
-    case toolCalls([AIToolCall], inputTokens: Int)
+    case toolCalls([AIToolCall], usage: AIRoundUsage)
     case done(inputTokens: Int, outputTokens: Int)
     /// The answer to a model list request.
     case models([String])
@@ -135,7 +142,10 @@ public final class AIHelper: @unchecked Sendable {
                 } ?? Data("{}".utf8)
                 return AIToolCall(callID: id, name: name, arguments: arguments)
             }
-            return .toolCalls(calls, inputTokens: (object["input_tokens"] as? NSNumber)?.intValue ?? 0)
+            return .toolCalls(calls, usage: AIRoundUsage(
+                input: (object["input_tokens"] as? NSNumber)?.intValue ?? 0,
+                cached: (object["cached_tokens"] as? NSNumber)?.intValue ?? 0,
+                output: (object["output_tokens"] as? NSNumber)?.intValue ?? 0))
         default: return nil
         }
     }
