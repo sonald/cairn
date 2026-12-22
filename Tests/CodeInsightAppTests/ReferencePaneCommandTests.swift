@@ -258,4 +258,12 @@ func browseOnlyProjectsOfferNoComparisonAndWarnAboutReadingSets() async throws {
     controller.openFrozenSet("Set", [], [])
     #expect(model.tabStrip.readingSetCount == 1)
     #expect(controller.selfTestIndexStatusText.contains(localized("readingSet.browseOnly")))
+
+    let (analyzedRoot, _, analyzed) = try await referenceCommandWindow(["main.rs": "fn main() {}\n"])
+    defer {
+        analyzed.close()
+        try? FileManager.default.removeItem(at: analyzedRoot)
+    }
+    analyzed.applyPanelPreset(.compare)
+    #expect(analyzed.selfTestPanelPreset == .compare)
 }
