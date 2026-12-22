@@ -80,6 +80,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     /// into every window's model (§8.2/§8.3).
     private let sharedTrustRegistry: TrustRegistry
     private let sharedCheckoutStore: CheckoutStore
+    private var trustFileFollower: Task<Void, Never>?
+    /// The latest revoke or trust file change; each waits for the one before,
+    /// so the change this app's own revoke made finds its servers stopped.
+    private var trustWork: Task<Void, Never>?
     // Launch Services open requests (§5.2): queued until launch finished;
     // processed strictly serially afterwards.
     private(set) var pendingOpenURLs: [URL] = []
@@ -134,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
 
     func applicationDidBecomeActive(_ notification: Notification) {
         ReaderFontResolver.shared.refreshIfNeeded()
+        if launchFinished { followTrustFile() }
     }
 
     /// Normal application entry point; tests override storage locations only.
@@ -212,6 +217,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }
 
     deinit {
+        trustFileFollower?.cancel()
         NotificationCenter.default.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         if let wrapKeyMonitor { NSEvent.removeMonitor(wrapKeyMonitor) }
@@ -225,6 +231,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        followTrustFile()
         if !receivedExplicitOpenRequest {
             launch(offscreen: false)
         } else {
@@ -1040,6 +1047,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     /// and refreshes all surfaces. The registry goes first: a window that
     /// opens the project after the loop below then reads it as untrusted.
     private func revokeRepositoryTrustAppLevel(_ repositoryURL: URL) async {
+        await enqueueTrustWork { [weak self] in
+            await self?.performTrustRevoke(repositoryURL)
+        }.value
+    }
+
+    private func enqueueTrustWork(
+        _ work: @escaping @MainActor () async -> Void
+    ) -> Task<Void, Never> {
+        let previous = trustWork
+        let task = Task { @MainActor in
+            await previous?.value
+            await work()
+        }
+        trustWork = task
+        return task
+    }
+
+    /// Applies what other Cairn processes write to the shared trust file. A watch
+    /// that could not start is tried again when the app becomes active.
+    func followTrustFile() {
+        guard trustFileFollower == nil else { return }
+        let changes = sharedTrustRegistry.changes()
+        trustFileFollower = Task { @MainActor [weak self] in
+            // The file may have changed before this watch started.
+            await self?.enqueueTrustFile().value
+            for await _ in changes {
+                await self?.enqueueTrustFile().value
+            }
+            self?.trustFileFollower = nil
+        }
+    }
+
+    private func enqueueTrustFile() -> Task<Void, Never> {
+        enqueueTrustWork { [weak self] in await self?.applyTrustFile() }
+    }
+
+    /// Restarts in Safe mode what still runs with trust the file no longer
+    /// grants, and refreshes every trust list.
+    private func applyTrustFile() async {
+        for controller in projectWindows where !controller.isClosing {
+            if await controller.model.exactCoordinator.stopRevokedWork(),
+               !controller.isClosing {
+                controller.model.restartExactAnalysis()
+            }
+        }
+        await trustListModel.refresh(from: sharedTrustRegistry)
+    }
+
+    private func performTrustRevoke(_ repositoryURL: URL) async {
         do {
             let canonical = repositoryURL.resolvingSymlinksInPath()
                 .standardizedFileURL.path

@@ -13,7 +13,7 @@ private func appServicesMakeGitProject(at project: URL) throws {
     try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
     try "fn alpha() {}\n".write(to: project.appendingPathComponent("lib.rs"), atomically: true, encoding: .utf8)
     for arguments in [
-        ["init", "-q"], ["add", "lib.rs"],
+        ["init", "-q"], ["add", "-A"],
         ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "fixture"],
     ] {
         let process = Process()
@@ -114,6 +114,56 @@ func existingAppSettingsRefreshesSharedTrustOnEveryOpen() async throws {
     delegate.showSettings(nil)
     #expect(delegate.settingsWindowController === original)
     #expect(await appServicesEventually { delegate.trustListModel.repositories.count == 2 })
+}
+
+/// Another registry on the same file stands for another Cairn process.
+@MainActor
+@Test
+func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("AppFollowTrust-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let project = root.appendingPathComponent("project")
+    // A Rust project needs a manifest before its server can start.
+    try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+    try Data("[package]\nname='follow-trust'\nversion='0.1.0'\n".utf8)
+        .write(to: project.appendingPathComponent("Cargo.toml"))
+    try appServicesMakeGitProject(at: project)
+    let trustFile = root.appendingPathComponent("trust.json")
+    let otherProcess = TrustRegistry(fileURL: trustFile)
+    try await otherProcess.grant(project, mode: .trusted)
+    let registry = TrustRegistry(fileURL: trustFile)
+    let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
+    let coordinator = ExactCoordinator(
+        providerFactory: { _ in InProcessExactProvider(location: nil) },
+        sandboxAvailable: { true },
+        trustRegistry: registry,
+        checkoutStore: store
+    )
+    let model = AppModel(
+        sessionURL: root.appendingPathComponent("session.json"),
+        exactCoordinator: coordinator
+    )
+    let delegate = AppDelegate(
+        startedAt: .now, model: model,
+        sharedTrustRegistry: registry, sharedCheckoutStore: store
+    )
+    let controller = MainWindowController(model: model, settings: ReaderSettings(), offscreen: true)
+    delegate.registerProjectWindow(controller)
+    delegate.followTrustFile()
+    defer { controller.window?.orderOut(nil); coordinator.shutdown() }
+    await model.openProject(root: project).value
+    try #require(await appServicesEventually {
+        coordinator.readiness == .ready && coordinator.trustMode == .trusted
+    })
+    try #require(await appServicesEventually { delegate.trustListModel.repositories.count == 1 })
+
+    try await otherProcess.revoke(project)
+    #expect(await appServicesEventually {
+        coordinator.readiness == .ready && coordinator.trustMode == .safe
+    })
+    #expect(await appServicesEventually { delegate.trustListModel.repositories.isEmpty })
+    await coordinator.shutdownAndWait()
 }
 
 @MainActor

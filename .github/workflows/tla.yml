@@ -9,6 +9,7 @@ on:
       - 'scripts/ci.sh'
       - '.github/workflows/tla.yml'
       - 'Helpers/cairn-ai/src/main.rs'
+      - 'Sources/CodeInsightAI/AIHelper.swift'
       - 'Sources/CodeInsightAI/AIRun.swift'
       - 'Sources/CodeInsightAppModel/ExactCoordinator.swift'
       - 'Sources/CodeInsightExact/LSP.swift'

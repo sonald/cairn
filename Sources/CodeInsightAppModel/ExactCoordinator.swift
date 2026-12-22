@@ -394,6 +394,12 @@ public final class ExactCoordinator {
     @ObservationIgnored private var expectedGeneration: UInt64 = 0
     @ObservationIgnored private var closeTask: Task<Void, Never>?
     @ObservationIgnored private var restartTasks: [UUID: Task<Void, Never>] = [:]
+    /// Repositories of prepares in flight that the registry answered with
+    /// trust; their servers reach `slots` only when the prepare ends.
+    @ObservationIgnored private var trustedPrepares: [UUID: String] = [:]
+    /// Advances when the registry's file changed, so a prepare whose query
+    /// the change overtook asks again.
+    @ObservationIgnored private var trustVersion: UInt64 = 0
 
     public init(
         providerFactory: ProviderFactory? = nil,
@@ -786,7 +792,6 @@ public final class ExactCoordinator {
         let providerFactory = providerFactory
         let snapshotFactory = snapshotFactory
         let sandboxAvailable = sandboxAvailable
-        let trustRegistry = trustRegistry
         let checkoutStore = checkoutStore
         let checkoutOwner = checkoutOwner
         prepareRoot = root
@@ -802,14 +807,18 @@ public final class ExactCoordinator {
             let currentEpoch = currentEpoch
             let generation = generation
             guard self.epoch == currentEpoch else { return }
-            let trustMode = await trustRegistry.query(root) ?? .safe
-            let trustedRepositories = await trustRegistry.trustedRepositories()
+            let (trustMode, trustedRepositories) = await self.queryTrust(root)
             guard self.epoch == currentEpoch,
                   self.expectedGeneration == generation,
                   !Task.isCancelled
             else { return }
             self.trustedRepositories = trustedRepositories
             self.trustMode = trustMode
+            let trustedPrepare = UUID()
+            if trustMode == .trusted {
+                self.trustedPrepares[trustedPrepare] = Self.canonicalRepositoryPath(root)
+            }
+            defer { self.trustedPrepares[trustedPrepare] = nil }
             guard trustMode != .safe || remote != nil || sandboxAvailable() else {
                 self.readiness = .off(localized("model.exact.sandboxMissing"))
                 self.prepareTask = nil
@@ -1194,6 +1203,17 @@ public final class ExactCoordinator {
         trustedRepositories = await trustRegistry.trustedRepositories()
     }
 
+    /// The registry's answer for `root`, asked again when its file changed
+    /// meanwhile: `stopRevokedWork` cannot see a prepare still asking.
+    private func queryTrust(_ root: URL) async -> (TrustMode, [TrustedRepository]) {
+        while true {
+            let version = trustVersion
+            let mode = await trustRegistry.query(root) ?? .safe
+            let repositories = await trustRegistry.trustedRepositories()
+            if version == trustVersion { return (mode, repositories) }
+        }
+    }
+
     public func grantTrust(
         _ repositoryURL: URL,
         grantedAt: Date = Date()
@@ -1217,6 +1237,24 @@ public final class ExactCoordinator {
         try await trustRegistry.revoke(repositoryURL)
         await stopWorkspaces(rootedAt: repositoryURL)
         await refreshTrust()
+    }
+
+    /// Stops the work that runs with trust the registry no longer grants,
+    /// because another Cairn process revoked it. Safe work keeps running.
+    /// Returns whether anything stopped.
+    public func stopRevokedWork() async -> Bool {
+        trustVersion &+= 1
+        await refreshTrust()
+        let granted = Set(trustedRepositories.map(\.path))
+        let inUse = slots.values.filter { $0.trustMode == .trusted }
+            .map { Self.canonicalRepositoryPath($0.workspaceRoot) }
+        let revoked = Set(inUse).union(trustedPrepares.values).subtracting(granted)
+        for path in revoked {
+            suspendedPrepares.insert(path)
+            defer { suspendedPrepares.remove(path) }
+            await stopWorkspaces(rootedAt: URL(fileURLWithPath: path, isDirectory: true))
+        }
+        return !revoked.isEmpty
     }
 
     /// Whether prepares for `repositoryURL` are currently suspended.
