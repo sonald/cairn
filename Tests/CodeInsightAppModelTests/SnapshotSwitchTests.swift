@@ -1671,6 +1671,56 @@ func switchingMainSnapshotClearsAndReleasesCompareSnapshot() async throws {
     #expect(retainedRight == nil)
 }
 
+/// A refresh keeps the chosen comparison: an installed one only redoes its
+/// diff against the new index, one still loading loads again.
+@MainActor
+@Test
+func refreshKeepsTheComparisonAndDiffsTheNewContent() async throws {
+    let root = try snapshotTemporaryProject(["main.rs": "fn current() {}\n"])
+    defer { try? FileManager.default.removeItem(at: root) }
+    let file = root.appendingPathComponent("main.rs")
+    let right = TestSnapshot(label: "C", files: ["main.rs": "fn previous() {}\n"])
+    let service = ControlledSnapshotIndexService(
+        worktreeSnapshot: TestSnapshot(label: "open", files: ["main.rs": "fn current() {}\n"]),
+        snapshots: ["C": right],
+        failedPrepare: ["broken"]
+    )
+    let model = AppModel(indexService: service)
+    await model.openProject(root: root).value
+    model.navigate(to: file)
+    model.selectCompareCommit("C")
+    #expect(await testWaitUntil("compare installed") { model.compare.diff?.hunks.isEmpty == false })
+
+    // The new worktree content equals the compared commit.
+    try snapshotWrite("fn previous() {}\n", to: file)
+    await service.setWorktreeSnapshot(TestSnapshot(label: "refresh", files: ["main.rs": "fn previous() {}\n"]))
+    model.refreshIndex(leaving: nil)
+    #expect(model.compare.rightRevision == "C")
+    #expect(model.compare.rightSnapshotID == right.snapshotID)
+    #expect(await testWaitUntil("refreshed diff") {
+        !model.isRefreshingIndex && model.compare.diff?.hunks.isEmpty == true
+    })
+
+    // Refreshing while the comparison still loads, even with a refresh that fails.
+    try snapshotWrite("fn current() {}\n", to: file)
+    model.selectCompareCommit("C")
+    #expect(model.compare.rightSnapshotID == nil)
+    await service.setWorktreeSnapshot(TestSnapshot(label: "broken", files: ["main.rs": "fn current() {}\n"]))
+    model.refreshIndex(leaving: nil)
+    #expect(await testWaitUntil("comparison after a failed refresh") {
+        !model.isRefreshingIndex && model.indexRefreshNotice != nil
+            && model.compare.rightSnapshotID == right.snapshotID
+            && model.compare.diff?.hunks.isEmpty == false
+    })
+
+    // A comparison the user closes stays closed.
+    model.clearCompare()
+    await service.setWorktreeSnapshot(TestSnapshot(label: "last", files: ["main.rs": "fn current() {}\n"]))
+    model.refreshIndex(leaving: nil)
+    #expect(await testWaitUntil("last refresh") { !model.isRefreshingIndex && model.indexRefreshNotice == nil })
+    #expect(model.compare.rightRevision == nil)
+}
+
 final class TestSnapshot: Snapshot, @unchecked Sendable {
     let label: String
     let snapshotID: SnapshotID

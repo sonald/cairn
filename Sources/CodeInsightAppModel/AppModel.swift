@@ -1652,6 +1652,8 @@ public final class AppModel {
         pathRules = rules
         indexService.setPathRules(rules)
         refreshIndex(leaving: current)
+        // The rules decide which files the compared commit has.
+        if let revision = compare.rightRevision { selectCompareCommit(revision) }
     }
 
     public func refreshIndex(leaving current: JumpRecord?) {
@@ -1661,12 +1663,17 @@ public final class AppModel {
         case .empty, .indexing, .failed: return
         }
         snapshotTask?.cancel()
-        compareSnapshotTask?.cancel()
         replayTask?.cancel()
         semanticValidationTask?.cancel()
-        compare.clear()
         generation &+= 1
         let refreshGeneration = generation
+        // The compared commit does not change under a refresh, so an installed
+        // comparison stays and only its diff is redone. One still loading, or
+        // failed, belongs to the old generation and loads again.
+        if let revision = compare.rightRevision, compare.rightSnapshotID == nil {
+            clearCompare()
+            selectCompareCommit(revision)
+        }
         isRefreshingIndex = true
         indexRefreshNotice = nil
         if refreshRestoreState == nil {
@@ -1762,6 +1769,7 @@ public final class AppModel {
         currentSnapshotID = restore.snapshotID
         projectSearch.setTextSnapshot(restore.textSnapshot)
         documentSource = restore.documentSource
+        updateCompareFile()
         staleIndexNotice = restore.staleNotice
         if let session = restore.readySession {
             publishProjectState(.ready(
@@ -3174,6 +3182,7 @@ public final class AppModel {
                 LanguageMode.classify(path: $0, languages: projectLanguages) != nil
             }.count
         )
+        updateCompareFile()
         if pendingReplay == nil { navigationGeneration &+= 1 }
         staleIndexNotice = nil
         projectFailureReason = nil
@@ -3818,7 +3827,7 @@ public final class AppModel {
         )
     }
 
-    nonisolated private static func replayOffset(
+    nonisolated package static func replayOffset(
         _ record: JumpRecord,
         document: ReaderDocument,
         tier: FileTier
