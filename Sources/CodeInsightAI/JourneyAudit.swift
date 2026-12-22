@@ -20,14 +20,20 @@ package func evaluateAnswer(_ prompt: String, helper: AIHelper, directory: URL) 
                  "text": prompt])
     var text = ""
     let file = directory.appendingPathComponent("judge-raw.txt")
+    func save(_ usage: AIRoundUsage) throws {
+        try JSONEncoder().encode(["input": usage.input, "output": usage.output])
+            .write(to: directory.appendingPathComponent("judge-usage.json"), options: .atomic)
+    }
     for await event in events {
         switch event {
         case .text(let delta): text += delta
         case .done(let usage):
             try Data(text.utf8).write(to: file, options: .atomic)
-            try JSONEncoder().encode(["input": usage.input, "output": usage.output]).write(to: directory.appendingPathComponent("judge-usage.json"), options: .atomic)
+            try save(usage)
             return
-        case .failed(let message):
+        case .failed(let message, let usage):
+            // A reply cut off at the output limit was paid for.
+            if usage != AIRoundUsage() { try save(usage) }
             if ["subscription_sharing_usage_limit_exceeded","401","403","429"].contains(where: message.contains) {
                 throw CocoaError(.userCancelled)
             }

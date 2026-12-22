@@ -3360,10 +3360,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    /// The reference pane stays on its file while versions change under it,
+    /// The right-hand reader shows the file at whatever version is picked,
     /// so there a missing file is a fact about the version.
     private func openFailureText(_ file: URL, _ error: any Error) -> String {
-        let missing = isReferenceMode && (error as? CocoaError)?.code == .fileReadNoSuchFile
+        let missing = showsCompareControls && (error as? CocoaError)?.code == .fileReadNoSuchFile
         return localizedFormat(missing ? "main.split.missing" : "main.open.failure", file.lastPathComponent)
     }
 

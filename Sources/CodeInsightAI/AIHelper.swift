@@ -7,6 +7,12 @@ public struct AIRoundUsage: Equatable, Sendable {
     public var input = 0
     public var cached = 0
     public var output = 0
+
+    public init(input: Int = 0, cached: Int = 0, output: Int = 0) {
+        self.input = input
+        self.cached = cached
+        self.output = output
+    }
 }
 
 /// What the helper reports about one conversation.
@@ -17,7 +23,9 @@ public enum AIHelperEvent: Sendable {
     case done(usage: AIRoundUsage)
     /// The answer to a model list request.
     case models([String])
-    case failed(String)
+    /// `usage` is what a reply cut off at the output limit used; other
+    /// failures report none.
+    case failed(String, usage: AIRoundUsage = AIRoundUsage())
 }
 
 /// The `cairn-ai` helper process: one per app, started on the first question.
@@ -135,7 +143,7 @@ public final class AIHelper: @unchecked Sendable {
         case "reasoning": return .reasoning(object["delta"] as? String ?? "")
         case "done":
             return .done(usage: usage(object))
-        case "error": return .failed(object["message"] as? String ?? "")
+        case "error": return .failed(object["message"] as? String ?? "", usage: usage(object))
         case "models": return .models(object["models"] as? [String] ?? [])
         case "tool_calls":
             let calls = (object["calls"] as? [[String: Any]] ?? []).compactMap { call -> AIToolCall? in

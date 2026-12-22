@@ -532,6 +532,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         line.boxType = .separator
         line.heightAnchor.constraint(equalToConstant: 1).isActive = true
         divider.orientation = .horizontal
+        // The separator has no width of its own; only .fill stretches it.
+        divider.distribution = .fill
         divider.addArrangedSubview(dividerLabel)
         divider.addArrangedSubview(line)
         for view in [divider, selection, question, activityRow, steps, answer, status, collect] as [NSView] {

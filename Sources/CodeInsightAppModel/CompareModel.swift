@@ -59,7 +59,11 @@ public final class CompareModel {
             guard let path = Self.relativePath(of: file, under: root) else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
-            return try snapshot.readBytes(path: path)
+            do {
+                return try snapshot.readBytes(path: path)
+            } catch GitError.missingPath {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
         }
         isLoading = false
         errorMessage = nil
