@@ -107,13 +107,14 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
         hover.mouseMoved(with: event)
     }
-    try move(NSPoint(x: 130, y: row.rect.midY))
-    try await Task.sleep(for: .milliseconds(460))
-    try await capture("clock")
+    // The hover's own delays run on the same busy main actor as this test, so
+    // wait for what they show rather than for a fixed time a little longer.
     let clock = try #require(hover.subviews.first { $0.accessibilityIdentifier() == "arch.hover.clock" })
-    try #require(!clock.isHidden)
+    try move(NSPoint(x: 130, y: row.rect.midY))
+    try #require(await mainWindowWaitUntil(!clock.isHidden))
+    try await capture("clock")
     try move(NSPoint(x: 12, y: row.rect.midY))
-    try await Task.sleep(for: .milliseconds(300))
+    try #require(await mainWindowWaitUntil(hover.subviews.contains { !$0.isHidden && !($0 is NSButton) }))
     try await capture("scope")
     let menu = try #require(hover.subviews.first { !$0.isHidden && !($0 is NSButton) })
     let choices = menu.subviews.compactMap { $0 as? NSButton }
