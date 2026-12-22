@@ -130,6 +130,47 @@ struct AIConversationTests {
         #expect(messages.filter { $0["role"] as? String == "user" }.count == 1)
     }
 
+    /// A question from the code: the answer so far stays to be read, the
+    /// model starts without it, and each turn keeps the snapshot it read.
+    @Test func aNewConversationKeepsTheEarlierTurnsButNotTheirContext() async throws {
+        let provider = try FakeProvider(replies: [.init(body: FakeProvider.fixture("openai-2-answer"), hangAfterEvents: 8)])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        f.model.ask("first question", snapshot: f.snapshot)
+        try await waitUntil { f.model.turns.last?.state == .answering }
+        let partial = f.model.turns[0].answer
+        let earlierRound = f.model.run.round
+        #expect(!partial.isEmpty)
+
+        provider.enqueue(.init(body: FakeProvider.fixture("openai-2-answer")))
+        let commit = AISnapshot(root: f.snapshot.root, revision: "abc1234", id: nil, files: ["a.txt"], source: nil, sessions: [])
+        f.model.ask("second question", about: .init(path: "a.txt", startLine: 1, endLine: 1, text: "alpha"),
+                    newConversation: true, snapshot: commit)
+        f.model.run.handle(.text("late"), round: earlierRound)
+        try await waitUntil { !f.model.isRunning }
+
+        #expect(f.model.turns.map(\.state) == [.cancelled, .done])
+        #expect(f.model.turns[0].answer == partial)
+        #expect(!f.model.turns[1].answer.contains("late"))
+        #expect(f.model.turns.map(\.startsConversation) == [true, true])
+        #expect(f.model.turns.map(\.snapshot.revision) == [nil, "abc1234"])
+        #expect(f.model.snapshot?.revision == "abc1234")
+        let sent = String(describing: try #require(provider.requests.last?.json["messages"]))
+        #expect(sent.contains("second question") && !sent.contains("first question"))
+
+        // Typing in the panel goes on with the newer one.
+        provider.enqueue(.init(body: FakeProvider.fixture("openai-2-answer")))
+        f.model.ask("third question", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        #expect(f.model.turns.last?.startsConversation == false)
+        #expect(f.model.turns.last?.snapshot.revision == "abc1234")
+        let followUp = String(describing: try #require(provider.requests.last?.json["messages"]))
+        #expect(followUp.contains("second question") && !followUp.contains("first question"))
+
+        f.model.reset()
+        #expect(f.model.turns.isEmpty && f.model.snapshot == nil)
+    }
+
     @Test func helperExitFailsTheRoundAndTheNextQuestionStartsAnotherHelper() async throws {
         let provider = try FakeProvider(replies: [.init(body: FakeProvider.fixture("openai-2-answer"), hangAfterEvents: 8)])
         defer { provider.stop() }

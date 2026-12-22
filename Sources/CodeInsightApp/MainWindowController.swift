@@ -704,7 +704,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guideController.onAsk = { [weak self] question in
             guard let self else { return }
             revealAIPanel()
-            aiController.ask(question)
+            aiController.ask(question, newConversation: true)
         }
         guideController.onOpen = { [weak self] url, start, end, playing in
             guard let self else { return }

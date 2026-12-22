@@ -6,9 +6,10 @@ import CodeInsightReaderUI
 import Observation
 
 /// The AI panel: a conversation about the snapshot, one question after
-/// another. Under each question is one line for the reading (the current
-/// step, then a summary; it unfolds into the steps, whose code opens) and
-/// the answer, whose citations open the code.
+/// another. A question asked from the code starts another conversation below
+/// a divider; the earlier ones stay to be read. Under each question is one
+/// line for the reading (the current step, then a summary; it unfolds into
+/// the steps, whose code opens) and the answer, whose citations open the code.
 @MainActor
 final class AIPanelController: NSViewController, NSTextViewDelegate {
     let conversation: AIConversationModel
@@ -248,20 +249,20 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         for (index, turn) in turns.enumerated() {
             if index == turnViews.count {
                 let view = AITurnView(theme: theme)
-                view.onOpen = { [weak self] path, line in self?.open(path: path, line: line) }
-                view.onOpenEvidence = { [weak self] evidence in self?.open(evidence) }
+                view.onOpen = { [weak self] path, line in self?.open(path: path, line: line, turn: index) }
+                view.onOpenEvidence = { [weak self] evidence in self?.open(evidence, turn: index) }
                 view.onCollect = { [weak self] turn in
                     guard let self, conversation.snapshot?.root.standardizedFileURL == appModel.projectRoot?.standardizedFileURL,
                           conversation.turns.contains(where: { $0.id == turn.id && $0.startedAt == turn.startedAt })
                     else { return }
                     onCollect?(turn)
                 }
-                view.onLink = { [weak self] url in self?.openLink(url) }
+                view.onLink = { [weak self] url in self?.openLink(url, turn: index) }
                 turnsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: turnsStack.widthAnchor, constant: -24).isActive = true
                 turnViews.append(view)
             }
-            turnViews[index].show(turn, snapshot: conversation.snapshot)
+            turnViews[index].show(turn, divided: index > 0 && turn.startsConversation)
         }
         // Only an empty panel explains what is missing; checking is not free.
         if turns.isEmpty || placeholder.superview != nil { updatePlaceholder(isEmpty: turns.isEmpty) }
@@ -275,7 +276,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         let settings = AIProviderSettings.load()
         var parts: [String] = []
         if let snapshot = conversation.snapshot {
-            parts.append(snapshot.revision.map { String($0.prefix(7)) } ?? localized("ai.snapshot.worktree"))
+            parts.append(AITurnView.name(of: snapshot))
         }
         if !settings.model.isEmpty { parts.append(settings.model) }
         // Requests count against the plan; say so where the model is named.
@@ -338,19 +339,21 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     // MARK: Asking
 
-    /// Asks `question` (or what is typed). A question about a selection
-    /// starts a new conversation.
-    func ask(_ question: String? = nil, about selection: AIConversationModel.Selection? = nil) {
+    /// Asks `question` (or what is typed). One about a selection always
+    /// starts a new conversation: it brings its own code, on the snapshot
+    /// showing now.
+    func ask(_ question: String? = nil, about selection: AIConversationModel.Selection? = nil,
+             newConversation: Bool = false) {
         let text = (question ?? input.string).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard conversation.blocker(project: appModel.projectRoot) == nil else {
             update()
             return
         }
-        if selection != nil { conversation.reset() }
         if question == nil { input.string = "" }
         input.didChangeText()
-        conversation.ask(text, about: selection, snapshot: AISnapshot(model: appModel))
+        conversation.ask(text, about: selection, newConversation: newConversation || selection != nil,
+                         snapshot: AISnapshot(model: appModel))
         update()
         scrollToBottom()
     }
@@ -368,27 +371,31 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     // MARK: Opening code
 
-    /// Offsets are from the conversation's snapshot; after a switch to
-    /// another one the file opens without them.
-    private var offsetsApply: Bool { conversation.snapshot?.id == appModel.currentSnapshotID }
+    private func snapshot(ofTurn index: Int) -> AISnapshot? {
+        conversation.turns.indices.contains(index) ? conversation.turns[index].snapshot : nil
+    }
 
-    private func open(_ evidence: AIEvidence) {
-        guard let snapshot = conversation.snapshot else { return }
-        onOpen?(snapshot.url(of: evidence.path), offsetsApply ? evidence.byteOffset : nil)
+    /// Offsets are from the snapshot the turn read; while another one is
+    /// showing the file opens without them.
+    private func offsetsApply(to snapshot: AISnapshot) -> Bool { snapshot.id == appModel.currentSnapshotID }
+
+    private func open(_ evidence: AIEvidence, turn: Int) {
+        guard let snapshot = snapshot(ofTurn: turn) else { return }
+        onOpen?(snapshot.url(of: evidence.path), offsetsApply(to: snapshot) ? evidence.byteOffset : nil)
     }
 
     /// Links in the answer are the model's text: only snapshot files open.
-    private func open(path: String, line: Int?) {
-        guard let snapshot = conversation.snapshot, let path = snapshot.resolve(cited: path) else { return }
-        let offset = line.flatMap { offsetsApply ? snapshot.byteOffset(of: path, line: $0) : nil }
+    private func open(path: String, line: Int?, turn: Int) {
+        guard let snapshot = snapshot(ofTurn: turn), let path = snapshot.resolve(cited: path) else { return }
+        let offset = line.flatMap { offsetsApply(to: snapshot) ? snapshot.byteOffset(of: path, line: $0) : nil }
         onOpen?(snapshot.url(of: path), offset)
     }
 
-    private func openLink(_ url: URL) {
+    private func openLink(_ url: URL, turn: Int) {
         if url.scheme == "https" || url.scheme == "http" {
             NSWorkspace.shared.open(url)
         } else if let cited = Self.citation(in: url) {
-            open(path: cited.path, line: cited.line)
+            open(path: cited.path, line: cited.line, turn: turn)
         }
     }
 
@@ -421,6 +428,9 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     }
 
     private let question = NSTextField(wrappingLabelWithString: "")
+    /// Above the first question of a conversation that follows another.
+    private let divider = NSStackView()
+    private let dividerLabel = NSTextField(labelWithString: "")
     /// The selection a question was asked about; opens it.
     private let selection = NSButton()
     private var shownSelection: AIConversationModel.Selection?
@@ -484,7 +494,15 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         collect.target = self
         collect.action = #selector(collectAnswer)
         collect.controlSize = .small
-        for view in [selection, question, activityRow, steps, answer, status, collect] as [NSView] {
+        dividerLabel.font = .systemFont(ofSize: 11)
+        dividerLabel.setContentHuggingPriority(.required, for: .horizontal)
+        let line = NSBox()
+        line.boxType = .separator
+        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        divider.orientation = .horizontal
+        divider.addArrangedSubview(dividerLabel)
+        divider.addArrangedSubview(line)
+        for view in [divider, selection, question, activityRow, steps, answer, status, collect] as [NSView] {
             addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
@@ -513,7 +531,14 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         onOpen?(shownSelection.path, shownSelection.startLine)
     }
 
-    func show(_ turn: AIConversationModel.Turn, snapshot: AISnapshot?) {
+    static func name(of snapshot: AISnapshot) -> String {
+        snapshot.revision.map { String($0.prefix(7)) } ?? localized("ai.snapshot.worktree")
+    }
+
+    func show(_ turn: AIConversationModel.Turn, divided: Bool) {
+        divider.isHidden = !divided
+        dividerLabel.stringValue = localized("ai.new") + " · " + Self.name(of: turn.snapshot)
+        dividerLabel.textColor = theme.chromeSecondaryColor
         completedTurn = turn.state == .done && !turn.answer.isEmpty ? turn : nil
         collect.isHidden = completedTurn == nil
         shownSelection = turn.selection
@@ -538,7 +563,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
                 theme: theme, baseURL: nil, bodyPointSize: 13, compactHeadings: true, loadsImages: false
             ).render(turn.answer) ?? NSAttributedString(string: turn.answer)
             let linked = NSMutableAttributedString(attributedString: rendered)
-            if let snapshot { Self.linkCitations(in: linked, snapshot: snapshot, color: theme.accentColor) }
+            Self.linkCitations(in: linked, snapshot: turn.snapshot, color: theme.accentColor)
             answer.textStorage?.setAttributedString(linked)
             answer.invalidateIntrinsicContentSize()
         }
