@@ -764,17 +764,17 @@ private func browsingFixture() async throws -> (root: URL, model: AppModel, star
 
 /// An arrow key previewing `name` from a list; `leaving` is the reader's place.
 private func browse(
-    _ root: URL, _ name: String, cause: NavigationCause = .search, contentID: ContentID? = nil
+    _ root: URL, _ name: String, in list: BrowsedList = .searchResults, contentID: ContentID? = nil
 ) -> NavigationRequest {
     NavigationRequest(
         destination: SourceDestination(
             file: root.appendingPathComponent(name),
-            byteOffset: cause == .fileSelection ? nil : 3,
+            byteOffset: list == .files ? nil : 3,
             expectedContentID: contentID
         ),
-        cause: cause,
-        policy: cause == .fileSelection ? .passive : .explicitSemantic,
-        isBrowsing: true
+        cause: list == .files ? .fileSelection : .search,
+        policy: list == .files ? .passive : .explicitSemantic,
+        browsing: list
     )
 }
 
@@ -824,6 +824,11 @@ func browsingStartsAgainAfterTheReaderOrAnotherJump() async throws {
     model.navigate(browse(root, "a.rs"), leaving: c)
     #expect(model.navigationHistory.records == [start, a, b, c])
     #expect(model.readingTrail.edges.count == 4)
+
+    // Another list is another run, though both are searches.
+    model.navigate(browse(root, "b.rs", in: .symbols), leaving: a)
+    #expect(model.navigationHistory.records == [start, a, b, c, a])
+    #expect(model.readingTrail.edges.count == 5)
 }
 
 /// The file tree leaves no Trail nodes, so browsing on in the search results
@@ -837,8 +842,8 @@ func browsingTheFileTreeLeavesTheTrailAlone() async throws {
     let visit = try #require(model.readingTrail.activeNodeID)
     let nodes = model.readingTrail.nodes.count
 
-    model.navigate(browse(root, "b.rs", cause: .fileSelection), leaving: jumpRecord("a.rs", offset: 3))
-    model.navigate(browse(root, "c.rs", cause: .fileSelection), leaving: jumpRecord("b.rs", offset: 0))
+    model.navigate(browse(root, "b.rs", in: .files), leaving: jumpRecord("a.rs", offset: 3))
+    model.navigate(browse(root, "c.rs", in: .files), leaving: jumpRecord("b.rs", offset: 0))
     #expect(model.navigationHistory.records == [start, jumpRecord("a.rs", offset: 3)])
     #expect(model.readingTrail.nodes.count == nodes)
 

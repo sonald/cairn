@@ -346,10 +346,10 @@ public final class AppModel {
     /// when it starts, but only bumps `navigationGeneration` once it lands,
     /// so the reader never re-follows the old selection in between.
     @ObservationIgnored private var navigationToken: UInt64 = 0
-    /// Where browsing a list last landed. The next browse of the same kind
+    /// Where browsing a list last landed. The next browse of the same list
     /// goes on with it while nothing else has navigated since.
     @ObservationIgnored private var browseLanding: (
-        cause: NavigationCause, token: UInt64, trailNodeID: TrailNodeID?
+        list: BrowsedList, token: UInt64, trailNodeID: TrailNodeID?
     )?
     public private(set) var activeNavigationRequest: NavigationRequest?
     public private(set) var replayNotice: String?
@@ -1957,8 +1957,8 @@ public final class AppModel {
         // Decided here, not when the key is pressed: a jump still being
         // verified may be superseded, and the first one to land must be the
         // one that records where the reader came from.
-        let continuesBrowsing = request.isBrowsing
-            && browseLanding?.cause == request.cause
+        let continuesBrowsing = request.browsing != nil
+            && browseLanding?.list == request.browsing
             && browseLanding?.token == navigationToken
             && (!request.policy.recordInTrail || browseLanding?.trailNodeID == currentTrailNodeID)
         var browseNodeID = continuesBrowsing ? browseLanding?.trailNodeID : nil
@@ -1995,8 +1995,7 @@ public final class AppModel {
             request.destination.file,
             byteOffset: request.destination.byteOffset
         )
-        browseLanding = request.isBrowsing
-            ? (request.cause, navigationToken, browseNodeID) : nil
+        browseLanding = request.browsing.map { ($0, navigationToken, browseNodeID) }
     }
 
     /// The reader took over at the previewed place: browsing after this

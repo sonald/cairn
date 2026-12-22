@@ -587,27 +587,32 @@ public struct NavigationPolicy: Equatable, Sendable {
     )
 }
 
+/// The lists that preview each row the arrow keys reach.
+public enum BrowsedList: Sendable {
+    case files, outline, symbols, searchResults
+}
+
 public struct NavigationRequest: Sendable {
     public let destination: SourceDestination
     public let cause: NavigationCause
     public let policy: NavigationPolicy
     public let explanation: NavigationExplanation?
-    /// Arrow keys moving through a list that previews each row: a run of
-    /// these is one step in the history and one node in the Trail.
-    public let isBrowsing: Bool
+    /// The list the arrow keys are moving through, if any: a run of these in
+    /// one list is one step in the history and one node in the Trail.
+    public let browsing: BrowsedList?
 
     public init(
         destination: SourceDestination,
         cause: NavigationCause,
         policy: NavigationPolicy,
         explanation: NavigationExplanation? = nil,
-        isBrowsing: Bool = false
+        browsing: BrowsedList? = nil
     ) {
         self.destination = destination
         self.cause = cause
         self.policy = policy
         self.explanation = explanation
-        self.isBrowsing = isBrowsing
+        self.browsing = browsing
     }
 }
 
