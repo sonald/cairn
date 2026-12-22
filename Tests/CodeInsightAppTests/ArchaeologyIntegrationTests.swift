@@ -40,7 +40,7 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
         cleanup(&mut messages);
         assert!(messages.is_empty());
     }
-    """
+    """ + String(repeating: "\n// padding", count: 200)
     for (text, title) in [(source.replacingOccurrences(of: "while ", with: "if "), "Remove last empty message"),
                           (source, "Remove all trailing empty messages")] {
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -206,10 +206,10 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     // A jump inside the same file closes the annotation instead of being undone by it.
     controller.traceHistory()
     try await wait("arch.replay")
-    let declaration = try #require(source.range(of: "clears_all"))
-    let target = UInt32(source[..<declaration.lowerBound].utf8.count)
+    let target = UInt32(source.utf8.count - 3)
+    let last = source.utf8.count { $0 == 0x0A } + 1
     controller.selfTestNavigate(to: file, byteOffset: target)
     #expect(!view.subviews.contains { $0.accessibilityIdentifier() == "arch.workspace" })
     #expect(model.selectedByteOffset == target)
-    #expect(await mainWindowWaitUntil(controller.canTraceHistory))
+    #expect(await mainWindowWaitUntil(hover.context?()?.2.contains { $0.line == last } == true))
 }

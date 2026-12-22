@@ -4177,6 +4177,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func reveal(_ hunk: DiffCore.Hunk) {
+        archaeology?.dismiss()
         if let line = hunk.lines.first(where: {
             $0.kind != .context && $0.rightLine != nil
         })?.rightLine {
