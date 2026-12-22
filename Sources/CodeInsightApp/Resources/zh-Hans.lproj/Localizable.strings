@@ -313,7 +313,6 @@
 "panel.bookmark.openLine" = "打开行";
 "panel.bookmark.openProject" = "打开项目以查看书签";
 "panel.bookmark.rawExport" = "导出原始副本…";
-"panel.bookmark.readFailure" = "无法读取书签。原文件未修改。";
 "panel.bookmark.reanchor" = "重新定位";
 "panel.bookmark.saved" = "保存于 %@";
 "panel.bookmark.selectNote" = "选择书签以编辑笔记";
@@ -390,6 +389,7 @@
 "readingSet.expand" = "展开上下文";
 "readingSet.inferred" = "推断";
 "readingSet.add" = "添加到阅读集…";
+"readingSet.browseOnly" = "此项目不保存阅读会话，关闭窗口后阅读集会丢失。需要保留时选“文件 → 导出阅读数据…”。";
 "readingSet.up" = "上移";
 "readingSet.down" = "下移";
 "readingSet.confirmRemove" = "从阅读集中移除此项？";
@@ -705,6 +705,8 @@
 "settings.overviewChangeAge.help" = "竖条最右侧一条细列按 Git 最后改动时间着色：越近越深，橙色是未提交的改动。一年以前的改动不着色。";
 "settings.blockEndAnnotations" = "标注长代码块的结尾";
 "settings.blockEndAnnotations.help" = "Rust 和 TypeScript：块长 12 行以上时，在闭合的 } 后显示它属于哪个块。点击标注跳到块开头。";
+"settings.historyClock" = "在代码旁显示考古时钟";
+"settings.historyClock.help" = "指针停在代码行时显示时钟，点击打开代码考古。关闭后菜单和快捷键照常可用。";
 "settings.indentGuides" = "缩进参考线";
 "settings.indentGuides.help" = "在每个块的块头缩进处画一条虚线，光标所在的块颜色更深。指向虚线显示块头，点击跳到块头。";
 "settings.tabWidth" = "Tab 宽度：%lld";

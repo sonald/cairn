@@ -93,14 +93,13 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
             $0.displayText < $1.displayText
         }.map { " · \($0.displayText): \(counts[$0] ?? 0)" }.joined()
         statsLabel.toolTip = statsLabel.stringValue
-        let hasError = appModel.bookmarkModel.storageError != nil
-        errorLabel.stringValue = hasError
-            ? localized("panel.bookmark.readFailure")
-            : ""
-        errorLabel.isHidden = !hasError
-        exportButton.isHidden = !hasError
+        let message = appModel.bookmarkModel.storageMessage
+        let loadFailed = appModel.bookmarkModel.loadFailed
+        errorLabel.stringValue = message ?? ""
+        errorLabel.isHidden = message == nil
+        exportButton.isHidden = !loadFailed
         exportButton.isEnabled = appModel.bookmarkModel.rescueBytes != nil
-        emptyLabel.stringValue = if hasError {
+        emptyLabel.stringValue = if loadFailed {
             localized("panel.bookmark.unavailable")
         } else if root == nil {
             localized("panel.bookmark.openProject")

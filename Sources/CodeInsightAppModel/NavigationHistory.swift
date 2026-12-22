@@ -928,9 +928,11 @@ public final class NavigationHistory {
         goBack(from: NavigationRecord(jump: current))?.jump
     }
 
-    public func goBack(from current: NavigationRecord) -> NavigationRecord? {
+    /// `current` is nil when the reader shows no source position (a reading
+    /// set): it still goes back, and Forward keeps what it had.
+    public func goBack(from current: NavigationRecord?) -> NavigationRecord? {
         guard canGoBack else { return nil }
-        if cursor == records.count {
+        if let current, cursor == records.count {
             forwardRecord = current
         }
         cursor -= 1

@@ -403,6 +403,8 @@ private struct ReaderSettingsView: View {
                         .help(localized("settings.relativeLineNumbers.help"))
                     Toggle(localized("settings.hoverDocs"), isOn: $settings.hoverDocs)
                         .help(localized("settings.hoverDocs.help"))
+                    Toggle(localized("settings.historyClock"), isOn: $settings.historyClock)
+                        .help(localized("settings.historyClock.help"))
                     Toggle(localized("settings.blockEndAnnotations"), isOn: $settings.blockEndAnnotations)
                         .help(localized("settings.blockEndAnnotations.help"))
                     Toggle(localized("settings.indentGuides"), isOn: $settings.indentGuides)

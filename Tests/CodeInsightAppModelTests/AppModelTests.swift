@@ -88,6 +88,22 @@ func navigationHistoryBackAndForwardDoNotPush() {
 
 @MainActor
 @Test
+func navigationHistoryGoesBackWithoutACurrentRecord() {
+    let history = NavigationHistory()
+    let a = jumpRecord("a.rs", offset: 10)
+    let b = jumpRecord("b.rs", offset: 20)
+    history.push(a)
+    history.push(b)
+
+    #expect(history.goBack(from: nil)?.jump == b)
+    #expect(!history.canGoForward)
+    #expect(history.goBack(from: nil)?.jump == a)
+    #expect(history.goForward() == b)
+    #expect(history.records == [a, b])
+}
+
+@MainActor
+@Test
 func navigationReplayFallsBackToLineAndColumnAfterFileShrinks() async throws {
     let root = try temporaryProject([
         "a.rs": "first line\nsecond line is initially long\n",

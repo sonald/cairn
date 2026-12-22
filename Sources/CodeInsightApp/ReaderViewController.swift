@@ -341,6 +341,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     var onEditReadingSet: ((Int, Int?) -> Void)?
     var onTraceHistory: ((Int, String) -> Void)?
     private var historyHover: ArchaeologyHover?
+    private var showsHistoryClock = true
     var archaeologySurface: NSView { readerArea }
     var archaeologyScroll: NSScrollView? { scrollView }
     private var archaeologyBottom: NSLayoutConstraint?
@@ -805,12 +806,15 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         let hover = ArchaeologyHover(frame: readerArea.bounds)
         hover.autoresizingMask = [.width, .height]
         hover.context = { [weak self] in
-            guard let self, canTraceHistory?() == true, let displayedDocument, let displayedFile else { return nil }
+            // The question icon takes the same place at the left edge.
+            guard let self, showsHistoryClock, !textView.showsAskMarker,
+                  canTraceHistory?() == true, let displayedDocument, let displayedFile else { return nil }
             return (displayedDocument, displayedFile.lastPathComponent, textView.visibleSourceRows(in: readerArea))
         }
         hover.choose = { [weak self] line, scope in self?.onTraceHistory?(line, scope) }
         readerArea.addSubview(hover)
         historyHover = hover
+        textView.onAskMarkerShow = { [weak hover] in hover?.dismiss() }
         NotificationCenter.default.addObserver(hover, selector: #selector(ArchaeologyHover.viewportChanged(_:)),
                                                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
         focusBar.wantsLayer = true
@@ -1771,6 +1775,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         skeletonScrollView.backgroundColor = readerTheme.backgroundColor
         scoringIndicator.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
         skeletonSourceIcon.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
+        showsHistoryClock = settings.historyClock
+        if !showsHistoryClock { historyHover?.dismiss() }
         showsOverviewRuler = settings.overviewRuler
         updateOverviewRulerVisibility()
         readingSetView.apply(settings: settings)

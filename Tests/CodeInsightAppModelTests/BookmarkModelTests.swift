@@ -356,6 +356,7 @@ func bookmarkModelRetainsLoadRescueAndDirtyMemoryWhenPersistenceFails() throws {
     #expect(rescued.records.isEmpty)
     #expect(rescued.storageError == .corrupt)
     #expect(rescued.rescueBytes == corrupt)
+    #expect(rescued.storageMessage == localized("model.bookmark.readFailure"))
     let preserved = bookmarkPanelRecord(
         id: "00000000-0000-4000-8000-000000000109",
         path: "src/preserved.rs", symbolName: nil, note: "", updatedAt: .now
@@ -377,6 +378,7 @@ func bookmarkModelRetainsLoadRescueAndDirtyMemoryWhenPersistenceFails() throws {
     #expect(dirty.records == [record])
     #expect(dirty.isDirty)
     #expect(dirty.storageError == .writeFailed)
+    #expect(dirty.storageMessage == localized("model.bookmark.saveFailure"))
 }
 
 @MainActor
@@ -431,6 +433,9 @@ func bookmarkModelRejectsSemanticStoreFailuresWithoutKeepingInvalidMemory() thro
     #expect(model.toggle(overflow) == .rejected)
     #expect(model.records == existing)
     #expect(model.storageError == .tooManyRecords)
+    #expect(!model.loadFailed)
+    #expect(model.storageMessage
+        == localizedFormat("model.bookmark.full", Int64(BookmarkStore.maximumRecordCount)))
     #expect(!model.isDirty)
     #expect(try store.rawBytes() == bytes)
 
@@ -924,6 +929,15 @@ func appModelStrictSameSnapshotBookmarkNavigationUsesCapturedBytesExactlyOnce() 
     #expect(model.activeNavigationRequest?.cause == .historyReplay)
     #expect(sink.values.last?.0 == file.standardizedFileURL)
     #expect(sink.values.last?.1 == 0)
+
+    // A reading set is no source position: the bookmark opens, nothing is recorded.
+    #expect(model.openReadingSet(title: "Set", excerpts: []))
+    #expect(model.selectedFile == nil)
+    let records = model.navigationHistory.records
+    model.openStrictBookmark(record, leaving: nil)
+    #expect(model.selectedFile == file.standardizedFileURL)
+    #expect(model.selectedByteOffset == record.byteOffset)
+    #expect(model.navigationHistory.records == records)
 }
 
 @MainActor

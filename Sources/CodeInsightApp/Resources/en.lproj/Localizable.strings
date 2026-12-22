@@ -313,7 +313,6 @@
 "panel.bookmark.openLine" = "Open line";
 "panel.bookmark.openProject" = "Open a project to see its bookmarks";
 "panel.bookmark.rawExport" = "Export Raw Copy…";
-"panel.bookmark.readFailure" = "Bookmarks could not be read. The original file is unchanged.";
 "panel.bookmark.reanchor" = "Re-anchor";
 "panel.bookmark.saved" = "Saved at %@";
 "panel.bookmark.selectNote" = "Select a bookmark to edit its note";
@@ -390,6 +389,7 @@
 "readingSet.expand" = "Expand Context";
 "readingSet.inferred" = "INFERRED";
 "readingSet.add" = "Add to Reading Set…";
+"readingSet.browseOnly" = "This project’s reading session isn’t saved: the reading set is gone once you close the window. Choose File → Export Reading Data… to keep it.";
 "readingSet.up" = "Move up";
 "readingSet.down" = "Move down";
 "readingSet.confirmRemove" = "Remove this item from the reading set?";
@@ -705,6 +705,8 @@
 "settings.overviewChangeAge.help" = "A thin column at the strip’s right edge colors lines by their last Git change: darker is more recent, orange is uncommitted. Changes older than a year are left blank.";
 "settings.blockEndAnnotations" = "Label the end of long blocks";
 "settings.blockEndAnnotations.help" = "Rust and TypeScript: after the closing brace of a block of 12 lines or more, show which block it ends. Click the label to go to the block's start.";
+"settings.historyClock" = "Show the history clock beside code";
+"settings.historyClock.help" = "Rest the pointer on a line of code to show a clock that opens Code Archaeology. The menu command and shortcut work either way.";
 "settings.indentGuides" = "Indent guides";
 "settings.indentGuides.help" = "Dotted lines down each block at its header's indent; the caret's block is darker. Point at a line to see its header, click to go there.";
 "settings.tabWidth" = "Tab width: %lld";

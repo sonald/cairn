@@ -492,27 +492,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             guard let self, self.canRefreshIndex else { return }
             self.refreshIndex()
         }
-        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
-            [weak self, weak window] event in
-            guard event.keyCode == 53, let self, self.archaeology == nil else { return event }
-            // The card closes first, whichever view holds focus, including
-            // the card itself after a click inside it.
-            if event.window === window || self.symbolDocCard.contains(event.window),
-               self.escapeSymbolDocumentation()
-            {
-                return nil
-            }
-            guard event.window === window else { return event }
-            if self.searchPanel?.hasSearchFocus == true { return event }
-            if self.isFindBarVisible {
-                _ = self.closeFindBar()
-                return nil
-            }
-            if self.isFocusMode {
-                _ = self.toggleFocusCurrentScope()
-                return nil
-            }
-            return event
+        escapeMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return handleEscape(event)
         }
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
@@ -537,6 +519,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         sidebarController.onOpenFileInSecondary = { [weak self] url in
             self?.openInSecondaryReader(url)
         }
+        sidebarController.canCompareVersions = { [weak self] in self?.isBrowseOnly == false }
         sidebarController.onOpenFileInNewTab = { [weak self] url in
             self?.openInNewTab(url)
         }
@@ -2284,8 +2267,39 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         trailView.showPopover()
     }
 
+    /// Sees every key before the focused view does; nil takes the event.
+    func handleEscape(_ event: NSEvent) -> NSEvent? {
+        guard event.keyCode == 53, archaeology == nil else { return event }
+        // The card closes first, whichever view holds focus, including
+        // the card itself after a click inside it.
+        if event.window === window || symbolDocCard.contains(event.window),
+           escapeSymbolDocumentation()
+        {
+            return nil
+        }
+        guard event.window === window else { return event }
+        // Escape in these panels is their own: clear the filter, close hints.
+        if searchPanel?.hasSearchFocus == true || symbolsPanel.hasFocus { return event }
+        if isFindBarVisible {
+            _ = closeFindBar()
+            return nil
+        }
+        if isFocusMode {
+            _ = toggleFocusCurrentScope()
+            return nil
+        }
+        return event
+    }
+
+    /// No language to analyze: another version can't be indexed to compare
+    /// with, and the reading session isn't saved.
+    var isBrowseOnly: Bool {
+        if case .browsing = model.projectState { true } else { false }
+    }
+
     /// A preset is a display combination; Compare also opens the split.
     func applyPanelPreset(_ preset: PanelPresetModel) {
+        guard !preset.opensReaderSplit || !isBrowseOnly else { return }
         panelPreset = preset
         panelLayout.apply(preset)
         contextOpenedExplicitly = false
@@ -2865,8 +2879,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func toggleBookmark() {
         guard !readerController.isShowingSkeleton, let record = model.captureCurrentBookmark() else { return }
         switch model.bookmarkModel.toggle(record) {
-        case .added, .deleted, .rejected:
+        case .added, .deleted:
             render()
+        case .rejected:
+            render()
+            if let message = model.bookmarkModel.storageMessage { showTransientStatus(message) }
         case let .confirmationRequired(id):
             confirmBookmarkDeletion(id: id)
         }
@@ -3344,6 +3361,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             pendingRefreshContentID = nil
         }
         if displayedNavigationGeneration != model.navigationGeneration {
+            // Closing puts the old scroll position back, so it comes before the jump.
+            archaeology?.dismiss()
             if journeyLanding != nil, journeyLanding != model.navigationGeneration {
                 journeyRequest = nil
                 updateJourneyNavigation()
@@ -4100,8 +4119,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             stepReferenceHistory(backwards: true)
             return
         }
-        guard let current = currentJumpRecord() else { return }
-        model.goBack(from: current)
+        // A reading set has no source position to come forward to, but still goes back.
+        model.goBack(from: currentJumpRecord())
     }
 
     @objc func goForward(_ sender: Any?) {
@@ -4124,8 +4143,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func openBookmark(_ record: BookmarkRecord) {
-        guard let leaving = currentJumpRecord() else { return }
-        model.openStrictBookmark(record, leaving: leaving)
+        model.openStrictBookmark(record, leaving: currentJumpRecord())
     }
 
     private func openDriftedBookmarkLine(_ record: BookmarkRecord, line: UInt32) {
@@ -4174,6 +4192,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard let file = model.selectedFile,
               let languageMode = model.languageMode(for: file)
         else { return }
+        archaeology?.dismiss()
         if let range = change.rightRange {
             secondaryReaderController.navigate(
                 to: file,
@@ -4304,6 +4323,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         if opened {
             pendingTabRestore = model.tabStrip.activeTab
             render()
+            if isBrowseOnly { showTransientStatus(localized("readingSet.browseOnly")) }
         }
         if evictsTab {
             checkpointSessionSynchronously(allowsPendingTopology: true)
@@ -4329,6 +4349,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let alert = NSAlert()
         alert.messageText = localized("readingSet.add")
         alert.informativeText = localized("readingSet.choose")
+            + (isBrowseOnly ? "\n\n" + localized("readingSet.browseOnly") : "")
         let picker = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
         var destinations: [Int] = []
         for (index, tab) in model.tabStrip.tabs.enumerated() {
@@ -4852,6 +4873,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func revealInReference(_ file: URL, byteOffset: UInt32) {
+        archaeology?.dismiss()
         secondaryReaderController.navigate(
             to: file,
             byteOffset: byteOffset,

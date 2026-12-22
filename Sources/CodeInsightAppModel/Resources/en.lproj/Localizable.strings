@@ -60,6 +60,9 @@
 "model.bookmark.driftMessage" = "Bookmark content has drifted.";
 "model.bookmark.empty" = "Bookmarks require a current project file in the primary reader.";
 "model.bookmark.exact" = "Exact content";
+"model.bookmark.full" = "Bookmarks are full: %lld at most across all projects. Delete some first.";
+"model.bookmark.readFailure" = "Bookmarks could not be read. The original file is unchanged.";
+"model.bookmark.saveFailure" = "Bookmark changes couldn’t be saved.";
 "model.bookmark.export.line" = "- Line: %lld";
 "model.bookmark.export.note" = "### Note";
 "model.bookmark.export.path" = "- Path: %@";

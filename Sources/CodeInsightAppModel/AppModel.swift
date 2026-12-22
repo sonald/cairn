@@ -2254,7 +2254,7 @@ public final class AppModel {
 
     package func openStrictBookmark(
         _ record: BookmarkRecord,
-        leaving original: JumpRecord
+        leaving original: JumpRecord?
     ) {
         guard let root = projectRoot,
               root.path == record.projectPath,
@@ -2341,7 +2341,7 @@ public final class AppModel {
     private func openStrictBookmarkAcrossSnapshots(
         _ record: BookmarkRecord,
         root: URL,
-        leaving original: JumpRecord
+        leaving original: JumpRecord?
     ) {
         let workspaceGeneration = generation
         let languages = projectLanguages
@@ -2867,17 +2867,18 @@ public final class AppModel {
         history: NavigationHistory
     )?
 
-    public func goBack(from current: JumpRecord) {
-        navigateHistory(backFrom: NavigationRecord(
-            jump: current, trailNodeID: readingTrail.activeNodeID
-        ))
+    public func goBack(from current: JumpRecord?) {
+        let current = current.map {
+            NavigationRecord(jump: $0, trailNodeID: readingTrail.activeNodeID)
+        }
+        navigateHistory { $0.goBack(from: current) }
     }
 
     public func goForward() {
-        navigateHistory(backFrom: nil)
+        navigateHistory { $0.goForwardRecord() }
     }
 
-    private func navigateHistory(backFrom current: NavigationRecord?) {
+    private func navigateHistory(_ step: (NavigationHistory) -> NavigationRecord?) {
         let history: NavigationHistory
         if let pending = pendingHistoryNavigation,
            pending.generation == generation,
@@ -2889,12 +2890,7 @@ public final class AppModel {
             history.restore(records: state.records, cursor: state.cursor,
                             forwardRecord: state.forwardRecord)
         }
-        let record = if let current {
-            history.goBack(from: current)
-        } else {
-            history.goForwardRecord()
-        }
-        guard let record else { return }
+        guard let record = step(history) else { return }
         let state = history.exportState()
         pendingHistoryNavigation = (generation, navigationToken, history)
         replay(record) { [weak self] in
