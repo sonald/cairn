@@ -1,6 +1,7 @@
 import AppKit
 import CodeInsightAppModel
 import CodeInsightCore
+import CodeInsightGit
 import CodeInsightReaderCore
 import Foundation
 import Testing
@@ -101,4 +102,93 @@ func typeDefinitionCommandReadsTheFocusedReferenceCaret() async throws {
     controller.jumpToTypeDefinitionAtCaret()
     let declaration = UInt32("pub struct ".utf8.count)
     #expect(await referenceCommandWaitUntil(model.referencePane?.byteOffset == declaration))
+}
+
+@MainActor
+private func referenceCommandReaders(_ controller: MainWindowController) -> [ReaderViewController] {
+    func all(_ controller: NSViewController) -> [NSViewController] {
+        [controller] + controller.children.flatMap(all)
+    }
+    return (controller.window?.contentViewController).map(all)?.compactMap { $0 as? ReaderViewController } ?? []
+}
+
+/// The reference pane follows the shown version: a refresh or a commit switch
+/// reloads it at the same symbol, and a version without the file says so.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func referencePaneFollowsRefreshAndCommitSwitches() async throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("ReferencePaneCommandTests-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let main = root.appendingPathComponent("main.rs")
+    let other = root.appendingPathComponent("other.rs")
+    func git(_ arguments: String...) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.environment = hermeticGitEnvironment
+        process.arguments = ["-C", root.path, "-c", "user.name=Test", "-c", "user.email=test@example.org"] + arguments
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+    let committed = "fn first() {}\nfn target() {}\n"
+    try git("init", "-q")
+    try "fn main() {}\n".write(to: main, atomically: true, encoding: .utf8)
+    try git("add", "main.rs")
+    try git("commit", "-qm", "without other")
+    try committed.write(to: other, atomically: true, encoding: .utf8)
+    try git("add", "other.rs")
+    try git("commit", "-qm", "with other")
+
+    let model = AppModel(indexService: ProjectIndexService())
+    let controller = MainWindowController(model: model, settings: ReaderSettings(), offscreen: true)
+    defer { controller.close() }
+    controller.openProject(root: root)
+    try #require(await referenceCommandWaitUntil(
+        model.snapshotPhase == .fullReady && model.commitPicker.commits.count == 2))
+    controller.openFileForSelfTest(main)
+    let target = UInt32("fn first() {}\nfn ".utf8.count)
+    controller.openReference(other, byteOffset: target)
+    try #require(controller.isReferenceActive)
+    #expect(controller.selfTestRightReaderBytes == Array(committed.utf8))
+
+    let added = "// one\n// two\n"
+    let edited = added + committed
+    try edited.write(to: other, atomically: true, encoding: .utf8)
+    controller.refreshIndex()
+    #expect(await referenceCommandWaitUntil(
+        controller.selfTestRightReaderBytes == Array(edited.utf8)
+            && model.referencePane?.byteOffset == target + UInt32(added.utf8.count)))
+
+    let commits = model.commitPicker.commits
+    try #require(controller.selectCommit(commits[0].fullSHA))
+    #expect(await referenceCommandWaitUntil(
+        controller.selfTestRightReaderBytes == Array(committed.utf8)
+            && model.referencePane?.byteOffset == target))
+
+    try #require(controller.selectCommit(commits[1].fullSHA))
+    let reader = try #require(referenceCommandReaders(controller).last)
+    #expect(await referenceCommandWaitUntil(
+        reader.selfTestPlaceholderText == localizedFormat("main.split.missing", "other.rs")))
+    #expect(controller.isReferenceActive)
+
+    try #require(controller.selectCommit(commits[0].fullSHA))
+    #expect(await referenceCommandWaitUntil(
+        controller.selfTestRightReaderBytes == Array(committed.utf8)
+            && model.referencePane?.byteOffset == target))
+}
+
+/// The location actions of the context menu work on both sides of a split.
+@MainActor
+@Test(.timeLimit(.minutes(1)))
+func bothReadersCopyPathLineAndRevealInFinder() async throws {
+    let (root, _, controller) = try await referenceCommandWindow(["main.rs": "fn main() {}\n"])
+    defer {
+        controller.close()
+        try? FileManager.default.removeItem(at: root)
+    }
+    let readers = referenceCommandReaders(controller)
+    #expect(readers.count == 2)
+    #expect(readers.allSatisfy { $0.onCopyPathLine != nil && $0.onRevealInFinder != nil })
 }

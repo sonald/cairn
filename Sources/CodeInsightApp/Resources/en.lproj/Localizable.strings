@@ -729,6 +729,7 @@
 "app.menu.open.to.side" = "Open Current File to the Side";
 "app.menu.close.split" = "Close Split";
 "main.split.projectOnly" = "Only project files open to the side";
+"main.split.missing" = "%@ is not in this version";
 "main.split.tooNarrow" = "The window is too narrow for two readers";
 
 "app.menu.find.project.next" = "Next Project Search Result";
