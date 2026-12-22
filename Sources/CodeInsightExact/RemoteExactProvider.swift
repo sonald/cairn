@@ -21,15 +21,16 @@ public struct RemoteExactConnection: Sendable {
     let scriptLaunch: ScriptLaunch
     /// A file under `remoteRoot` by relative path; nil when it is gone.
     let readFile: @Sendable (String) throws -> [UInt8]?
-    /// A file by absolute path, only under the given roots; nil otherwise.
-    let readAbsolute: @Sendable (String, [String]) throws -> [UInt8]?
+    /// A file by absolute path, only under the given roots, and where links
+    /// led; nil otherwise.
+    let readAbsolute: @Sendable (String, [String]) throws -> (path: String, bytes: [UInt8])?
 
     public init(
         remoteRoot: String,
         runScript: @escaping RunScript,
         scriptLaunch: @escaping ScriptLaunch,
         readFile: @escaping @Sendable (String) throws -> [UInt8]?,
-        readAbsolute: @escaping @Sendable (String, [String]) throws -> [UInt8]?
+        readAbsolute: @escaping @Sendable (String, [String]) throws -> (path: String, bytes: [UInt8])?
     ) {
         self.remoteRoot = remoteRoot
         self.runScript = runScript
@@ -369,10 +370,23 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         let bytes = if components.starts(with: root) {
             try connection.readFile(components.dropFirst(root.count).joined(separator: "/"))
         } else {
-            try connection.readAbsolute(url.standardizedFileURL.path, toolchain.dependencyRoots)
+            try connection.readAbsolute(url.standardizedFileURL.path, toolchain.dependencyRoots)?.bytes
         }
         guard let bytes else { throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path]) }
         return bytes
+    }
+
+    /// For the AI tools: the probed dependency roots only, links followed on
+    /// the host. What lies in the project (`node_modules`, `.venv`) is
+    /// refused: project files are read without a check of where links lead.
+    public var dependencyReader: DependencyReader {
+        DependencyReader(isLocal: false) { [connection, projectRoot, roots = toolchain.dependencyRoots] path in
+            guard !URL(fileURLWithPath: path).standardizedFileURL.pathComponents.starts(with: projectRoot.pathComponents) else {
+                throw DependencyReader.Refused(description: "dependencies inside a remote project cannot be read yet")
+            }
+            guard let file = try connection.readAbsolute(path, roots) else { throw DependencyReader.Refused.notInstalled }
+            return file
+        }
     }
 }
 

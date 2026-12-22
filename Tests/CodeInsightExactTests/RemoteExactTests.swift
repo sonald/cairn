@@ -163,10 +163,16 @@ func remoteSessionRewritesURIsAndReadsDependenciesOverTheConnection() throws {
         },
         readFile: { _ in nil },
         readAbsolute: { path, roots in
-            path == "/deps/lib.pyi" && roots == ["/deps"] ? Array("def lib(): ...\n".utf8) : nil
+            path == "/deps/lib.pyi" && roots == ["/deps"] ? ("/deps/real.pyi", Array("def lib(): ...\n".utf8)) : nil
         }
     )
     let provider = try RemoteExactProvider(language: .python, connection: connection, projectRoot: local, unitPrefix: "")
+    // The AI tools judge a file by the name its links lead to.
+    #expect(try provider.dependencyReader.read("/deps/lib.pyi").path == "/deps/real.pyi")
+    #expect(throws: DependencyReader.Refused.self) { try provider.dependencyReader.read("/etc/passwd") }
+    #expect(throws: DependencyReader.Refused.self) {
+        try provider.dependencyReader.read(local.appendingPathComponent("node_modules/a.pyi").path)
+    }
     let snapshot = try DirectorySnapshot(root: local, files: ["main.py"])
     let session = try provider.prepare(
         snapshot: snapshot,

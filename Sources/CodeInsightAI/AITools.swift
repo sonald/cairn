@@ -16,8 +16,8 @@ typealias AIAnalysis = RemoteAnalysis
 #endif
 
 /// The snapshot a conversation reads: the one showing when it started. Every
-/// tool reads only files in its file list; there are no write, run or
-/// network tools.
+/// tool reads only files in its file list, and the dependency source that
+/// `sources` numbered; there are no write, run or network tools.
 public struct AISnapshot: Sendable {
     public let root: URL
     /// nil for the working tree.
@@ -31,9 +31,13 @@ public struct AISnapshot: Sendable {
     private(set) var isJourney = false
     var journeySource: (any Snapshot)? { isJourney ? textSnapshot : nil }
 
+    /// Third-party definitions the tools showed; nil where they are not offered.
+    public internal(set) var sources: AISources?
+
     func forJourney() -> Self {
         var copy = self
         copy.isJourney = true
+        copy.sources = nil
         return copy
     }
 
@@ -98,6 +102,7 @@ public struct AISnapshot: Sendable {
             exact: model.exactCoordinator
         )
         textSnapshot = model.projectSearch.textSnapshot
+        sources = AISources()
     }
     #endif
 
@@ -272,6 +277,9 @@ public struct AIEvidence: Sendable, Equatable, Identifiable {
     public let excerpt: String
     /// The trace step that read it, 1-based.
     public let step: Int
+    /// The number in `AISnapshot.sources` when the code is not the
+    /// project's; `path` is then only its label.
+    public var source: Int? = nil
     /// Only read produces this proof, computed from the very bytes that
     /// supplied the numbered lines (not from the short preview).
     var readContentID: ContentID? = nil
@@ -414,6 +422,7 @@ enum AITools {
         switch call.name {
         case "read":
             let path = normalized(arguments.string("path") ?? "")
+            if let source = try? source(path, in: snapshot) { return AIToolStep(kind: .read, subject: source.label, count: nil) }
             return AIToolStep(kind: snapshot.contains(path) ? .read : .list, subject: path, count: nil)
         case "search":
             return AIToolStep(kind: .search, subject: arguments.string("query") ?? "", count: nil)
@@ -486,6 +495,7 @@ enum AITools {
     static func file(_ raw: String, in snapshot: AISnapshot) throws -> String {
         let path = normalized(raw)
         if snapshot.contains(path) { return path }
+        if try source(path, in: snapshot) != nil { throw AIToolError("\(path) is outside the project; only read takes it") }
         if AISnapshot.mayHoldSecrets(path) { throw AIToolError.withheld(path) }
         if let resolved = snapshot.resolve(cited: path) { return resolved }
         let base = (path as NSString).lastPathComponent
@@ -496,18 +506,30 @@ enum AITools {
 
     // MARK: read
 
+    /// The third-party file `path` names by number (`@1`); nil when it is a
+    /// project path. A number no tool gave is an error.
+    static func source(_ path: String, in snapshot: AISnapshot) throws -> AISource? {
+        guard let sources = snapshot.sources, !snapshot.contains(path),
+              let digits = path.wholeMatch(of: #/@(\d+)/#)?.1 else { return nil }
+        guard let source = Int(digits).flatMap({ sources[$0] }) else {
+            throw AIToolError("there is no \(path); symbol gives the numbers of third-party definitions")
+        }
+        return source
+    }
+
     static func read(_ raw: String, from start: Int?, to end: Int?, step: Int, in snapshot: AISnapshot) throws -> Outcome {
         let path = normalized(raw)
         if !snapshot.contains(path), path.isEmpty || snapshot.files.contains(where: { $0.hasPrefix(path + "/") }) {
             return list(path, in: snapshot)
         }
-        let file = try file(path, in: snapshot)
-        let bytes = try snapshot.bytes(of: file)
+        let source = try source(path, in: snapshot)
+        let file = try source.map { "@\($0.number)" } ?? Self.file(path, in: snapshot)
+        let bytes = try source.flatMap { try snapshot.sources?.bytes(of: $0) } ?? snapshot.bytes(of: file)
         if bytes.prefix(8_192).contains(0) { throw AIToolError("\(file) is a binary file") }
         let table = LineTable(bytes: bytes)
         let lineCount = lineCount(bytes, table)
         guard lineCount > 0 else { return Outcome(output: "\(file) is empty", count: 0, kind: .read) }
-        let first = min(max(start ?? 1, 1), lineCount)
+        let first = min(max(start ?? source?.line ?? 1, 1), lineCount)
         var last = min(end.map { max($0, first) } ?? (first + readWindow - 1), first + maxReadLines - 1, lineCount)
         // Journey evidence covers whole lines. Bound the tool response by
         // returning fewer lines, never by eliding the middle of a citation.
@@ -522,6 +544,7 @@ enum AITools {
         }
         let lines = (first...last).map { text(ofLine: $0, bytes, table, shorten: !snapshot.isJourney) }
         var header = "\(file) · lines \(first)–\(last) of \(lineCount)"
+        if let source { header += " · third-party: \(source.label)" }
         if let within = enclosing(file, offset: table.lineStarts[first - 1], in: snapshot) { header += " · in \(within)" }
         var output = header + "\n" + lines.enumerated().map { "\(first + $0.offset)\t\($0.element)" }.joined(separator: "\n")
         if first > 1 || last < lineCount {
@@ -529,9 +552,9 @@ enum AITools {
             output += last < lineCount ? "; read(\"\(file)\", start_line: \(last + 1)) continues)" : ")"
         }
         var evidence = AIEvidence(
-            id: "\(step):\(file):\(first)", path: file, startLine: first, endLine: last,
+            id: "\(step):\(file):\(first)", path: source?.label ?? file, startLine: first, endLine: last,
             byteOffset: table.lineStarts[first - 1],
-            excerpt: lines.prefix(excerptLines).joined(separator: "\n"), step: step)
+            excerpt: lines.prefix(excerptLines).joined(separator: "\n"), step: step, source: source?.number)
         if snapshot.isJourney {
             evidence.readContentID = .sha256(of: bytes)
             evidence.lineEnds = (first...last).map { $0 < table.lineStarts.count ? table.lineStarts[$0] : UInt32(bytes.count) }
@@ -787,6 +810,10 @@ enum AITools {
                 if !rest.isEmpty { return rest.joined(separator: "/") }
             }
         }
+        // Standard libraries: `…/lib/python3.12/json/decoder.py`, `…/go/src/fmt/print.go`.
+        for (marker, prefix) in [("/lib/python3", "python3"), ("/libexec/src/", "go/"), ("/go/src/", "go/")] {
+            if let range = file.range(of: marker, options: .backwards) { return prefix + file[range.upperBound...] }
+        }
         #if os(iOS)
         return (file as NSString).lastPathComponent
         #else
@@ -849,6 +876,7 @@ enum AITools {
 
         let scope = await exactScope(for: query?.path, in: snapshot)
         var external: String?
+        var externalSource: AISource?
         if definition == nil, let query, case .covered(let exact, let coverage) = scope {
             // A use: ask the server what it refers to.
             let result = await withTimeout(exactTimeout) {
@@ -863,7 +891,20 @@ enum AITools {
             }
             if case .some(.some(.completed(let entries))) = result, let target = entries.first?.location {
                 if exactLocationIsInDependency(target.file) {
-                    external = "\(outsidePath(target.file)):\(target.line) (outside the project, not readable)"
+                    let label = outsidePath(target.file)
+                    var access = "not readable"
+                    #if os(macOS)
+                    if let sources = snapshot.sources, let reader = await exact.dependencyReader(for: coverage) {
+                        do {
+                            let source = try sources.add(target.file, line: target.line, label: label, reader: reader)
+                            externalSource = source
+                            access = "source @\(source.number)"
+                        } catch {
+                            access += ": \(error)"
+                        }
+                    }
+                    #endif
+                    external = "\(label):\(target.line) (outside the project, \(access))"
                 } else if snapshot.contains(target.file) {
                     definition = definitionAt(target.file, offset: UInt32(target.byteOffset), name: nil, in: snapshot)
                     if definition == nil { external = "\(target.file):\(target.line)" }
@@ -921,7 +962,7 @@ enum AITools {
                 exact.hover(file: target.0, offset: target.1, batch: batch)
             }
             if hover == nil { batch.cancel() }
-            if case .some(.some(let markdown)) = hover { signature = signatureText(markdown) }
+            if case .some(.some(let markdown)) = hover { signature = signatureText(markdown, external: external != nil) }
             #else
             let limits = (await exact.analysisEnvironment?.limitations ?? []).map(\.displayName).sorted()
             lines.append("[exact · \(coverage.provider)\(coverage.unitPrefix.isEmpty ? "" : " · unit \(coverage.unitName)")"
@@ -931,7 +972,7 @@ enum AITools {
                 await exact.hover(file: target.0, byteOffset: target.1, generation: coverage.generation, batch: batch)
             }
             if hover == nil { batch.cancel() }
-            if case .some(.some(.completed(.some(let markdown), _))) = hover { signature = signatureText(markdown) }
+            if case .some(.some(.completed(.some(let markdown), _))) = hover { signature = signatureText(markdown, external: external != nil) }
             #endif
         } else {
             lines.append("[index]" + notesText([], scope))
@@ -950,6 +991,11 @@ enum AITools {
             }
         } else if let external {
             lines.append("defined at \(external)")
+            if let source = externalSource {
+                evidence.append(AIEvidence(id: "\(step):@\(source.number)", path: source.label, startLine: source.line,
+                                           endLine: source.line, byteOffset: 0, excerpt: signature ?? source.label,
+                                           step: step, source: source.number))
+            }
         }
         if !notes.isEmpty { lines.append("note: " + notes.joined(separator: "; ")) }
 
@@ -1001,6 +1047,8 @@ enum AITools {
         if let definition {
             lines.append("help: read(\"\(definition.path)\", start_line: \(definition.line)) shows it; other relations: "
                 + relations.filter { $0 != relation }.joined(separator: ", "))
+        } else if let source = externalSource {
+            lines.append("help: read(\"@\(source.number)\") shows it from line \(source.line)")
         }
         return Outcome(output: lines.joined(separator: "\n"), count: count, evidence: evidence, kind: kind)
     }
@@ -1091,13 +1139,16 @@ enum AITools {
         return Outcome(output: lines.joined(separator: "\n"), count: candidates.count, kind: kind)
     }
 
-    /// The hover's code, without Markdown fences, at most eight lines.
-    static func signatureText(_ markdown: String) -> String? {
+    /// The hover without Markdown fences: a few lines for the project's own
+    /// symbols, whose source can be read; more for a library's, whose
+    /// documentation is often the answer.
+    static func signatureText(_ markdown: String, external: Bool) -> String? {
+        let limit = external ? 60 : 8
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("```") && $0 != "---" }
         guard !lines.isEmpty else { return nil }
-        return lines.prefix(8).joined(separator: "\n") + (lines.count > 8 ? "\n…" : "")
+        return lines.prefix(limit).joined(separator: "\n") + (lines.count > limit ? "\n…" : "")
     }
 
     static func notesText(_ notes: [String], _ scope: ExactScope) -> String {

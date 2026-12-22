@@ -407,6 +407,7 @@ let package = Package(
                 "CodeInsightAppModel",
                 "CodeInsightCore",
                 "CodeInsightEngine",
+                "CodeInsightExact",
             ],
             exclude: ["Fixtures"]
         ),

@@ -209,32 +209,37 @@ public final class SSHTransport: @unchecked Sendable {
     /// also take longer than 5 s and read as a lost link.
     public func readFile(_ path: String) throws -> [UInt8]? {
         try Self.checkRelative(path)
-        return try readAnswer(Self.field("R") + Self.field(path))
+        let idle = min(timeout, 5)
+        return try request(Self.field("R") + Self.field(path)) { try Self.readAnswer($0, idle: idle) }
     }
 
     /// A file outside the remote directory by absolute path (a language
     /// server's dependency): nil when it is gone, unreadable, or does not
     /// lie under one of `roots` — checked here on the path as given and on
-    /// the remote side after following symbolic links. Same waits as
-    /// `readFile`.
-    public func readAbsolute(_ path: String, within roots: [String]) throws -> [UInt8]? {
+    /// the remote side after following symbolic links. `path` in the answer
+    /// is the file they led to. Same waits as `readFile`.
+    public func readAbsolute(_ path: String, within roots: [String]) throws -> (path: String, bytes: [UInt8])? {
         try Self.checkAbsolute(path)
         for root in roots { try Self.checkAbsolute(root) }
         let components = path.split(separator: "/")
         guard roots.contains(where: { components.starts(with: $0.split(separator: "/")) }) else { return nil }
-        return try readAnswer(
-            Self.field("A") + Self.field(String(roots.count)) + roots.flatMap(Self.field) + Self.field(path)
-        )
-    }
-
-    private func readAnswer(_ request: [UInt8]) throws -> [UInt8]? {
         let idle = min(timeout, 5)
-        return try self.request(request) { channel in
+        return try request(
+            Self.field("A") + Self.field(String(roots.count)) + roots.flatMap(Self.field) + Self.field(path)
+        ) { channel in
             let header = try channel.readLine(idle: idle)
             if header == Array("gone".utf8) { return nil }
-            guard let count = Self.okCount(header) else { throw Failure.remote("unexpected read answer") }
-            return try channel.read(count: count, idle: idle)
+            guard header == Array("at".utf8) else { throw Failure.remote("unexpected read answer") }
+            let real = String(decoding: try channel.readField(idle: idle), as: UTF8.self)
+            return try Self.readAnswer(channel, idle: idle).map { (real, $0) }
         }
+    }
+
+    private static func readAnswer(_ channel: Channel, idle: TimeInterval) throws -> [UInt8]? {
+        let header = try channel.readLine(idle: idle)
+        if header == Array("gone".utf8) { return nil }
+        guard let count = okCount(header) else { throw Failure.remote("unexpected read answer") }
+        return try channel.read(count: count, idle: idle)
     }
 
     /// Runs `script` with bash on the remote host, each of `fields`
@@ -1077,16 +1082,17 @@ def reading(p):
     except (OSError, TypeError):
         return b"gone\n"
 
+# The file p leads to when it lies under one of roots, else None.
 def inside(p, roots):
     try:
         r = os.path.realpath(p)
         for q in roots:
             q = os.path.realpath(q).rstrip(b"/")
             if q and (r == q or r.startswith(q + b"/")):
-                return True
+                return r
     except (OSError, TypeError, ValueError):
         pass
-    return False
+    return None
 
 def mapped(fn, items, out):
     for k in range(0, len(items), 256):
@@ -1126,7 +1132,8 @@ while True:
         n = int(field())
         roots = [field() for _ in range(n)]
         p = field()
-        O.write(reading(p) if inside(p, roots) else b"gone\n")
+        r = inside(p, roots)
+        O.write(b"at\n" + r + b"\0" + reading(r) if r else b"gone\n")
     elif op in (b"L", b"H"):
         n = int(field())
         items = [field() for _ in range(n)]
@@ -1203,7 +1210,7 @@ while IFS= read -r -d '' op; do
         q=${q%/}
         [ -n "$q" ] && [ -n "$r" ] && case $r/ in "$q"/*) ok=1 ;; esac
       done
-      if [ -n "$ok" ]; then reading "$r"; else printf 'gone\n'; fi ;;
+      if [ -n "$ok" ]; then printf 'at\n%s\0' "$r"; reading "$r"; else printf 'gone\n'; fi ;;
     L|H) IFS= read -r -d '' n || exit 0
       while [ "$n" -gt 0 ]; do
         IFS= read -r -d '' p || exit 0

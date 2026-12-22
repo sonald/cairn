@@ -65,6 +65,16 @@ public final class RustAnalyzerProvider: @unchecked Sendable {
         )
     }
 
+    public var dependencyRoots: [URL] { Self.dependencyRoots(environment: ProcessInfo.processInfo.environment) }
+
+    /// Registry and Git crates, and the toolchains' own `library`.
+    static func dependencyRoots(environment: [String: String]) -> [URL] {
+        let cargo = toolDirectory("CARGO_HOME", in: environment, default: ".cargo")
+        let rustup = toolDirectory("RUSTUP_HOME", in: environment, default: ".rustup")
+        return [cargo.appendingPathComponent("registry/src"), cargo.appendingPathComponent("git/checkouts"),
+                rustup.appendingPathComponent("toolchains")]
+    }
+
     public func prepare(
         snapshot: any Snapshot,
         profile: ExactProfileKey,
@@ -213,6 +223,12 @@ public final class RustAnalyzerProvider: @unchecked Sendable {
 }
 
 #if os(macOS)
+/// The directory an environment variable names, else `name` in the home directory.
+func toolDirectory(_ variable: String, in environment: [String: String], default name: String) -> URL {
+    if let path = environment[variable], path.hasPrefix("/") { return URL(fileURLWithPath: path) }
+    return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(name)
+}
+
 func findExecutable(
     named name: String,
     environment: [String: String] = ProcessInfo.processInfo.environment,

@@ -16,6 +16,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private let appModel: AppModel
     /// Opens `path` (project-relative) at a byte offset in the reader.
     var onOpen: ((URL, UInt32?) -> Void)?
+    /// Opens lines of a third-party file an answer cites.
+    var onOpenSource: ((AISource, ClosedRange<Int>) -> Void)?
     var onCollect: ((AIConversationModel.Turn) -> Void)?
     var onShowSettings: (() -> Void)?
 
@@ -381,6 +383,10 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     private func open(_ evidence: AIEvidence, turn: Int) {
         guard let snapshot = snapshot(ofTurn: turn) else { return }
+        if let number = evidence.source {
+            if let source = snapshot.sources?[number] { onOpenSource?(source, evidence.startLine...evidence.endLine) }
+            return
+        }
         onOpen?(snapshot.url(of: evidence.path), offsetsApply(to: snapshot) ? evidence.byteOffset : nil)
     }
 
@@ -392,6 +398,13 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     }
 
     private func openLink(_ url: URL, turn: Int) {
+        if url.scheme == "cairn-ai", url.host() == "source" {
+            guard let cited = AISourceCitation.exactly(url.lastPathComponent),
+                  let source = snapshot(ofTurn: turn)?.sources?[cited.number],
+                  let lines = cited.lines(in: source) else { return }
+            onOpenSource?(source, lines)
+            return
+        }
         if let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) {
             confirmOpening(url)
         } else if let cited = Self.citation(in: url) {
@@ -696,6 +709,16 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
             components.queryItems = [URLQueryItem(name: "path", value: path), URLQueryItem(name: "line", value: String(line))]
             guard let url = components.url else { continue }
             text.addAttributes([.link: url, .foregroundColor: color], range: match.range)
+        }
+        // `@1`: only a number a tool gave, and only lines the file has.
+        guard let sources = snapshot.sources else { return }
+        for cited in AISourceCitation.all(in: text.string) {
+            guard text.attribute(.link, at: cited.range.location, effectiveRange: nil) == nil,
+                  let source = sources[cited.number], let lines = cited.lines(in: source),
+                  let url = URL(string: "cairn-ai://source/@\(cited.number):\(lines.lowerBound)-\(lines.upperBound)")
+            else { continue }
+            text.addAttributes([.link: url, .foregroundColor: color, .toolTip: "\(source.label):\(lines.lowerBound)"],
+                               range: cited.range)
         }
     }
 

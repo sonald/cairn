@@ -473,19 +473,25 @@ func readAbsoluteStaysUnderAllowedRoots(shell: Bool) throws {
     try FileManager.default.createSymbolicLink(
         at: outside.url("dep/escape"), withDestinationURL: outside.url("secret")
     )
+    // A link within the root is followed, and the answer names its target.
+    try FileManager.default.createSymbolicLink(at: outside.url("dep/plain.rs"), withDestinationURL: outside.url("dep/a.rs"))
     let link = try transport(project.root, shell: shell)
     try link.connect()
     defer { link.close() }
     let dep = outside.url("dep").path
     let source = outside.url("dep/a.rs").path
-    #expect(try link.readAbsolute(source, within: [dep]) == Array("fn a() {}".utf8))
+    for path in [source, outside.url("dep/plain.rs").path] {
+        let file = try #require(try link.readAbsolute(path, within: [dep]))
+        #expect(file.bytes == Array("fn a() {}".utf8))
+        #expect(file.path.hasSuffix("/dep/a.rs"), "\(file.path)")
+    }
     #expect(try link.readAbsolute(outside.url("secret").path, within: [dep]) == nil)
     #expect(try link.readAbsolute(outside.url("dep/escape").path, within: [dep]) == nil)
     #expect(try link.readAbsolute(outside.url("dep/missing").path, within: [dep]) == nil)
     #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute(dep + "/../secret", within: [dep]) }
     #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute("dep/a.rs", within: [dep]) }
     #expect(throws: SSHTransport.Failure.self) { try link.readAbsolute(source, within: ["/"]) }
-    #expect(try link.readAbsolute(source, within: [dep]) == Array("fn a() {}".utf8))
+    #expect(try link.readAbsolute(source, within: [dep])?.bytes == Array("fn a() {}".utf8))
 }
 
 @Test

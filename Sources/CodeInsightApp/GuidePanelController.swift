@@ -30,6 +30,9 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     /// Opens a project file at byte `start` and marks up to `end`; `playing`
     /// is a step of ▶, which should not pile up history or take focus.
     var onOpen: ((URL, _ start: UInt32?, _ end: UInt32?, _ playing: Bool) -> Void)?
+    /// Opens lines of a third-party file a guide cites; `opening` is called
+    /// just before the reader switches to it.
+    var onOpenSource: ((AISource, ClosedRange<Int>, _ opening: @escaping @MainActor () -> Void) -> Void)?
     var onAsk: ((String) -> Void)?
     var onShowSettings: (() -> Void)?
 
@@ -391,14 +394,15 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             webView.loadHTMLString("", baseURL: nil)
             return
         }
+        let cited = rejected == nil ? guide : nil
         let file = try? GuideFile(path: path, in: snapshot)
         let draft = file.map { GuideDraft.check(text, in: $0).draft }
         var html = ""
         view.effectiveAppearance.performAsCurrentDrawingAppearance {
             html = draft.map {
                 GuideHTML.page($0, resolve: { text in
-                    if case .target(let target) = file?.resolve(text) { target } else { nil }
-                }, theme: theme, problems: rejected?.problems ?? [])
+                    if case .target(let target) = file?.resolve(text) { target } else { cited?.sourceTarget(text) }
+                }, theme: theme, problems: rejected?.problems ?? [], sources: cited?.sources ?? [])
             } ?? ""
         }
         webView.loadHTMLString(html, baseURL: nil)
@@ -428,6 +432,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         let start = (body?["start"] as? NSNumber)?.intValue
         let end = (body?["end"] as? NSNumber)?.intValue
         let playing = body?["play"] as? Bool ?? false
+        let source = (body?["source"] as? NSNumber)?.intValue ?? 0
         MainActor.assumeIsolated {
             guard mode.selectedSegment == 0 else { return }
             if let question {
@@ -436,6 +441,16 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 let shown = (showsDraft ? guides.rejectedDraft?.draft : nil) ?? guides.guide?.draft
                 guard let path = guides.path, shown?.contains(question) == true else { return }
                 onAsk?(path + "\n" + question)
+                return
+            }
+            if source > 0 {
+                // A click in the page of an earlier guide can arrive late.
+                guard let cited = guides.guide?.source(source), cited.label == path,
+                      let start, let end, start <= end else { return }
+                onOpenSource?(cited, start...end) { [weak self] in
+                    guard let self else { return }
+                    shownFile = (URL(fileURLWithPath: cited.path).standardizedFileURL, appModel.currentSnapshotID)
+                }
                 return
             }
             // The page is the model's text: only snapshot files open.

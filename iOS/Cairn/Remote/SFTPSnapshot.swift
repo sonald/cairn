@@ -100,7 +100,7 @@ struct SFTPSnapshot: Snapshot {
         }
     }
 
-    func readAbsolute(_ path: String, within roots: [String]) throws -> [UInt8]? {
+    func readAbsolute(_ path: String, within roots: [String]) throws -> (path: String, bytes: [UInt8])? {
         func allowed(_ candidate: String) -> Bool {
             candidate.hasPrefix("/") && !candidate.utf8.starts(with: (remoteRoot + "/").utf8) &&
                 Self.valid(String(candidate.dropFirst())) &&
@@ -113,7 +113,7 @@ struct SFTPSnapshot: Snapshot {
             // Distribution packages can link one dependency root into another.
             // Require an explicit grant for both names and open the resolved one.
             guard let canonical = Self.realPath(sftp, path), allowed(canonical) else { return nil }
-            return try Self.contents(sftp, path: canonical)
+            return try Self.contents(sftp, path: canonical).map { (canonical, $0) }
         }
     }
 

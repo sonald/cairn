@@ -2608,6 +2608,7 @@ final class InProcessExactProvider: ExactProvider, @unchecked Sendable {
     let language: LanguageID = .rust
     let capabilities: ExactCapabilities
     let toolVersion = "in-process-fake-1"
+    var dependencyRoots: [URL] = []
     private let negotiatedCapabilities: ExactCapabilities
     private let location: ExactLocation?
     private let implementationLocations: [ExactLocation]?

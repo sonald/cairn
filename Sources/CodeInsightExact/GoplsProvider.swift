@@ -120,6 +120,40 @@ public final class GoplsProvider: @unchecked Sendable {
         return found
     }
 
+    public var dependencyRoots: [URL] {
+        Self.dependencyRoots(
+            goURL: goURL,
+            environment: Self.withSavedSettings(
+                ProcessInfo.processInfo.environment.merging(environmentOverrides) { $1 })
+        )
+    }
+
+    /// `environment` with what `go env -w` saved, which only fills gaps.
+    static func withSavedSettings(_ environment: [String: String]) -> [String: String] {
+        let file = environment["GOENV"].flatMap { $0.isEmpty ? nil : $0 }
+            ?? FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/go/env").path
+        guard file != "off", let text = try? String(contentsOfFile: file, encoding: .utf8) else { return environment }
+        var result = environment
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let equals = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<equals])
+            if result[key, default: ""].isEmpty { result[key] = String(line[line.index(after: equals)...]) }
+        }
+        return result
+    }
+
+    /// The module cache and the toolchain's standard library.
+    static func dependencyRoots(goURL: URL, environment: [String: String]) -> [URL] {
+        // Modules go to the first directory of a GOPATH list.
+        let first = environment["GOPATH"]?.split(separator: ":").first.map(String.init)
+        let gopath = toolDirectory("GOPATH", in: ["GOPATH": first ?? ""], default: "go")
+        let modules = environment["GOMODCACHE"].flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
+            ?? gopath.appendingPathComponent("pkg/mod")
+        let goroot = goURL.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent()
+        return [modules, goroot.appendingPathComponent("src")]
+    }
+
     static func requireOutsideProject(_ url: URL, projectURL: URL) throws {
         let tool = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
         let project = projectURL.resolvingSymlinksInPath().standardizedFileURL

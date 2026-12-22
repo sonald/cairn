@@ -10,8 +10,9 @@ import CodeInsightReaderUI
 @MainActor
 enum GuideHTML {
     /// `problems`: what was wrong in a draft that was not accepted, listed first.
+    /// `sources`: the third-party code it cites, listed last.
     static func page(_ draft: GuideDraft, resolve: (String) -> GuideTarget?, theme: ReaderTheme,
-                     problems: [String] = []) -> String {
+                     problems: [String] = [], sources: [AISource] = []) -> String {
         var body = ""
         if !problems.isEmpty {
             let items = problems.map { "<li>\(escape($0))</li>" }.joined()
@@ -33,6 +34,13 @@ enum GuideHTML {
                 }.joined() + "</div>"
             }
         }
+        if !sources.isEmpty {
+            let items = sources.map { source -> String in
+                let target = GuideTarget(source)
+                return "<li>\(anchor(target, label: "<code>@\(source.number)</code>")) \(escape(source.label)):\(source.line)</li>"
+            }.joined()
+            body += "<h2>\(escape(localized("guide.sources")))</h2><ul class=\"state\">\(items)</ul>"
+        }
         return """
         <!doctype html><html><head><meta charset="utf-8">
         <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
@@ -48,7 +56,8 @@ enum GuideHTML {
     }
 
     static func anchor(_ target: GuideTarget, label: String) -> String {
-        "<a class=\"anchor\" href=\"#\" data-path=\"\(escape(target.path))\" data-start=\"\(target.start)\" data-end=\"\(target.end)\">\(label)</a>"
+        let source = target.source.map { " data-source=\"\($0)\" title=\"\(escape(target.path))\"" } ?? ""
+        return "<a class=\"anchor\" href=\"#\" data-path=\"\(escape(target.path))\" data-start=\"\(target.start)\" data-end=\"\(target.end)\"\(source)>\(label)</a>"
     }
 
     /// Code spans become anchors (or plain code); the rest is escaped, with
@@ -238,7 +247,7 @@ enum GuideHTML {
     /// Clicks post to the panel; ▶ steps through a card's items, jumping to each.
     static let script = """
     const post=m=>window.webkit.messageHandlers.cairn.postMessage(m);
-    const jump=(el,play)=>post({path:el.dataset.path,start:+el.dataset.start,end:+el.dataset.end,play:!!play});
+    const jump=(el,play)=>post({path:el.dataset.path,source:+el.dataset.source||0,start:+el.dataset.start,end:+el.dataset.end,play:!!play});
     document.addEventListener('click',e=>{
       const q=e.target.closest('[data-ask]');if(q){e.preventDefault();post({ask:q.dataset.ask});return}
       const b=e.target.closest('.play');if(b){e.preventDefault();toggle(b);return}

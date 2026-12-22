@@ -96,7 +96,7 @@ targets:
       - path: ../Sources/CodeInsightAppModel
         includes: [KeyBindings.swift, ProjectState.swift, ProjectSymbolsPanelModel.swift, SearchPanelModel.swift, QuerySuggestion.swift]
       - path: ../Sources/CodeInsightAI
-        includes: [AIConfiguration.swift, ChatGPTAccount.swift, AIGuide.swift, ScoringClient.swift, AITools.swift]
+        includes: [AIConfiguration.swift, ChatGPTAccount.swift, AIGuide.swift, ScoringClient.swift, AISources.swift, AITools.swift]
       - path: ../Sources/CTreeSitter/src/lib.c
       - path: ../Sources/CTreeSitterRust
         includes: ["**/*.c"]

@@ -100,6 +100,23 @@ public final class PyrightProvider: @unchecked Sendable {
         }
     }
 
+    public var dependencyRoots: [URL] {
+        let interpreter = pythonPath
+            ?? CodeInsightExact.findExecutable(named: "python3", projectRoot: projectURL)
+        return Self.dependencyRoots(executableURL: executableURL, interpreter: interpreter)
+    }
+
+    /// Pyright's own stubs (typeshed), and the interpreter's `lib/python3.x`
+    /// with its standard library and site packages.
+    static func dependencyRoots(executableURL: URL, interpreter: URL?) -> [URL] {
+        let stubs = executableURL.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("dist")
+        guard let interpreter else { return [stubs] }
+        let library = interpreter.resolvingSymlinksInPath()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("lib")
+        let versions = (try? FileManager.default.contentsOfDirectory(atPath: library.path)) ?? []
+        return [stubs] + versions.filter { $0.hasPrefix("python3") }.map { library.appendingPathComponent($0) }
+    }
+
     static func requireOutsideProject(
         _ candidateURL: URL,
         projectURL: URL
