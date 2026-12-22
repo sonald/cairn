@@ -104,9 +104,12 @@ public struct AISnapshot: Sendable {
         if name == ".env" || name.hasPrefix(".env.") {
             return !["example", "sample", "template", "dist"].contains(suffix)
         }
+        if ["json", "yml", "yaml", "toml", "ini"].contains(suffix),
+           ["credentials", "application_default_credentials", "secrets", "service-account", "service_account"]
+               .contains((name as NSString).deletingPathExtension) { return true }
         return ["env", "pem", "key", "p8", "p12", "pfx", "jks", "keystore"].contains(suffix)
             || [".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", "credentials",
-                "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"].contains(name)
+                "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"].contains(name)
     }
 
     /// The snapshot file a citation names: the exact path, or the one file
@@ -854,7 +857,8 @@ enum AITools {
             let resolved = (try? indexed.session.resolve(file: indexed.pathID, offset: query.offset, context: indexed.context)) ?? []
             let found = resolved.compactMap { candidate -> (Definition, Certainty)? in
                 let target = candidate.target
-                guard target.localKind == .declarationFacet, let index = indexed.session.contentForCLI(at: target.pathID)
+                guard target.localKind == .declarationFacet, let index = indexed.session.contentForCLI(at: target.pathID),
+                      !AISnapshot.mayHoldSecrets(indexed.session.paths.resolve(target.pathID))
                 else { return nil }
                 return (Definition(session: indexed.session, context: indexed.context,
                                    path: indexed.session.paths.resolve(target.pathID), pathID: target.pathID,
@@ -1040,16 +1044,19 @@ enum AITools {
     static func definitions(named name: String, in snapshot: AISnapshot) -> [Definition] {
         snapshot.querySessions.flatMap { session, context in
             ((try? session.definitions(of: name, context: context)) ?? []).compactMap { occurrence, _, pathID in
-                guard let index = session.contentForCLI(at: pathID) else { return nil }
-                return Definition(session: session, context: context, path: session.paths.resolve(pathID),
-                                  pathID: pathID, facetIndex: Int(occurrence.localIndex), index: index)
+                let path = session.paths.resolve(pathID)
+                // The index also covers sources withheld by name, such as `.env.py`.
+                guard !AISnapshot.mayHoldSecrets(path), let index = session.contentForCLI(at: pathID) else { return nil }
+                return Definition(session: session, context: context, path: path, pathID: pathID,
+                                  facetIndex: Int(occurrence.localIndex), index: index)
             }
         }.sorted { ($0.path, $0.line) < ($1.path, $1.line) }
     }
 
     static func fuzzy(_ name: String, in snapshot: AISnapshot) -> [String] {
         snapshot.querySessions.flatMap { session, context in
-            ((try? session.searchSymbols(query: name, limit: maxCandidates, boost: SearchBoost(), context: context)) ?? []).map {
+            ((try? session.searchSymbols(query: name, limit: maxCandidates, boost: SearchBoost(), context: context)) ?? [])
+                .filter { !AISnapshot.mayHoldSecrets($0.path) }.map {
                 "  \(session.names.resolve($0.nameID))  \(kindName($0.facet.kind))  \($0.path):\($0.line)"
             }
         }.prefix(maxCandidates).map { $0 }

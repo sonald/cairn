@@ -97,8 +97,8 @@ extension AppModel {
             imports.append((collection, excerpts))
         }
         // Reject the whole batch instead of evicting an existing tab to make space.
-        guard tabStrip.tabs.count + imports.count <= tabStrip.maximumCount,
-              tabStrip.readingSetCount + imports.count <= tabStrip.maximumReadingSetCount,
+        guard imports.isEmpty || (tabStrip.tabs.count + imports.count <= tabStrip.maximumCount
+                  && tabStrip.readingSetCount + imports.count <= tabStrip.maximumReadingSetCount),
               known.count <= BookmarkStore.maximumRecordCount else { throw CocoaError(.fileWriteOutOfSpace) }
         guard bookmarkModel.importBookmarks(known) else { throw CocoaError(.fileWriteUnknown) }
         var ids = Set(local.collections.map(\.id))

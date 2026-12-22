@@ -1,4 +1,5 @@
 @testable import CodeInsightAI
+import CodeInsightAppModel
 import Foundation
 import Testing
 
@@ -31,9 +32,10 @@ struct AIToolsConfinementTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-secrets-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let withheld = [".env", "web/.env.local", "deploy/prod.env", "certs/Server.PEM", "certs/server.key",
-                        "home/id_ed25519", ".npmrc", ".aws/credentials"]
+                        "home/id_ed25519", "home/id_ecdsa_sk", ".npmrc", ".aws/credentials",
+                        "gcp/service-account.json", "config/secrets.yml", "Credentials.json"]
         let readable = [".env.example", "web/.env.local.sample", "src/env.rs", "src/keys.py", "src/credentials.go",
-                        "home/id_ed25519.pub", ".env.d/readme.txt"]
+                        "src/secrets.py", "config/settings.json", "home/id_ed25519.pub", ".env.d/readme.txt"]
         for path in withheld + readable {
             let file = root.appendingPathComponent(path)
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -53,13 +55,36 @@ struct AIToolsConfinementTests {
                 try AITools.read(path, from: nil, to: nil, step: 1, in: snapshot)
             }
             #expect(error?.description.contains("withheld") == true)
-            await #expect(throws: AIToolError.self, "\(path)") {
+            // Refused by name, before the missing repository is noticed.
+            let history = await #expect(throws: AIToolError.self, "\(path)") {
                 try await AITools.history(path, from: nil, to: nil, step: 1, in: snapshot)
             }
+            #expect(history?.description.contains("withheld") == true)
         }
         for directory in ["", "certs", "deploy"] {
             let listing = try? AITools.read(directory, from: nil, to: nil, step: 1, in: snapshot).output
             #expect(listing?.contains("prod.env") != true && listing?.contains("server.key") != true)
         }
+    }
+    /// The index covers every source file, so `symbol` filters by name too.
+    @MainActor
+    @Test func symbolsOfWithheldSourcesAreNotReported() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-symbols-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "def secret_token():\n    return 1\n".write(
+            to: root.appendingPathComponent(".env.py"), atomically: true, encoding: .utf8)
+        try "def open_token():\n    return 2\n".write(
+            to: root.appendingPathComponent("app.py"), atomically: true, encoding: .utf8)
+        let model = AppModel()
+        await model.openProject(root: root).value
+        let snapshot = try #require(AISnapshot(model: model))
+
+        #expect(AITools.definitions(named: "open_token", in: snapshot).map(\.path) == ["app.py"])
+        #expect(AITools.definitions(named: "secret_token", in: snapshot).isEmpty)
+        #expect(AITools.fuzzy("token", in: snapshot).allSatisfy { !$0.contains("secret_token") })
+        let answer = try await AITools.symbol(
+            "secret_token", path: nil, line: nil, relation: nil, step: 1, in: snapshot).output
+        #expect(!answer.contains(".env.py"), "\(answer)")
     }
 }
