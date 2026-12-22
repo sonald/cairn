@@ -78,8 +78,10 @@ public final class AISources: @unchecked Sendable {
     func add(documentation label: String, docset: String, query: String, page: URL, text: String) -> AISource {
         let bytes = Array(text.utf8), hash = AISource.hash(bytes)
         return lock.withLock {
-            if let known = entries.first(where: { $0.source.path == page.absoluteString && $0.source.contentHash == hash }) {
-                return known.source
+            if let known = entries.firstIndex(where: { $0.source.path == page.absoluteString && $0.source.contentHash == hash }) {
+                // The query just used is the surest to find it again.
+                entries[known].source.query = query
+                return entries[known].source
             }
             let source = AISource(
                 number: entries.count + 1, label: label, path: page.absoluteString, line: 1,

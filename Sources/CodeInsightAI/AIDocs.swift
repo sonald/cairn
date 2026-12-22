@@ -23,7 +23,7 @@ public final class AIDocs: @unchecked Sendable {
     static let maxListed = 10
 
     private func entry(_ number: Int) -> (entry: DocumentationCandidate, query: String)? {
-        lock.withLock { listed.indices.contains(number - 1) ? listed[number - 1] : nil }
+        lock.withLock { number >= 1 && number <= listed.count ? listed[number - 1] : nil }
     }
 
     func name(of number: Int) -> String? { entry(number).map { Self.line($0.entry.name) } }
@@ -64,14 +64,19 @@ public final class AIDocs: @unchecked Sendable {
             guard let (entry, query) = entry(result) else {
                 throw AIToolError("there is no entry \(result); docs(query) lists entries and their numbers")
             }
-            return try await open(entry, query: query, step: step, in: snapshot)
+            // It may have been listed long ago: the address is the one it has now.
+            guard let current = try await search(query).first(where: { $0.isEntry(at: entry.loadURL, docset: entry.docset) }) else {
+                throw AIToolError("entry \(result) is gone; look the name up again")
+            }
+            return try await open(current, query: query, step: step, in: snapshot)
         }
-        let found = try await reported {
-            try await available()
-            return try await source.search(query, language: language)
-        }
+        let found = try await search(query)
         let exact = found.filter { source.isExactMatch($0, for: query) }
-        if let index = DocumentationPanelModel.autoLoadIndex(
+        // One docset's copies of an entry are the same to the model; std's
+        // `Mutex::lock` and tokio's are not, so it picks.
+        let inLanguage = exact.filter(\.matchesLanguage)
+        let docsets = Set((inLanguage.isEmpty ? exact : inLanguage).map(\.docset))
+        if docsets.count == 1, let index = DocumentationPanelModel.autoLoadIndex(
             query: query, candidates: found, isExact: { exact.contains($0) }), exact.contains(found[index]) {
             return try await open(found[index], query: query, step: step, in: snapshot)
         }
@@ -91,6 +96,13 @@ public final class AIDocs: @unchecked Sendable {
         if found.count > shown.count { lines.append("… \(found.count - shown.count) more; a qualified name narrows them") }
         lines.append("help: docs(result: \(first)) opens an entry")
         return .init(output: lines.joined(separator: "\n"), count: found.count)
+    }
+
+    private func search(_ query: String) async throws -> [DocumentationCandidate] {
+        try await reported {
+            try await available()
+            return try await source.search(query, language: language)
+        }
     }
 
     private func open(

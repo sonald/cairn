@@ -34,7 +34,7 @@ public struct DocumentationCandidate: Hashable, Sendable {
 
     /// Whether this is the entry `page` showed in `docset`, perhaps in an
     /// earlier run of the source: its port and the docset's number change.
-    func isEntry(at page: URL, docset: String) -> Bool {
+    package func isEntry(at page: URL, docset: String) -> Bool {
         self.docset == docset && loadURL.placeInDocset == page.placeInDocset
             && loadURL.fragment(percentEncoded: true) == page.fragment(percentEncoded: true)
     }
@@ -87,8 +87,9 @@ public actor DashDocumentationSource: DocumentationSource {
     private let session: URLSession
     private var docsets: (port: Int, identifiers: [String])?
     /// Dash serves its pages on another port than the API; the latest results
-    /// of the API on `api` name it.
+    /// of the API on `api` name it, and none do when they were empty.
     private var pagePort: (api: Int, pages: Int)?
+    private var searches = 0
 
     /// Above the largest reference pages (Rust's `Iterator`: under 1 MB).
     static let maxPageBytes = 8 << 20
@@ -129,6 +130,8 @@ public actor DashDocumentationSource: DocumentationSource {
 
     public func search(_ query: String, language: LanguageID?) async throws -> [DocumentationCandidate] {
         guard let port = port() else { throw DocumentationSourceError.apiDisabled }
+        searches += 1
+        let current = searches
         let cached = docsets?.port == port ? docsets?.identifiers : nil
         var ids = cached ?? []
         if cached == nil { ids = try await identifiers(port: port) }
@@ -137,7 +140,10 @@ public actor DashDocumentationSource: DocumentationSource {
         if results.isEmpty, cached != nil {
             results = try await search(query, port: port, identifiers: identifiers(port: port))
         }
-        if let pages = results.first(where: { Self.isLocal($0.loadURL) })?.loadURL.port { pagePort = (port, pages) }
+        // A later search knows better, whichever ends first.
+        if current == searches {
+            pagePort = results.first { Self.isLocal($0.loadURL) }?.loadURL.port.map { (port, $0) }
+        }
         return Self.ranked(results, language: language)
     }
 
@@ -149,6 +155,8 @@ public actor DashDocumentationSource: DocumentationSource {
             throw DocumentationSourceError.outdatedPage
         }
         let data = try await load(url, timeout: 10)
+        // Dash may have quit meanwhile and left the port to someone else.
+        guard isRunning(), port() == pagePort.api else { throw DocumentationSourceError.outdatedPage }
         guard data.count <= Self.maxPageBytes else { throw DocumentationSourceError.tooLarge }
         return data
     }

@@ -2,7 +2,8 @@ import Foundation
 @preconcurrency import libxml2
 
 /// One entry of a documentation page as plain text: what the documentation
-/// panel shows there, without navigation, images or anything hidden. The OS
+/// panel shows there, without navigation, images or anything hidden; a closed
+/// `<details>`, such as Go's examples, opens there with a click. The OS
 /// parser reads the page; nothing it refers to is loaded or run.
 enum DocumentationText {
     static let columns = 100

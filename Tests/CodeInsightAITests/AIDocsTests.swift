@@ -120,10 +120,22 @@ struct AIDocsTests {
         #expect(opened.step.subject == "acquire")
         // The numbers go on: an earlier list stays valid.
         #expect(await call(#"{"query":"acquire"}"#, in: snapshot).output.contains("  11. acquire "))
-        for wrong in [#"{"result":99}"#, #"{"result":0}"#, "{}", #"{"query":"a","result":1}"#, #"{"query":" "}"#,
+        for wrong in [#"{"result":99}"#, #"{"result":0}"#, #"{"result":\#(Int.min)}"#, "{}", #"{"query":"a","result":1}"#, #"{"query":" "}"#,
                       #"{"url":"http://127.0.0.1:1/"}"#] {
             #expect(await call(wrong, in: snapshot).output.hasPrefix("error: "), "\(wrong)")
         }
+    }
+
+    /// Copies within one docset are one entry; two libraries' are not.
+    @Test func namesakesInTwoLibrariesAreListed() async {
+        let std = ["sync", "sync/poison"].map {
+            Self.entry("lock", "Method", "Rust", "a/std/\($0)/struct.Mutex.html#//dash_ref_2/Method/lock/0", platform: "rust")
+        }
+        let tokio = Self.entry("lock", "Method", "tokio", "t/tokio/sync/struct.Mutex.html#//dash_ref_2/Method/lock/0", platform: "crate")
+        let copies = await call(#"{"query":"Mutex::lock"}"#, in: snapshot(Library(std, html: Self.mutex), language: .rust))
+        #expect(copies.output.hasPrefix("lock (Method) in the Rust documentation, std/sync/struct.Mutex.html;"), "\(copies.output)")
+        let both = await call(#"{"query":"Mutex::lock"}"#, in: snapshot(Library(std + [tokio], html: Self.mutex), language: .rust))
+        #expect(both.output.hasPrefix("3 entries for \"Mutex::lock\", 3 of exactly that name"), "\(both.output)")
     }
 
     /// A lone hit of another name is not what was asked for.
@@ -259,6 +271,17 @@ struct AIDocsTests {
         #expect(other.requests.isEmpty)
         pages.enqueue(reply(String(repeating: "a", count: DashDocumentationSource.maxPageBytes + 1)))
         await #expect(throws: DocumentationSourceError.tooLarge) { try await page(address) }
+
+        // A search that names no page leaves none known.
+        api.enqueue(reply(#"{"results":[{}]}"#))
+        api.enqueue(reply(#"{"docsets":[{"identifier":"x"}]}"#))
+        api.enqueue(reply(#"{"results":[{}]}"#))
+        #expect(try await dash.search("b", language: nil).isEmpty)
+        await #expect(throws: DocumentationSourceError.outdatedPage) { try await page(address) }
+        api.enqueue(reply(#"{"results":[{"name":"a","load_url":"\#(address)"}]}"#))
+        _ = try await dash.search("a", language: nil)
+        pages.enqueue(reply("<p>c</p>"))
+        #expect(try await page(address).contains("<p>c</p>"))
 
         // Once Dash has restarted, its old page port may be anyone's.
         try #"{"port":\#(other.port)}"#.write(to: status, atomically: true, encoding: .utf8)
