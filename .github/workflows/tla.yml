@@ -11,6 +11,7 @@ on:
       - 'Helpers/cairn-ai/src/main.rs'
       - 'Sources/CodeInsightAI/AIHelper.swift'
       - 'Sources/CodeInsightAI/AIRun.swift'
+      - 'Sources/CodeInsightAppModel/AppModel.swift'
       - 'Sources/CodeInsightAppModel/ExactCoordinator.swift'
       - 'Sources/CodeInsightExact/LSP.swift'
       - 'Sources/CodeInsightExact/LSPLanguageSession.swift'

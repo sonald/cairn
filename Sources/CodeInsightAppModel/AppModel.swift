@@ -1,3 +1,4 @@
+// TLA+ spec: specs/tla/WorkspacePublication.tla
 import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightExact
@@ -367,7 +368,8 @@ public final class AppModel {
     public private(set) var staleIndexNotice: String?
     /// True while a Refresh Index capture is in flight.
     public private(set) var isRefreshingIndex = false
-    /// Set when Refresh Index failed and the previous index was restored.
+    /// Set when Refresh Index failed and the previous index was restored, or
+    /// when a bookmark's version stays partially indexed.
     public private(set) var indexRefreshNotice: String?
     /// Short underlying reason for a failed open or switch, shown by the
     /// empty state with its recovery actions. Bounded so unbounded stderr
@@ -1637,6 +1639,7 @@ public final class AppModel {
         snapshotID: SnapshotID?,
         textSnapshot: (any Snapshot)?,
         documentSource: DocumentLoader.ContentSource?,
+        remoteWorktree: RemoteSnapshot?,
         readySession: EngineSession?,
         staleNotice: String?
     )?
@@ -1697,6 +1700,7 @@ public final class AppModel {
                 currentSnapshotID,
                 projectSearch.textSnapshot,
                 documentSource,
+                exactCoordinator.remoteWorktree,
                 readySession,
                 staleIndexNotice
             )
@@ -1774,6 +1778,7 @@ public final class AppModel {
         currentSnapshotID = restore.snapshotID
         projectSearch.setTextSnapshot(restore.textSnapshot)
         documentSource = restore.documentSource
+        exactCoordinator.remoteWorktree = restore.remoteWorktree
         updateCompareFile()
         staleIndexNotice = restore.staleNotice
         if let session = restore.readySession {
@@ -2548,21 +2553,31 @@ public final class AppModel {
                                   root: root)
                         else { return }
                     }
+                    guard let self,
+                          self.canPublishWorkspaceResult(
+                              generation: installedGeneration,
+                              root: root)
+                    else { return }
+                    guard self.installWorkspaceSessions(
+                        completed,
+                        generation: installedGeneration,
+                        root: root,
+                        expectedSnapshotID: snapshot.snapshotID,
+                        phase: .fullReady
+                    ) else { throw CocoaError(.fileReadCorruptFile) }
                 } catch {
+                    // The cached index stays readable; Refresh Index retries.
+                    guard let self,
+                          self.canPublishWorkspaceResult(
+                              generation: installedGeneration,
+                              root: root)
+                    else { return }
+                    self.indexRefreshNotice = localizedFormat(
+                        "model.app.fullIndexFailed", Self.failureSummary(error)
+                    )
                     return
                 }
-                guard let self,
-                      self.canPublishWorkspaceResult(
-                          generation: installedGeneration,
-                          root: root),
-                      self.installWorkspaceSessions(
-                          completed,
-                          generation: installedGeneration,
-                          root: root,
-                          expectedSnapshotID: snapshot.snapshotID,
-                          phase: .fullReady
-                      )
-                else { return }
+                guard let self else { return }
                 self.lastInstalledRevision = revision
                 self.lastInstalledProjectRoot = root
                 self.lastInstalledGeneration = installedGeneration

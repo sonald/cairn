@@ -1607,8 +1607,9 @@ func appModelStrictCrossSnapshotFullFailureLeavesCachedExactReadingInstalled() a
     #expect(await testWaitUntil("strict full started") {
         await service.hasStartedFull("target")
     })
-    try await Task.sleep(for: .milliseconds(20))
+    #expect(await testWaitUntil("partial index reported") { model.indexRefreshNotice != nil })
     #expect(model.snapshotPhase == .cachedReady)
+    #expect(!model.isRefreshingIndex)
     #expect(model.lastInstalledWorkspace.projectRoot == installedBefore.projectRoot)
     #expect(model.lastInstalledWorkspace.revision == installedBefore.revision)
     #expect(model.lastInstalledWorkspace.generation == installedBefore.generation)
