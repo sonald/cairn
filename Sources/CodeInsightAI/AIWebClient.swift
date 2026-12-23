@@ -51,13 +51,15 @@ struct AIWebClient: Sendable {
 
     static func results(in data: Data) -> [AIWeb.Result]? {
         struct Answer: Decodable {
-            struct Item: Decodable { let url: String, title: String?, content: String?, published_date: String? }
+            struct Item: Decodable { let url: String, title: String?, content: String?, publishedDate: String? }
             let results: [Item]
         }
-        guard let answer = try? JSONDecoder().decode(Answer.self, from: data) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let answer = try? decoder.decode(Answer.self, from: data) else { return nil }
         return answer.results.compactMap { item in
             AIWebAddress.secure(item.url).map {
-                AIWeb.Result(title: item.title ?? item.url, url: $0, snippet: item.content ?? "", date: item.published_date)
+                AIWeb.Result(title: item.title ?? item.url, url: $0, snippet: item.content ?? "", date: item.publishedDate)
             }
         }
     }
