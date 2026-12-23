@@ -29,9 +29,7 @@ enum GuideEvaluation {
                 exit(69)
             }
             if arguments == ["models"] {
-                guard let helper = try? AIHelper(executable: real), let token = try? await ChatGPTAccount.accessToken() else { exit(69) }
-                print(await AIConversationModel.listModels(settings, apiKey: token, helper: helper))
-                exit(0)
+                do { print(try await ChatGPTAccount.models()); exit(0) } catch { print("\(error)"); exit(69) }
             }
             guard arguments.count == 4, let width = Int(arguments[1]), (1...8).contains(width),
                   let used = Int(arguments[2]), let limit = Int(arguments[3]),
