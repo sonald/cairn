@@ -6,15 +6,23 @@ import Foundation
 /// writes its number to read or cite it (`@1`), never a path.
 public struct AISource: Codable, Equatable, Sendable {
     public let number: Int
-    /// The path from the package directory on, for display.
+    /// The path from the package directory on, or the documentation entry's
+    /// name, for display.
     public let label: String
-    /// The absolute path the language server gave.
+    /// The absolute path the language server gave, or the page's address.
     public let path: String
     public let line: Int
     public let lineCount: Int
-    /// SHA-256 of the file.
+    /// SHA-256 of the file, or of the entry's text.
     let contentHash: String
     let isLocal: Bool
+    /// For an entry of the documentation installed on this Mac: its docset
+    /// and the query that found it. The lines are those of its text.
+    public var docset: String? = nil
+    public var query: String? = nil
+
+    /// The label with where in it: a line, or the docset.
+    public var title: String { docset.map { "\(label) · \($0)" } ?? "\(label):\(line)" }
 
     /// Whether the file is not what it was. Files on another host are not judged.
     var hasChanged: Bool {
@@ -34,11 +42,16 @@ public struct AISource: Codable, Equatable, Sendable {
 /// it, so a number the model makes up leads nowhere.
 public final class AISources: @unchecked Sendable {
     private let lock = NSLock()
-    private var entries: [(source: AISource, reader: DependencyReader)] = []
+    private var entries: [(source: AISource, content: Content)] = []
+
+    private enum Content {
+        case file(DependencyReader)
+        case text([UInt8])
+    }
 
     public subscript(number: Int) -> AISource? { entry(number)?.source }
 
-    private func entry(_ number: Int) -> (source: AISource, reader: DependencyReader)? {
+    private func entry(_ number: Int) -> (source: AISource, content: Content)? {
         lock.withLock { entries.indices.contains(number - 1) ? entries[number - 1] : nil }
     }
 
@@ -55,14 +68,38 @@ public final class AISources: @unchecked Sendable {
                 number: entries.count + 1, label: label, path: path, line: line,
                 lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)),
                 contentHash: hash, isLocal: reader.isLocal)
-            entries.append((source, reader))
+            entries.append((source, .file(reader)))
+            return source
+        }
+    }
+
+    /// Numbers a documentation entry. Its text is kept: the page is not
+    /// fetched again to read on.
+    func add(documentation label: String, docset: String, query: String, page: URL, text: String) -> AISource {
+        let bytes = Array(text.utf8), hash = AISource.hash(bytes)
+        return lock.withLock {
+            if let known = entries.firstIndex(where: { $0.source.path == page.absoluteString && $0.source.contentHash == hash }) {
+                // The query just used is the surest to find it again.
+                entries[known].source.query = query
+                return entries[known].source
+            }
+            let source = AISource(
+                number: entries.count + 1, label: label, path: page.absoluteString, line: 1,
+                lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)),
+                contentHash: hash, isLocal: false, docset: docset, query: query)
+            entries.append((source, .text(bytes)))
             return source
         }
     }
 
     func bytes(of source: AISource) throws -> [UInt8] {
         guard let entry = entry(source.number) else { throw AIToolError("no source @\(source.number)") }
-        let bytes = try Self.read(entry.source.path, entry.reader)
+        let reader: DependencyReader
+        switch entry.content {
+        case .text(let bytes): return bytes
+        case .file(let known): reader = known
+        }
+        let bytes = try Self.read(entry.source.path, reader)
         guard entry.source.matches(bytes) else {
             throw AIToolError("the file of @\(source.number) has changed; symbol gives a new number for it")
         }

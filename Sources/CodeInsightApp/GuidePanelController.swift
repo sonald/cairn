@@ -372,7 +372,8 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         let url = appModel.selectedFile?.standardizedFileURL
         let snapshotID = appModel.currentSnapshotID
         guard shownFile?.url != url || shownFile?.snapshot != snapshotID else { return }
-        guard let url, let path = projectPath?(url), let snapshot = AISnapshot(model: appModel) else {
+        guard let url, let path = projectPath?(url),
+              let snapshot = AISnapshot(model: appModel, documentation: DashIntegration.installedSource) else {
             shownFile = nil
             if guides.path != nil { guides.showNothing() }
             return

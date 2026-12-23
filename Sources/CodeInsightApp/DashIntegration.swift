@@ -81,4 +81,7 @@ enum DashIntegration {
         isInstalled: { isInstalled },
         isRunning: { isRunning }
     )
+
+    /// For the AI features; nil when Dash is not installed.
+    static var installedSource: DashDocumentationSource? { isInstalled ? documentationSource : nil }
 }

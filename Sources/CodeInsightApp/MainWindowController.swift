@@ -5162,7 +5162,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// Opens the third-party file an answer or a guide cites and marks its
     /// lines, unless the file is no longer the one the model was shown. Read
     /// off the main thread: a remote project's is on its host.
+    /// A documentation entry shows in the documentation panel instead.
     private func openSource(_ source: AISource, lines: ClosedRange<Int>, opening: @escaping @MainActor () -> Void = {}) {
+        if let docset = source.docset {
+            guard let page = URL(string: source.path) else { return }
+            revealDocsPanel()
+            docsController.model.show(query: source.query ?? source.label, cited: (page, docset))
+            return
+        }
         let file = URL(fileURLWithPath: source.path)
         let read = model.dependencySource ?? { Array(try Data(contentsOf: $0)) }
         let root = model.projectRoot

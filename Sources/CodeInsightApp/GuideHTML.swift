@@ -37,7 +37,7 @@ enum GuideHTML {
         if !sources.isEmpty {
             let items = sources.map { source -> String in
                 let target = GuideTarget(source)
-                return "<li>\(anchor(target, label: "<code>@\(source.number)</code>")) \(escape(source.label)):\(source.line)</li>"
+                return "<li>\(anchor(target, label: "<code>@\(source.number)</code>")) \(escape(source.title))</li>"
             }.joined()
             body += "<h2>\(escape(localized("guide.sources")))</h2><ul class=\"state\">\(items)</ul>"
         }

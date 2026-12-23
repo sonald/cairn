@@ -955,6 +955,7 @@
 "ai.step.references" = "%@ 的引用";
 "ai.step.implementations" = "%@ 的实现";
 "ai.step.history" = "%@ 的历史";
+"ai.step.docs" = "%@ 的文档";
 "ai.step.unknown" = "%@";
 "ai.status.thinking" = "思考中…";
 "ai.status.reading" = "正在阅读代码…";
@@ -1010,7 +1011,7 @@
 "settings.ai.check.ok" = "已连接，模型可以调用工具。";
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";
 "settings.ai.check.timeout" = "45 秒内没有回应。";
-"settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码，以及项目用到的第三方依赖的源码；这些代码片段以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
+"settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码、项目用到的第三方依赖的源码和本机 Dash 里的文档条目；这些内容以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
 "settings.scoring.section" = "概览评分";
 "settings.scoring.service" = "评分服务";
 "settings.scoring.service.jev" = "TypeSafe Jev";

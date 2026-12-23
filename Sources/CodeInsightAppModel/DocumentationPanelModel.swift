@@ -54,7 +54,10 @@ public final class DocumentationPanelModel {
 
     /// `language` is the reading file's; results for it rank first.
     /// `symbolDoc` is the hover card's documentation for the symbol, if known.
-    public func show(query: String, language: LanguageID? = nil, symbolDoc: SymbolDoc? = nil) {
+    /// `cited` is the entry an AI answer or guide found with `query`: it alone
+    /// loads on its own, and without it the user picks.
+    public func show(query: String, language: LanguageID? = nil, symbolDoc: SymbolDoc? = nil,
+                     cited: (page: URL, docset: String)? = nil) {
         task?.cancel()
         generation &+= 1
         let current = generation
@@ -64,7 +67,8 @@ public final class DocumentationPanelModel {
         state = .searching(query)
         let source = source
         task = Task { [weak self] in
-            let next = await Self.resolve(query, language: language, source: source, hasSymbolDoc: symbolDoc != nil)
+            let next = await Self.resolve(query, language: language, source: source, hasSymbolDoc: symbolDoc != nil,
+                                          cited: cited)
             guard let self, generation == current, !Task.isCancelled else { return }
             state = next
             task = nil
@@ -85,7 +89,8 @@ public final class DocumentationPanelModel {
         _ query: String,
         language: LanguageID?,
         source: any DocumentationSource,
-        hasSymbolDoc: Bool
+        hasSymbolDoc: Bool,
+        cited: (page: URL, docset: String)?
     ) async -> State {
         switch await source.availability() {
         case .notInstalled: return .unavailable(.notInstalled)
@@ -96,6 +101,10 @@ public final class DocumentationPanelModel {
         do {
             let candidates = try await source.search(query, language: language)
             guard !candidates.isEmpty else { return .unavailable(.noResults) }
+            if let cited {
+                return candidates.first { $0.isEntry(at: cited.page, docset: cited.docset) }
+                    .map { .showing($0, candidates) } ?? .candidates(candidates)
+            }
             let index = autoLoadIndex(query: query, candidates: candidates) {
                 source.isExactMatch($0, for: query)
             }
