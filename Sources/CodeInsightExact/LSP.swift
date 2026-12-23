@@ -1,4 +1,4 @@
-// TLA+ spec: specs/tla/LSPSessionClient.tla
+// TLA+ spec: specs/tla/LSPPipe.tla
 #if os(macOS)
 import CProcessGuard
 #endif
