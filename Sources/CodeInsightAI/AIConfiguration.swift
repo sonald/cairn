@@ -84,6 +84,8 @@ public enum AIKeychain {
     private static let provider = KeychainKey(service: "Cairn AI provider")
     /// Used by Overview to score skeletons; never by questions or guides.
     public static let jev = KeychainKey(service: "Cairn Jev scoring")
+    /// The search service of the AI panel's web search.
+    public static let web = KeychainKey(service: "Cairn web search")
     private static let openAIScoring = KeychainKey(service: "Cairn OpenAI Decisions scoring")
     private static let cloudflareScoring = KeychainKey(service: "Cairn Cloudflare scoring")
 

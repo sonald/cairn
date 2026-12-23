@@ -218,6 +218,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private func observe() {
         withObservationTracking {
             _ = conversation.turns
+            _ = conversation.pendingSearch
             _ = appModel.projectRoot
             _ = appModel.fileTree
         } onChange: { [weak self] in
@@ -264,7 +265,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
                 view.widthAnchor.constraint(equalTo: turnsStack.widthAnchor, constant: -24).isActive = true
                 turnViews.append(view)
             }
-            turnViews[index].show(turn, divided: index > 0 && turn.startsConversation)
+            turnViews[index].show(turn, divided: index > 0 && turn.startsConversation,
+                                  pendingSearch: index == turns.count - 1 ? conversation.pendingSearch : nil)
         }
         // Only an empty panel explains what is missing; checking is not free.
         if turns.isEmpty || placeholder.superview != nil { updatePlaceholder(isEmpty: turns.isEmpty) }
@@ -384,10 +386,14 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private func open(_ evidence: AIEvidence, turn: Int) {
         guard let snapshot = snapshot(ofTurn: turn) else { return }
         if let number = evidence.source {
-            if let source = snapshot.sources?[number] { onOpenSource?(source, evidence.startLine...evidence.endLine) }
+            if let source = snapshot.sources?[number] { open(source, lines: evidence.startLine...evidence.endLine) }
             return
         }
         onOpen?(snapshot.url(of: evidence.path), offsetsApply(to: snapshot) ? evidence.byteOffset : nil)
+    }
+
+    private func open(_ source: AISource, lines: ClosedRange<Int>) {
+        if source.retrieved == nil { onOpenSource?(source, lines) } else if let page = URL(string: source.path) { confirmOpening(page) }
     }
 
     /// Links in the answer are the model's text: only snapshot files open.
@@ -402,7 +408,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             guard let cited = AISourceCitation.exactly(url.lastPathComponent),
                   let source = snapshot(ofTurn: turn)?.sources?[cited.number],
                   let lines = cited.lines(in: source) else { return }
-            onOpenSource?(source, lines)
+            open(source, lines: lines)
             return
         }
         if let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme) {
@@ -472,6 +478,11 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private let spinner = NSProgressIndicator()
     private let activityRow = NSStackView()
     private let steps = NSStackView()
+    /// A web search that waits for a yes: its exact words, and the answers.
+    private let searchBox = NSStackView()
+    private let searchTitle = NSTextField(wrappingLabelWithString: "")
+    private let searchWords = NSTextField(wrappingLabelWithString: "")
+    private var pendingSearch: AIWebRequest?
     private var expanded = false
     private let answer = AIAnswerTextView(usingTextLayoutManager: false)
     private let status = NSTextField(wrappingLabelWithString: "")
@@ -505,6 +516,27 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         steps.spacing = 2
         steps.edgeInsets = NSEdgeInsets(top: 0, left: 14, bottom: 0, right: 0)
         steps.isHidden = true
+        searchTitle.font = .systemFont(ofSize: 11)
+        searchTitle.stringValue = localizedFormat("ai.web.confirm", AIWeb.serviceName)
+        searchWords.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        searchWords.isSelectable = true
+        // No default button: ↩ belongs to the question field.
+        let answers = NSStackView(views: [
+            ("ai.web.search", #selector(searchOnce)), ("ai.web.searchAll", #selector(searchAll)), ("ai.web.decline", #selector(declineSearch)),
+        ].map { key, action in
+            let button = NSButton(title: localized(key), target: self, action: action)
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            return button
+        })
+        answers.spacing = 6
+        searchBox.orientation = .vertical
+        searchBox.alignment = .leading
+        searchBox.spacing = 6
+        searchBox.setViews([searchTitle, searchWords, answers], in: .top)
+        for label in [searchTitle, searchWords] {
+            label.widthAnchor.constraint(equalTo: searchBox.widthAnchor).isActive = true
+        }
         status.font = .systemFont(ofSize: 11)
         answer.isEditable = false
         answer.isSelectable = true
@@ -536,7 +568,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         divider.distribution = .fill
         divider.addArrangedSubview(dividerLabel)
         divider.addArrangedSubview(line)
-        for view in [divider, selection, question, activityRow, steps, answer, status, collect] as [NSView] {
+        for view in [divider, selection, question, activityRow, steps, searchBox, answer, status, collect] as [NSView] {
             addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
@@ -545,6 +577,10 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func searchOnce() { pendingSearch?.decide(.search) }
+    @objc private func searchAll() { pendingSearch?.decide(.searchAll) }
+    @objc private func declineSearch() { pendingSearch?.decide(.decline) }
 
     @objc private func toggleSteps() {
         expanded.toggle()
@@ -569,7 +605,12 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         snapshot.revision.map { String($0.prefix(7)) } ?? localized("ai.snapshot.worktree")
     }
 
-    func show(_ turn: AIConversationModel.Turn, divided: Bool) {
+    func show(_ turn: AIConversationModel.Turn, divided: Bool, pendingSearch: AIWebRequest? = nil) {
+        self.pendingSearch = pendingSearch
+        searchBox.isHidden = pendingSearch == nil
+        searchWords.stringValue = pendingSearch?.query ?? ""
+        searchTitle.textColor = theme.chromeSecondaryColor
+        searchWords.textColor = theme.foregroundColor
         divider.isHidden = !divided
         dividerLabel.stringValue = localized("ai.new") + " · " + Self.name(of: turn.snapshot)
         dividerLabel.textColor = theme.chromeSecondaryColor
@@ -717,9 +758,14 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
                   let source = sources[cited.number], let lines = cited.lines(in: source),
                   let url = URL(string: "cairn-ai://source/@\(cited.number):\(lines.lowerBound)-\(lines.upperBound)")
             else { continue }
-            text.addAttributes([.link: url, .foregroundColor: color, .toolTip: source.docset == nil ? "\(source.label):\(lines.lowerBound)" : source.title],
+            text.addAttributes([.link: url, .foregroundColor: color, .toolTip: Self.citationToolTip(source, line: lines.lowerBound)],
                                range: cited.range)
         }
+    }
+
+    private static func citationToolTip(_ source: AISource, line: Int) -> String {
+        if source.retrieved != nil { return source.reference }
+        return source.docset == nil ? "\(source.label):\(line)" : source.title
     }
 
     func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
@@ -755,17 +801,19 @@ private final class AIStepRow: NSButton {
             let range = evidence.startLine == evidence.endLine
                 ? "\(evidence.startLine)" : "\(evidence.startLine)–\(evidence.endLine)"
             // A read names its lines; a lookup or history says what it was. A
-            // documentation entry's lines mean nothing in the panel it opens in.
+            // documentation entry's or a page's lines mean nothing where it opens.
             text = switch step.kind {
             case .read: "\(number)  \(evidence.path):\(range)"
-            case .docs: "\(number)  \(AITurnView.describe(step))"
+            case .docs, .webOpen: "\(number)  \(AITurnView.describe(step))"
             default: "\(number)  \(AITurnView.describe(step)) → \(evidence.path):\(range)"
             }
-            toolTip = evidence.excerpt
+            // Of what went out, all is shown.
+            toolTip = step.kind == .webOpen ? step.subject : evidence.excerpt
             target = self
             action = #selector(clicked(_:))
         } else {
             text = "\(number)  " + AITurnView.describe(step)
+            if [.webSearch, .webOpen].contains(step.kind) { toolTip = step.subject }
             isEnabled = false
         }
         attributedTitle = NSAttributedString(string: text, attributes: [

@@ -956,6 +956,8 @@
 "ai.step.implementations" = "%@ 的实现";
 "ai.step.history" = "%@ 的历史";
 "ai.step.docs" = "%@ 的文档";
+"ai.step.webSearch" = "搜索网页“%@”";
+"ai.step.webOpen" = "打开网页 %@";
 "ai.step.unknown" = "%@";
 "ai.status.thinking" = "思考中…";
 "ai.status.reading" = "正在阅读代码…";
@@ -967,6 +969,10 @@
 "ai.link.confirm" = "打开 %@ 的网页？";
 "ai.link.open" = "在浏览器中打开";
 "ai.link.cancel" = "取消";
+"ai.web.confirm" = "模型想用 %@ 搜索网页。这些字会原样发出：";
+"ai.web.search" = "搜索";
+"ai.web.searchAll" = "这个问题都允许";
+"ai.web.decline" = "不搜索";
 "ai.error.helperExited" = "AI 辅助程序已停止。再次提问会重新启动它。";
 "ai.summary.searches" = "查找 %d 次";
 "ai.summary.reads" = "读取 %d 次";
@@ -1012,6 +1018,14 @@
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";
 "settings.ai.check.timeout" = "45 秒内没有回应。";
 "settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码、项目用到的第三方依赖的源码和本机 Dash 里的文档条目；这些内容以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
+"settings.web.section" = "联网搜索";
+"settings.web.enabled" = "允许 AI 提问搜索和打开网页";
+"settings.web.key" = "%@ 密钥";
+"settings.web.key.missing" = "还没有保存 %@ 的密钥，不会联网搜索。";
+"settings.web.key.get" = "获取密钥";
+"settings.web.privacy" = "默认关闭，只用于 AI 提问，从下一段新对话起生效。每次搜索前会显示完整的搜索词，你同意后才发送到 %@，费用由你的密钥承担。模型打开搜索结果或你写在问题里的网址时，Cairn 直接访问那个网站，不带 Cookie。每个问题最多搜索 5 次、打开 5 页；读到的内容会随对话发送到上面的服务商。搜索词由模型写出，Cairn 会拦下密钥格式和大段项目代码，但认不出改写过的内容，请看过再同意。";
+"settings.web.queryData" = "%@ 的条款允许它用搜索词改进服务和训练模型。不想这样，请在它的账号设置里关闭“Allow Use of Query Data”。";
+"settings.web.queryData.open" = "打开 %@ 账号设置";
 "settings.scoring.section" = "概览评分";
 "settings.scoring.service" = "评分服务";
 "settings.scoring.service.jev" = "TypeSafe Jev";

@@ -6,8 +6,8 @@ import SwiftUI
 /// Settings → AI: the one provider profile. The key goes to the Keychain;
 /// "Test connection" asks the endpoint for a tool call, which questions about
 /// code need. The endpoint's model list is fetched once there is a key, to
-/// choose from; any name can still be typed. The Jev key, for Overview
-/// scoring, is a Keychain item of its own. The ChatGPT protocol replaces the
+/// choose from; any name can still be typed. The keys for web search and
+/// Overview scoring are Keychain items of their own. The ChatGPT protocol replaces the
 /// address and key with signing in to a ChatGPT account.
 struct AISettingsView: View {
     @State private var settings = AIProviderSettings.load()
@@ -25,6 +25,9 @@ struct AISettingsView: View {
     @AppStorage(ScoringSettings.cloudflareAccountKey) private var cloudflareAccount = ""
     @State private var scoringKeyDraft = ""
     @State private var hasScoringKey = AIKeychain.scoring(ScoringSettings.service).exists()
+    @AppStorage(AIWeb.enabledKey) private var webEnabled = false
+    @State private var webKeyDraft = ""
+    @State private var hasWebKey = AIKeychain.web.exists()
     @State private var signedIn = ChatGPTAccount.isSignedIn()
     @State private var signingIn: Task<Void, Never>?
     @State private var signInError: String?
@@ -117,6 +120,38 @@ struct AISettingsView: View {
                 Text(localized("settings.ai.privacy"))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            Section(localized("settings.web.section")) {
+                Toggle(localized("settings.web.enabled"), isOn: $webEnabled)
+                HStack {
+                    SecureField(localizedFormat("settings.web.key", AIWeb.serviceName), text: $webKeyDraft,
+                                prompt: Text(hasWebKey ? localized("settings.ai.key.saved") : ""))
+                        .onSubmit(saveWebKey)
+                    Button(localized("settings.ai.key.save"), action: saveWebKey)
+                        .disabled(webKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if hasWebKey {
+                        Button(localized("settings.ai.key.remove")) {
+                            guard AIKeychain.web.write("") else {
+                                keychainWriteFailed = true
+                                return
+                            }
+                            hasWebKey = false
+                        }
+                    }
+                }
+                if webEnabled, !hasWebKey {
+                    HStack {
+                        Text(localizedFormat("settings.web.key.missing", AIWeb.serviceName)).foregroundStyle(.secondary)
+                        Link(localized("settings.web.key.get"), destination: AIWeb.keysURL)
+                    }
+                }
+                Text(localizedFormat("settings.web.privacy", AIWeb.serviceName))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(localizedFormat("settings.web.queryData", AIWeb.serviceName))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Link(localizedFormat("settings.web.queryData.open", AIWeb.serviceName), destination: AIWeb.queryDataURL)
             }
             Section(localized("settings.scoring.section")) {
                 Picker(localized("settings.scoring.service"), selection: $scoringService) {
@@ -338,6 +373,17 @@ struct AISettingsView: View {
         }
         hasScoringKey = true
         scoringKeyDraft = ""
+    }
+
+    private func saveWebKey() {
+        let key = webKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else { return }
+        guard AIKeychain.web.write(key) else {
+            keychainWriteFailed = true
+            return
+        }
+        hasWebKey = true
+        webKeyDraft = ""
     }
 
     private func check() async {

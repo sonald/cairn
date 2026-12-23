@@ -956,6 +956,8 @@
 "ai.step.implementations" = "Implementations of %@";
 "ai.step.history" = "History of %@";
 "ai.step.docs" = "Documentation of %@";
+"ai.step.webSearch" = "Web search “%@”";
+"ai.step.webOpen" = "Open page %@";
 "ai.step.unknown" = "%@";
 "ai.status.thinking" = "Thinking…";
 "ai.status.reading" = "Reading the code…";
@@ -967,6 +969,10 @@
 "ai.link.confirm" = "Open this page on %@?";
 "ai.link.open" = "Open in Browser";
 "ai.link.cancel" = "Cancel";
+"ai.web.confirm" = "The model wants to search the web with %@. These exact words would be sent:";
+"ai.web.search" = "Search";
+"ai.web.searchAll" = "Allow for This Question";
+"ai.web.decline" = "Don’t Search";
 "ai.error.helperExited" = "the AI helper stopped. Ask again to start it anew.";
 "ai.summary.searches" = "Lookups: %d";
 "ai.summary.reads" = "Reads: %d";
@@ -1012,6 +1018,14 @@
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";
 "settings.ai.check.timeout" = "No answer within 45 seconds.";
 "settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code, the source of the third-party packages it uses, and entries of the documentation installed in Dash, through Cairn's read-only tools. Those excerpts, along with commit messages and past changes, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
+"settings.web.section" = "Web search";
+"settings.web.enabled" = "Let questions search and open web pages";
+"settings.web.key" = "%@ key";
+"settings.web.key.missing" = "No %@ key is saved, so nothing is searched.";
+"settings.web.key.get" = "Get a Key";
+"settings.web.privacy" = "Off by default, only for questions in the AI panel, and in effect from the next new conversation. Before each search you see its exact words, and they go to %@ only once you agree; searches are charged to your key. When the model opens a result, or an address you wrote in the question, Cairn visits that site directly, without cookies. A question can search 5 times and open 5 pages; what is read goes to the provider above with the conversation. The model writes the search words. Cairn stops keys and long pieces of project code, but cannot recognize reworded content, so read them before you agree.";
+"settings.web.queryData" = "%@’s terms let it use search words to improve its service and train models. To refuse, turn off “Allow Use of Query Data” in its account settings.";
+"settings.web.queryData.open" = "Open %@ Account Settings";
 "settings.scoring.section" = "Overview scoring";
 "settings.scoring.service" = "Scoring service";
 "settings.scoring.service.jev" = "TypeSafe Jev";
