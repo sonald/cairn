@@ -171,14 +171,8 @@ fn owned_by_this_round<'a>(map: &'a mut HashMap<String, Conversation>, id: &str)
     map.get_mut(id).filter(|c| c.round.as_ref().is_some_and(|round| round.id() == tokio::task::id()))
 }
 
-/// Streams one round and records the assistant's turn in the history.
-async fn run_round(conversations: Conversations, out: Out, id: String, round: u64) {
-    let send = |out: &Out, id: &str, event: Value| send(out, id, round, event);
-    let (config, mut request) = {
-        let mut map = conversations.lock().await;
-        let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
-        (conversation.config.clone(), conversation.request.clone())
-    };
+/// What every round of conversation `id` asks for besides its messages.
+fn chat_options(config: &Config, id: &str) -> ChatOptions {
     let mut options = ChatOptions::default()
         .with_capture_content(true)
         .with_capture_tool_calls(true)
@@ -190,12 +184,26 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
     if config.protocol == "anthropic" {
         options = options.with_max_tokens(32000);
     }
-    // On api.openai.com genai otherwise asks for `prompt_cache_options`, which the
-    // ChatGPT plan route rejects (400 on gpt-6.2-sol, 2026-11-22); a cache key
-    // keeps rounds of one conversation cached without it.
+    // The ChatGPT plan route is reported to pick the prompt cache by a `session_id`
+    // header, not by the body's `prompt_cache_key`; with the key alone, 64 guide runs
+    // read 6% of their input from the cache (2026-12-23). The key stays because without
+    // it genai asks for `prompt_cache_options`, which that route rejects (400 on
+    // gpt-6.2-sol, 2026-11-22).
     if config.protocol == "chatgpt" {
-        options = options.with_prompt_cache_key(id.clone());
+        options = options.with_prompt_cache_key(id).with_extra_headers(("session_id", id));
     }
+    options
+}
+
+/// Streams one round and records the assistant's turn in the history.
+async fn run_round(conversations: Conversations, out: Out, id: String, round: u64) {
+    let send = |out: &Out, id: &str, event: Value| send(out, id, round, event);
+    let (config, mut request) = {
+        let mut map = conversations.lock().await;
+        let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
+        (conversation.config.clone(), conversation.request.clone())
+    };
+    let options = chat_options(&config, &id);
     let mut retried = false;
     let user_round = matches!(request.messages.last(), Some(m) if matches!(m.role, ChatRole::User));
     let end = loop {
@@ -894,5 +902,17 @@ mod tests {
         rx.recv().await.flatten().unwrap();
         let map = conversations.lock().await;
         assert!(map["c"].request.messages.iter().all(|m| m.options.is_none()));
+    }
+
+    #[test]
+    fn only_the_chatgpt_plan_gets_a_session_header() {
+        let session = |protocol: &str| {
+            let config = json!({"protocol": protocol, "base_url": "", "model": "m", "api_key": "k"});
+            let options = chat_options(&serde_json::from_value(config).unwrap(), "c");
+            options.extra_headers.map(|h| h.iter().map(|(k, v)| (k.clone(), v.clone())).collect::<Vec<_>>())
+        };
+        assert_eq!(session("chatgpt"), Some(vec![("session_id".to_string(), "c".to_string())]));
+        assert_eq!(session("openai"), None);
+        assert_eq!(session("anthropic"), None);
     }
 }
