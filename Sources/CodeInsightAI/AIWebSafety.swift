@@ -105,7 +105,7 @@ enum AIWebAddress {
             // and local proxies answer every name with it.
             switch (address[0], address[1], address[2]) {
             case (0, _, _), (10, _, _), (127, _, _), (224..., _, _), (100, 64...127, _), (169, 254, _),
-                 (172, 16...31, _), (192, 168, _), (192, 0, 0), (192, 0, 2), (198, 51, 100), (203, 0, 113): false
+                 (172, 16...31, _), (192, 168, _), (192, 0, 0), (192, 0, 2), (192, 88, 99), (198, 51, 100), (203, 0, 113): false
             default: true
             }
         case 16:
@@ -116,9 +116,10 @@ enum AIWebAddress {
             } else if address.starts(with: [0x20, 0x02]) {
                 isPublic(Array(address[2..<6]))
             } else {
-                // Global unicast, without Teredo and the documentation range.
-                address[0] & 0xE0 == 0x20 && !address.starts(with: [0x20, 0x01, 0, 0])
-                    && !address.starts(with: [0x20, 0x01, 0x0D, 0xB8])
+                // Global unicast, without 2001::/23 (Teredo and other
+                // protocols' own) and the documentation ranges.
+                address[0] & 0xE0 == 0x20 && !(address[0] == 0x20 && address[1] == 0x01 && address[2] < 2)
+                    && !address.starts(with: [0x20, 0x01, 0x0D, 0xB8]) && !(address[0] == 0x3F && address[1] == 0xFF && address[2] < 0x10)
             }
         default: false
         }

@@ -50,7 +50,7 @@ struct AIWebClientTests {
         let address = URL(string: "http://127.0.0.1:\(port)/a")!
 
         site.enqueue(reply("", status: "302 Found\r\nSet-Cookie: id=1; Path=/\r\nLocation: http://127.0.0.1:\(port)/b"))
-        site.enqueue(reply("<nav>n</nav><h1>T</h1><script>x</script><img src='http://127.0.0.1:\(inside.port)/i.png'><p>text</p>"))
+        site.enqueue(reply("<nav>n</nav><h1>T</h1><script>x</script><img src='http://127.0.0.1:\(inside.port)/i.png'><p>te\u{E000}xt</p>"))
         let page = try await client.open(address)
         #expect(page.url.path() == "/b" && page.text == "# T\ntext\n", "\(page.text)")
         #expect(site.requests.count == 2)
@@ -153,7 +153,7 @@ struct AIWebConversationTests {
         #expect(fixture.model.pendingSearch == nil && fixture.model.turns.last?.state == .cancelled)
         // A late click changes nothing.
         request?.decide(.search)
-        try await Task.sleep(for: .milliseconds(200))
+        #expect(await request?.wait() == .decline)
         #expect(sent.all.isEmpty && provider.requests.count == 1)
     }
 
@@ -163,7 +163,8 @@ struct AIWebConversationTests {
         defer { provider.stop() }
         guard let fixture = try harness.fixture(provider: provider, wire: .anthropic) else { return }
         defer { try? FileManager.default.removeItem(at: fixture.snapshot.root) }
-        #expect(AIWeb.configured { _ in .search } == nil)
+        #expect(AIWeb.configured(isOn: false) { _ in .search } == nil)
+        fixture.model.web = { AIWeb.configured(isOn: false, confirm: $0) }
         fixture.model.ask("q", snapshot: fixture.snapshot)
         try await harness.waitUntil { !fixture.model.isRunning }
         #expect(!String(decoding: try #require(provider.requests.first).body, as: UTF8.self).contains("web_search"))

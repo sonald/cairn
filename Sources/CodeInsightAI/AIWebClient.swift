@@ -68,6 +68,7 @@ struct AIWebClient: Sendable {
         let problem = problem
         // Looking a name up blocks.
         if let reason = await Task.detached(operation: { problem(url) }).value { throw AIToolError("not opened: \(reason)") }
+        try Task.checkCancellation()
         var request = URLRequest(url: url)
         request.setValue("text/html, text/plain;q=0.9, */*;q=0.1", forHTTPHeaderField: "Accept")
         let host = url.host() ?? "the site"
@@ -76,7 +77,7 @@ struct AIWebClient: Sendable {
         let text: String?
         switch response.mimeType?.lowercased() {
         case nil, "text/html", "application/xhtml+xml":
-            text = DocumentationText.extract(data, fragment: nil)?.text
+            text = DocumentationText.extract(data, fragment: nil).map { AIWeb.visible($0.text) }
         case let type? where type.hasPrefix("text/") || type == "application/json" || type == "application/xml":
             text = AIWeb.visible(String(decoding: data, as: UTF8.self))
         case let type?:
@@ -145,13 +146,21 @@ struct AIWebClient: Sendable {
 }
 
 extension AIWeb.Service {
+    private static let isOn: @Sendable () -> Bool = { AIWeb.isEnabled && AIKeychain.web.exists() }
+
     static let tavily = AIWeb.Service(
-        isOn: { AIWeb.isEnabled && AIKeychain.web.exists() },
+        isOn: isOn,
         search: { query in
             guard let key = AIKeychain.web.read() else { throw AIToolError("the search key cannot be read from the Keychain") }
             return try await AIWebClient().search(query, key: key)
         },
-        open: { try await AIWebClient().open($0) }
+        open: { url in
+            var client = AIWebClient()
+            let problem = client.problem
+            // Looking a name up takes time, in which it may be turned off.
+            client.problem = { problem($0) ?? (isOn() ? nil : "the user has turned web search off") }
+            return try await client.open(url)
+        }
     )
 }
 

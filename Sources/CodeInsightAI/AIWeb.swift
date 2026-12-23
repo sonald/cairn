@@ -51,6 +51,9 @@ public final class AIWeb: @unchecked Sendable {
     /// Results of the whole conversation, so a number stays valid.
     private var results: [Result] = []
     private var read = AIReadText()
+    /// What the user typed. They may want it searched, such as an error
+    /// message, but not without seeing it.
+    private var questions = AIReadText()
     private var searches = 0
     private var opens = 0
     private var isAllowed = false
@@ -63,8 +66,8 @@ public final class AIWeb: @unchecked Sendable {
     public static var isEnabled: Bool { UserDefaults.standard.bool(forKey: enabledKey) }
 
     /// nil unless the user turned web search on and saved a key.
-    static func configured(confirm: @escaping @Sendable (String) async -> Answer) -> AIWeb? {
-        isEnabled && AIKeychain.web.exists() ? AIWeb(service: .tavily, confirm: confirm) : nil
+    static func configured(isOn: Bool = Service.tavily.isOn(), confirm: @escaping @Sendable (String) async -> Answer) -> AIWeb? {
+        isOn ? AIWeb(service: .tavily, confirm: confirm) : nil
     }
 
     /// A new question: its own limits, and nothing allowed yet. Returns what
@@ -75,6 +78,7 @@ public final class AIWeb: @unchecked Sendable {
             searches = 0
             opens = 0
             isAllowed = false
+            questions.add(question)
             guard !written.isEmpty else { return nil }
             let numbers = written.map { number(of: Result(title: $0.absoluteString, url: $0)) }
             return "(" + zip(numbers, written).map { "web_open result \($0) is \($1.absoluteString)" }.joined(separator: "; ") + ")"
@@ -133,8 +137,9 @@ public final class AIWeb: @unchecked Sendable {
         if let problem = lock.withLock({ AIWebQuery.problem(with: query, read: read) }) { throw AIToolError("not sent: \(problem)") }
         let isAllowed = try lock.withLock {
             guard searches < Self.maxSearches else { throw AIToolError("not sent: the \(Self.maxSearches) searches of this question are used up") }
+            // Declined ones count too: the user is not asked without end.
             searches += 1
-            return self.isAllowed
+            return self.isAllowed && !questions.overlaps(query, length: AIWebQuery.maxOverlap)
         }
         if !isAllowed {
             switch await confirm(query) {
@@ -143,8 +148,9 @@ public final class AIWeb: @unchecked Sendable {
             case .decline: throw AIToolError("not sent: the user declined this search")
             }
         }
-        // Stopped while the question was showing.
+        // Stopped or turned off while the user was asked.
         try Task.checkCancellation()
+        guard service.isOn() else { throw AIToolError("the user has turned web search off") }
         let found = try await service.search(query).prefix(Self.maxResults)
         struct Listed: Encodable {
             struct Item: Encodable { let number: Int, title: String, url: String, excerpt: String, date: String? }
