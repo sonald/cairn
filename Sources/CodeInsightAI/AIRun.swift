@@ -173,7 +173,7 @@ final class AIRun {
                 "round": round,
                 // Used only when the helper creates the conversation.
                 "system": system,
-                "tools": self.tools + (snapshot.docs == nil ? [] : [AIDocs.spec]),
+                "tools": self.tools + (snapshot.docs == nil ? [] : [AIDocs.spec]) + (snapshot.web == nil ? [] : AIWeb.specs),
                 "trim_above": self.trimAbove,
             ])
         }

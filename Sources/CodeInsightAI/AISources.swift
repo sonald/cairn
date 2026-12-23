@@ -20,9 +20,22 @@ public struct AISource: Codable, Equatable, Sendable {
     /// and the query that found it. The lines are those of its text.
     public var docset: String? = nil
     public var query: String? = nil
+    /// For a page of the public web: the day it was read (2026-12-23). The
+    /// label is its title, the lines are those of its text.
+    public var retrieved: String? = nil
 
-    /// The label with where in it: a line, or the docset.
-    public var title: String { docset.map { "\(label) · \($0)" } ?? "\(label):\(line)" }
+    /// Documentation and web pages: nothing of the project's.
+    var isPublic: Bool { docset != nil || retrieved != nil }
+
+    /// The label with where in it: a line, the docset, or the page's site.
+    public var title: String {
+        if let docset { return "\(label) · \(docset)" }
+        return retrieved == nil ? "\(label):\(line)" : "\(label) · \(URL(string: path)?.host() ?? path)"
+    }
+
+    /// What names it outside Cairn: for a web page its whole address and the
+    /// day it was read.
+    public var reference: String { retrieved.map { "\(label), \(path) (\($0))" } ?? title }
 
     /// Whether the file is not what it was. Files on another host are not judged.
     var hasChanged: Bool {
@@ -76,17 +89,29 @@ public final class AISources: @unchecked Sendable {
     /// Numbers a documentation entry. Its text is kept: the page is not
     /// fetched again to read on.
     func add(documentation label: String, docset: String, query: String, page: URL, text: String) -> AISource {
+        // The query just used is the surest to find it again.
+        add(label, page: page, text: text) {
+            $0.docset = docset
+            $0.query = query
+        }
+    }
+
+    /// Numbers a page of the public web, whose text is kept too.
+    func add(web title: String, page: URL, text: String, at date: Date) -> AISource {
+        add(title, page: page, text: text) { $0.retrieved = date.formatted(.iso8601.year().month().day()) }
+    }
+
+    private func add(_ label: String, page: URL, text: String, set: (inout AISource) -> Void) -> AISource {
         let bytes = Array(text.utf8), hash = AISource.hash(bytes)
         return lock.withLock {
             if let known = entries.firstIndex(where: { $0.source.path == page.absoluteString && $0.source.contentHash == hash }) {
-                // The query just used is the surest to find it again.
-                entries[known].source.query = query
+                set(&entries[known].source)
                 return entries[known].source
             }
-            let source = AISource(
+            var source = AISource(
                 number: entries.count + 1, label: label, path: page.absoluteString, line: 1,
-                lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)),
-                contentHash: hash, isLocal: false, docset: docset, query: query)
+                lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)), contentHash: hash, isLocal: false)
+            set(&source)
             entries.append((source, .text(bytes)))
             return source
         }

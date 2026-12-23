@@ -18,7 +18,8 @@ typealias AIAnalysis = RemoteAnalysis
 /// The snapshot a conversation reads: the one showing when it started. Every
 /// tool reads only files in its file list, the dependency source that
 /// `sources` numbered, and the documentation installed on this Mac; there are
-/// no write or run tools, and none that reaches past this Mac.
+/// no write or run tools. Only `web`, where the user turned it on, reaches
+/// past this Mac.
 public struct AISnapshot: Sendable {
     public let root: URL
     /// nil for the working tree.
@@ -37,6 +38,8 @@ public struct AISnapshot: Sendable {
     #if os(macOS)
     /// nil without a documentation browser on this Mac.
     var docs: AIDocs?
+    /// Only in the AI panel's conversations, and only once turned on.
+    var web: AIWeb?
     #endif
 
     func forJourney() -> Self {
@@ -45,6 +48,7 @@ public struct AISnapshot: Sendable {
         copy.sources = nil
         #if os(macOS)
         copy.docs = nil
+        copy.web = nil
         #endif
         return copy
     }
@@ -62,6 +66,9 @@ public struct AISnapshot: Sendable {
         copy.sessions = []
         copy.exact = nil
         copy.textSnapshot = nil
+        #if os(macOS)
+        copy.web = nil
+        #endif
         return copy
     }
 
@@ -269,7 +276,7 @@ public struct AIToolCall: Sendable {
 /// One step of the trace shown under a question.
 public struct AIToolStep: Sendable, Equatable {
     public enum Kind: String, Sendable {
-        case list, read, search, callers, callees, references, implementations, history, docs, unknown
+        case list, read, search, callers, callees, references, implementations, history, docs, webSearch, webOpen, unknown
     }
     public let kind: Kind
     /// The path, query or name the step was about.
@@ -303,7 +310,8 @@ public struct AIEvidence: Sendable, Equatable, Identifiable {
 /// uses it (`symbol`), and why is this code like this (`history`). Each call
 /// answers its question in one go: totals first, results grouped, a stated
 /// reason for anything empty, and a `help:` line naming the next call. A
-/// fifth, `docs`, is offered where there is documentation (see `AIDocs`).
+/// fifth, `docs`, is offered where there is documentation (see `AIDocs`), and
+/// two for the web where the user turned it on (see `AIWeb`).
 enum AITools {
     static let readWindow = 100
     static let maxReadLines = 200
@@ -328,6 +336,8 @@ enum AITools {
         "symbol": (["name", "path", "line", "relation"], ["name"]),
         "history": (["path", "start_line", "end_line"], ["path"]),
         "docs": (["query", "result"], []),
+        "web_search": (["query"], ["query"]),
+        "web_open": (["result"], ["result"]),
     ]
     static let relations = ["callers", "callees", "references", "implementations"]
 
@@ -454,6 +464,14 @@ enum AITools {
             if let result = arguments.int("result") { subject = snapshot.docs?.name(of: result) ?? "#\(result)" }
             #endif
             return AIToolStep(kind: .docs, subject: subject, count: nil)
+        case "web_search":
+            return AIToolStep(kind: .webSearch, subject: (arguments.string("query") ?? "").trimmingCharacters(in: .whitespacesAndNewlines), count: nil)
+        case "web_open":
+            var subject = arguments.string("result").map { "#\($0)" } ?? ""
+            #if os(macOS)
+            if let address = arguments.int("result").flatMap({ snapshot.web?.address(of: $0) }) { subject = address }
+            #endif
+            return AIToolStep(kind: .webOpen, subject: subject, count: nil)
         default:
             return AIToolStep(kind: .unknown, subject: call.name, count: nil)
         }
@@ -486,11 +504,18 @@ enum AITools {
                                  step: step, in: snapshot)
             case "docs":
                 try await docs(arguments, step: step, in: snapshot)
+            case "web_search", "web_open":
+                try await web(call.name, arguments, step: step, in: snapshot)
             default:
                 try await history(arguments.string("path") ?? "", from: arguments.int("start_line"),
                                   to: arguments.int("end_line"), step: step, in: snapshot)
             }
             let kind = result.kind ?? planned.kind
+            #if os(macOS)
+            // Documentation and pages are public; the rest may not leave in a search.
+            if let web = snapshot.web, ![.docs, .webSearch, .webOpen].contains(kind),
+               result.evidence.first?.source.flatMap({ snapshot.sources?[$0] })?.isPublic != true { web.hasRead(result.output) }
+            #endif
             return (result.output, AIToolStep(kind: kind, subject: planned.subject, count: result.count), result.evidence)
         } catch {
             return failed(error)
@@ -536,6 +561,16 @@ enum AITools {
         throw AIToolError("there is no documentation to look things up in here")
     }
 
+    static func web(_ name: String, _ arguments: Arguments, step: Int, in snapshot: AISnapshot) async throws -> Outcome {
+        #if os(macOS)
+        if let web = snapshot.web {
+            return name == "web_search" ? try await web.search(arguments.string("query") ?? "")
+                : try await web.open(arguments.int("result"), step: step, in: snapshot)
+        }
+        #endif
+        throw AIToolError("web search is not available here")
+    }
+
     // MARK: read
 
     /// The third-party source `path` names by number (`@1`); nil when it is a
@@ -578,13 +613,22 @@ enum AITools {
         var header = "\(file) · lines \(first)–\(last) of \(lineCount)"
         if let source { header += source.docset == nil ? " · third-party: \(source.label)" : " · documentation: \(source.title)" }
         if let within = enclosing(file, offset: table.lineStarts[first - 1], in: snapshot) { header += " · in \(within)" }
-        var output = header + "\n" + lines.enumerated().map { "\(first + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+        let numbered = lines.enumerated().map { "\(first + $0.offset)\t\($0.element)" }.joined(separator: "\n")
+        var output = header + "\n" + numbered
+        #if os(macOS)
+        if let source, let retrieved = source.retrieved {
+            output = try AIWeb.json([
+                "source": "web page", "number": file, "title": source.label, "url": source.path, "retrieved": retrieved,
+                "lines": "\(first)-\(last) of \(lineCount)", "text": numbered,
+            ])
+        }
+        #endif
         if first > 1 || last < lineCount {
             output += "\n(\(first - 1) lines above, \(lineCount - last) below"
             output += last < lineCount ? "; read(\"\(file)\", start_line: \(last + 1)) continues)" : ")"
         }
         var evidence = AIEvidence(
-            id: "\(step):\(file):\(first)", path: source.map { $0.docset == nil ? $0.label : $0.title } ?? file,
+            id: "\(step):\(file):\(first)", path: source.map { $0.isPublic ? $0.title : $0.label } ?? file,
             startLine: first, endLine: last,
             byteOffset: table.lineStarts[first - 1],
             excerpt: lines.prefix(excerptLines).joined(separator: "\n"), step: step, source: source?.number)

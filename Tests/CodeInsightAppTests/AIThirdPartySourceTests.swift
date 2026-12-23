@@ -107,3 +107,35 @@ func aGuidePageLinksAndListsItsThirdPartySources() throws {
     #expect(page.contains("not <code>@2</code>"))
     #expect(page.contains("&lt;dep&gt;.rs:3</li>") && !page.contains("<dep>"))
 }
+
+/// A web page is cited with its whole address, and a search that waits for a
+/// yes shows its exact words.
+@MainActor
+@Test
+func aWebPageIsNamedByItsAddressAndASearchByItsWords() throws {
+    var snapshot = AISnapshot(root: URL(fileURLWithPath: "/p"), revision: nil, id: nil, files: [], source: nil, sessions: [])
+    let sources = AISources()
+    snapshot.sources = sources
+    let page = sources.add(web: "Notes", page: URL(string: "https://example.com/n?q=1")!, text: "a\n", at: Date(timeIntervalSince1970: 0))
+    let text = NSMutableAttributedString(string: "See @1.")
+    AITurnView.linkCitations(in: text, snapshot: snapshot, color: .red)
+    #expect(text.attribute(.toolTip, at: 4, effectiveRange: nil) as? String == "Notes, https://example.com/n?q=1 (1970-01-01)")
+    var turn = AIConversationModel.Turn(id: 1, question: "q", selection: nil, snapshot: snapshot, startsConversation: true, startedAt: Date())
+    turn.answer = "See @1."
+    #expect(turn.answerWithSources.hasSuffix("- @1: \(page.reference)"))
+
+    let view = AITurnView(theme: ReaderTheme(settings: ReaderSettings()))
+    func fields(_ view: NSView) -> [NSTextField] {
+        view.isHidden ? [] : view.subviews.flatMap { ($0 as? NSTextField).map { [$0] } ?? fields($0) }
+    }
+    let words = "tokio " + String(repeating: "word ", count: 30)
+    let request = AIWebRequest(query: words)
+    view.show(turn, divided: false, pendingSearch: request)
+    #expect(fields(view).contains { $0.stringValue == words && $0.maximumNumberOfLines == 0 })
+    view.show(turn, divided: false)
+    #expect(!fields(view).contains { $0.stringValue == words })
+    for kind in [AIToolStep.Kind.webSearch, .webOpen] {
+        #expect(AITurnView.describe(AIToolStep(kind: kind, subject: "x", count: 1)).contains("x"))
+        #expect(!AITurnView.describe(AIToolStep(kind: kind, subject: "x", count: 1)).contains("ai.step"))
+    }
+}
