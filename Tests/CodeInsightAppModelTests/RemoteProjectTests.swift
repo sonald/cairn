@@ -38,6 +38,36 @@ private func remoteService(_ made: MadeTransports, cacheBytes: Int = 1 << 24) ->
     }
 }
 
+/// Captures as the wrapped service does; `failsPrepare` breaks the step after
+/// first paint.
+private final class FailingPrepareService: IndexService, @unchecked Sendable {
+    private let wrapped: ProjectIndexService
+    private let fails = OSAllocatedUnfairLock(initialState: false)
+    var failsPrepare: Bool {
+        get { fails.withLock { $0 } }
+        set { fails.withLock { $0 = newValue } }
+    }
+
+    init(_ wrapped: ProjectIndexService) { self.wrapped = wrapped }
+
+    func captureSnapshot(root: URL, revision: String?) async throws -> any Snapshot {
+        try await wrapped.captureSnapshot(root: root, revision: revision)
+    }
+
+    func prepareSnapshots(
+        _ snapshot: any Snapshot, root: URL, languages: [LanguageID]
+    ) async throws -> [ProjectIndexer.PreparedSnapshot] {
+        if failsPrepare { throw CocoaError(.fileReadCorruptFile) }
+        return try await wrapped.prepareSnapshots(snapshot, root: root, languages: languages)
+    }
+
+    func completeSnapshot(_ prepared: ProjectIndexer.PreparedSnapshot) async throws -> [EngineSession] {
+        try await wrapped.completeSnapshot(prepared)
+    }
+
+    func closeRemoteConnection() { wrapped.closeRemoteConnection() }
+}
+
 private func write(_ text: String, to path: String, under root: URL) throws {
     let url = root.appendingPathComponent(path)
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -163,6 +193,36 @@ func remoteProjectOpensReadsReconnectsAndRestores() async throws {
     #expect(reopened.tabStrip.tabs.compactMap(\.fileURL).map(\.standardizedFileURL) == [main.standardizedFileURL])
     #expect(try reopened.documentSource?(main) == Array("pub fn main() { changed(); }\n".utf8))
     await reopened.closeProject()
+}
+
+/// A refresh that fails after first paint goes back to the previous capture
+/// everywhere, remote analysis included.
+@MainActor
+@Test
+func failedRemoteRefreshRestoresTheCaptureAnalysisReads() async throws {
+    _ = isolatedIndexCacheRoot
+    _ = isolatedRemotesRoot
+    let remote = FileManager.default.temporaryDirectory
+        .appendingPathComponent("remote-refresh-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: remote) }
+    try write("pub fn before() {}\n", to: "src/lib.rs", under: remote)
+    let origin = try #require(RemoteOrigin(host: "test-host", path: remote.path))
+    let service = FailingPrepareService(remoteService(MadeTransports()))
+    let model = AppModel(indexService: service)
+    await model.openProject(root: try origin.placeholder()).value
+    try #require(await testWaitUntil("remote fullReady") { model.snapshotPhase == .fullReady })
+    let captured = try #require(model.currentSnapshotID)
+    #expect(model.exactCoordinator.remoteWorktree?.snapshotID == captured)
+
+    try write("pub fn after() {}\n", to: "src/lib.rs", under: remote)
+    service.failsPrepare = true
+    model.refreshIndex(leaving: nil)
+    try #require(await testWaitUntil("refresh failed") {
+        model.indexRefreshNotice != nil && !model.isRefreshingIndex
+    })
+    #expect(model.currentSnapshotID == captured)
+    #expect(model.exactCoordinator.remoteWorktree?.snapshotID == captured)
+    await model.closeProject()
 }
 
 /// With no source left in the byte cache, a search after the link is lost
