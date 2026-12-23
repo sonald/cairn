@@ -5,8 +5,8 @@
  *   discardWriteStreamLocked, receive, sendEncodedServerReply, close,
  *   releaseHandles)
  *
- * Client and server share two bounded pipes. The server handles one thing at a
- * time: it does not read stdin while it waits for room in stdout. It may ask the
+ * Client and server share two bounded pipes. The server does one read or write at
+ * a time: it does not read stdin while it waits for room in stdout. It may ask the
  * client something (workspace/configuration) and answers no request before it has
  * the reply. It may also hang or exit at any moment.
  * LSPSessionClient.tla models the session that owns the client.

@@ -7,6 +7,7 @@ on:
     paths: &paths
       - 'specs/tla/**'
       - 'scripts/ci.sh'
+      - 'scripts/check-tla.sh'
       - '.github/workflows/tla.yml'
       - 'Helpers/cairn-ai/src/main.rs'
       - 'Sources/CodeInsightAI/AIHelper.swift'

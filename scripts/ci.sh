@@ -187,21 +187,7 @@ if "$run_tla"; then
         echo "FAIL: tla2tools.jar not found (set TLA2TOOLS_JAR or place it at .build/tla2tools.jar)" >&2
         exit 1
     fi
-    tlc_meta="$(mktemp -d "${TMPDIR:-/private/tmp}/codeinsight-tlc.XXXXXX")"
-    trap 'rm -rf "$tlc_meta"' EXIT
-    for cfg in specs/tla/*_Fixed.cfg; do
-        spec="${cfg%_Fixed.cfg}.tla"
-        name="$(basename "${cfg%_Fixed.cfg}")"
-        if ! tlc_out=$(java -cp "$tla_jar" tlc2.TLC -workers auto -deadlock -metadir "$tlc_meta/$name" -config "$cfg" "$spec" 2>&1); then
-            echo "$tlc_out" >&2
-            echo "FAIL: TLA+ $name ($cfg)" >&2
-            exit 1
-        fi
-        stats="$(grep -E 'states generated' <<<"$tlc_out" | tail -n 1 || true)"
-        echo "PASS: TLA+ $name ($stats)"
-    done
-    rm -rf "$tlc_meta"
-    trap - EXIT
+    bash scripts/check-tla.sh "$tla_jar"
 fi
 
 if [[ ${#filters[@]} -eq 0 ]]; then exit 0; fi

@@ -15,7 +15,11 @@
  *   - `abort()` stops a tokio task only at its next yield, so an aborted round may
  *     still reach the conversation lock and try to commit or roll back.
  *
- * Toggle the five Fix* constants in the .cfg file:
+ *   - The helper checks that tool results answer the pending call and rejects them
+ *     otherwise. FixRoundOwnership already keeps that from happening, so the check is a
+ *     backup: the model always has it, and NoRejectedToolResults says it is never needed.
+ *
+ * Toggle the four Fix* constants in the .cfg file:
  *   - All FALSE : the implementation before the fixes
  *   - All TRUE  : the current Swift + Rust implementation
  *)
@@ -23,7 +27,6 @@ EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
     MaxRound,                   \* Small bound on round counter (e.g. 3)
-    FixValidateToolResults,     \* main.rs:360 validate tail == AsstToolCall & abort/reject active round
     FixTerminalSendResult,      \* AIRun.swift:236 send terminal tool result (or close/ack) before ending
     FixRollbackFailedUserTurn,  \* main.rs:190,200,371 rollback unanswered User turn on cancel/error
     FixDropDanglingOnCancel,    \* main.rs:227,371 drop unanswered AsstToolCall on cancel/truncation
@@ -51,13 +54,13 @@ VARIABLES
     abortedRounds,      \* SUBSET (1..MaxRound): aborted tasks that have not yielded yet
     trackedRound,       \* 0..MaxRound: Conversation.round, the handle cancel can abort (0 = None)
     lastSentValid,      \* BOOLEAN: witness that last request sent to LLM had valid history
-    orphanToolRes,      \* BOOLEAN: witness that a ToolRes was pushed without matching AsstTool tail
+    rejectedToolRes,    \* BOOLEAN: witness that the helper rejected tool_results Cairn sent
     consecSameRole      \* BOOLEAN: witness that two User or two Asst messages appeared consecutively
 
 vars == <<
     swiftRound, isRunning, toolTaskRound, toolIsTerminal,
     toRust, toSwift,
-    history, activeRounds, lastSentValid, orphanToolRes, consecSameRole,
+    history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole,
     abortedRounds, trackedRound
 >>
 
@@ -102,7 +105,7 @@ Init ==
     /\ abortedRounds = {}
     /\ trackedRound = 0
     /\ lastSentValid = TRUE
-    /\ orphanToolRes = FALSE
+    /\ rejectedToolRes = FALSE
     /\ consecSameRole = FALSE
 
 -----------------------------------------------------------------------------
@@ -119,7 +122,7 @@ SwiftAsk ==
           /\ toolTaskRound' = 0
           /\ toolIsTerminal' = FALSE
           /\ toRust' = Append(q1, [type |-> "ask", r |-> r])
-    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, orphanToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
 
 (* AIRun.cancel() — L152-160 *)
 SwiftCancel ==
@@ -131,7 +134,7 @@ SwiftCancel ==
     /\ toolTaskRound' = 0
     /\ toolIsTerminal' = FALSE
     /\ toRust' = Append(toRust, [type |-> "cancel", r |-> 0])
-    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, orphanToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
 
 (* AIRun.handle(event, round) — L201-217 *)
 SwiftRecvEvent ==
@@ -148,7 +151,7 @@ SwiftRecvEvent ==
                        /\ toolTaskRound' = ev.r
                        /\ toolIsTerminal' = ev.term
                        /\ UNCHANGED isRunning
-    /\ UNCHANGED <<swiftRound, toRust, history, activeRounds, lastSentValid, orphanToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<swiftRound, toRust, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
 
 (* AIRun.runTools() finishes normal tool call & sends tool_results — L260-262 *)
 SwiftSendToolResults ==
@@ -162,7 +165,7 @@ SwiftSendToolResults ==
        IN /\ swiftRound' = nextR
           /\ toolTaskRound' = 0
           /\ toRust' = Append(toRust, [type |-> "tool_results", r |-> toolTaskRound, nextR |-> nextR])
-    /\ UNCHANGED <<isRunning, toolIsTerminal, toSwift, history, activeRounds, lastSentValid, orphanToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<isRunning, toolIsTerminal, toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
 
 (* AIRun.runTools() accepts terminal tool — L230-239.
    BUG in current code: sets isRunning = FALSE and returns WITHOUT sending
@@ -180,7 +183,7 @@ SwiftAcceptTerminal ==
     /\ toRust' = IF FixTerminalSendResult
                  THEN Append(toRust, [type |-> "cancel", r |-> 0])
                  ELSE toRust
-    /\ UNCHANGED <<swiftRound, toSwift, history, activeRounds, lastSentValid, orphanToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<swiftRound, toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
 
 -----------------------------------------------------------------------------
 (* --- cairn-ai (Rust Helper) Actions --- *)
@@ -206,36 +209,26 @@ RustHandleRequest ==
                      /\ AbortTracked(req.r)
                      /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h3))
                      /\ lastSentValid' = (lastSentValid /\ ~HistoryHasConsecSameRole(h3) /\ ~HistoryHasOrphanToolRes(h3))
-                     /\ UNCHANGED <<orphanToolRes, toSwift>>
+                     /\ UNCHANGED <<rejectedToolRes, toSwift>>
              ELSE IF req.type = "tool_results"
-             THEN \* L360-369: CURRENT CODE neither checks activeRounds nor validates tail == AsstTool!
+             THEN \* matches_pending_tool_calls: results that answer no pending call are rejected
                   LET validTail == Len(history) > 0
                                    /\ history[Len(history)].kind = "AsstTool"
                                    /\ history[Len(history)].r = req.r
                                    /\ trackedRound = 0
-                  IN IF FixValidateToolResults
-                     THEN IF validTail
-                          THEN LET h1 == Append(history, [kind |-> "ToolRes", r |-> req.r])
-                               IN /\ history' = h1
-                                  /\ activeRounds' = activeRounds \cup {req.nextR}
-                                  /\ trackedRound' = req.nextR
-                                  /\ UNCHANGED <<abortedRounds, orphanToolRes, consecSameRole, lastSentValid, toSwift>>
-                          ELSE \* Reject stale/invalid tool_results without corrupting history!
-                               UNCHANGED <<history, activeRounds, abortedRounds, trackedRound, orphanToolRes, consecSameRole, lastSentValid, toSwift>>
-                     ELSE \* CURRENT CODE (L364-369): blindly pushes ToolRes and spawns run_round!
-                          LET h1 == Append(history, [kind |-> "ToolRes", r |-> req.r])
-                          IN /\ history' = h1
-                             /\ activeRounds' = activeRounds \cup {req.nextR}
-                             /\ trackedRound' = req.nextR
-                             /\ orphanToolRes' = (orphanToolRes \/ HistoryHasOrphanToolRes(h1))
-                             /\ lastSentValid' = (lastSentValid /\ ~HistoryHasOrphanToolRes(h1))
-                             /\ UNCHANGED <<abortedRounds, consecSameRole, toSwift>>
+                  IN IF validTail
+                     THEN /\ history' = Append(history, [kind |-> "ToolRes", r |-> req.r])
+                          /\ activeRounds' = activeRounds \cup {req.nextR}
+                          /\ trackedRound' = req.nextR
+                          /\ UNCHANGED <<abortedRounds, rejectedToolRes, consecSameRole, lastSentValid, toSwift>>
+                     ELSE /\ rejectedToolRes' = TRUE
+                          /\ UNCHANGED <<history, activeRounds, abortedRounds, trackedRound, consecSameRole, lastSentValid, toSwift>>
              ELSE \* req.type = "cancel" (L370-375)
                   LET h1 == IF FixDropDanglingOnCancel THEN DropTrailingAsstTool(history) ELSE history
                       h2 == IF FixRollbackFailedUserTurn THEN DropTrailingUser(h1) ELSE h1
                   IN /\ AbortTracked(0)
                      /\ history' = h2
-                     /\ UNCHANGED <<orphanToolRes, consecSameRole, lastSentValid, toSwift>>
+                     /\ UNCHANGED <<rejectedToolRes, consecSameRole, lastSentValid, toSwift>>
     /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal>>
 
 (* An aborted task stops, at a yield or because it finds it is no longer tracked *)
@@ -243,7 +236,7 @@ RustAbortLands(r) ==
     /\ r \in abortedRounds
     /\ abortedRounds' = abortedRounds \ {r}
     /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, toSwift,
-                   history, activeRounds, trackedRound, lastSentValid, orphanToolRes, consecSameRole>>
+                   history, activeRounds, trackedRound, lastSentValid, rejectedToolRes, consecSameRole>>
 
 (* A round, aborted or not, takes the lock to commit or roll back. Before the fix it did so
    unconditionally and cleared Conversation.round, whichever round that belonged to. *)
@@ -262,7 +255,7 @@ RustRoundDone(r) ==
        IN /\ history' = h1
           /\ toSwift' = Append(toSwift, [type |-> "done", r |-> r, term |-> FALSE])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, orphanToolRes>>
+    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
 
 (* main.rs:161-240 run_round finishes with ToolCalls (normal or terminal) *)
 RustRoundToolCalls(r, isTerm) ==
@@ -272,7 +265,7 @@ RustRoundToolCalls(r, isTerm) ==
        IN /\ history' = h1
           /\ toSwift' = Append(toSwift, [type |-> "tool_calls", r |-> r, term |-> isTerm])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, orphanToolRes>>
+    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
 
 (* main.rs:200, 227-230 run_round fails with provider error OR MaxTokens truncation *)
 RustRoundError(r, wasTruncatedToolCall) ==
@@ -286,7 +279,7 @@ RustRoundError(r, wasTruncatedToolCall) ==
        IN /\ history' = h1
           /\ toSwift' = Append(toSwift, [type |-> "error", r |-> r, term |-> FALSE])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, orphanToolRes>>
+    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
 
 -----------------------------------------------------------------------------
 Next ==
@@ -306,8 +299,8 @@ Spec == Init /\ [][Next]_vars
 -----------------------------------------------------------------------------
 (* Safety Invariants *)
 
-(* INV 1 (main.rs:360-369): No orphan ToolResult without matching AsstTool tail *)
-NoOrphanToolResult == ~orphanToolRes
+(* INV 1: tool results always answer the pending call, so the helper never rejects any *)
+NoRejectedToolResults == ~rejectedToolRes
 
 (* INV 2 (main.rs:190,200,357): No consecutive User/User or Asst/Asst messages *)
 NoConsecutiveSameRole == ~consecSameRole
