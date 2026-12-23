@@ -27,7 +27,7 @@ CONSTANTS
     FixJumpEndsRefresh,     \* A jump that replaces the workspace ends a refresh in flight
     FixRestoreRemote,       \* A failed refresh also restores the capture remote analysis reads
     FixReportPartial,       \* A bookmark jump whose full index fails says so
-    FixReplayLanguages      \* A replay is dropped if the language set changed under it
+    FixPaintEndsReplay      \* First paint is a navigation: it drops a replay in flight
 
 Revisions == {"worktree", "commit"}
 None == [op |-> 0, rev |-> "none"]
@@ -178,6 +178,10 @@ Paint(t) ==
     /\ shown' = Snapshot(t)
     /\ remote' = IF remoteProject /\ t.rev = "worktree" THEN Snapshot(t) ELSE remote
 
+(* First paint moves the navigation token, or replays the pending position, and
+   either way a replay that started before it no longer installs. *)
+AfterPaint == {u \in tasks : ~(FixPaintEndsReplay /\ u.kind = "replay")}
+
 (* A worktree capture decides the language set; a commit keeps it. Without
    languages the project is browse-only and the load is over. *)
 LoadCaptured(t) ==
@@ -188,12 +192,12 @@ LoadCaptured(t) ==
     /\ IF t.rev = "worktree" THEN languages' \in BOOLEAN ELSE UNCHANGED languages
     /\ IF languages'
        THEN /\ phase' = "firstPaint"
-            /\ Advance(t, "prepare")
+            /\ tasks' = (AfterPaint \ {t}) \cup {[t EXCEPT !.step = "prepare"]}
             /\ UNCHANGED <<state, sessions, refreshing, restore, notice>>
        ELSE /\ phase' = "full"
             /\ state' = "browsing"
             /\ sessions' = None
-            /\ Remove(t)
+            /\ tasks' = AfterPaint \ {t}
             /\ IF t.kind = "refresh" THEN EndRefresh
                ELSE UNCHANGED <<refreshing, restore, notice>>
     /\ UNCHANGED <<remoteProject, ops, gen, rev>>
@@ -257,7 +261,7 @@ JumpEndsRefresh ==
 ReplayInstalls(t) ==
     /\ t.kind = "replay"
     /\ Current(t)
-    /\ IF t.languages \/ FixReplayLanguages THEN t.languages = languages ELSE TRUE
+    /\ t.languages => languages
     /\ gen' = gen + 1
     /\ rev' = t.rev
     /\ Paint(t)

@@ -3701,10 +3701,8 @@ public final class AppModel {
                                                 root: root),
                       navigationToken == replayNavigationToken
                 else { return }
-                // A browse-only project has no sessions to validate, but a load
-                // in flight may have found languages since the replay began.
-                guard languages == projectLanguages,
-                      languages.isEmpty
+                // A browse-only project has no sessions to validate.
+                guard languages.isEmpty
                         || validatedWorkspaceSessions(completed,
                                                       snapshotID: snapshot.snapshotID) != nil
                 else { throw CocoaError(.fileReadCorruptFile) }

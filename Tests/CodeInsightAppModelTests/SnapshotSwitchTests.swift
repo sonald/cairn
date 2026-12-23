@@ -2296,45 +2296,6 @@ func refreshRedetectsLanguagesAndAFailedRefreshKeepsThePreviousSet() async throw
     #expect(model.querySessions.map { $0.0.analysisProfile.language } == [.rust, .python])
 }
 
-/// Back from a browse-only commit while the way to the worktree is still
-/// loading: the load finds a language the replay started without.
-@MainActor
-@Test
-func browseOnlyReplayDoesNotReplaceALoadThatFoundLanguages() async throws {
-    let root = try snapshotTemporaryProject(["notes.txt": "now\n"])
-    defer { try? FileManager.default.removeItem(at: root) }
-    let service = ControlledSnapshotIndexService(
-        worktreeSnapshot: TestSnapshot(label: "open", files: ["notes.txt": "now\n"]),
-        snapshots: ["old": TestSnapshot(label: "old", files: ["notes.txt": "old\n"])],
-        blockedFull: ["rust"]
-    )
-    let model = AppModel(indexService: service)
-    await model.openProject(root: root).value
-    model.navigate(to: root.appendingPathComponent("notes.txt"), byteOffset: 0)
-    let left = JumpRecord(
-        path: "notes.txt", contentID: nil, byteOffset: 0, line: 1, column: 1,
-        symbolAnchor: nil, snapshotID: model.currentSnapshotID
-    )
-    model.switchToCommit("old", leaving: left)
-    #expect(await testWaitUntil("browse-only commit shown") {
-        model.currentRevision == "old" && model.projectState.isOpen && !model.hasPendingReplay
-    })
-
-    await service.setWorktreeSnapshot(TestSnapshot(
-        label: "rust", files: ["notes.txt": "now\n", "main.rs": "fn main() {}\n"]
-    ))
-    model.switchToWorktree()
-    model.goBack(from: nil)
-    #expect(await testWaitUntil("replay refused") { model.replayNotice != nil })
-    #expect(model.projectLanguages == [.rust])
-    await service.releaseFull("rust")
-    #expect(await testWaitUntil("worktree indexed") { model.snapshotPhase == .fullReady })
-    guard case .ready = model.projectState else {
-        Issue.record("expected the indexed worktree, got \(model.projectState)")
-        return
-    }
-}
-
 @MainActor
 @Test
 func openingAFolderWithoutSupportedSourcesOpensBrowseOnly() async throws {
