@@ -5,6 +5,9 @@ import Testing
 /// The requests web search makes, against local servers: where they go, what
 /// they carry, and the question the user answers before any.
 struct AIWebClientTests {
+    /// An answer that asks for a name and password.
+    private let signIn = "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\""
+
     private func reply(_ body: String, status: String = "200 OK", type: String = "text/html") -> FakeProvider.Reply {
         .init(body: body, contentType: type, status: status)
     }
@@ -35,9 +38,10 @@ struct AIWebClientTests {
         service.enqueue(reply("", status: "307 Temporary Redirect\r\nLocation: http://127.0.0.1:\(other.port)/"))
         #expect(await words { try await client.search("a", key: "secret") } != "no error")
         #expect(other.requests.isEmpty)
-        for (status, reason) in [("401 Unauthorized", "refused the key"), ("429 Too Many Requests", "too many requests"), ("432 X", "used up"), ("500 Oops", "status 500")] {
+        for (status, reason) in [("401 Unauthorized", "refused the key"), (signIn, "refused the key"), ("429 Too Many Requests", "too many requests"), ("432 X", "used up"), ("500 Oops", "status 500")] {
             service.enqueue(reply("{}", status: status, type: "application/json"))
-            #expect(await words { try await client.search("a", key: "secret") }.contains(reason), "\(status)")
+            let said = await words { try await client.search("a", key: "secret") }
+            #expect(said.contains(reason), "\(status): \(said)")
         }
         service.enqueue(reply("<html>", type: "application/json"))
         #expect(await words { try await client.search("a", key: "secret") }.contains("could not be read"))
@@ -78,11 +82,12 @@ struct AIWebClientTests {
             (reply("gone", status: "404 Not Found"), "status 404"),
             (reply("%PDF", type: "application/pdf"), "type application/pdf"),
             (reply("<script>render()</script>"), "no text"),
-            (reply("x", status: "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\""), "status 401"),
+            (reply("x", status: signIn), "status 401"),
             (reply(String(repeating: "a", count: AIWebClient.maxBytes + 1)), "too large"),
         ] {
             site.enqueue(answer)
-            #expect(await words { try await client.open(address) }.contains(reason), "\(reason)")
+            let said = await words { try await client.open(address) }
+            #expect(said.contains(reason), "\(reason): \(said)")
         }
         site.enqueue(reply("# Notes\u{200B}\nplain", type: "text/markdown; charset=utf-8"))
         #expect(try await client.open(address).text.hasPrefix("# Notes\nplain"))

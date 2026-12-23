@@ -114,6 +114,7 @@ struct AIWebClient: Sendable {
             throw error
         } catch {
             try Task.checkCancellation()
+            if let response = guarded.signIn { return (Data(), response) }
             throw AIToolError("\(name) did not answer")
         }
     }
@@ -172,11 +173,15 @@ private final class GuardedTask: NSObject, URLSessionTaskDelegate, @unchecked Se
     private let lock = NSLock()
     private var redirects = 0
     private var reason: String?
+    private var challenged: HTTPURLResponse?
 
     init(problem: @escaping @Sendable (URL) -> String?) { self.problem = problem }
 
     /// Why a redirect was not followed.
     var refused: String? { lock.withLock { reason } }
+
+    /// The answer that asked to sign in; the task then ends with an error.
+    var signIn: HTTPURLResponse? { lock.withLock { challenged } }
 
     func urlSession(_ session: URLSession, task: URLSessionTask,
                     willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
@@ -189,7 +194,13 @@ private final class GuardedTask: NSObject, URLSessionTaskDelegate, @unchecked Se
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didReceive challenge: URLAuthenticationChallenge,
                     completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        let isServerTrust = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-        completionHandler(isServerTrust ? .performDefaultHandling : .rejectProtectionSpace, nil)
+        if challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            completionHandler(.performDefaultHandling, nil)
+        } else if let response = challenge.failureResponse as? HTTPURLResponse {
+            lock.withLock { challenged = response }
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        } else {
+            completionHandler(.rejectProtectionSpace, nil)
+        }
     }
 }
