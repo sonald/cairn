@@ -9,7 +9,7 @@ description: 验证 Cairn 的改动：按改动选检查，再在隔离的 Cairn
 
 ## 1. 检查
 
-编译前先选 libgit2，在同一个 shell 里跑后面的 Swift 命令。SwiftPM 默认找 Homebrew 的，没装就会报 `'git2.h' file not found`；新 worktree 里也没有被 git 忽略的 `Vendor/`，从主检出目录复制：
+编译前先选 libgit2，在同一个 shell 里跑后面的 Swift 命令。SwiftPM 默认找 Homebrew 的，没装就会报 `'git2.h' file not found`；另一条路是 vendored，它的两个目录被 git 忽略，新 worktree 里没有，要从主检出目录复制：
 
 ```bash
 if [ -f /opt/homebrew/opt/libgit2/include/git2.h ]; then
@@ -17,7 +17,9 @@ if [ -f /opt/homebrew/opt/libgit2/include/git2.h ]; then
 else
   export CAIRN_LIBGIT2=vendored
   main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
-  [ -d Vendor/libgit2 ] || { mkdir -p Vendor && cp -R "$main/Vendor/libgit2" Vendor/; }
+  for dir in Vendor/libgit2 Sources/CLibGit2Vendored; do
+    [ -d "$dir" ] || { mkdir -p "$(dirname "$dir")" && cp -R "$main/$dir" "$dir"; }
+  done
 fi
 ```
 
