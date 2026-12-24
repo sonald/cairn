@@ -204,4 +204,41 @@ struct AIChangesTests {
         #expect(found.contains("60 matches in 3 files"), "\(found)")
         for index in 1...3 { #expect(found.contains("f\(index).txt  20  · 2\tneedle \(index).1\n"), "\(found)") }
     }
+
+    /// The search panel's syntax, where a space means "and" and a colon names a filter, is not the model's.
+    @Test func aRegularExpressionIsOneAndMatchesAtEveryLine() async throws {
+        let made = try Repository()
+        try made.write("a.txt", "one\nlet limit = 3\nlimit = let 3\nkey: value\n")
+        try made.write("large.txt", String(repeating: "let limit = 30\n", count: 300_000))
+        let worktree = try WorktreeSnapshot(repositoryURL: made.root)
+        let snapshot = AISnapshot(root: made.root, revision: nil, id: nil, files: worktree.listFiles().map(\.path),
+                                  source: nil, sessions: [], text: worktree)
+        func search(_ query: String, path: String? = nil) async throws -> String {
+            try await AITools.search(query, isRegex: true, path: path, in: snapshot).output
+        }
+        for (query, line) in [("^let \\w+ = \\d$", "2\tlet limit = 3"), ("key: v", "4\tkey: value"), ("^(one|two)$", "1\tone")] {
+            let found = try await search(query, path: "a.txt")
+            #expect(found.hasPrefix("1 matches in 1 files") && found.contains(line) && !found.contains("large.txt"), "\(found)")
+        }
+        let all = try await search("^let \\w+")
+        #expect(all.hasPrefix("1 matches in 1 files") && all.contains("not searched") && all.contains("4 MB: large.txt)"), "\(all)")
+        #expect(!all.contains("stopped early"))
+        await #expect(throws: AIToolError.self) { try await search("(") }
+    }
+
+    /// More matches than the engine counts lie outside the path, so it must not read there.
+    @Test func aSearchUnderAPathIsNotCutShortByOtherFiles() async throws {
+        let made = try Repository()
+        try made.write("logs/all.txt", String(repeating: "needle\n", count: 6_000))
+        try made.write("src/one.txt", "needle\n")
+        let worktree = try WorktreeSnapshot(repositoryURL: made.root)
+        let snapshot = AISnapshot(root: made.root, revision: nil, id: nil, files: worktree.listFiles().map(\.path),
+                                  source: nil, sessions: [], text: worktree)
+        for path in ["src", "src/one.txt", "src/*.txt", "./src/"] {
+            let found = try await AITools.search("needle", isRegex: false, path: path, in: snapshot).output
+            #expect(found.hasPrefix("1 matches in 1 files") && !found.contains("stopped early"), "\(found)")
+        }
+        let all = try await AITools.search("needle", isRegex: false, path: "**/*.txt", in: snapshot).output
+        #expect(all.contains("stopped early"), "\(all)")
+    }
 }

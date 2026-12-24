@@ -388,7 +388,7 @@ enum AITools {
                 "description": "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count and the first match per file, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.",
                 "schema": object([
                     "query": described("string", "Text to find, or a regular expression with regex."),
-                    "regex": described("boolean", "Treat query as a regular expression."),
+                    "regex": described("boolean", "Treat query as a regular expression; ^ and $ match at line ends."),
                     "path": described("string", "Only files under this directory, or matching this glob (e.g. src/**/*.rs)."),
                 ], required: ["query"]),
             ],
@@ -767,7 +767,7 @@ enum AITools {
     /// `rustFn` → `fn`, `typescriptInterface` → `interface`.
     static func kindName(_ kind: DeclarationKind) -> String {
         var name = "\(kind)"
-        for prefix in ["typescript", "python", "rust", "go"] where name.hasPrefix(prefix) {
+        for prefix in ["typescript", "python", "swift", "rust", "go"] where name.hasPrefix(prefix) {
             name.removeFirst(prefix.count)
             break
         }
@@ -783,14 +783,23 @@ enum AITools {
             throw AIToolError("no source files are analyzed (yet), so there is nothing to search; use read")
         }
         let caseSensitive = query.contains { $0.isUppercase }
-        let parsed = try ProjectSearchQuery.parse(isRegex ? query : ProjectSearchQuery.quoted(query), isRegex: isRegex)
+        // One term: the search panel's syntax, where a space or a colon has a meaning, is not in play.
+        // ^ and $ match at every line, as in grep.
+        guard !isRegex || (try? NSRegularExpression(pattern: query)) != nil else {
+            throw AIToolError("\"\(query)\" is not a valid regular expression")
+        }
+        var parsed = ProjectSearchQuery(includes: [[isRegex ? .init(text: "(?m)" + query, kind: .regex) : .init(text: query, kind: .phrase)]])
         let filter = filter.map(normalized).flatMap { $0.isEmpty ? nil : $0 }
+        // Other directories need not be read, which takes time and counts toward the engine's limits.
+        if let directory = filter.flatMap(fixedDirectory) { parsed.includeGlobs = ["/" + directory] }
         typealias Hit = (path: String, line: UInt32, symbol: String?, text: String)
         var perFile: [String: Int] = [:]
         var firsts: [String: Hit] = [:]
         var hits: [Hit] = []
         var total = 0
         var truncated = false
+        /// Too large (or not UTF-8) for a regular expression, so not searched.
+        var skipped: [String] = []
         var searched = 0
         // The index knows the symbols and keeps the bytes it read; the
         // project's other text comes from the snapshot.
@@ -817,7 +826,17 @@ enum AITools {
         for (source, start) in searches {
             searched += AISnapshot.searchedFileCount(source)
             for try await batch in try start() {
-                if batch.completeness == .truncated { truncated = true }
+                if batch.isFinal, batch.completeness == .truncated {
+                    let missed = batch.truncatedPathIDs.compactMap(source.path).filter { path in
+                        snapshot.contains(path) && filter.map { pathMatches(path, $0) } ?? true
+                    }
+                    // A regular expression is not tried on very large files; that is not the search ending early.
+                    if batch.truncatedPathIDs.count == batch.regexSkippedPathCount {
+                        skipped += missed.sorted()
+                    } else if !missed.isEmpty {
+                        truncated = true
+                    }
+                }
                 for (pathID, matches) in batch.matchesByPath {
                     guard let path = source.path(for: pathID), snapshot.contains(path) else { continue }
                     guard filter.map({ pathMatches(path, $0) }) ?? true else { continue }
@@ -836,7 +855,8 @@ enum AITools {
             }
         }
         let scope = filter.map { " under \($0)" } ?? ""
-        let lowerBound = truncated ? " (the search stopped early; counts are lower bounds)" : ""
+        let lowerBound = (truncated ? " (the search stopped early; counts are lower bounds)" : "")
+            + (skipped.isEmpty ? "" : " (\(skippedNote(skipped)))")
         if total == 0, snapshot.projectText != nil {
             return Outcome(output: "no matches for \"\(query)\" in \(searched) project files\(scope)\(lowerBound)", count: 0)
         }
@@ -882,6 +902,18 @@ enum AITools {
             return globs.contains { fnmatch($0, path, 0) == 0 }
         }
         return path == filter || path.hasPrefix(filter + "/")
+    }
+
+    static func skippedNote(_ paths: [String]) -> String {
+        "not searched, as a regular expression needs UTF-8 text of at most 4 MB: \(paths.prefix(5).joined(separator: ", "))"
+            + (paths.count > 5 ? " and \(paths.count - 5) more" : "")
+    }
+
+    /// The path or directory every match of `filter` is or lies under; nil when it names none.
+    static func fixedDirectory(of filter: String) -> String? {
+        guard !filter.contains(where: { "\\{}".contains($0) }) else { return nil }
+        let fixed = filter.split(separator: "/").prefix { !$0.contains(where: { "*?[".contains($0) }) }
+        return fixed.isEmpty ? nil : fixed.joined(separator: "/")
     }
 
     // MARK: Exact analysis
