@@ -35,6 +35,10 @@
 //!       a cancelled round used is not known.
 //!
 //! The API key lives only in memory, for the conversation it came with; nothing is written to disk.
+//!
+//! `cairn-ai script` is another program: it runs one Python script and exits (see script.rs).
+
+mod script;
 
 use futures::StreamExt;
 use genai::adapter::AdapterKind;
@@ -138,6 +142,9 @@ fn adapter_kind(config: &Config) -> AdapterKind {
         "anthropic" => AdapterKind::Anthropic,
         // A ChatGPT plan is used through the Responses API only.
         "chatgpt" => AdapterKind::OpenAIResp,
+        // From GPT-5.4 on, OpenAI's Chat Completions takes tools only with reasoning off; the
+        // Responses API carries the model's reasoning from one tool call to the next.
+        _ if config.base_url.trim().starts_with("https://api.openai.com/") => AdapterKind::OpenAIResp,
         _ => AdapterKind::OpenAI,
     }
 }
@@ -189,8 +196,16 @@ fn chat_options(config: &Config, id: &str) -> ChatOptions {
     // read 6% of their input from the cache (2026-12-23). The key stays because without
     // it genai asks for `prompt_cache_options`, which that route rejects (400 on
     // gpt-6.2-sol, 2026-11-22).
+    // With an API key too, genai turns the automatic cache off unless a key is given.
+    if adapter_kind(config) == AdapterKind::OpenAIResp {
+        options = options.with_prompt_cache_key(id);
+    }
     if config.protocol == "chatgpt" {
-        options = options.with_prompt_cache_key(id).with_extra_headers(("session_id", id));
+        options = options.with_extra_headers(("session_id", id));
+    } else if adapter_kind(config) == AdapterKind::OpenAIResp {
+        // genai asks for a reasoning summary, which OpenAI refuses to organizations it has not
+        // verified. The encrypted reasoning the next round needs comes without asking.
+        options = options.with_extra_body(json!({"reasoning": null, "include": null}));
     }
     options
 }
@@ -479,6 +494,9 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("script") {
+        return script::run();
+    }
     let (out, mut outgoing) = mpsc::unbounded_channel::<Option<Value>>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
@@ -902,6 +920,23 @@ mod tests {
         rx.recv().await.flatten().unwrap();
         let map = conversations.lock().await;
         assert!(map["c"].request.messages.iter().all(|m| m.options.is_none()));
+    }
+
+    #[test]
+    fn openai_keys_use_the_responses_api_and_other_services_chat_completions() {
+        let kind = |protocol: &str, base: &str| {
+            adapter_kind(&Config {
+                protocol: protocol.into(),
+                base_url: base.into(),
+                model: "m".into(),
+                api_key: "k".into(),
+            })
+        };
+        assert_eq!(kind("openai", " https://api.openai.com/v1/ "), AdapterKind::OpenAIResp);
+        assert_eq!(kind("chatgpt", ""), AdapterKind::OpenAIResp);
+        assert_eq!(kind("openai", "https://api.deepseek.com"), AdapterKind::OpenAI);
+        assert_eq!(kind("openai", "https://api.openai.com.example.org/v1"), AdapterKind::OpenAI);
+        assert_eq!(kind("anthropic", "https://api.anthropic.com"), AdapterKind::Anthropic);
     }
 
     #[test]

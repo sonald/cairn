@@ -160,6 +160,8 @@ public final class AIConversationModel {
     @ObservationIgnored var web: @MainActor (_ confirm: @escaping @Sendable (String) async -> AIWeb.Answer) -> AIWeb? = {
         AIWeb.configured(confirm: $0)
     }
+    /// Runs the model's scripts; nil without the helper.
+    @ObservationIgnored var script: @MainActor () -> AIScript? = { AIHelper.locate().map { AIScript(executable: $0) } }
 
     public init(
         helper: @escaping @MainActor () throws -> AIHelper? = { try AIHelper.shared() },
@@ -168,7 +170,7 @@ public final class AIConversationModel {
         hasKey: (@MainActor () -> Bool)? = nil
     ) {
         access = AIAccess(settings: settings, apiKey: apiKey, hasKey: hasKey ?? { AIKeychain.exists() })
-        run = AIRun(helper: helper, tools: AITools.specs + [AIChanges.spec], maxRounds: Self.maxRounds,
+        run = AIRun(helper: helper, tools: AITools.specs + [AITools.outlineSpec, AIChanges.spec], maxRounds: Self.maxRounds,
                     answerAbove: Self.answerAbove, trimAbove: Self.trimAbove)
         run.update = { [weak self] in self?.apply($0) }
     }
@@ -195,6 +197,7 @@ public final class AIConversationModel {
             guard let fresh = newSnapshot() else { return }
             run.reset()
             snapshot = fresh
+            snapshot!.script = script()
             snapshot!.web = web { [weak self] in await self?.confirm(search: $0) ?? .decline }
             for index in turns.indices where turns[index].snapshot.id != fresh.id {
                 turns[index].snapshot = turns[index].snapshot.withoutIndex()
@@ -306,7 +309,7 @@ public final class AIConversationModel {
     private func correctCitations(ofTurn index: Int, outputTokens: Int) -> Bool {
         let turn = turns[index]
         // Past versions have other files and lines than the snapshot.
-        guard !turn.answer.isEmpty, !turn.steps.contains(where: { $0.kind == .changes }) else { return false }
+        guard !turn.answer.isEmpty, !turn.steps.contains(where: \.readChanges) else { return false }
         let problems = AIAnswerCheck.problems(in: turn.answer, snapshot: turn.snapshot, quoted: quoted)
         guard !problems.isEmpty else { return false }
         unchecked = (turn.answer, outputTokens)
@@ -338,7 +341,8 @@ public final class AIConversationModel {
         names nothing is about that. Otherwise ignore it.
 
         A good answer is right, checked against the code, and leads with what was asked. How you get there \
-        is yours to decide: which tools, how many, in what order.
+        is yours to decide: \(snapshot?.script == nil ? "which tools, how many, in what order"
+            : "one lookup at a time with thought in between, several at once, or a script that combines them").
         - Cite each claim about code as project-relative path:line or path:start-end, with lines you were \
         shown; Cairn checks that they exist and makes them links.
         - Say which parts are inference, and what you could not find or did not check. "None", "all" and \

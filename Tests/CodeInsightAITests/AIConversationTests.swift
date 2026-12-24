@@ -394,6 +394,42 @@ struct AIConversationTests {
         }.joined()
     }
 
+    /// Scripts are one more tool next to the direct ones, offered where the
+    /// helper can run them. The trace keeps the code and what it called.
+    @Test func aQuestionCanMixDirectCallsAndScripts() async throws {
+        let code = "for path in files():\n    print(path, read(path).strip())"
+        let provider = try FakeProvider(replies: [
+            .init(body: try toolUse("read", ["path": "a.txt"], id: "t1")),
+            .init(body: try toolUse("python", ["code": code], id: "t2")),
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+            .init(body: FakeProvider.fixture("anthropic-2-answer")),
+        ])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .anthropic) else { return }
+        f.model.script = { AIScript(executable: Self.helperURL) }
+        f.model.ask("What is in these files?", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+
+        let turn = try #require(f.model.turns.last)
+        #expect(turn.state == .done)
+        #expect(turn.steps.map(\.kind) == [.read, .script])
+        #expect(turn.steps.last?.script?.code == code)
+        #expect(turn.steps.last?.script?.calls == ["files()", #"read("a.txt")"#, #"read("b.txt")"#])
+        func offered(_ request: FakeProvider.Received) -> [String] {
+            (request.json["tools"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+        }
+        #expect(offered(provider.requests[0]) == ["read", "search", "symbol", "history", "outline", "changes", "python"])
+        let messages = try #require(provider.requests[2].json["messages"] as? [[String: Any]])
+        let result = try #require((messages.last?["content"] as? [[String: Any]])?.first?["content"] as? String)
+        #expect(result.hasPrefix("a.txt alpha\nb.txt beta\n(3 function calls returned "), "\(result)")
+
+        // Without the helper to run them there is nothing to offer.
+        f.model.script = { nil }
+        f.model.ask("And now?", newConversation: true, snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        #expect(!offered(try #require(provider.requests.last)).contains("python"))
+    }
+
     /// A guide is written through the shared loop: the model reads, hands in
     /// a draft, gets the checker's errors back, fixes them, and the accepted
     /// guide is saved by file content (out of date once the file changes).

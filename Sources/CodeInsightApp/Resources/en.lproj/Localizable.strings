@@ -959,7 +959,12 @@
 "ai.step.docs" = "Documentation of %@";
 "ai.step.webSearch" = "Web search “%@”";
 "ai.step.webOpen" = "Open page %@";
+"ai.step.outline" = "Declarations in %@";
+"ai.step.script" = "Script: %@";
 "ai.step.unknown" = "%@";
+"ai.script.called" = "Called:";
+"ai.script.more" = "… %d more";
+"ai.script.show" = "Show the script and what it called";
 "ai.status.thinking" = "Thinking…";
 "ai.status.reading" = "Reading the code…";
 "ai.status.answering" = "Answering…";

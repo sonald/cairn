@@ -492,6 +492,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private var lastAnswer: String?
     private var shownSteps: [AIToolStep] = []
     private var shownEvidence: [AIEvidence] = []
+    /// The script steps opened to their code, by position.
+    private var openScripts: Set<Int> = []
 
     init(theme: ReaderTheme) {
         self.theme = theme
@@ -690,7 +692,26 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
                                 evidence: turn.evidence.first { $0.step == index + 1 }, theme: theme)
             row.onOpen = { [weak self] evidence in self?.onOpenEvidence?(evidence) }
             steps.addArrangedSubview(row)
+            guard let script = step.script else { continue }
+            let text = NSTextField(wrappingLabelWithString: Self.describe(script))
+            text.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            text.textColor = theme.chromeSecondaryColor
+            text.isSelectable = true
+            steps.addArrangedSubview(text)
+            text.widthAnchor.constraint(equalTo: steps.widthAnchor, constant: -steps.edgeInsets.left).isActive = true
+            row.details = text
+            row.isOpen = openScripts.contains(index)
+            row.onToggle = { [weak self] in self?.openScripts.formSymmetricDifference([index]) }
         }
+    }
+
+    /// The code, then the functions it called.
+    static func describe(_ script: AIToolStep.Script) -> String {
+        let shown = 100
+        var lines = [script.code.trimmingCharacters(in: .whitespacesAndNewlines)]
+        if !script.calls.isEmpty { lines += ["", localized("ai.script.called")] + script.calls.prefix(shown) }
+        if script.calls.count > shown { lines.append(localizedFormat("ai.script.more", script.calls.count - shown)) }
+        return lines.joined(separator: "\n")
     }
 
     static func describe(_ step: AIToolStep, running: Bool = false) -> String {
@@ -784,10 +805,19 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
 }
 
 /// One step of the reading. A step that read code names the lines and opens
-/// them; its first lines show on hover.
+/// them; its first lines show on hover. A script opens to its code.
 @MainActor
 private final class AIStepRow: NSButton {
     var onOpen: ((AIEvidence) -> Void)?
+    /// Shown under the row while it is open.
+    var details: NSView?
+    var onToggle: (() -> Void)?
+    var isOpen = false {
+        didSet {
+            details?.isHidden = !isOpen
+            setAccessibilityValue(localized(isOpen ? "ai.steps.expanded" : "ai.steps.collapsed"))
+        }
+    }
     private let evidence: AIEvidence?
 
     init(step: AIToolStep, number: Int, evidence: AIEvidence?, theme: ReaderTheme) {
@@ -815,11 +845,17 @@ private final class AIStepRow: NSButton {
         } else {
             text = "\(number)  " + AITurnView.describe(step)
             if [.webSearch, .webOpen].contains(step.kind) { toolTip = step.subject }
-            isEnabled = false
+            if step.script != nil {
+                toolTip = localized("ai.script.show")
+                target = self
+                action = #selector(clicked(_:))
+            } else {
+                isEnabled = false
+            }
         }
         attributedTitle = NSAttributedString(string: text, attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: evidence == nil ? theme.chromeTertiaryColor : theme.accentColor,
+            .foregroundColor: isEnabled ? theme.accentColor : theme.chromeTertiaryColor,
         ])
         setAccessibilityLabel(text)
     }
@@ -828,11 +864,16 @@ private final class AIStepRow: NSButton {
     required init?(coder: NSCoder) { fatalError() }
 
     override func resetCursorRects() {
-        if evidence != nil { addCursorRect(bounds, cursor: .pointingHand) }
+        if isEnabled { addCursorRect(bounds, cursor: .pointingHand) }
     }
 
     @objc private func clicked(_ sender: Any?) {
-        if let evidence { onOpen?(evidence) }
+        if let evidence {
+            onOpen?(evidence)
+        } else {
+            isOpen.toggle()
+            onToggle?()
+        }
     }
 }
 

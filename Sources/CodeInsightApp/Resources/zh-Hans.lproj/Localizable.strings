@@ -959,7 +959,12 @@
 "ai.step.docs" = "%@ 的文档";
 "ai.step.webSearch" = "搜索网页“%@”";
 "ai.step.webOpen" = "打开网页 %@";
+"ai.step.outline" = "%@ 里的声明";
+"ai.step.script" = "脚本：%@";
 "ai.step.unknown" = "%@";
+"ai.script.called" = "调用过：";
+"ai.script.more" = "… 另有 %d 次";
+"ai.script.show" = "显示脚本和它调用过的函数";
 "ai.status.thinking" = "思考中…";
 "ai.status.reading" = "正在阅读代码…";
 "ai.status.answering" = "回答中…";
