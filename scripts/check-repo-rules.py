@@ -34,6 +34,7 @@ for path in sorted((ROOT / "docs").glob("*")):
 # Relative links in agent- and developer-facing Markdown must resolve.
 markdown = [ROOT / "AGENTS.md", ROOT / "README.md", ROOT / "README.zh-CN.md"]
 markdown += sorted((ROOT / "docs").rglob("*.md"))
+markdown += sorted((ROOT / ".claude/skills").rglob("*.md"))
 for path in markdown:
     if not path.exists():
         continue
