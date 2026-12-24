@@ -955,6 +955,7 @@
 "ai.step.references" = "References to %@";
 "ai.step.implementations" = "Implementations of %@";
 "ai.step.history" = "History of %@";
+"ai.step.changes" = "Changes %@";
 "ai.step.docs" = "Documentation of %@";
 "ai.step.webSearch" = "Web search “%@”";
 "ai.step.webOpen" = "Open page %@";

@@ -955,6 +955,7 @@
 "ai.step.references" = "%@ 的引用";
 "ai.step.implementations" = "%@ 的实现";
 "ai.step.history" = "%@ 的历史";
+"ai.step.changes" = "查看改动 %@";
 "ai.step.docs" = "%@ 的文档";
 "ai.step.webSearch" = "搜索网页“%@”";
 "ai.step.webOpen" = "打开网页 %@";

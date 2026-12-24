@@ -30,6 +30,11 @@ public struct AISnapshot: Sendable {
     private let withheldCount: Int
     private let fileSet: Set<String>
     private var textSnapshot: (any Snapshot)?
+    /// The project's whole text, for search. nil on another host, where each
+    /// file that is not analyzed would be fetched; a journey fetches them.
+    var projectText: (any Snapshot)? { root.isFileURL || isJourney ? textSnapshot : nil }
+    /// The reader's own rules on what is part of the project.
+    private var pathRules = ProjectPathRules()
     private(set) var isJourney = false
     var journeySource: (any Snapshot)? { isJourney ? textSnapshot : nil }
 
@@ -79,7 +84,9 @@ public struct AISnapshot: Sendable {
         files: [String],
         source: DocumentLoader.ContentSource?,
         sessions: [(EngineSession, QueryContext)],
-        exact: AIAnalysis? = nil
+        exact: AIAnalysis? = nil,
+        text: (any Snapshot)? = nil,
+        pathRules: ProjectPathRules = ProjectPathRules()
     ) {
         self.root = root.standardizedFileURL
         self.revision = revision
@@ -90,6 +97,8 @@ public struct AISnapshot: Sendable {
         self.source = source
         self.sessions = sessions
         self.exact = exact
+        textSnapshot = text
+        self.pathRules = pathRules
     }
 
     #if os(macOS)
@@ -115,9 +124,10 @@ public struct AISnapshot: Sendable {
             files: files,
             source: model.documentSource,
             sessions: model.querySessions,
-            exact: model.exactCoordinator
+            exact: model.exactCoordinator,
+            text: model.projectSearch.textSnapshot,
+            pathRules: model.pathRules
         )
-        textSnapshot = model.projectSearch.textSnapshot
         sources = AISources()
         // The language most of the project is in.
         let language = sessions.max { Self.searchedFileCount($0.0) < Self.searchedFileCount($1.0) }?.0.analysisProfile.language
@@ -144,6 +154,20 @@ public struct AISnapshot: Sendable {
         return ["env", "pem", "key", "p8", "p12", "pfx", "jks", "keystore"].contains(suffix)
             || [".envrc", ".netrc", ".npmrc", ".pypirc", ".git-credentials", ".htpasswd", "credentials",
                 "id_rsa", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"].contains(name)
+    }
+
+    /// Whether a past version of `path` stays from the model as well: a name
+    /// that may hold secrets, or a path the reader's rules exclude.
+    func withholds(_ path: String) -> Bool {
+        if Self.mayHoldSecrets(path) { return true }
+        guard !pathRules.isEmpty else { return false }
+        // A file under an excluded directory stays out, as in the snapshot.
+        var directory = ""
+        for component in path.split(separator: "/").dropLast() {
+            directory += directory.isEmpty ? String(component) : "/" + component
+            if pathRules.verdict(for: directory, isDirectory: true, appliesDefaults: false).isExcluded { return true }
+        }
+        return pathRules.verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded
     }
 
     /// The snapshot file a citation names: the exact path, or the one file
@@ -232,8 +256,8 @@ public struct AISnapshot: Sendable {
             let dir = session.paths.resolve(profile.projectRoot)
             return "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(count) files)"
         }
-        if journeySource != nil { lines.append("Search covers project text, including files without language analysis.") }
-        let unavailable = journeySource != nil ? "No symbol index." : "No analyzed languages: search and symbol are unavailable; use read."
+        if projectText != nil { lines.append("Search covers project text, including files without language analysis.") }
+        let unavailable = projectText != nil ? "No symbol index: use search and read." : "No analyzed languages: search and symbol are unavailable; use read."
         lines.append(units.isEmpty ? unavailable : "Analyzed: " + units.joined(separator: "; ") + ".")
         lines.append("Exact analysis (language server): " + AITools.exactSummary(exact, snapshot: self) + ".")
         var directories: [String: Int] = [:]
@@ -276,7 +300,7 @@ public struct AIToolCall: Sendable {
 /// One step of the trace shown under a question.
 public struct AIToolStep: Sendable, Equatable {
     public enum Kind: String, Sendable {
-        case list, read, search, callers, callees, references, implementations, history, docs, webSearch, webOpen, unknown
+        case list, read, search, callers, callees, references, implementations, history, changes, docs, webSearch, webOpen, unknown
     }
     public let kind: Kind
     /// The path, query or name the step was about.
@@ -309,9 +333,10 @@ public struct AIEvidence: Sendable, Equatable, Identifiable {
 /// here (`read`), where is this text (`search`), what is this symbol and who
 /// uses it (`symbol`), and why is this code like this (`history`). Each call
 /// answers its question in one go: totals first, results grouped, a stated
-/// reason for anything empty, and a `help:` line naming the next call. A
-/// fifth, `docs`, is offered where there is documentation (see `AIDocs`), and
-/// two for the web where the user turned it on (see `AIWeb`).
+/// reason for anything empty, and a `help:` line naming the next call.
+/// Questions also get `changes`, what commits did (see `AIChanges`), `docs`
+/// where there is documentation (see `AIDocs`), and two for the web where the
+/// user turned it on (see `AIWeb`).
 enum AITools {
     static let readWindow = 100
     static let maxReadLines = 200
@@ -335,6 +360,7 @@ enum AITools {
         "search": (["query", "regex", "path"], ["query"]),
         "symbol": (["name", "path", "line", "relation"], ["name"]),
         "history": (["path", "start_line", "end_line"], ["path"]),
+        "changes": (["commit", "base", "path", "query"], []),
         "docs": (["query", "result"], []),
         "web_search": (["query"], ["query"]),
         "web_open": (["result"], ["result"]),
@@ -350,16 +376,16 @@ enum AITools {
         return [
             [
                 "name": "read",
-                "description": "Read a file of the snapshot as numbered lines, \(readWindow) from start_line by default (set end_line for up to \(maxReadLines)), headed by the total line count and the symbol the first line is in. Given a directory (\"\" for the project root), lists its subdirectories with file counts and its files with line counts.",
+                "description": "Read a file of the snapshot as numbered lines, \(readWindow) from start_line by default (set end_line for up to \(maxReadLines)), headed by the total line count and the symbol the first line is in. Given a directory (\"\" for the project root), lists its subdirectories with file counts and its files with line counts. Given a glob (**/*Panel*.swift), lists the files it matches.",
                 "schema": object([
-                    "path": described("string", "Project-relative file or directory."),
+                    "path": described("string", "Project-relative file or directory, or a glob."),
                     "start_line": described("integer", "First line, from 1."),
                     "end_line": described("integer", "Last line."),
                 ], required: ["path"]),
             ],
             [
                 "name": "search",
-                "description": "Search the analyzed source files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and enclosing symbol; more come back as counts per file, to narrow. Markdown, JSON and other non-source files are not searched; read them.",
+                "description": "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count and the first match per file, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.",
                 "schema": object([
                     "query": described("string", "Text to find, or a regular expression with regex."),
                     "regex": described("boolean", "Treat query as a regular expression."),
@@ -458,6 +484,11 @@ enum AITools {
             let path = normalized(arguments.string("path") ?? "")
             let range = arguments.int("start_line").map { start in ":\(start)" + (arguments.int("end_line").map { "–\($0)" } ?? "") } ?? ""
             return AIToolStep(kind: .history, subject: path + range, count: nil)
+        case "changes":
+            let versions = [arguments.string("base"), arguments.string("commit")].compactMap { $0 }.joined(separator: "..")
+            let subject = [versions, arguments.string("query") ?? "", normalized(arguments.string("path") ?? "")]
+                .filter { !$0.isEmpty }.joined(separator: " ")
+            return AIToolStep(kind: .changes, subject: subject, count: nil)
         case "docs":
             var subject = arguments.string("query") ?? ""
             #if os(macOS)
@@ -502,6 +533,8 @@ enum AITools {
                 try await symbol(arguments.string("name") ?? "", path: arguments.string("path"),
                                  line: arguments.int("line"), relation: arguments.string("relation"),
                                  step: step, in: snapshot)
+            case "changes":
+                try await changes(arguments, in: snapshot)
             case "docs":
                 try await docs(arguments, step: step, in: snapshot)
             case "web_search", "web_open":
@@ -552,6 +585,14 @@ enum AITools {
             + (similar.isEmpty ? "; read(\"\") lists the project" : "; files with that name: " + similar.joined(separator: ", ")))
     }
 
+    static func changes(_ arguments: Arguments, in snapshot: AISnapshot) async throws -> Outcome {
+        #if os(macOS)
+        return try await AIChanges.run(arguments, in: snapshot)
+        #else
+        throw AIToolError("changes are not available here; use history")
+        #endif
+    }
+
     static func docs(_ arguments: Arguments, step: Int, in snapshot: AISnapshot) async throws -> Outcome {
         #if os(macOS)
         if let docs = snapshot.docs {
@@ -589,6 +630,7 @@ enum AITools {
         if !snapshot.contains(path), path.isEmpty || snapshot.files.contains(where: { $0.hasPrefix(path + "/") }) {
             return list(path, in: snapshot)
         }
+        if !snapshot.contains(path), path.contains(where: { "*?".contains($0) }) { return matching(path, in: snapshot) }
         let source = try source(path, in: snapshot)
         let file = try source.map { "@\($0.number)" } ?? Self.file(path, in: snapshot)
         let bytes = try source.flatMap { try snapshot.sources?.bytes(of: $0) } ?? snapshot.bytes(of: file)
@@ -637,6 +679,17 @@ enum AITools {
             evidence.lineEnds = (first...last).map { $0 < table.lineStarts.count ? table.lineStarts[$0] : UInt32(bytes.count) }
         }
         return Outcome(output: output, count: last - first + 1, evidence: [evidence], kind: .read)
+    }
+
+    /// The files a glob names.
+    static func matching(_ glob: String, in snapshot: AISnapshot) -> Outcome {
+        let found = snapshot.files.filter { pathMatches($0, glob) }
+        guard !found.isEmpty else {
+            return Outcome(output: "no file of the \(snapshot.files.count) in this snapshot matches \(glob)", count: 0, kind: .list)
+        }
+        var lines = ["\(found.count) files match \(glob)"] + found.prefix(maxListed).map { "  " + $0 }
+        if found.count > maxListed { lines.append("… \(found.count - maxListed) more; narrow the glob") }
+        return Outcome(output: lines.joined(separator: "\n"), count: found.count, kind: .list)
     }
 
     static func list(_ directory: String, in snapshot: AISnapshot) -> Outcome {
@@ -726,14 +779,16 @@ enum AITools {
     static func search(_ query: String, isRegex: Bool, path filter: String?, in snapshot: AISnapshot) async throws -> Outcome {
         guard !query.isEmpty else { throw AIToolError("empty query") }
         let sessions = snapshot.querySessions
-        guard !sessions.isEmpty || snapshot.journeySource != nil else {
+        guard !sessions.isEmpty || snapshot.projectText != nil else {
             throw AIToolError("no source files are analyzed (yet), so there is nothing to search; use read")
         }
         let caseSensitive = query.contains { $0.isUppercase }
         let parsed = try ProjectSearchQuery.parse(isRegex ? query : ProjectSearchQuery.quoted(query), isRegex: isRegex)
         let filter = filter.map(normalized).flatMap { $0.isEmpty ? nil : $0 }
+        typealias Hit = (path: String, line: UInt32, symbol: String?, text: String)
         var perFile: [String: Int] = [:]
-        var hits: [(path: String, line: UInt32, symbol: String?, text: String)] = []
+        var firsts: [String: Hit] = [:]
+        var hits: [Hit] = []
         var total = 0
         var truncated = false
         var searched = 0
@@ -746,50 +801,74 @@ enum AITools {
                     guard filter.map({ pathMatches(path, $0) }) ?? true else { continue }
                     perFile[path, default: 0] += matches.count
                     total += matches.count
-                    for match in matches where hits.count <= maxSearchHits {
-                        hits.append((path, match.line, match.symbolName, match.lineText.trimmingCharacters(in: .whitespaces)))
+                    for match in matches {
+                        let isFirst = firsts[path].map { match.line < $0.line } ?? true
+                        guard isFirst || hits.count <= maxSearchHits else { continue }
+                        var text = match.lineText.trimmingCharacters(in: .whitespaces)
+                        if text.count > maxLineLength { text = String(text.prefix(maxLineLength)) + "…" }
+                        let hit: Hit = (path, match.line, match.symbolName, text)
+                        if isFirst { firsts[path] = hit }
+                        if hits.count <= maxSearchHits { hits.append(hit) }
                     }
                 }
             }
         }
-        if let tree = snapshot.journeySource {
-            let source = try await ProjectTextSource(snapshot: tree)
+        func consumeText(of tree: any Snapshot, excluding: Set<String> = []) async throws {
+            let source = try await ProjectTextSource(snapshot: tree, excluding: excluding)
             let context = QueryContext(snapshotID: tree.snapshotID,
                 analysisProfileID: AnalysisProfileID(rawValue: tree.snapshotID.rawValue), generation: 0)
             try await consume(SnapshotSearchService(source: source).search(
                 parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
             ), from: source)
+        }
+        var analyzed: Set<String> = []
+        if let tree = snapshot.journeySource {
+            try await consumeText(of: tree)
         } else {
             for (session, context) in sessions {
                 try await consume(session.search(
                     parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
                 ), from: session)
+                for file in session.manifest.files where session.searchIncludes(pathID: file.pathID) {
+                    analyzed.insert(session.paths.resolve(file.pathID))
+                }
             }
+            // The index knows the symbols and keeps the bytes it read; the
+            // project's other text comes from the snapshot.
+            if let tree = snapshot.projectText { try await consumeText(of: tree, excluding: analyzed) }
         }
         let scope = filter.map { " under \($0)" } ?? ""
         let lowerBound = truncated ? " (the search stopped early; counts are lower bounds)" : ""
-        if total == 0, snapshot.journeySource != nil {
-            return Outcome(output: "no matches in \(searched) project files\(scope)\(lowerBound)", count: 0)
+        if total == 0, snapshot.projectText != nil {
+            return Outcome(output: "no matches for \"\(query)\" in \(searched) project files\(scope)\(lowerBound)", count: 0)
         }
         guard total > 0 else {
             return Outcome(output: "no matches for \"\(query)\"\(scope) in the \(searched) analyzed source files"
                 + "\(lowerBound). Non-source files (Markdown, JSON, config) are not searched; read them.", count: 0)
         }
+        /// Analyzed source goes before the rest, such as lock files.
+        func precedes(_ one: String, _ other: String) -> Bool? {
+            let isSource = analyzed.contains(one)
+            return isSource == analyzed.contains(other) ? nil : isSource
+        }
         var lines = ["\(total) matches in \(perFile.count) files for \"\(query)\"\(scope)\(lowerBound)"]
         if total <= maxSearchHits {
             let grouped = Dictionary(grouping: hits, by: \.path)
-            for path in grouped.keys.sorted() {
+            for path in grouped.keys.sorted(by: { precedes($0, $1) ?? ($0 < $1) }) {
                 lines.append("\(path) (\(perFile[path] ?? 0))")
                 for hit in grouped[path]!.sorted(by: { $0.line < $1.line }) {
-                    let text = hit.text.count > maxLineLength ? String(hit.text.prefix(maxLineLength)) + "…" : hit.text
-                    lines.append("  \(hit.line)\t" + (hit.symbol.map { "[\($0)] " } ?? "") + text)
+                    lines.append("  \(hit.line)\t" + (hit.symbol.map { "[\($0)] " } ?? "") + hit.text)
                 }
             }
             lines.append("help: read(path, start_line) shows a match in context; symbol(name) gives a definition and its callers")
         } else {
-            lines[0] += " — too many to list. Matches per file, most first:"
-            for (path, count) in perFile.sorted(by: { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }).prefix(maxRelations) {
-                lines.append("  \(path)  \(count)")
+            lines[0] += " — too many to list. Matches per file, most first, each with its first match:"
+            let files = perFile.sorted {
+                precedes($0.key, $1.key) ?? ($0.value != $1.value ? $0.value > $1.value : $0.key < $1.key)
+            }
+            for (path, count) in files.prefix(maxRelations) {
+                let first = firsts[path].map { "  · \($0.line)\t" + ($0.symbol.map { "[\($0)] " } ?? "") + String($0.text.prefix(120)) } ?? ""
+                lines.append("  \(path)  \(count)" + first)
             }
             if perFile.count > maxRelations { lines.append("  … \(perFile.count - maxRelations) more files") }
             lines.append("help: narrow it with a more specific query, regex: true, or path: \"some/dir\"")
@@ -1453,6 +1532,16 @@ enum AITools {
         return parts.prefix(6).joined(separator: ", ") + (parts.count > 6 ? ", …" : "")
     }
 
+    /// A commit message without trailers that name people, indented and cut.
+    static func messageLines(_ message: String) -> [String] {
+        let people = try? NSRegularExpression(pattern: #"^[A-Za-z-]+:\s.*<[^>]*@[^>]*>\s*$"#)
+        var body = message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            .filter { line in people.map { $0.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) == nil } ?? true }
+        while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
+        let lines = body.prefix(maxMessageLines).map { "  " + $0 }
+        return body.count > maxMessageLines ? lines + ["  … (\(body.count - maxMessageLines) more message lines)"] : lines
+    }
+
     /// The commit's full message, without trailers that name people
     /// (`Signed-off-by: Name <mail>`), then the change it made to the lines
     /// it still owns: the diff hunks that add one of `current`.
@@ -1460,12 +1549,7 @@ enum AITools {
         guard let change = try? GitBlame.change(repositoryURL: root, sha: commit.fullSHA, path: path) else {
             return ["  " + commit.summary]
         }
-        let people = try? NSRegularExpression(pattern: #"^[A-Za-z-]+:\s.*<[^>]*@[^>]*>\s*$"#)
-        var body = change.message.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
-            .filter { line in people.map { $0.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)) == nil } ?? true }
-        while body.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { body.removeLast() }
-        var lines = body.prefix(maxMessageLines).map { "  " + $0 }
-        if body.count > maxMessageLines { lines.append("  … (\(body.count - maxMessageLines) more message lines)") }
+        var lines = messageLines(change.message)
         guard withDiff else { return lines }
         guard let after = change.after else {
             lines.append("  (the file had another path in this commit; no diff)")

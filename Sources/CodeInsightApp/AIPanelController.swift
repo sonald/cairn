@@ -19,6 +19,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     /// Opens lines of a third-party file an answer cites.
     var onOpenSource: ((AISource, ClosedRange<Int>) -> Void)?
     var onCollect: ((AIConversationModel.Turn) -> Void)?
+    /// What the reader shows, sent with a question that brings no code.
+    var readerContext: (() -> AIConversationModel.ReaderContext?)?
     var onShowSettings: (() -> Void)?
 
     private var theme = ReaderTheme(settings: ReaderSettings())
@@ -357,6 +359,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         if question == nil { input.string = "" }
         input.didChangeText()
         conversation.ask(text, about: selection, newConversation: newConversation || selection != nil,
+                         reader: selection == nil ? readerContext?() : nil,
                          snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
         update()
         scrollToBottom()
@@ -735,10 +738,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     /// `path:line` and `path:start-end` naming a snapshot file become links
     /// that open the reader there.
     static func linkCitations(in text: NSMutableAttributedString, snapshot: AISnapshot, color: NSColor) {
-        let pattern = #"(?<![\w/.-])([\w.\-/]+\.[A-Za-z0-9]+|[\w.\-]+/[\w.\-/]+):(\d+)(?:\s*[-–]\s*(\d+))?"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return }
         let string = text.string as NSString
-        for match in regex.matches(in: text.string, range: NSRange(location: 0, length: string.length)).reversed() {
+        for match in AIAnswerCheck.citation.matches(in: text.string, range: NSRange(location: 0, length: string.length)).reversed() {
             let cited = string.substring(with: match.range(at: 1))
             guard text.attribute(.link, at: match.range.location, effectiveRange: nil) == nil,
                   let path = snapshot.resolve(cited: cited),
