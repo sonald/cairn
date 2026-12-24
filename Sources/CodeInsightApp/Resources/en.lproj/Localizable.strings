@@ -1018,7 +1018,7 @@
 "settings.ai.check.ok" = "Connected; the model can call tools.";
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";
 "settings.ai.check.timeout" = "No answer within 45 seconds.";
-"settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code, the source of the third-party packages it uses, and entries of the documentation installed in Dash, through Cairn's read-only tools. Those excerpts, along with commit messages and past changes, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
+"settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code, the source of the third-party packages it uses, and entries of the documentation installed in Dash, through Cairn's read-only tools. Those excerpts, along with commit messages, past and uncommitted changes, and the name and line numbers of the file open when you ask, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
 "settings.web.section" = "Web search";
 "settings.web.enabled" = "Let questions search and open web pages";
 "settings.web.key" = "%@ key";
