@@ -76,6 +76,10 @@ fn say(message: &Value) {
     let _ = out.flush();
 }
 
+/// Runs in front of every script: models use these modules without importing them, and each
+/// failure for that costs a round. One line, which `written` takes out of tracebacks again.
+const IMPORTS: &str = "import re, json, math, collections, itertools, functools, datetime\n";
+
 /// Runs the script; `answer` passes a call to Cairn and waits for the reply. Returns the `end`
 /// message, or nothing when Cairn is gone.
 fn execute(request: &Run, mut answer: impl FnMut(&Value) -> Option<Value>) -> Option<Value> {
@@ -89,13 +93,14 @@ fn execute(request: &Run, mut answer: impl FnMut(&Value) -> Option<Value>) -> Op
     let mut output = String::new();
     let mut calls = 0;
     let deadline = Instant::now() + Duration::from_millis(limits.wall_ms);
-    let started = MontyRun::new(request.code.clone(), "script.py", request.functions.clone(), CompileOptions::default());
+    let code = IMPORTS.to_owned() + &request.code;
+    let started = MontyRun::new(code, "script.py", request.functions.clone(), CompileOptions::default());
     let mut step = started
         .and_then(|script| script.start(functions, tracker, PrintWriter::CollectString(&mut output, Some(MAX_PRINTED))));
     let error = loop {
         // Every step prints into `output`, so nothing printed before an error is lost.
         let progress = match step {
-            Err(error) => break Some(error.to_string()),
+            Err(error) => break Some(written(&error)),
             Ok(progress) => progress,
         };
         let print = PrintWriter::CollectString(&mut output, Some(MAX_PRINTED));
@@ -137,6 +142,16 @@ fn execute(request: &Run, mut answer: impl FnMut(&Value) -> Option<Value>) -> Op
     Some(json!({
         "type": "end", "output": shown, "cut": total.saturating_sub(limits.output), "calls": calls, "error": error,
     }))
+}
+
+/// The error with the line numbers of the script as the model wrote it.
+fn written(error: &MontyException) -> String {
+    let mut frames = error.traceback().to_vec();
+    for frame in &mut frames {
+        frame.start.line = frame.start.line.saturating_sub(1);
+        frame.end.line = frame.end.line.saturating_sub(1);
+    }
+    MontyException::with_traceback(error.exc_type(), error.message().map(str::to_owned), frames).to_string()
 }
 
 fn raise(kind: ExcType, message: String) -> ExtFunctionResult {
@@ -224,6 +239,20 @@ mod tests {
         assert_eq!(end["output"], "before\n");
         let error = end["error"].as_str().unwrap();
         assert!(error.contains("line 2") && error.contains("ValueError: no file a.txt in this snapshot"), "{error}");
+    }
+
+    #[test]
+    fn modules_are_there_without_an_import_and_lines_still_count_from_the_script() {
+        let end = run("print(re.sub('a', 'b', 'aa'), collections.Counter('aa')['a'])\nimport re\nprint(re.escape('a'))", LIMITS);
+        assert_eq!(end["output"], "bb 2\na\n", "{end}");
+        for (code, line) in [
+            ("nope", "File \"script.py\", line 1"),
+            ("x = 1\nprint(1 +)", "File \"script.py\", line 2"),
+            ("def f():\n    return nope\n\nf()", "File \"script.py\", line 4"),
+        ] {
+            let end = run(code, LIMITS);
+            assert!(end["error"].as_str().is_some_and(|e| e.contains(line)), "{code}: {end}");
+        }
     }
 
     #[test]

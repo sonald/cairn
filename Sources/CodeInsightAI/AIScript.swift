@@ -54,8 +54,8 @@ struct AIScript: Sendable {
             or base {commit, base, date, message, files: [{path, old_path, status, added, removed, diff}], \
             withheld}; diff is None for binary files, and for all files when the whole is above \
             \(AIChanges.maxScriptLines) lines
-            re, json, math, collections, itertools, functools and datetime can be imported. There are no files, \
-            programs, network or other packages, and no yield or del. Every script starts from nothing. It may \
+            re, json, math, collections, itertools, functools and datetime are already imported. There are no \
+            files, programs, network or other packages, and no yield or del. Every script starts from nothing. It may \
             compute for \(maxCompute) s, run for \(maxSeconds) s in all, use \(maxMemory >> 20) MB and make \
             \(maxCalls) calls. An error comes back as a traceback after what was printed until then.
             """,
