@@ -1,0 +1,156 @@
+[
+ {
+  "id": "stop",
+  "kind": "定位",
+  "pilot": true,
+  "question": "停止一个 AI 问题之后，辅助程序晚到的事件会不会混进下一个问题？代码在哪里挡住的？",
+  "facts": [
+   "不会混进去",
+   "AIRun.handle 比较事件的 round 和当前 round，不同就丢弃（round -1 例外）",
+   "cancel 让 round 加一，下一个问题再加一",
+   "每个问题的回调还会核对 isCurrent/isRunning（或指出辅助程序一侧也按 round 归属）"
+  ]
+ },
+ {
+  "id": "cache",
+  "kind": "定位",
+  "question": "本地索引缓存在什么情况下会被当作无效，删掉重建？数据库只是被别的窗口锁住时也会吗？",
+  "facts": [
+   "SQLite 报 CORRUPT、NOTADB 或 FORMAT",
+   "meta 表的 schemaVersion 与当前不一致，或读出来的值无效",
+   "只在打开时，普通的 SQLITE_ERROR 也算",
+   "被锁住（BUSY/LOCKED）不会，只有这一次调用失败"
+  ]
+ },
+ {
+  "id": "ssh",
+  "kind": "流程",
+  "question": "打开 ssh 远端项目时，怎么保证主机名或路径里的特殊字符不会被当成命令或选项执行？",
+  "facts": [
+   "主机名不能为空、不能以 - 开头、不能有空白或控制字符（isUsableHost）",
+   "ssh 参数里主机名前有 --",
+   "远端命令行只有解释器和固定的、单引号括起来的引导代码",
+   "目录和路径这些值走标准输入，不拼进命令行",
+   "目录必须是绝对路径且没有 NUL；相对路径会检查（checkRelative）"
+  ]
+ },
+ {
+  "id": "read",
+  "kind": "流程",
+  "question": "AI 的 read 工具在哪些情况下会拒绝读一个文件？",
+  "facts": [
+   "可能含密钥的文件名（.env、密钥、凭据）",
+   "不在快照里的文件，会列出同名文件",
+   "二进制文件（前 8,192 字节里有 0）",
+   "没有给过的 @N 编号",
+   "目录不是拒绝，而是列出内容；空文件返回“is empty”"
+  ]
+ },
+ {
+  "id": "rounds",
+  "kind": "改动",
+  "pilot": true,
+  "question": "AI 提问的轮数上限现在是多少？是哪次提交改的，从多少改成多少，为什么改？",
+  "facts": [
+   "现在是 40",
+   "ea2ade5（#13，2026-12-22）",
+   "从 15 改来",
+   "原因：把每轮的用量告诉模型，由它决定何时停，上限只是兜底",
+   "到上限后还有 4 轮收尾"
+  ]
+ },
+ {
+  "id": "prompt-cache",
+  "kind": "改动",
+  "question": "ChatGPT 套餐的提示缓存命中率以前为什么低？后来怎么改的，效果如何？",
+  "facts": [
+   "6e1edce（#21）",
+   "套餐接口还要求 session_id 请求头带对话的 id，只有 prompt_cache_key 不够",
+   "64 次导读只有 6% 左右从缓存读",
+   "4 次实测从 6.9% 到 68.2%",
+   "prompt_cache_key 仍保留，因为没有它 genai 会发套餐接口拒绝的参数"
+  ]
+ },
+ {
+  "id": "tools-day",
+  "kind": "改动",
+  "question": "2026 年 12 月 23 日这一天的提交里，哪些改了 AITools.swift？各自做了什么？",
+  "facts": [
+   "276abd3（#14）：依赖源码按编号读取和引用",
+   "401ce72（#17）：Dash 文档查询",
+   "668dc89（#18）：经用户同意的联网搜索",
+   "只有这三个（同一天的 #19、#20、#21 没有改它）"
+  ]
+ },
+ {
+  "id": "errors",
+  "kind": "汇总",
+  "pilot": true,
+  "question": "Sources 里哪些错误类型没有可读的说明，也就是既不是 LocalizedError，也不是 CustomStringConvertible？请全部列出来。",
+  "facts": [
+   "DraftCodecError",
+   "IndexCacheError",
+   "EngineError",
+   "SnapshotSearchError",
+   "ReaderSyntaxError",
+   "Base16Scheme.LoadError",
+   "RustExtractionError",
+   "OpenIdentityFailure",
+   "SessionCodec.DecodeError",
+   "SessionCodec.CodecError",
+   "ExactProfileOutdated",
+   "BookmarkStoreError",
+   "DocumentationSourceError",
+   "ScoringClient.Failure",
+   "一共 14 个，没有多列"
+  ]
+ },
+ {
+  "id": "longest",
+  "kind": "汇总",
+  "question": "Sources 里最长的 5 个 Swift 函数是哪些，各有多少行？不算 SelfTest 目录。",
+  "facts": [
+   "TypeScriptExtractor.buildIndex，909 行",
+   "PythonExtractor.buildIndex，605 行",
+   "ExactCoordinator.prepareSupported，386 行",
+   "ReaderViewController.loadView，319 行",
+   "SnapshotSearch 的 search 和 Resolver.resolve 并列，289 行（写出任意一个即可；行数允许差 2 行）"
+  ]
+ },
+ {
+  "id": "tla",
+  "kind": "汇总",
+  "question": "specs/tla 里每个模型修复后的配置（_Fixed.cfg）各检查哪些性质？哪些模型只查了不变式，没有查活性？",
+  "facts": [
+   "8 个模型都提到",
+   "没有 PROPERTIES 的是 AIRunProtocol、CheckoutStore、ExactCoordinator、LSPSessionClient 这 4 个",
+   "有 PROPERTIES 的是 AIRunBudget、LSPPipe、TrustRevocation、WorkspacePublication",
+   "各模型列出的性质名字都对（错一个模型扣一次）"
+  ]
+ },
+ {
+  "id": "churn",
+  "kind": "汇总",
+  "question": "2026 年 12 月 1 日以来，改动次数最多的 5 个 Swift 源文件（只算 Sources）是哪些，各改了几次？改得最多的那个主要是因为什么在改？",
+  "facts": [
+   "MainWindowController.swift 19 次",
+   "AppModel.swift 13 次",
+   "ReaderViewController.swift 13 次",
+   "AIPanelController.swift 10 次",
+   "AITools.swift 9 次",
+   "改得最多的那个：说得出它是几乎所有新功能的接线处，并举得出真实的提交"
+  ]
+ },
+ {
+  "id": "unused",
+  "kind": "汇总",
+  "question": "CodeInsightGit 模块里，哪些函数在 Sources 里没有任何地方调用，只有测试在用？",
+  "facts": [
+   "CheckoutStore.liveDirectories（CheckoutRoot.swift:491）",
+   "CommitSnapshot.forgetKnownBlobs（GitSnapshot.swift:377）",
+   "CheckoutRoot.remove（CheckoutRoot.swift:393；最初的标准答案漏了，三个版本都找到了）",
+   "CheckoutRoot.init(directory:source:)（CheckoutRoot.swift:96，算初始化器；最初也漏了）",
+   "没有多报别的函数，或把不确定的标明为推断"
+  ]
+ }
+]

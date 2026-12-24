@@ -18,7 +18,6 @@ package struct AIMemory: Sendable {
     package let project: Project
     /// The question being answered, which the notes it leads to name, and the conversation it is in.
     var turn: String?
-    var question = ""
     var conversation: String?
 
     package struct Project: Codable, Equatable, Sendable {

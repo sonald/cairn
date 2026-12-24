@@ -445,6 +445,8 @@ struct AIMemoryTests {
         #expect(AIMemory.ranked("停止之后还能用读过的内容吗", among: texts) == [1])
         #expect(AIMemory.ranked("重试", among: texts) == [3])
         #expect(AIMemory.ranked("request format", among: texts).first == 2)
+        // A word that all of them have finds nothing by itself.
+        #expect(AIMemory.ranked("source trimabove", among: texts.map { ($0.title, "source " + $0.text) }) == [0])
         #expect(AIMemory.ranked("nowhere", among: texts).isEmpty && AIMemory.ranked("?!", among: texts).isEmpty)
     }
 
@@ -466,8 +468,7 @@ struct AIMemoryTests {
         #expect(AIMemoryContents(memory.records()).notes.isEmpty && memory.records().count == 2)
     }
 
-    /// An earlier answer says which of the code it cites still reads the same, and where that is
-    /// now; the question's own words find it before the model looks.
+    /// An earlier answer says which of the code it cites still reads the same, and where that is now.
     @Test func anEarlierAnswerSaysWhetherItsCodeHolds() async throws {
         let folder = try Folder(), project = try project(folder)
         var snapshot = project.snapshot
@@ -484,13 +485,10 @@ struct AIMemoryTests {
         try snapshot.memory!.append(kept)
         try snapshot.memory!.append(other)
 
-        snapshot.memory!.question = "how often is it retried"
-        var rules = await snapshot.memory!.rules(in: snapshot)
-        #expect(rules.hasSuffix("best first: \(kept.id) (earlier question, holds), \(other.id) (earlier question)."), "\(rules)")
-        #expect(!rules.contains("retr"), "nothing of what was asked or answered")
-        snapshot.memory!.question = "Something else"
-        rules = await snapshot.memory!.rules(in: snapshot)
-        #expect(rules.hasSuffix("best first: none."), "\(rules)")
+        // Every later round carries what this gives, so only the best match comes with its text.
+        let both = try entries(try await call("recall", ["query": "how often is it retried"], in: snapshot).output)
+        #expect(both.map { $0["id"] as? String } == [kept.id, other.id] && both.map { $0["standing"] as? String } == ["holds", nil])
+        #expect(both[0]["answer"] as? String == answer && both[1]["answer"] == nil)
 
         // One of the two changes, the other moves.
         try project.made.write("src/limit.rs", "pub fn retry_limit() -> u32 {\n    tries(4)\n}\n")

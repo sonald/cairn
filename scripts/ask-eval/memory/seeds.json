@@ -1,0 +1,14 @@
+{
+ "stop": "停止生成以后，之前已经读过的内容还能用吗？停止的时候程序里发生了什么？",
+ "cache": "本地索引缓存存在哪里，用什么格式保存？",
+ "ssh": "打开 ssh 远端项目时，文件列表和内容是怎么从那台机器读过来的？",
+ "read": "AI 的 read 工具能读哪些东西，一次最多读多少？",
+ "rounds": "AI 提问最多能跑几轮？到了上限会怎样？",
+ "prompt-cache": "用 ChatGPT 套餐提问时，请求里带了哪些和提示缓存有关的参数？",
+ "tools-day": "AITools.swift 里有哪些工具，各自做什么？",
+ "errors": "Sources 里的错误类型一般怎么给出可读的说明？",
+ "longest": "TypeScript 的索引是怎么建出来的，主要在哪个函数里？",
+ "tla": "specs/tla 里有哪些模型，各管什么？",
+ "churn": "MainWindowController.swift 主要负责什么？",
+ "unused": "CodeInsightGit 里的 CheckoutStore 负责什么，有哪些公开的方法？"
+}

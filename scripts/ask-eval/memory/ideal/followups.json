@@ -1,0 +1,14 @@
+[
+ {"id": "f-unused", "question": "CodeInsightGit 里只有测试在用、Sources 里没人调用的那几个函数（含初始化器），在测试里各被调用几处？如果把它们删掉，要改哪些测试文件？",
+  "facts": ["CommitSnapshot.forgetKnownBlobs：2 处，GitSnapshotTests.swift", "CheckoutStore.liveDirectories：10 处，CheckoutRootTests 2、ExactCoordinatorTests 7、MultiWindowSharingTests 1", "CheckoutRoot.remove：5 处，CheckoutRootTests 1、CodeInsightExactTests 3、GoplsTests 1", "CheckoutRoot.init(directory:source:)：7 处，CheckoutRootTests 3、CodeInsightExactTests 3、GoplsTests 1", "要改 6 个测试文件：GitSnapshotTests、CheckoutRootTests、ExactCoordinatorTests、MultiWindowSharingTests、CodeInsightExactTests、GoplsTests"]},
+ {"id": "f-longest", "question": "Sources 里最长的 5 个 Swift 函数（不算 SelfTest 目录），最近一次改到它们的提交分别是哪个？",
+  "facts": ["TypeScriptExtractor.buildIndex：206226d（12-05）", "PythonExtractor.buildIndex：206226d（12-05）", "ExactCoordinator.prepareSupported：edb3539（#10，12-22）", "ReaderViewController.loadView：3bd9e10（12-22）", "SnapshotSearch 的 search：db367d8，或 Resolver.resolve：54c656c（都是 12-19）"]},
+ {"id": "f-churn", "question": "2026 年 12 月 1 日以来改动次数最多的 5 个 Swift 源文件（只算 Sources），现在各有多少行？按行数折算，哪个改得最勤？",
+  "facts": ["MainWindowController.swift 19 次，5,684 行", "ReaderViewController.swift 13 次，4,402 行", "AppModel.swift 13 次，3,931 行", "AIPanelController.swift 10 次，975 行", "AITools.swift 9 次，1,510 行", "折算后最勤的是 AIPanelController.swift，约每百行 1.0 次"]},
+ {"id": "f-cache", "question": "索引缓存被别的窗口锁住时，要等多久才算这次操作失败？读失败、写失败、打开就失败，索引分别怎么继续？",
+  "facts": ["等 5 秒（sqlite3_busy_timeout 5,000 毫秒）", "读失败：当作没有命中，从源文件重新提取", "写失败：这次的结果没存进去，原有的缓存还在，下次再提取", "打开就失败：try? 得到 nil，这次不用持久缓存，索引照常进行", "都不会删库"]},
+ {"id": "f-prompt-cache", "question": "macOS 版后来加的那个提高提示缓存命中率的请求头，iOS 版用 ChatGPT 套餐提问时也发了吗？",
+  "facts": ["那个头是 session_id，值是对话的 id", "iOS 没有发，只在请求体里放 prompt_cache_key（AIRequest.swift:117）", "所以 iOS 很可能仍然命中率低，并标明这是推断"]},
+ {"id": "f-read", "question": "AI 的 read 会拒绝 .env 这类可能含密钥的文件，那 search、symbol 和 history 能绕过去看到它们的内容吗？",
+  "facts": ["不能，快照的文件列表一开始就去掉了这些文件（AISnapshot.init）", "search 只留快照列表里的文件（snapshot.contains）", "history 先经过 file() 或 bytes(of:)，会报 withheld", "symbol 查定义和关系时也按 mayHoldSecrets 过滤", "例外：读者自己选中的代码仍会发送；或 .env.example 这类模板可读（说出一个即可）"]}
+]

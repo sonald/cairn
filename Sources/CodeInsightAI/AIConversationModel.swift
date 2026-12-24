@@ -218,7 +218,6 @@ public final class AIConversationModel {
         let id = AIMemory.newID("t"), conversation = read.memory?.conversation ?? id
         read.memory = shown.contains { $0.map { read.withholds($0.path) } ?? false } ? nil : memory(read.root)
         read.memory?.turn = id
-        read.memory?.question = question
         read.memory?.conversation = conversation
         read.script?.recalls = read.memory != nil
         snapshot = read

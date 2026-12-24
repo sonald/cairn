@@ -48,8 +48,6 @@ extension AIMemory {
     static let maxFound = 8
     /// Of an earlier answer, unless it was asked for by its ID.
     static let maxAnswer = 1_500
-    /// Named in the system prompt as matching the question.
-    static let maxMatching = 5
     static let maxCodeLines = 40
 
     static var specs: [[String: Any]] {
@@ -57,16 +55,16 @@ extension AIMemory {
         return [
             [
                 "name": "recall",
-                "description": "Find what earlier questions about this project left: notes, and the questions with their answers. Up to \(maxFound) that match the words of query come back, best first. A note says who wrote it (reader is the user), at which commit, and whether it holds here: holds when the code it cites reads the same in this snapshot, changed when some of it does not, gone when none of it is left; and for each cite its place in this snapshot (was_at: in the version it was written at), with a diff where it changed. An earlier answer names places of its own version and has the same standing and cites, without the diffs, unless it is about past versions. With an id as query, that one whole. Without query, a list of what there is, up to \(maxCatalogue) lines.",
+                "description": "Find what earlier questions about this project left: notes, and the questions with their answers. With words, the best match and a line for each of up to \(maxFound - 1) others; with an id, that one whole; without query, a list. standing says whether the code it cites reads the same in this snapshot (holds), in part (changed) or not at all (gone), place where that is now, and was_at where it was in the version it was written at, which the line numbers in an answer are of.",
                 "schema": [
                     "type": "object",
-                    "properties": ["query": text("Words to look for, or the id of a note or question.")],
+                    "properties": ["query": text("Words to look for, or an id.")],
                     "additionalProperties": false,
                 ] as [String: Any],
             ],
             [
                 "name": "remember",
-                "description": "Keep a note for later questions about this project. Cairn stores the cited code with it, widened to the function around the lines, and compares it with the snapshot of each later question; a note without cites counts as true of every version. The user sees all notes and can change them.",
+                "description": "Keep a note for later questions about this project. Cairn stores the code it cites and tells them whether that still reads the same; a note without cites counts as true of every version. The user sees all notes and can change them.",
                 "schema": [
                     "type": "object",
                     "properties": [
@@ -88,29 +86,20 @@ extension AIMemory {
         ]
     }
 
-    /// The part of the system prompt about them: what Cairn counted and found, and the rules; never a note's own words.
+    /// The part of the system prompt about them: numbers Cairn counted and the rules, never a note's own words.
     func rules(in snapshot: AISnapshot) async -> String {
         let contents = AIMemoryContents(records())
         var check = AIMemoryCheck(snapshot)
         let counts = Dictionary(contents.notes.map { (check.standing(of: $0.note), 1) }, uniquingKeysWith: +)
-        let matching: [String] = question.allSatisfy(\.isWhitespace) ? [] : findings(question, in: contents).prefix(Self.maxMatching).map { finding in
-            switch finding {
-            case .note(let record, let note): "\(record.id) (note, \(check.standing(of: note).rawValue))"
-            case .turn(let record, let turn):
-                "\(record.id) (earlier question" + (Self.compared(turn).map { ", " + check.standing(of: $0).rawValue } ?? "") + ")"
-            }
-        }
         return """
-        recall finds what earlier questions about this project settled, at this version and at others; \
-        remember keeps a finding for later ones. Keep what would save real work next time and that the code \
-        alone does not say quickly. Where a finding holds, the code it cites reads the same here: you can \
-        answer from it and cite the places it gives without reading them again. Read what changed, what it \
-        leaves open, and what it says beyond its code, such as that nothing else does something. It can be \
-        wrong; where the code says otherwise, the code is right. When a note was wrong, replace it with \
-        because "wrong"; when the code has changed since, with because "changed". Kept so far: notes that \
-        hold at this version: \(counts[.holds] ?? 0); notes whose code is different here: \
-        \((counts[.changed] ?? 0) + (counts[.gone] ?? 0)); earlier questions: \(contents.turns.count). By their \
-        words these match the question, best first: \(matching.isEmpty ? "none" : matching.joined(separator: ", ")).
+        recall finds what earlier questions about this project settled, at this version and at others. Where \
+        a finding holds, the code it cites reads the same here: you can answer from it and cite its places \
+        without reading them again. Read what changed and what it leaves open; where the code says otherwise, \
+        the code is right. Your answer is kept by itself: remember is for what would save real work next time \
+        and is not in the answer. When a note was wrong, replace it with because "wrong"; when the code has \
+        changed since, with because "changed". Kept so far: notes that hold at this version: \
+        \(counts[.holds] ?? 0); notes whose code is different here: \((counts[.changed] ?? 0) + (counts[.gone] ?? 0)); \
+        earlier questions: \(contents.turns.count).
         """
     }
 
@@ -159,8 +148,9 @@ extension AIMemory {
                 : "nothing kept matches \"\(query)\"; recall() without a query lists what there is", count: 0)
         }
         var check = AIMemoryCheck(snapshot), lines: [String] = [], size = 0
-        for finding in found.prefix(isList ? Self.maxCatalogue : Self.maxFound) {
-            let entry = Self.entry(finding, isList ? .line : isNamed ? .whole : .start, &check, in: snapshot)
+        for (at, finding) in found.prefix(isList ? Self.maxCatalogue : Self.maxFound).enumerated() {
+            // Every later round carries what this gives, and most of what matches is about something else.
+            let entry = Self.entry(finding, isNamed ? .whole : isList || at > 0 ? .line : .start, &check, in: snapshot)
             let line = String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
             size += line.utf8.count
             // Always one, however long.
@@ -184,20 +174,16 @@ extension AIMemory {
             return entry
         case .turn(let record, let turn):
             var entry: [String: Any] = ["id": record.id, "question": extent == .line ? cut(turn.question, 120) : turn.question, "date": AITools.day(record.date)]
+            let cites = turn.cites.flatMap { $0.isEmpty ? nil : $0 }
+            if let cites { entry["standing"] = check.standing(of: cites).rawValue }
             guard extent != .line else { return entry }
             entry["answer"] = extent == .whole ? turn.answer : cut(turn.answer, maxAnswer)
             entry["at"] = turn.at.name
             if let selection = turn.selection { entry["about"] = place(selection.path, selection.line, selection.endLine) }
-            if let cites = compared(turn) {
-                entry["standing"] = check.standing(of: cites).rawValue
-                entry["cites"] = cites.map { item($0, isWhole: extent == .whole, &check, in: snapshot) }
-            }
+            if let cites { entry["cites"] = cites.map { item($0, isWhole: extent == .whole, &check, in: snapshot) } }
             return entry
         }
     }
-
-    /// What an answer cites, where there is something to compare.
-    private static func compared(_ turn: Turn) -> [Cite]? { turn.cites.flatMap { $0.isEmpty ? nil : $0 } }
 
     /// `isWhole`: with what is different. An answer names the places of its own version, so each
     /// that moved says where it was.
@@ -256,7 +242,8 @@ extension AIMemory {
             let hits = texts.map { title, text in title.contains(word) ? 1.5 : text.contains(word) ? 1 : 0 }
             let matching = hits.count { $0 > 0 }
             guard matching > 0 else { continue }
-            let weight = log(1 + Double(texts.count) / Double(matching))
+            // Next to nothing for a word that all of them have.
+            let weight = log(1 + (Double(texts.count - matching) + 0.5) / (Double(matching) + 0.5))
             for (at, hit) in hits.enumerated() { scores[at] += hit * weight }
         }
         // One common word in passing is not a match when others have the rest.
