@@ -180,7 +180,8 @@ struct AIMemoryView: View {
                     draft = nil
                     Task {
                         await model.save(title: editing.title, text: editing.text, inPlaceOf: editing.old)
-                        noteID = model.notes.first?.id
+                        // What could not be kept is still there to save again.
+                        if model.error == nil { noteID = model.notes.first?.id } else { draft = editing }
                     }
                 }
                 .disabled(!AIMemoryModel.canSave(title: editing.title, text: editing.text))
