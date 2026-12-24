@@ -49,8 +49,10 @@ package struct AIMemoryCheck {
     init(_ snapshot: AISnapshot) { self.snapshot = snapshot }
 
     /// A note holds while all it cites reads the same, or when it cites nothing.
-    mutating func standing(of note: AIMemory.Note) -> Standing {
-        let places = note.cites.map { place(of: $0) }
+    mutating func standing(of note: AIMemory.Note) -> Standing { standing(of: note.cites) }
+
+    mutating func standing(of cites: [AIMemory.Cite]) -> Standing {
+        let places = cites.map { place(of: $0) }
         if places.allSatisfy({ if case .same = $0 { true } else { false } }) { return .holds }
         return places.allSatisfy { $0 == .gone } ? .gone : .changed
     }

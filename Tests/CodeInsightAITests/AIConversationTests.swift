@@ -115,6 +115,7 @@ struct AIConversationTests {
         #expect(kept.map(\.1.conversation) == [kept[0].0, kept[0].0, kept[2].0])
         let first = kept[0].1
         #expect(first.answer == f.model.turns[0].answer && first.steps.map(\.kind) == ["read", "read"] && first.model == "deepseek-v4-pro")
+        #expect(first.cites == AIMemory.cites(in: first.answer, f.snapshot) && first.cites != nil)
         #expect(first.input == 380 + 506 && first.output > 0 && first.at == .init())
 
         func sent(_ request: FakeProvider.Received) -> (system: String, tools: [String]) {

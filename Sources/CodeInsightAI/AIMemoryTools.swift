@@ -40,12 +40,16 @@ package struct AIMemoryContents {
 extension AIMemory {
     package static let maxTitle = 80, maxText = 1_500
     static let maxCites = 8, maxCode = 8 << 10
+    /// Of what one answer cites.
+    static let maxAnswerCode = 64 << 10
     /// The longest function a cite is widened to.
     static let maxFunction = 200
     static let maxCatalogue = 60
     static let maxFound = 8
     /// Of an earlier answer, unless it was asked for by its ID.
     static let maxAnswer = 1_500
+    /// Named in the system prompt as matching the question.
+    static let maxMatching = 5
     static let maxCodeLines = 40
 
     static var specs: [[String: Any]] {
@@ -53,7 +57,7 @@ extension AIMemory {
         return [
             [
                 "name": "recall",
-                "description": "Find what earlier questions about this project left: notes, and the questions with their answers. Up to \(maxFound) that match the words of query come back, best first. A note says who wrote it (reader is the user), at which commit, and whether it holds here: holds when the code it cites reads the same in this snapshot, changed when some of it does not, gone when none of it is left; and for each cite its place in this snapshot, with a diff where it changed. An earlier answer is about the commit it names. With an id as query, that one whole. Without query, a list of what there is, up to \(maxCatalogue) lines.",
+                "description": "Find what earlier questions about this project left: notes, and the questions with their answers. Up to \(maxFound) that match the words of query come back, best first. A note says who wrote it (reader is the user), at which commit, and whether it holds here: holds when the code it cites reads the same in this snapshot, changed when some of it does not, gone when none of it is left; and for each cite its place in this snapshot (was_at: in the version it was written at), with a diff where it changed. An earlier answer names places of its own version and has the same standing and cites, without the diffs, unless it is about past versions. With an id as query, that one whole. Without query, a list of what there is, up to \(maxCatalogue) lines.",
                 "schema": [
                     "type": "object",
                     "properties": ["query": text("Words to look for, or the id of a note or question.")],
@@ -84,60 +88,79 @@ extension AIMemory {
         ]
     }
 
-    /// The part of the system prompt about them: numbers Cairn counted and the rules, never a note's own words.
+    /// The part of the system prompt about them: what Cairn counted and found, and the rules; never a note's own words.
     func rules(in snapshot: AISnapshot) async -> String {
         let contents = AIMemoryContents(records())
         var check = AIMemoryCheck(snapshot)
         let counts = Dictionary(contents.notes.map { (check.standing(of: $0.note), 1) }, uniquingKeysWith: +)
+        let matching: [String] = question.allSatisfy(\.isWhitespace) ? [] : findings(question, in: contents).prefix(Self.maxMatching).map { finding in
+            switch finding {
+            case .note(let record, let note): "\(record.id) (note, \(check.standing(of: note).rawValue))"
+            case .turn(let record, let turn):
+                "\(record.id) (earlier question" + (Self.compared(turn).map { ", " + check.standing(of: $0).rawValue } ?? "") + ")"
+            }
+        }
         return """
         recall finds what earlier questions about this project settled, at this version and at others; \
         remember keeps a finding for later ones. Keep what would save real work next time and that the code \
-        alone does not say quickly. A note is a lead, not evidence: read the code it cites before you rely on \
-        it. When a note was wrong, replace it with because "wrong"; when the code has changed since, with \
-        because "changed". Kept so far: notes that hold at this version: \(counts[.holds] ?? 0); notes whose code \
-        is different here: \((counts[.changed] ?? 0) + (counts[.gone] ?? 0)); earlier questions: \(contents.turns.count).
+        alone does not say quickly. Where a finding holds, the code it cites reads the same here: you can \
+        answer from it and cite the places it gives without reading them again. Read what changed, what it \
+        leaves open, and what it says beyond its code, such as that nothing else does something. It can be \
+        wrong; where the code says otherwise, the code is right. When a note was wrong, replace it with \
+        because "wrong"; when the code has changed since, with because "changed". Kept so far: notes that \
+        hold at this version: \(counts[.holds] ?? 0); notes whose code is different here: \
+        \((counts[.changed] ?? 0) + (counts[.gone] ?? 0)); earlier questions: \(contents.turns.count). By their \
+        words these match the question, best first: \(matching.isEmpty ? "none" : matching.joined(separator: ", ")).
         """
     }
 
     // MARK: recall
 
-    /// Everything that matches, best first; without a query everything, as a list. `whole`: with
-    /// the answers uncut.
-    func found(_ query: String?, whole: Bool = false, in snapshot: AISnapshot) -> [[String: Any]] {
-        let contents = AIMemoryContents(records())
-        // The model knows its own conversation.
-        let turns = contents.turns.filter { $0.turn.conversation != conversation }
-        var check = AIMemoryCheck(snapshot)
-        let query = query?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if query.isEmpty {
-            return contents.notes.map {
-                ["id": $0.record.id, "title": $0.note.title, "standing": check.standing(of: $0.note).rawValue]
-            } + turns.map {
-                ["id": $0.record.id, "question": Self.cut($0.turn.question, 120), "date": AITools.day($0.record.date)]
-            }
-        }
-        if let one = contents.notes.first(where: { $0.record.id == query }) {
-            return [Self.entry(one.record, one.note, &check, in: snapshot)]
-        }
-        if let one = contents.turns.first(where: { $0.record.id == query }) { return [Self.entry(one.record, one.turn, whole: true)] }
-        let texts = contents.notes.map { _, note in
-            (title: note.title, text: ([note.text] + note.cites.flatMap { [$0.path, $0.symbol ?? ""] }).joined(separator: "\n"))
-        } + turns.map { _, turn in (title: turn.question, text: [turn.selection?.path ?? "", turn.answer].joined(separator: "\n")) }
-        return Self.ranked(query, among: texts).map { at in
-            at < contents.notes.count ? Self.entry(contents.notes[at].record, contents.notes[at].note, &check, in: snapshot)
-                : Self.entry(turns[at - contents.notes.count].record, turns[at - contents.notes.count].turn, whole: whole)
+    private enum Finding { case note(Record, Note), turn(Record, Turn) }
+
+    private static func id(_ finding: Finding) -> String {
+        switch finding {
+        case .note(let record, _), .turn(let record, _): record.id
         }
     }
 
+    /// How much of a finding is told: a line of the list, the start of an answer, or all of it.
+    private enum Extent { case line, start, whole }
+
+    /// What matches, best first; without a query everything, newest first.
+    private func findings(_ query: String, in contents: AIMemoryContents) -> [Finding] {
+        // The model knows its own conversation.
+        let all = contents.notes.map { Finding.note($0.record, $0.note) }
+            + contents.turns.filter { $0.turn.conversation != conversation }.map { .turn($0.record, $0.turn) }
+        let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if query.isEmpty { return all }
+        if let one = all.first(where: { Self.id($0) == query }) { return [one] }
+        return Self.ranked(query, among: all.map { finding in
+            switch finding {
+            case .note(_, let note): (note.title, ([note.text] + note.cites.flatMap { [$0.path, $0.symbol ?? ""] }).joined(separator: "\n"))
+            case .turn(_, let turn): (turn.question, [turn.selection?.path ?? "", turn.answer].joined(separator: "\n"))
+            }
+        }).map { all[$0] }
+    }
+
+    /// For a script: everything that matches, whole.
+    func found(_ query: String?, in snapshot: AISnapshot) -> [[String: Any]] {
+        let query = query ?? "", isList = query.allSatisfy(\.isWhitespace)
+        var check = AIMemoryCheck(snapshot)
+        return findings(query, in: AIMemoryContents(records())).map { Self.entry($0, isList ? .line : .whole, &check, in: snapshot) }
+    }
+
     func recall(_ query: String?, in snapshot: AISnapshot) throws -> AITools.Outcome {
-        let found = found(query, in: snapshot)
-        let isList = query?.allSatisfy(\.isWhitespace) ?? true
+        let query = query ?? "", isList = query.allSatisfy(\.isWhitespace)
+        let found = findings(query, in: AIMemoryContents(records()))
+        let isNamed = found.first.map { Self.id($0) == query.trimmingCharacters(in: .whitespacesAndNewlines) } ?? false
         guard !found.isEmpty else {
             return AITools.Outcome(output: isList ? "nothing is kept for this project yet"
-                : "nothing kept matches \"\(query!)\"; recall() without a query lists what there is", count: 0)
+                : "nothing kept matches \"\(query)\"; recall() without a query lists what there is", count: 0)
         }
-        var lines: [String] = [], size = 0
-        for entry in found.prefix(isList ? Self.maxCatalogue : Self.maxFound) {
+        var check = AIMemoryCheck(snapshot), lines: [String] = [], size = 0
+        for finding in found.prefix(isList ? Self.maxCatalogue : Self.maxFound) {
+            let entry = Self.entry(finding, isList ? .line : isNamed ? .whole : .start, &check, in: snapshot)
             let line = String(decoding: try JSONSerialization.data(withJSONObject: entry, options: [.sortedKeys, .withoutEscapingSlashes]), as: UTF8.self)
             size += line.utf8.count
             // Always one, however long.
@@ -150,40 +173,51 @@ extension AIMemory {
         return AITools.Outcome(output: lines.joined(separator: "\n"), count: found.count)
     }
 
-    private static func entry(_ record: Record, _ note: Note, _ check: inout AIMemoryCheck, in snapshot: AISnapshot) -> [String: Any] {
-        var entry: [String: Any] = [
-            "id": record.id, "title": note.title, "text": note.text, "by": record.by.rawValue, "date": AITools.day(record.date),
-            "at": note.at.name, "standing": check.standing(of: note).rawValue,
-        ]
-        if let replaced = note.replaces { entry["replaces"] = replaced.id }
-        entry["cites"] = note.cites.map { cite in
-            var item: [String: Any] = ["symbol": cite.symbol ?? NSNull()]
-            switch check.place(of: cite) {
-            case .same(let path, let line, let endLine):
-                item["standing"] = "holds"
-                item["place"] = place(path, line, endLine)
-            case .changed(let path, let line, let endLine):
-                item["standing"] = "changed"
-                item["place"] = place(path, line, endLine)
-                item["diff"] = check.difference(from: cite, limit: maxCodeLines)?.joined(separator: "\n") ?? ""
-            case .gone:
-                item["standing"] = "gone"
-                item["was_at"] = cite.place
-                // The reader may have taken the file out of the project since.
-                if !snapshot.withholds(cite.path) { item["code"] = cut(AIMemoryCheck.lines(Array(cite.code.utf8)), maxCodeLines) }
+    private static func entry(_ finding: Finding, _ extent: Extent, _ check: inout AIMemoryCheck, in snapshot: AISnapshot) -> [String: Any] {
+        switch finding {
+        case .note(let record, let note):
+            var entry: [String: Any] = ["id": record.id, "title": note.title, "standing": check.standing(of: note).rawValue]
+            guard extent != .line else { return entry }
+            entry.merge(["text": note.text, "by": record.by.rawValue, "date": AITools.day(record.date), "at": note.at.name]) { $1 }
+            if let replaced = note.replaces { entry["replaces"] = replaced.id }
+            entry["cites"] = note.cites.map { item($0, isWhole: true, &check, in: snapshot) }
+            return entry
+        case .turn(let record, let turn):
+            var entry: [String: Any] = ["id": record.id, "question": extent == .line ? cut(turn.question, 120) : turn.question, "date": AITools.day(record.date)]
+            guard extent != .line else { return entry }
+            entry["answer"] = extent == .whole ? turn.answer : cut(turn.answer, maxAnswer)
+            entry["at"] = turn.at.name
+            if let selection = turn.selection { entry["about"] = place(selection.path, selection.line, selection.endLine) }
+            if let cites = compared(turn) {
+                entry["standing"] = check.standing(of: cites).rawValue
+                entry["cites"] = cites.map { item($0, isWhole: extent == .whole, &check, in: snapshot) }
             }
-            return item
+            return entry
         }
-        return entry
     }
 
-    private static func entry(_ record: Record, _ turn: Turn, whole: Bool) -> [String: Any] {
-        var entry: [String: Any] = [
-            "id": record.id, "question": turn.question, "answer": whole ? turn.answer : cut(turn.answer, maxAnswer),
-            "date": AITools.day(record.date), "at": turn.at.name,
-        ]
-        if let selection = turn.selection { entry["about"] = place(selection.path, selection.line, selection.endLine) }
-        return entry
+    /// What an answer cites, where there is something to compare.
+    private static func compared(_ turn: Turn) -> [Cite]? { turn.cites.flatMap { $0.isEmpty ? nil : $0 } }
+
+    /// `isWhole`: with what is different. An answer names the places of its own version, so each
+    /// that moved says where it was.
+    private static func item(_ cite: Cite, isWhole: Bool, _ check: inout AIMemoryCheck, in snapshot: AISnapshot) -> [String: Any] {
+        var item: [String: Any] = ["symbol": cite.symbol ?? NSNull()]
+        switch check.place(of: cite) {
+        case .same(let path, let line, let endLine):
+            item["standing"] = "holds"
+            item["place"] = place(path, line, endLine)
+        case .changed(let path, let line, let endLine):
+            item["standing"] = "changed"
+            item["place"] = place(path, line, endLine)
+            if isWhole { item["diff"] = check.difference(from: cite, limit: maxCodeLines)?.joined(separator: "\n") ?? "" }
+        case .gone:
+            item["standing"] = "gone"
+            // The reader may have taken the file out of the project since.
+            if isWhole, !snapshot.withholds(cite.path) { item["code"] = cut(AIMemoryCheck.lines(Array(cite.code.utf8)), maxCodeLines) }
+        }
+        if item["place"] as? String != cite.place { item["was_at"] = cite.place }
+        return item
     }
 
     private static func cut(_ text: String, _ limit: Int) -> String {
@@ -268,6 +302,22 @@ extension AIMemory {
             throw AIToolError("the title is \(title.count) characters; it is one line of up to \(maxTitle)")
         }
         guard text.count <= maxText else { throw AIToolError("the text is \(text.count) characters; it is up to \(maxText)") }
+    }
+
+    /// The code `answer` cites, each place once; nil when it cannot all be kept.
+    static func cites(in answer: String, _ snapshot: AISnapshot) -> [Cite]? {
+        var cites: [Cite] = [], size = 0
+        for match in AIAnswerCheck.citation.matches(in: answer, range: NSRange(location: 0, length: (answer as NSString).length)) {
+            let cited = (answer as NSString).substring(with: match.range)
+            // `127.0.0.1:8080` and the like are no code.
+            guard snapshot.resolve(cited: (answer as NSString).substring(with: match.range(at: 1))) != nil else { continue }
+            guard let cite = try? cite(cited, in: snapshot) else { return nil }
+            guard !cites.contains(where: { $0.place == cite.place }) else { continue }
+            size += cite.code.utf8.count
+            guard size <= maxAnswerCode else { return nil }
+            cites.append(cite)
+        }
+        return cites
     }
 
     /// The code at `path:line` or `path:start-end`, widened to the function around it: a line on

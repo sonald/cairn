@@ -466,6 +466,50 @@ struct AIMemoryTests {
         #expect(AIMemoryContents(memory.records()).notes.isEmpty && memory.records().count == 2)
     }
 
+    /// An earlier answer says which of the code it cites still reads the same, and where that is
+    /// now; the question's own words find it before the model looks.
+    @Test func anEarlierAnswerSaysWhetherItsCodeHolds() async throws {
+        let folder = try Folder(), project = try project(folder)
+        var snapshot = project.snapshot
+        let answer = "`src/main.rs:4` calls retry_limit, which tries three times (limit.rs:2, src/limit.rs:1-3); see 127.0.0.1:8080."
+        let cites = try #require(AIMemory.cites(in: answer, snapshot))
+        #expect(cites.map(\.symbol) == ["main", "retry_limit"] && cites[1].place == "src/limit.rs:1-3", "\(cites)")
+        #expect(AIMemory.cites(in: "src/main.rs:4 and src/main.rs:90", snapshot) == nil)
+        #expect(AIMemory.cites(in: "It has no code.", snapshot) == [])
+        func turn(_ question: String, _ answer: String, _ cites: [AIMemory.Cite]?) -> AIMemory.Record {
+            .init(by: .model, .turn(.init(conversation: "t9", question: question, selection: nil, answer: answer, cites: cites, steps: [],
+                                          at: .init(commit: "abc"), model: "m", input: 1, output: 1, seconds: 1)))
+        }
+        let kept = turn("How often is it retried?", answer, cites), other = turn("How often does it fail?", "No idea.", nil)
+        try snapshot.memory!.append(kept)
+        try snapshot.memory!.append(other)
+
+        snapshot.memory!.question = "how often is it retried"
+        var rules = await snapshot.memory!.rules(in: snapshot)
+        #expect(rules.hasSuffix("best first: \(kept.id) (earlier question, holds), \(other.id) (earlier question)."), "\(rules)")
+        #expect(!rules.contains("retr"), "nothing of what was asked or answered")
+        snapshot.memory!.question = "Something else"
+        rules = await snapshot.memory!.rules(in: snapshot)
+        #expect(rules.hasSuffix("best first: none."), "\(rules)")
+
+        // One of the two changes, the other moves.
+        try project.made.write("src/limit.rs", "pub fn retry_limit() -> u32 {\n    tries(4)\n}\n")
+        let main = try String(contentsOf: project.made.root.appendingPathComponent("src/main.rs"), encoding: .utf8)
+        try project.made.write("src/main.rs", "// New.\n" + main)
+        var later = try Self.snapshot(of: project.made)
+        later.memory = snapshot.memory
+        let found = try #require(try entries(try await call("recall", ["query": "often retried"], in: later).output).first)
+        #expect(found["standing"] as? String == "changed")
+        let start = try #require(found["cites"] as? [[String: Any]])
+        #expect(start.map { $0["standing"] as? String } == ["holds", "changed"] && start.allSatisfy { $0["diff"] == nil })
+        #expect(start[0]["was_at"] as? String == cites[0].place && start[0]["place"] as? String == "src/main.rs:\(cites[0].line + 1)-\(cites[0].endLine + 1)")
+        #expect(start[1]["was_at"] == nil)
+        let whole = try #require(try entries(try await call("recall", ["query": kept.id], in: later).output).first)
+        #expect(((whole["cites"] as? [[String: Any]])?[1]["diff"] as? String)?.contains("+    tries(4)") == true, "\(whole)")
+        let without = try #require(try entries(try await call("recall", ["query": other.id], in: later).output).first)
+        #expect(without["standing"] == nil && without["cites"] == nil)
+    }
+
     // MARK: For the reader
 
     @MainActor

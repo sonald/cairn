@@ -18,6 +18,7 @@ package struct AIMemory: Sendable {
     package let project: Project
     /// The question being answered, which the notes it leads to name, and the conversation it is in.
     var turn: String?
+    var question = ""
     var conversation: String?
 
     package struct Project: Codable, Equatable, Sendable {
@@ -94,6 +95,9 @@ package struct AIMemory: Sendable {
         package let question: String
         package let selection: Selection?
         package let answer: String
+        /// The code the answer cites; nil when it is about past versions, when that was too much
+        /// to keep, or when Cairn did not keep it yet.
+        package var cites: [Cite]?
         package let steps: [Step]
         package let at: Version
         package let model: String

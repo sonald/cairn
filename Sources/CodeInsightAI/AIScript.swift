@@ -219,7 +219,7 @@ struct AIScript: Sendable {
             return try await history(arguments, in: snapshot)
         case "recall":
             guard let memory = snapshot.memory else { throw AIToolError("nothing is kept between questions here") }
-            return try json(memory.found(arguments.string("query"), whole: true, in: snapshot))
+            return try json(memory.found(arguments.string("query"), in: snapshot))
         default:
             return try await AIChanges.json(arguments, in: snapshot)
         }

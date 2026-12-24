@@ -218,6 +218,7 @@ public final class AIConversationModel {
         let id = AIMemory.newID("t"), conversation = read.memory?.conversation ?? id
         read.memory = shown.contains { $0.map { read.withholds($0.path) } ?? false } ? nil : memory(read.root)
         read.memory?.turn = id
+        read.memory?.question = question
         read.memory?.conversation = conversation
         read.script?.recalls = read.memory != nil
         snapshot = read
@@ -365,6 +366,8 @@ public final class AIConversationModel {
                               revision: $0.revision)
                     },
                     answer: turn.answerWithSources,
+                    // Past versions have other files and lines than the snapshot.
+                    cites: turn.steps.contains(where: \.readChanges) ? nil : AIMemory.cites(in: turn.answer, turn.snapshot),
                     steps: turn.steps.map { .init(kind: $0.kind.rawValue, subject: $0.subject, code: $0.script?.code) },
                     at: .current(in: turn.snapshot), model: model, input: used.input, output: used.output, seconds: turn.elapsed ?? 0)
                 do { try memory.append(.init(id: id, by: .model, .turn(content))) } catch { return "\(error)" }
