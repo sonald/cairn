@@ -659,6 +659,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             readerController.focusText()
         }
         aiController.onOpenSource = { [weak self] source, lines in self?.openSource(source, lines: lines) }
+        aiController.readerContext = { [weak self] in self?.aiReaderContext() }
         guideController.onOpenSource = { [weak self] source, lines, opening in
             self?.openSource(source, lines: lines, opening: opening)
         }
@@ -4419,6 +4420,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             revealAIPanel()
             aiController.ask(question, about: selection)
         }
+    }
+
+    /// The file a question typed in the AI panel is asked beside; nil for one
+    /// outside the project.
+    private func aiReaderContext() -> AIConversationModel.ReaderContext? {
+        let reader = focusedPane == .reference && isReferenceActive ? secondaryReaderController : readerController
+        guard let position = reader.readingPosition, let path = projectPath(for: position.file) else { return nil }
+        return AIConversationModel.ReaderContext(
+            path: path, visible: position.visible, caret: position.caret, revision: model.currentRevision,
+            snapshot: model.currentSnapshotID, compared: model.compare.rightRevision)
     }
 
     func showInDocsPanelAtSelection() {

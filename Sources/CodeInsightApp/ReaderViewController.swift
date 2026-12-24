@@ -370,6 +370,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         return textView.selectedLineNumber
     }
 
+    /// What is on screen, for a question that names no code. A preview or an
+    /// Overview has no source lines to give.
+    var readingPosition: (file: URL, visible: ClosedRange<Int>?, caret: Int?)? {
+        guard let file = displayedFile else { return nil }
+        guard let caret = historyLine else { return (file, nil, nil) }
+        let lines = textView.visibleSourceRows(in: readerArea).map(\.line)
+        guard let first = lines.min(), let last = lines.max() else { return (file, nil, caret) }
+        return (file, first...last, caret)
+    }
+
     var onCollectSource: ((URL, ReaderDocument, Int, Int) -> Void)?
     var onOpenReadingSetExcerpt: ((Int) -> Void)?
     var onExpandReadingSetExcerpt: ((Int) -> Void)?

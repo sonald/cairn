@@ -11,11 +11,12 @@ package final class ProjectTextSource: SnapshotContentSource {
     private let representatives: [ContentID: String]
     package var searchProjectExcludedPathCount: Int? { manifest.ruleExcludedPathCount }
 
-    package init(snapshot: any Snapshot) async throws {
+    /// `excluding`: paths another source already searches.
+    package init(snapshot: any Snapshot, excluding: Set<String> = []) async throws {
         self.snapshot = snapshot
         var files: [FileOccurrence] = []
         var representatives: [ContentID: String] = [:]
-        for item in snapshot.listFiles() where item.fileMode.isRegularFile {
+        for item in snapshot.listFiles() where item.fileMode.isRegularFile && !excluding.contains(item.path) {
             try Task.checkCancellation()
             let size = (try? snapshot.fileSize(path: item.path)) ?? UInt64.max
             files.append(FileOccurrence(

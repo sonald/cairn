@@ -16,7 +16,7 @@ public struct BlameHunk: Equatable, Sendable {
 public enum GitBlame {
     /// Runs libgit2's one-time setup on the serial executor once; blames
     /// themselves never wait on that queue.
-    private static let initialized = Result { try LibGit2Executor.sync {} }
+    static let initialized = Result { try LibGit2Executor.sync {} }
 
     /// `path` is repository-relative with "/" separators.
     /// `revision == nil` means the working tree: blame HEAD, then overlay `workingTreeBytes`
@@ -173,7 +173,7 @@ public enum GitBlame {
     }
 
     /// The commit a revision names; nil only for an unborn HEAD when allowed.
-    private static func commit(_ revision: String, in repository: OpaquePointer, unbornIsNil: Bool) throws -> OpaquePointer? {
+    static func commit(_ revision: String, in repository: OpaquePointer, unbornIsNil: Bool) throws -> OpaquePointer? {
         var object: OpaquePointer?
         let code = revision.withCString { git_revparse_single(&object, repository, $0) }
         if unbornIsNil, code == GIT_ENOTFOUND.rawValue || code == GIT_EUNBORNBRANCH.rawValue {
@@ -201,7 +201,7 @@ public enum GitBlame {
         return git_tree_entry_type(entry) == GIT_OBJECT_BLOB
     }
 
-    private static func info(of oid: UnsafePointer<git_oid>, in repository: OpaquePointer) throws -> CommitInfo {
+    static func info(of oid: UnsafePointer<git_oid>, in repository: OpaquePointer) throws -> CommitInfo {
         var commit: OpaquePointer?
         try check(git_commit_lookup(&commit, repository, oid), "git_commit_lookup")
         defer { git_commit_free(commit) }

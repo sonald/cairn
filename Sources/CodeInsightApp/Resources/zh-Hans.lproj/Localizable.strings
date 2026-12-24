@@ -955,6 +955,7 @@
 "ai.step.references" = "%@ 的引用";
 "ai.step.implementations" = "%@ 的实现";
 "ai.step.history" = "%@ 的历史";
+"ai.step.changes" = "查看改动 %@";
 "ai.step.docs" = "%@ 的文档";
 "ai.step.webSearch" = "搜索网页“%@”";
 "ai.step.webOpen" = "打开网页 %@";
@@ -1017,7 +1018,7 @@
 "settings.ai.check.ok" = "已连接，模型可以调用工具。";
 "settings.ai.check.noTools" = "服务有回应，但没有调用工具。就代码提问需要工具调用能力。";
 "settings.ai.check.timeout" = "45 秒内没有回应。";
-"settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码、项目用到的第三方依赖的源码和本机 Dash 里的文档条目；这些内容以及提交说明和历史改动会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
+"settings.ai.privacy" = "提问和生成导读时，模型通过 Cairn 的只读工具阅读项目的代码、项目用到的第三方依赖的源码和本机 Dash 里的文档条目；这些内容、提交说明、历史改动和还没提交的改动，以及提问时阅读区打开的文件名和行号，会发送到上面的服务商。保存服务商即表示同意发送；本机（localhost）上的模型不会把代码发出这台电脑。";
 "settings.web.section" = "联网搜索";
 "settings.web.enabled" = "允许 AI 提问搜索和打开网页";
 "settings.web.key" = "%@ 密钥";
