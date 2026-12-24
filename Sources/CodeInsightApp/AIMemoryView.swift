@@ -270,8 +270,11 @@ private struct AIMarkdownText: NSViewRepresentable {
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: AIAnswerTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
-        nsView.textContainer?.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+        guard let width = proposal.width, width > 0, width.isFinite, let container = nsView.textContainer else { return nil }
+        // SwiftUI tries widths it does not use; the text stays laid out for the one it has.
+        let own = container.size
+        defer { container.size = own }
+        container.size = NSSize(width: width, height: .greatestFiniteMagnitude)
         return CGSize(width: width, height: nsView.intrinsicContentSize.height)
     }
 
