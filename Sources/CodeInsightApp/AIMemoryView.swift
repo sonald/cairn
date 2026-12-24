@@ -264,7 +264,7 @@ private struct AIMarkdownText: NSViewRepresentable {
         text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
             guard let link else { return }
             text.removeAttribute(.link, range: range)
-            text.addAttribute(.toolTip, value: (link as? URL)?.absoluteString ?? "\(link)", range: range)
+            text.addAttributes([.toolTip: (link as? URL)?.absoluteString ?? "\(link)", .foregroundColor: theme.foregroundColor], range: range)
         }
         view.textStorage?.setAttributedString(text)
     }
