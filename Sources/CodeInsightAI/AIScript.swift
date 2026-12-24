@@ -37,7 +37,8 @@ struct AIScript: Sendable {
             files(glob="*") -> [path]
             read(path, start_line=None, end_line=None, numbered=False) -> str: the whole file by default; \
             numbered=True puts "<line>\\t" before each line
-            outline(path) -> [{name, kind, line, end_line, container}]
+            outline(path) -> [{name, kind, line, end_line, container}]: kind is a word such as fn (a Rust \
+            function), function (in Swift methods too), method, struct, class, enum or property
             search(query, regex=False, path=None) -> [{path, line, text, symbol}]: one per match, text being \
             that line without its indentation, or 240 bytes around the match in a longer one; raises above \
             \(Self.maxMatches) matches
@@ -78,6 +79,12 @@ struct AIScript: Sendable {
 
     // MARK: Running
 
+    /// What limits the answers a script got, which the model reads after its output.
+    private struct Said {
+        var usesIndex = false
+        var skipped: Set<String> = []
+    }
+
     func run(_ code: String, in snapshot: AISnapshot) async throws -> AITools.Outcome {
         guard !code.allSatisfy(\.isWhitespace) else { throw AIToolError("the script is empty") }
         // The interpreter stops itself and says what it printed; this is for one that does not.
@@ -98,17 +105,17 @@ struct AIScript: Sendable {
             ] as [String: Any]))
             var script = AIToolStep.Script(code: code)
             var given = 0
-            var usesIndex = false
+            var said = Said()
             for await line in process.lines {
                 guard let message = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { continue }
                 if message["type"] as? String == "end" {
-                    return outcome(of: message, script, given: given, usesIndex: usesIndex)
+                    return outcome(of: message, script, given: given, said)
                 }
                 guard let id = message["id"] as? Int, let name = message["name"] as? String else { continue }
                 let args = message["args"] as? [Any] ?? [], kwargs = message["kwargs"] as? [String: Any] ?? [:]
                 script.calls.append(Self.written(name, args, kwargs))
                 do {
-                    let value = try await Self.value(of: name, args, kwargs, usesIndex: &usesIndex, in: snapshot)
+                    let value = try await Self.value(of: name, args, kwargs, said: &said, in: snapshot)
                     given += value.count
                     guard given <= maxData else {
                         throw AIToolError("the functions returned more than \(maxData >> 20) MB to this script; look at less in one script")
@@ -125,7 +132,7 @@ struct AIScript: Sendable {
     }
 
     private func outcome(
-        of end: [String: Any], _ script: AIToolStep.Script, given: Int, usesIndex: Bool
+        of end: [String: Any], _ script: AIToolStep.Script, given: Int, _ said: Said
     ) -> AITools.Outcome {
         var script = script
         let output = end["output"] as? String ?? "", cut = end["cut"] as? Int ?? 0, error = end["error"] as? String
@@ -137,7 +144,8 @@ struct AIScript: Sendable {
         if parts.isEmpty { parts.append("(nothing was printed)") }
         let size = given < 10_000 ? "\(given) bytes" : given < 1_000_000 ? "\(given / 1000) KB" : String(format: "%.1f MB", Double(given) / 1e6)
         parts.append("(\(script.calls.count) function calls returned \(size) to the script"
-            + (usesIndex ? "; some of what symbol returned is from Cairn's index, which matches by name" : "") + ")")
+            + (said.usesIndex ? "; some of what symbol returned is from Cairn's index, which matches by name" : "")
+            + (said.skipped.isEmpty ? "" : "; " + AITools.skippedNote(said.skipped.sorted())) + ")")
         return AITools.Outcome(output: parts.joined(separator: "\n"), count: script.calls.count, kind: .script, script: script)
     }
 
@@ -160,7 +168,7 @@ struct AIScript: Sendable {
 
     /// What a function returns, as JSON. Its arguments are bound as Python would bind them.
     private static func value(
-        of name: String, _ args: [Any], _ kwargs: [String: Any], usesIndex: inout Bool, in snapshot: AISnapshot
+        of name: String, _ args: [Any], _ kwargs: [String: Any], said: inout Said, in snapshot: AISnapshot
     ) async throws -> Data {
         guard let shape = functions[name] else { throw AIToolError("there is no function \(name)") }
         guard args.count <= shape.all.count else { throw AIToolError("\(name) takes \(shape.all.joined(separator: ", "))") }
@@ -188,6 +196,7 @@ struct AIScript: Sendable {
                     + (found.truncated ? "and the search stopped before the end" : "more than \(maxMatches)")
                     + "; narrow it with a more specific query or path")
             }
+            said.skipped.formUnion(found.skipped)
             return try json(found.hits.sorted { ($0.path, $0.line) < ($1.path, $1.line) }.map { hit in
                 ["path": hit.path, "line": Int(hit.line), "text": hit.text, "symbol": hit.symbol ?? NSNull()] as [String: Any]
             })
@@ -196,7 +205,7 @@ struct AIScript: Sendable {
                 arguments.string("name") ?? "", path: arguments.string("path"), line: arguments.int("line"),
                 relation: arguments.string("relation"), step: 0, in: snapshot)
             guard let facts = found.symbol else { throw AIToolError(found.output) }
-            if !facts.isExact { usesIndex = true }
+            if !facts.isExact { said.usesIndex = true }
             return try json(symbol(facts, in: snapshot))
         case "history":
             return try await history(arguments, in: snapshot)

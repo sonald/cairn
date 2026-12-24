@@ -191,5 +191,6 @@ struct AIScriptTests {
             6–8\tmethod area
         """, "\(ran.output)")
         #expect(ran.step == AIToolStep(kind: .outline, subject: "src/shapes.rs", count: 4))
+        #expect([.swiftFunction, .rustFn, .typescriptEnumMember].map(AITools.kindName) == ["function", "fn", "enumMember"])
     }
 }
