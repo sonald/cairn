@@ -55,6 +55,7 @@ open -n -g --env CODEINSIGHT_INDEX_CACHE_ROOT="$cache" -a "$PWD/.build/verify/Ca
 pkill -f "$PWD/.build/verify/Cairn.app/"
 rm -rf "$cache" ~/Library/Application\ Support/Cairn/dev.cairn.Cairn.verify ~/Library/WebKit/dev.cairn.Cairn.verify
 defaults delete dev.cairn.Cairn.verify
+rm -f ~/Library/Preferences/dev.cairn.Cairn.verify.plist
 ```
 
 ## 3. 屏幕锁着或没有授权时
