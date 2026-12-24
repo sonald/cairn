@@ -22,7 +22,7 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-      RUSTUP_TOOLCHAIN: 1.97.1
+      RUSTUP_TOOLCHAIN: 1.98.0
     steps:
       - uses: actions/checkout@v4
         with:

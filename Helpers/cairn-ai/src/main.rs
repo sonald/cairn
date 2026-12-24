@@ -35,6 +35,10 @@
 //!       a cancelled round used is not known.
 //!
 //! The API key lives only in memory, for the conversation it came with; nothing is written to disk.
+//!
+//! `cairn-ai script` is another program: it runs one Python script and exits (see script.rs).
+
+mod script;
 
 use futures::StreamExt;
 use genai::adapter::AdapterKind;
@@ -490,6 +494,9 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
 
 #[tokio::main]
 async fn main() {
+    if std::env::args().nth(1).as_deref() == Some("script") {
+        return script::run();
+    }
     let (out, mut outgoing) = mpsc::unbounded_channel::<Option<Value>>();
     let writer = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
