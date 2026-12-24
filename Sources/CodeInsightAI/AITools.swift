@@ -792,9 +792,31 @@ enum AITools {
         var total = 0
         var truncated = false
         var searched = 0
-        func consume(_ stream: AsyncThrowingStream<SearchBatch, Error>, from source: any SnapshotContentSource) async throws {
+        // The index knows the symbols and keeps the bytes it read; the
+        // project's other text comes from the snapshot.
+        typealias Search = (source: any SnapshotContentSource, start: () throws -> AsyncThrowingStream<SearchBatch, Error>)
+        var searches: [Search] = []
+        var analyzed: Set<String> = []
+        for (session, context) in snapshot.journeySource == nil ? sessions : [] {
+            searches.append((session, {
+                try session.search(parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context)
+            }))
+            for file in session.manifest.files where session.searchIncludes(pathID: file.pathID) {
+                analyzed.insert(session.paths.resolve(file.pathID))
+            }
+        }
+        if let tree = snapshot.projectText {
+            let source = try await ProjectTextSource(snapshot: tree, excluding: analyzed)
+            let context = QueryContext(snapshotID: tree.snapshotID,
+                analysisProfileID: AnalysisProfileID(rawValue: tree.snapshotID.rawValue), generation: 0)
+            searches.append((source, {
+                try SnapshotSearchService(source: source).search(
+                    parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context)
+            }))
+        }
+        for (source, start) in searches {
             searched += AISnapshot.searchedFileCount(source)
-            for try await batch in stream {
+            for try await batch in try start() {
                 if batch.completeness == .truncated { truncated = true }
                 for (pathID, matches) in batch.matchesByPath {
                     guard let path = source.path(for: pathID), snapshot.contains(path) else { continue }
@@ -812,30 +834,6 @@ enum AITools {
                     }
                 }
             }
-        }
-        func consumeText(of tree: any Snapshot, excluding: Set<String> = []) async throws {
-            let source = try await ProjectTextSource(snapshot: tree, excluding: excluding)
-            let context = QueryContext(snapshotID: tree.snapshotID,
-                analysisProfileID: AnalysisProfileID(rawValue: tree.snapshotID.rawValue), generation: 0)
-            try await consume(SnapshotSearchService(source: source).search(
-                parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
-            ), from: source)
-        }
-        var analyzed: Set<String> = []
-        if let tree = snapshot.journeySource {
-            try await consumeText(of: tree)
-        } else {
-            for (session, context) in sessions {
-                try await consume(session.search(
-                    parsed, caseSensitive: caseSensitive, wholeWord: false, isRegex: isRegex, context: context
-                ), from: session)
-                for file in session.manifest.files where session.searchIncludes(pathID: file.pathID) {
-                    analyzed.insert(session.paths.resolve(file.pathID))
-                }
-            }
-            // The index knows the symbols and keeps the bytes it read; the
-            // project's other text comes from the snapshot.
-            if let tree = snapshot.projectText { try await consumeText(of: tree, excluding: analyzed) }
         }
         let scope = filter.map { " under \($0)" } ?? ""
         let lowerBound = truncated ? " (the search stopped early; counts are lower bounds)" : ""
