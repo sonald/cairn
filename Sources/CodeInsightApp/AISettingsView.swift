@@ -28,11 +28,6 @@ struct AISettingsView: View {
     @AppStorage(AIWeb.enabledKey) private var webEnabled = false
     @State private var webKeyDraft = ""
     @State private var hasWebKey = AIKeychain.web.exists()
-    @AppStorage(AIMemory.enabledKey) private var memoryEnabled = true
-    @State private var memories: [AIMemory.Stored] = []
-    /// What is about to be cleared; more than one for all of them.
-    @State private var clearing: [AIMemory.Stored] = []
-    @State private var memoryError: String?
     @State private var signedIn = ChatGPTAccount.isSignedIn()
     @State private var signingIn: Task<Void, Never>?
     @State private var signInError: String?
@@ -126,38 +121,6 @@ struct AISettingsView: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Section(localized("settings.memory.section")) {
-                Toggle(localized("settings.memory.enabled"), isOn: $memoryEnabled)
-                if !memories.isEmpty {
-                    DisclosureGroup(localizedFormat("settings.memory.projects", memories.count, Self.size(memories))) {
-                        ForEach(memories) { stored in
-                            HStack {
-                                VStack(alignment: .leading) {
-                                    Text(stored.memory.project.name)
-                                    Text(stored.memory.project.path).font(.caption).foregroundStyle(.secondary)
-                                        .lineLimit(1).truncationMode(.middle)
-                                }
-                                Spacer()
-                                Text(Self.size([stored])).foregroundStyle(.secondary)
-                                Button(localized("settings.memory.clear")) { clearing = [stored] }
-                            }
-                            .padding(.leading, 12)
-                        }
-                        if memories.count > 1 {
-                            HStack {
-                                Spacer()
-                                Button(localized("settings.memory.clearAll")) { clearing = memories }
-                            }
-                        }
-                    }
-                }
-                if let memoryError {
-                    Label(memoryError, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(Color.orange)
-                }
-                Text(localized("settings.memory.privacy"))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             Section(localized("settings.web.section")) {
                 Toggle(localized("settings.web.enabled"), isOn: $webEnabled)
                 HStack {
@@ -229,18 +192,8 @@ struct AISettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .onAppear { memories = AIMemory.all() }
         .alert(localized("settings.ai.key.writeFailed"), isPresented: $keychainWriteFailed) {
             Button(localized("settings.chatgpt.welcome.ok")) {}
-        }
-        .confirmationDialog(
-            clearing.count == 1 ? localizedFormat("settings.memory.clear.confirm", clearing[0].memory.project.name)
-                : localizedFormat("settings.memory.clearAll.confirm", clearing.count),
-            isPresented: Binding { !clearing.isEmpty } set: { if !$0 { clearing = [] } }
-        ) {
-            Button(localized("settings.memory.clear"), role: .destructive) { clear(clearing) }
-        } message: {
-            Text(localized("ai.memory.delete.message"))
         }
         .alert(localized("settings.chatgpt.welcome.title"), isPresented: $showsWelcome) {
             Button(localized("settings.chatgpt.welcome.ok")) {}
@@ -252,20 +205,6 @@ struct AISettingsView: View {
             new.save()
             checkResult = nil
         }
-    }
-
-    private static func size(_ memories: [AIMemory.Stored]) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(memories.reduce(0) { $0 + $1.bytes }), countStyle: .file)
-    }
-
-    private func clear(_ stored: [AIMemory.Stored]) {
-        do {
-            for one in stored { try one.memory.clear() }
-            memoryError = nil
-        } catch {
-            memoryError = "\(error)"
-        }
-        memories = AIMemory.all()
     }
 
     /// Signed out: the sign-in button. Signed in: the account, its usage page and signing out.
