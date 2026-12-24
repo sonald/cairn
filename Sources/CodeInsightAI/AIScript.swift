@@ -25,6 +25,8 @@ struct AIScript: Sendable {
     /// Bytes the lookups hand to one script.
     var maxData = 64 << 20
     static let maxMatches = 5_000
+    /// Scripts can call `recall` where the model can.
+    var recalls = false
 
     /// A lookup returns all it found or fails, and what it leaves out is said here.
     var spec: [String: Any] {
@@ -53,7 +55,12 @@ struct AIScript: Sendable {
             changes(commit=None, base=None, path=None, query=None) -> [{commit, date, message}], or with commit \
             or base {commit, base, date, message, files: [{path, old_path, status, added, removed, diff}], \
             withheld}; diff is None for binary files, and for all files when the whole is above \
-            \(AIChanges.maxScriptLines) lines
+            \(AIChanges.maxScriptLines) lines\(recalls ? """
+
+            recall(query=None) -> [{id, title, text, by, date, at, standing, cites}] for notes and [{id, question, \
+            answer, date, at}] for questions: every match, best first; without a query all of them, as {id, title, \
+            standing} and {id, question, date}
+            """ : "")
             re, json, math, collections, itertools, functools and datetime are already imported. There are no \
             files, programs, network or other packages, and no yield or del. Every script starts from nothing. It may \
             compute for \(maxCompute) s, run for \(maxSeconds) s in all, use \(maxMemory >> 20) MB and make \
@@ -75,6 +82,7 @@ struct AIScript: Sendable {
         "symbol": (["name", "path", "line", "relation"], ["name"]),
         "history": (["path", "start_line", "end_line"], ["path"]),
         "changes": (["commit", "base", "path", "query"], []),
+        "recall": (["query"], []),
     ]
 
     // MARK: Running
@@ -99,7 +107,7 @@ struct AIScript: Sendable {
         let process = try ScriptProcess(executable)
         return try await withTaskCancellationHandler {
             process.send(try Self.json([
-                "type": "run", "code": code, "functions": Self.functions.keys.sorted(),
+                "type": "run", "code": code, "functions": Self.functions.keys.filter { recalls || $0 != "recall" }.sorted(),
                 "limits": ["compute_ms": maxCompute * 1000, "wall_ms": maxSeconds * 1000, "memory": maxMemory,
                            "calls": maxCalls, "output": maxOutput],
             ] as [String: Any]))
@@ -209,6 +217,9 @@ struct AIScript: Sendable {
             return try json(symbol(facts, in: snapshot))
         case "history":
             return try await history(arguments, in: snapshot)
+        case "recall":
+            guard let memory = snapshot.memory else { throw AIToolError("nothing is kept between questions here") }
+            return try json(memory.found(arguments.string("query"), whole: true, in: snapshot))
         default:
             return try await AIChanges.json(arguments, in: snapshot)
         }

@@ -164,6 +164,8 @@ final class AIRun {
                 _ = self.fail(String(describing: error))
                 return
             }
+            // Reads files, so not on the main thread.
+            let memory = await snapshot.memory?.rules(in: snapshot)
             guard let self, self.isCurrent(round) else { return }
             helper.send([
                 "type": "ask",
@@ -172,9 +174,9 @@ final class AIRun {
                 "text": text,
                 "round": round,
                 // Used only when the helper creates the conversation.
-                "system": system,
+                "system": system + (memory.map { "\n\n" + $0 } ?? ""),
                 "tools": self.tools + (snapshot.docs == nil ? [] : [AIDocs.spec]) + (snapshot.web == nil ? [] : AIWeb.specs)
-                    + (snapshot.script.map { [$0.spec] } ?? []),
+                    + (snapshot.script.map { [$0.spec] } ?? []) + (snapshot.memory == nil ? [] : AIMemory.specs),
                 "trim_above": self.trimAbove,
             ])
         }

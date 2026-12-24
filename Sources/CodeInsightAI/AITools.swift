@@ -47,6 +47,8 @@ public struct AISnapshot: Sendable {
     var web: AIWeb?
     /// Runs the model's Python scripts; only in the AI panel's conversations.
     var script: AIScript?
+    /// What earlier questions left; only in the AI panel's conversations, and nil once turned off.
+    var memory: AIMemory?
     #endif
 
     func forJourney() -> Self {
@@ -302,7 +304,8 @@ public struct AIToolCall: Sendable {
 /// One step of the trace shown under a question.
 public struct AIToolStep: Sendable, Equatable {
     public enum Kind: String, Sendable {
-        case list, read, outline, search, callers, callees, references, implementations, history, changes, docs, webSearch, webOpen, script, unknown
+        case list, read, outline, search, callers, callees, references, implementations, history, changes, docs, webSearch, webOpen, script
+        case recall, remember, unknown
     }
 
     /// A script the model wrote, and what it did, shown when the step is opened.
@@ -351,8 +354,9 @@ public struct AIEvidence: Sendable, Equatable, Identifiable {
 /// reason for anything empty, and a `help:` line naming the next call.
 /// Questions also get `outline`, what a file declares, `changes`, what commits
 /// did (see `AIChanges`), `docs` where there is documentation (see `AIDocs`),
-/// two for the web where the user turned it on (see `AIWeb`), and `python`,
-/// scripts that call the same lookups and get data (see `AIScript`).
+/// two for the web where the user turned it on (see `AIWeb`), `python`,
+/// scripts that call the same lookups and get data (see `AIScript`), and
+/// `recall` and `remember` for what questions leave to later ones (see `AIMemory`).
 enum AITools {
     static let readWindow = 100
     static let maxReadLines = 200
@@ -383,6 +387,8 @@ enum AITools {
         "web_search": (["query"], ["query"]),
         "web_open": (["result"], ["result"]),
         "python": (["code"], ["code"]),
+        "recall": (["query"], []),
+        "remember": (["title", "text", "cites", "replaces", "because"], ["title", "text"]),
     ]
     static let relations = ["callers", "callees", "references", "implementations"]
 
@@ -547,6 +553,10 @@ enum AITools {
             let code = arguments.string("code") ?? ""
             let first = code.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
             return AIToolStep(kind: .script, subject: first ?? "", count: nil, script: .init(code: code))
+        case "recall":
+            return AIToolStep(kind: .recall, subject: arguments.string("query") ?? "", count: nil)
+        case "remember":
+            return AIToolStep(kind: .remember, subject: arguments.string("title") ?? "", count: nil)
         default:
             return AIToolStep(kind: .unknown, subject: call.name, count: nil)
         }
@@ -587,6 +597,8 @@ enum AITools {
                 try await web(call.name, arguments, step: step, in: snapshot)
             case "python":
                 try await python(arguments.string("code") ?? "", in: snapshot)
+            case "recall", "remember":
+                try memory(call.name, arguments, in: snapshot)
             default:
                 try await history(arguments.string("path") ?? "", from: arguments.int("start_line"),
                                   to: arguments.int("end_line"), step: step, in: snapshot)
@@ -669,6 +681,15 @@ enum AITools {
         if let script = snapshot.script { return try await script.run(code, in: snapshot) }
         #endif
         throw AIToolError("scripts cannot run here")
+    }
+
+    static func memory(_ name: String, _ arguments: Arguments, in snapshot: AISnapshot) throws -> Outcome {
+        #if os(macOS)
+        guard let memory = snapshot.memory else { throw AIToolError("nothing is kept between questions here") }
+        return try name == "recall" ? memory.recall(arguments.string("query"), in: snapshot) : memory.remember(arguments, in: snapshot)
+        #else
+        throw AIToolError("nothing is kept between questions here")
+        #endif
     }
 
     // MARK: read

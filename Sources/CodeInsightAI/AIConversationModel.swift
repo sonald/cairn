@@ -5,7 +5,8 @@ import Observation
 
 /// One window's AI conversation: questions about the snapshot that was
 /// showing when it started, answered by the configured model through the
-/// helper, which reads code only through `AITools`. Not saved.
+/// helper, which reads code only through `AITools`. A question that was
+/// answered is kept for later ones in the project's `AIMemory`.
 @MainActor
 @Observable
 public final class AIConversationModel {
@@ -122,6 +123,8 @@ public final class AIConversationModel {
         public let startedAt: Date
         public internal(set) var elapsed: TimeInterval?
         public internal(set) var outputTokens: Int?
+        /// Why it was not kept for later questions, when that failed.
+        public internal(set) var memoryError: String?
 
         /// For keeping the answer: outside its conversation `@1` means nothing.
         public var answerWithSources: String {
@@ -162,6 +165,11 @@ public final class AIConversationModel {
     }
     /// Runs the model's scripts; nil without the helper.
     @ObservationIgnored var script: @MainActor () -> AIScript? = { AIHelper.locate().map { AIScript(executable: $0) } }
+    /// Where the project's questions and notes are kept, nil while that is off. The app says
+    /// where, so that nothing else writes to the user's folder.
+    @ObservationIgnored package var memory: @MainActor (_ project: URL) -> AIMemory? = { _ in nil }
+    /// The last question being written down.
+    @ObservationIgnored private(set) var keeping: Task<Void, Never>?
 
     public init(
         helper: @escaping @MainActor () throws -> AIHelper? = { try AIHelper.shared() },
@@ -203,6 +211,16 @@ public final class AIConversationModel {
                 turns[index].snapshot = turns[index].snapshot.withoutIndex()
             }
         }
+        var read = snapshot!
+        // What the user showed from a file that may hold secrets goes to the model but not on
+        // disk, and neither does what is said about it.
+        let shown = turns[(starts ? turns.endIndex : turns.lastIndex(where: \.startsConversation) ?? 0)...].map(\.selection) + [selection]
+        let id = AIMemory.newID("t"), conversation = read.memory?.conversation ?? id
+        read.memory = shown.contains { $0.map { read.withholds($0.path) } ?? false } ? nil : memory(read.root)
+        read.memory?.turn = id
+        read.memory?.conversation = conversation
+        read.script?.recalls = read.memory != nil
+        snapshot = read
         turns.append(Turn(id: turns.count, question: question, selection: selection, snapshot: snapshot!,
                           startsConversation: starts, startedAt: Date()))
         unchecked = nil
@@ -294,6 +312,7 @@ public final class AIConversationModel {
             turns[last].state = .done
             turns[last].outputTokens = outputTokens
             turns[last].elapsed = Date().timeIntervalSince(turns[last].startedAt)
+            keep(turns[last])
         case .submitted:
             break  // Asking has no terminal tool.
         case .failed(let message):
@@ -328,6 +347,29 @@ public final class AIConversationModel {
         turns[last].runningStep = nil
         turns[last].state = .done
         turns[last].elapsed = Date().timeIntervalSince(turns[last].startedAt)
+        keep(turns[last])
+    }
+
+    /// Writes down an answered question. The answer stands whether or not that works.
+    private func keep(_ turn: Turn) {
+        guard let memory = turn.snapshot.memory, let id = memory.turn, !turn.answer.isEmpty else { return }
+        let model = access.settings().model, used = run.used
+        keeping = Task { [weak self] in
+            let failure = await Task.detached(priority: .utility) { () -> String? in
+                let content = AIMemory.Turn(
+                    conversation: memory.conversation ?? id, question: turn.question,
+                    selection: turn.selection.map {
+                        .init(path: $0.path, line: $0.startLine, endLine: $0.endLine, text: $0.text, revision: $0.revision)
+                    },
+                    answer: turn.answerWithSources,
+                    steps: turn.steps.map { .init(kind: $0.kind.rawValue, subject: $0.subject, code: $0.script?.code) },
+                    at: .current(in: turn.snapshot), model: model, input: used.input, output: used.output, seconds: turn.elapsed ?? 0)
+                do { try memory.append(.init(id: id, by: .model, .turn(content))) } catch { return "\(error)" }
+                return nil
+            }.value
+            guard let self, let failure, let at = turns.firstIndex(where: { $0.snapshot.memory?.turn == id }) else { return }
+            turns[at].memoryError = failure
+        }
     }
 
     private func systemPrompt() -> String {
