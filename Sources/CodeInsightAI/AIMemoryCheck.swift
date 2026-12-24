@@ -4,9 +4,9 @@ import Foundation
 
 /// Whether what a note says holds at the version in front: found by looking for the code it is
 /// about, each time and from nothing else, so that coming back to a commit gives the same answer.
-struct AIMemoryCheck {
+package struct AIMemoryCheck {
     /// Where cited code is now.
-    enum Place: Equatable {
+    package enum Place: Equatable, Sendable {
         /// It reads the same; the lines and even the file may be others.
         case same(path: String, line: Int, endLine: Int)
         /// The declaration is there and reads differently.
@@ -14,7 +14,7 @@ struct AIMemoryCheck {
         case gone
     }
 
-    enum Standing: String {
+    package enum Standing: String, Sendable {
         case holds, changed, gone
     }
 

@@ -132,7 +132,7 @@ struct AIMemoryTests {
             #expect(try mode(file) == 0o600, "\(file.lastPathComponent)")
         }
         let parent = folder.url.appendingPathComponent("memory")
-        #expect(AIMemory.all(in: parent).map(\.project.name) == ["project"])
+        #expect(AIMemory.all(in: parent).map(\.memory.project.name) == ["project"])
         try memory.clear()
         #expect(memory.records().isEmpty && AIMemory.all(in: parent).isEmpty)
         try memory.append(.init(by: .reader, Self.note("b")))
@@ -464,5 +464,63 @@ struct AIMemoryTests {
         #expect(contents.notes.map(\.record.id) == [other.id])
         try memory.append(.init(by: .reader, .retract(other.id)))
         #expect(AIMemoryContents(memory.records()).notes.isEmpty && memory.records().count == 2)
+    }
+
+    // MARK: For the reader
+
+    @MainActor
+    @Test func theReaderCorrectsRetractsAndDeletes() async throws {
+        let folder = try Folder(), project = try project(folder), memory = try #require(project.snapshot.memory)
+        _ = try await call("remember", ["title": "Three tries", "text": "It tries three times.", "cites": ["src/limit.rs:2"]], in: project.snapshot)
+        for (id, conversation, question) in [("t1", "t1", "Why?"), ("t2", "t1", "And then?"), ("t3", "t3", "Where?")] {
+            try memory.append(.init(id: id, by: .model, .turn(.init(
+                conversation: conversation, question: question, selection: nil, answer: "Because.", steps: [], at: .init(),
+                model: "m", input: 1, output: 1, seconds: 1))))
+        }
+        let model = AIMemoryModel(memory: memory, snapshot: project.snapshot)
+        await model.load()
+        let first = try #require(model.notes.first)
+        #expect(first.standing == .holds && first.places == [.same(path: "src/limit.rs", line: 1, endLine: 3)])
+        #expect(model.conversations.map { $0.turns.map(\.question) } == [["Where?"], ["Why?", "And then?"]])
+        model.query = "retry_LIMIT"
+        #expect(model.notes.count == 1 && model.conversations.isEmpty)
+        model.query = "and THEN"
+        #expect(model.notes.isEmpty && model.conversations.map(\.id) == ["t1"])
+        model.query = ""
+
+        #expect(!AIMemoryModel.canSave(title: " ", text: "x") && !AIMemoryModel.canSave(title: "a", text: ""))
+        await model.save(title: " Three tries in all ", text: "The first one counts.", inPlaceOf: first)
+        let better = try #require(model.notes.first)
+        #expect(model.notes.count == 1 && better.note.title == "Three tries in all" && better.record.by == .reader)
+        #expect(better.note.cites == first.note.cites && better.note.at == first.note.at)
+        await model.save(title: "Set the variable first", text: "Tests need it.")
+        #expect(model.notes.map(\.note.title) == ["Set the variable first", "Three tries in all"])
+        await model.retract(model.notes[0])
+        #expect(model.notes.map(\.id) == [better.id] && memory.records().count == 7)
+        await model.delete(better)
+        #expect(model.notes.isEmpty && !memory.records().contains { [first.id, better.id].contains($0.id) })
+        await model.delete(model.conversations[1])
+        #expect(model.conversations.map(\.id) == ["t3"] && model.error == nil)
+    }
+
+    /// A project that moved finds its memory under its old path, and only once that path is gone.
+    @MainActor
+    @Test func aMovedProjectTakesItsMemoryAlong() async throws {
+        let folder = try Folder(), old = folder.url.appendingPathComponent("old"), new = folder.url.appendingPathComponent("new")
+        try FileManager.default.createDirectory(at: old, withIntermediateDirectories: true)
+        let before = AIMemory.Record(date: try Date("2026-01-10T08:09:10Z", strategy: .iso8601), by: .model, Self.note("before"))
+        try folder.memory(of: old).append(before)
+        let memory = folder.memory(of: new)
+        #expect(memory.moved.isEmpty)
+        try FileManager.default.moveItem(at: old, to: new)
+        let after = AIMemory.Record(by: .model, Self.note("after"))
+        try memory.append(after)
+        let model = AIMemoryModel(memory: memory, snapshot: AISnapshot(root: new, revision: nil, id: nil, files: [], source: nil, sessions: []))
+        await model.load()
+        let found = try #require(model.moved.first)
+        #expect(model.moved.count == 1 && found.memory.project.name == "old")
+        await model.adopt(found)
+        #expect(model.moved.isEmpty && model.notes.map(\.note.title) == ["after", "before"] && memory.records() == [before, after])
+        #expect(AIMemory.all(in: folder.url.appendingPathComponent("memory")).count == 1)
     }
 }

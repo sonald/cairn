@@ -38,7 +38,8 @@ package struct AIMemoryContents {
 /// The `recall` and `remember` tools. What they give is JSON: a note may repeat text from a file
 /// or a page, and that is content, whoever kept it.
 extension AIMemory {
-    static let maxTitle = 80, maxText = 1_500, maxCites = 8, maxCode = 8 << 10
+    package static let maxTitle = 80, maxText = 1_500
+    static let maxCites = 8, maxCode = 8 << 10
     /// The longest function a cite is widened to.
     static let maxFunction = 200
     static let maxCatalogue = 60

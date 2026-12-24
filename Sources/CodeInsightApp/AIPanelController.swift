@@ -4,6 +4,7 @@ import CodeInsightAppModel
 import CodeInsightReaderCore
 import CodeInsightReaderUI
 import Observation
+import SwiftUI
 
 /// The AI panel: a conversation about the snapshot, one question after
 /// another. A question asked from the code starts another conversation below
@@ -27,6 +28,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     private let header = NSStackView()
     private let snapshotLabel = NSTextField(labelWithString: "")
     private let newButton = NSButton()
+    private let memoryButton = NSButton()
     /// Shown while questions use a ChatGPT plan, as OpenAI's guidelines ask.
     private let usageButton = NSButton()
     private let scrollView = NSScrollView()
@@ -64,6 +66,13 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         newButton.target = self
         newButton.action = #selector(newConversation(_:))
         newButton.setAccessibilityLabel(localized("ai.new"))
+        memoryButton.title = localized("ai.memory")
+        memoryButton.bezelStyle = .recessed
+        memoryButton.controlSize = .small
+        memoryButton.font = .systemFont(ofSize: 11)
+        memoryButton.target = self
+        memoryButton.action = #selector(showMemory(_:))
+        memoryButton.toolTip = localized("ai.memory.show")
         usageButton.title = localized("settings.chatgpt.usage")
         usageButton.isBordered = false
         usageButton.font = .systemFont(ofSize: 11)
@@ -73,7 +82,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         usageButton.toolTip = ChatGPTAccount.usageURL.absoluteString
         let spacer = NSView()
         spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        header.setViews([snapshotLabel, spacer, usageButton, newButton], in: .leading)
+        header.setViews([snapshotLabel, spacer, usageButton, memoryButton, newButton], in: .leading)
         header.orientation = .horizontal
         header.spacing = 6
         header.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
@@ -290,6 +299,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         usageButton.isHidden = settings.wireProtocol != .chatGPT
         snapshotLabel.stringValue = parts.joined(separator: " · ")
         newButton.isEnabled = !conversation.turns.isEmpty
+        memoryButton.isEnabled = appModel.fileTree != nil
     }
 
     private func updatePlaceholder(isEmpty: Bool) {
@@ -375,6 +385,26 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     }
 
     @objc private func showSettings(_ sender: Any?) { onShowSettings?() }
+
+    /// What is kept about the project, against the version showing now.
+    @objc private func showMemory(_ sender: Any?) {
+        guard let snapshot = AISnapshot(model: appModel) else { return }
+        weak var sheet: NSViewController?
+        let close = { [weak self] in
+            if let sheet { self?.dismiss(sheet) }
+        }
+        let view = AIMemoryView(
+            model: AIMemoryModel(memory: AIMemory(root: snapshot.root, in: AIMemory.defaultParent), snapshot: snapshot),
+            onOpen: { [weak self] path, line in
+                close()
+                guard let self else { return }
+                onOpen?(snapshot.url(of: path), offsetsApply(to: snapshot) ? snapshot.byteOffset(of: path, line: line) : nil)
+            },
+            onClose: close)
+        let controller = NSHostingController(rootView: view)
+        sheet = controller
+        presentAsSheet(controller)
+    }
 
     // MARK: Opening code
 
@@ -648,18 +678,20 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
             answer.invalidateIntrinsicContentSize()
         }
         answer.isHidden = turn.answer.isEmpty
-        status.stringValue = Self.statusText(turn)
         // With steps, the reading line carries the progress and the summary.
-        status.isHidden = !turn.steps.isEmpty && {
+        let isSaid = !turn.steps.isEmpty && {
             switch turn.state {
             case .working, .done: return true
             default: return false
             }
         }()
+        let unsaved = turn.memoryError.map { localizedFormat("ai.memory.unsaved", $0) }
+        status.stringValue = ((isSaid ? [] : [Self.statusText(turn)]) + (unsaved.map { [$0] } ?? [])).joined(separator: " · ")
+        status.isHidden = isSaid && unsaved == nil
         if case .failed = turn.state {
             status.textColor = .systemOrange
         } else {
-            status.textColor = theme.chromeTertiaryColor
+            status.textColor = unsaved == nil ? theme.chromeTertiaryColor : .systemOrange
         }
     }
 
@@ -716,10 +748,11 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
 
     static func describe(_ step: AIToolStep, running: Bool = false) -> String {
         let subject = step.kind == .list && step.subject.isEmpty ? "/" : step.subject
-        let text = localizedFormat("ai.step." + step.kind.rawValue, subject)
+        let text = step.kind == .recall && subject.isEmpty ? localized("ai.step.recall.all")
+            : localizedFormat("ai.step." + step.kind.rawValue, subject)
         if running { return text }
         guard let count = step.count else { return text + " ⚠︎" }
-        return step.kind == .read ? text : text + " · \(count)"
+        return [.read, .remember].contains(step.kind) ? text : text + " · \(count)"
     }
 
     static func statusText(_ turn: AIConversationModel.Turn) -> String {

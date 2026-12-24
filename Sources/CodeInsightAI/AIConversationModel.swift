@@ -359,7 +359,10 @@ public final class AIConversationModel {
                 let content = AIMemory.Turn(
                     conversation: memory.conversation ?? id, question: turn.question,
                     selection: turn.selection.map {
-                        .init(path: $0.path, line: $0.startLine, endLine: $0.endLine, text: $0.text, revision: $0.revision)
+                        .init(path: $0.path, line: $0.startLine, endLine: $0.endLine,
+                              // What the model was shown of it.
+                              text: AIMemoryCheck.lines(Array($0.text.utf8)).prefix(AITools.maxSelectionLines).joined(separator: "\n"),
+                              revision: $0.revision)
                     },
                     answer: turn.answerWithSources,
                     steps: turn.steps.map { .init(kind: $0.kind.rawValue, subject: $0.subject, code: $0.script?.code) },

@@ -12,10 +12,10 @@ import Foundation
 /// written and whether it holds is found out each time (see `AIMemoryCheck`); a later line
 /// corrects or retracts it. Only the reader deletes.
 package struct AIMemory: Sendable {
-    /// The project's own folder.
+    /// The project's own folder, named by a hash.
     let directory: URL
-    /// The project, for a reader looking at the folder's name in Settings.
-    let project: Project
+    /// Written beside the log, so that the reader can tell the folders apart.
+    package let project: Project
     /// The question being answered, which the notes it leads to name, and the conversation it is in.
     var turn: String?
     var conversation: String?
@@ -183,8 +183,14 @@ package struct AIMemory: Sendable {
         return hash(Array(shared.standardizedFileURL.resolvingSymlinksInPath().path.utf8))
     }
 
-    /// Every project with something kept, for Settings.
-    package static func all(in parent: URL = defaultParent) -> [(memory: AIMemory, project: Project, bytes: Int)] {
+    package struct Stored: Identifiable, Sendable {
+        package let memory: AIMemory
+        package let bytes: Int
+        package var id: URL { memory.directory }
+    }
+
+    /// Every project with something kept.
+    package static func all(in parent: URL = defaultParent) -> [Stored] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: parent, includingPropertiesForKeys: nil)) ?? []
         return folders.compactMap { folder in
             guard let data = try? Data(contentsOf: folder.appendingPathComponent(projectFile)),
@@ -192,8 +198,15 @@ package struct AIMemory: Sendable {
             else { return nil }
             let memory = AIMemory(directory: folder, project: project)
             let bytes = memory.files().reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
-            return bytes == 0 ? nil : (memory, project, bytes)
-        }.sorted { ($0.project.name, $0.project.path) < ($1.project.name, $1.project.path) }
+            return bytes == 0 ? nil : Stored(memory: memory, bytes: bytes)
+        }.sorted { ($0.memory.project.name, $0.memory.project.path) < ($1.memory.project.name, $1.memory.project.path) }
+    }
+
+    /// The other projects whose folder is no longer where it was: this may be one of them, moved.
+    package var moved: [Stored] {
+        Self.all(in: directory.deletingLastPathComponent()).filter {
+            $0.memory.directory != directory && !FileManager.default.fileExists(atPath: $0.memory.project.path)
+        }
     }
 
     // MARK: The log
@@ -227,10 +240,12 @@ package struct AIMemory: Sendable {
     }
 
     package func append(_ record: Record) throws {
-        let line = try Self.encoder.encode(record) + Data("\n".utf8)
+        try append(Self.encoder.encode(record) + Data("\n".utf8), to: Self.month(of: record.date) + ".jsonl")
+    }
+
+    private func append(_ lines: Data, to name: String) throws {
         try locked {
             try describe()
-            let name = Self.month(of: record.date) + ".jsonl"
             let log = open(directory.appendingPathComponent(name).path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, Self.fileMode)
             guard log >= 0 else { throw Problem.file(name, errno) }
             defer { close(log) }
@@ -238,7 +253,7 @@ package struct AIMemory: Sendable {
             var last: UInt8 = 0x0A
             // The writer before this one may have died in the middle of its line.
             if size > 0 { pread(log, &last, 1, size - 1) }
-            let bytes = last == 0x0A ? line : Data("\n".utf8) + line
+            let bytes = last == 0x0A ? lines : Data("\n".utf8) + lines
             let written = bytes.withUnsafeBytes { write(log, $0.baseAddress, $0.count) }
             guard written == bytes.count else {
                 let code = written < 0 ? errno : ENOSPC
@@ -246,6 +261,13 @@ package struct AIMemory: Sendable {
                 throw Problem.file(name, code)
             }
         }
+    }
+
+    /// Takes over what was kept while the project was somewhere else. Stopped halfway it can be
+    /// done again: a record that is there twice counts once.
+    package func adopt(_ other: AIMemory) throws {
+        for file in other.files() { try append(Data(contentsOf: file), to: file.lastPathComponent) }
+        try other.clear()
     }
 
     /// Takes lines out for good: the one thing that rewrites a file, and only when the reader asks.
