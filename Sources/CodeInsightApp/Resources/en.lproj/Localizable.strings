@@ -998,8 +998,11 @@
 "ai.memory.questions" = "Questions: %d";
 "ai.memory.search" = "Search";
 "ai.memory.new" = "New Note";
-"ai.memory.empty.notes" = "Choose a note. The model keeps notes when a finding would save work later, and you can write your own.";
-"ai.memory.empty.conversations" = "Choose a conversation. Every answered question is kept here.";
+"ai.memory.choose.note" = "Choose a note.";
+"ai.memory.choose.conversation" = "Choose a conversation.";
+"ai.memory.noMatch" = "Nothing matches.";
+"ai.memory.empty.notes" = "No notes yet. The model keeps one when a finding would save work later, and you can write your own.";
+"ai.memory.empty.conversations" = "No earlier conversations yet. Every answered question is kept here.";
 "ai.memory.standing.holds" = "holds here";
 "ai.memory.standing.changed" = "its code is different here";
 "ai.memory.standing.gone" = "its code is not here";

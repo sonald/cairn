@@ -1,4 +1,5 @@
 import CodeInsightAI
+import CodeInsightReaderCore
 import SwiftUI
 
 /// The sheet behind Memory in the AI panel: the notes and the earlier conversations kept about
@@ -15,6 +16,7 @@ struct AIMemoryView: View {
     }
 
     @State var model: AIMemoryModel
+    let theme: ReaderTheme
     /// Opens a project-relative path at a line.
     let onOpen: (String, Int) -> Void
     let onClose: () -> Void
@@ -50,7 +52,7 @@ struct AIMemoryView: View {
             .padding(12)
             Divider()
             HSplitView {
-                list.frame(minWidth: 220, idealWidth: 260, maxWidth: 360, maxHeight: .infinity)
+                list.frame(minWidth: 220, idealWidth: 260, maxWidth: 300, maxHeight: .infinity)
                 ScrollView { detail.frame(maxWidth: .infinity, alignment: .leading).padding(16) }
                     .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -78,9 +80,8 @@ struct AIMemoryView: View {
             List(model.notes, selection: $noteID) { note in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(note.note.title).lineLimit(2)
-                    Text(Self.day(note.record.date) + " · " + Self.name(of: note.standing))
-                        .font(.caption)
-                        .foregroundStyle(note.standing == .holds ? Color.secondary : Color.orange)
+                    let line = Self.day(note.record.date) + " · " + Self.name(of: note.standing)
+                    if note.standing == .holds { Text(line).font(.caption).foregroundStyle(.secondary) } else { warning(line) }
                 }
                 .padding(.vertical, 2)
             }
@@ -107,21 +108,38 @@ struct AIMemoryView: View {
         } else if shown == .conversations, let conversation {
             detail(of: conversation)
         } else if model.isLoaded {
-            Text(localized(shown == .notes ? "ai.memory.empty.notes" : "ai.memory.empty.conversations"))
-                .foregroundStyle(.secondary)
+            Text(nothingShown).foregroundStyle(.secondary)
         }
+    }
+
+    private var nothingShown: String {
+        let isNotes = shown == .notes
+        guard isNotes ? model.notes.isEmpty : model.conversations.isEmpty else {
+            return localized(isNotes ? "ai.memory.choose.note" : "ai.memory.choose.conversation")
+        }
+        if !model.query.trimmingCharacters(in: .whitespaces).isEmpty { return localized("ai.memory.noMatch") }
+        return localized(isNotes ? "ai.memory.empty.notes" : "ai.memory.empty.conversations")
+    }
+
+    /// Orange letters are too faint on a light background, so only the sign is orange.
+    private func warning(_ text: String) -> some View {
+        Label { Text(text) } icon: {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.orange)
+        }
+        .labelStyle(.titleAndIcon)
+        .font(.caption)
     }
 
     private func detail(of note: AIMemoryModel.Note) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(note.note.title).font(.headline).textSelection(.enabled)
-            Text(note.note.text).textSelection(.enabled)
-            ForEach(Array(note.places.enumerated()), id: \.offset) { at, place in
-                switch place {
+            AIMarkdownText(markdown: note.note.text, theme: theme)
+            ForEach(note.cited) { cited in
+                switch cited.place {
                 case .same(let path, let line, let endLine): link(path, line, endLine, isChanged: false)
                 case .changed(let path, let line, let endLine): link(path, line, endLine, isChanged: true)
                 case .gone:
-                    Text(localizedFormat("ai.memory.gone", note.note.cites[at].place))
+                    Text(localizedFormat("ai.memory.gone", cited.cite.place))
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
@@ -144,17 +162,16 @@ struct AIMemoryView: View {
                 .buttonStyle(.link)
                 .font(.system(.caption, design: .monospaced))
                 .help(localized("ai.card.open"))
-            if isChanged { Text(Self.name(of: .changed)).font(.caption).foregroundStyle(Color.orange) }
+            if isChanged { warning(Self.name(of: .changed)) }
         }
     }
 
-    // ponytail: the answer as written; the panel's Markdown renderer is AppKit's, bring it here if that reads badly.
     private func detail(of conversation: AIMemoryModel.Conversation) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             ForEach(Array(zip(conversation.records, conversation.turns)), id: \.0.id) { record, turn in
                 VStack(alignment: .leading, spacing: 6) {
                     Text(turn.question).font(.headline).textSelection(.enabled)
-                    Text(turn.answer).textSelection(.enabled)
+                    AIMarkdownText(markdown: turn.answer, theme: theme)
                     Text(origin(turn.model, record, turn.at)).font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -169,12 +186,14 @@ struct AIMemoryView: View {
             TextField(localizedFormat("ai.memory.title", AIMemory.maxTitle), text: title)
             TextEditor(text: text)
                 .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(6)
                 .frame(minHeight: 160)
+                .background(Color(nsColor: .textBackgroundColor))
                 .border(.separator)
                 .accessibilityLabel(localized("ai.memory.text"))
-            Text(localizedFormat("ai.memory.length", editing.text.count, AIMemory.maxText))
-                .font(.caption)
-                .foregroundStyle(editing.text.count > AIMemory.maxText ? Color.orange : Color.secondary)
+            let length = localizedFormat("ai.memory.length", editing.text.count, AIMemory.maxText)
+            if editing.text.count > AIMemory.maxText { warning(length) } else { Text(length).font(.caption).foregroundStyle(.secondary) }
             HStack {
                 Button(localized("ai.memory.save")) {
                     draft = nil
@@ -199,14 +218,11 @@ struct AIMemoryView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .truncationMode(.middle)
+                    Spacer()
                     Button(localized("ai.memory.adopt")) { Task { await model.adopt(other) } }.controlSize(.small)
                 }
             }
-            if let error = model.error {
-                Label(localizedFormat("ai.memory.failed", error), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(Color.orange)
-            }
+            if let error = model.error { warning(localizedFormat("ai.memory.failed", error)) }
             HStack {
                 Text(localized(isEnabled ? "ai.memory.about" : "ai.memory.off"))
                     .font(.caption)
@@ -228,5 +244,38 @@ struct AIMemoryView: View {
 
     private static func name(of standing: AIMemoryCheck.Standing) -> String {
         localized("ai.memory.standing.\(standing.rawValue)")
+    }
+}
+
+/// Markdown as the AI panel shows it. A model wrote it, perhaps about another version, so its links
+/// only show where they lead.
+private struct AIMarkdownText: NSViewRepresentable {
+    let markdown: String
+    let theme: ReaderTheme
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AIAnswerTextView { .make() }
+
+    func updateNSView(_ view: AIAnswerTextView, context: Context) {
+        guard context.coordinator.shown != markdown else { return }
+        context.coordinator.shown = markdown
+        let text = AIAnswerTextView.rendered(markdown, theme: theme)
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { link, range, _ in
+            guard let link else { return }
+            text.removeAttribute(.link, range: range)
+            text.addAttribute(.toolTip, value: (link as? URL)?.absoluteString ?? "\(link)", range: range)
+        }
+        view.textStorage?.setAttributedString(text)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: AIAnswerTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 0, width.isFinite else { return nil }
+        nsView.textContainer?.size = NSSize(width: width, height: .greatestFiniteMagnitude)
+        return CGSize(width: width, height: nsView.intrinsicContentSize.height)
+    }
+
+    final class Coordinator {
+        var shown: String?
     }
 }

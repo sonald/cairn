@@ -480,7 +480,7 @@ struct AIMemoryTests {
         let model = AIMemoryModel(memory: memory, snapshot: project.snapshot)
         await model.load()
         let first = try #require(model.notes.first)
-        #expect(first.standing == .holds && first.places == [.same(path: "src/limit.rs", line: 1, endLine: 3)])
+        #expect(first.standing == .holds && first.cited.map(\.place) == [.same(path: "src/limit.rs", line: 1, endLine: 3)])
         #expect(model.conversations.map { $0.turns.map(\.question) } == [["Where?"], ["Why?", "And then?"]])
         model.query = "retry_LIMIT"
         #expect(model.notes.count == 1 && model.conversations.isEmpty)

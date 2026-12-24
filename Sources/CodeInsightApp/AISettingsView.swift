@@ -141,8 +141,14 @@ struct AISettingsView: View {
                                 Text(Self.size([stored])).foregroundStyle(.secondary)
                                 Button(localized("settings.memory.clear")) { clearing = [stored] }
                             }
+                            .padding(.leading, 12)
                         }
-                        if memories.count > 1 { Button(localized("settings.memory.clearAll")) { clearing = memories } }
+                        if memories.count > 1 {
+                            HStack {
+                                Spacer()
+                                Button(localized("settings.memory.clearAll")) { clearing = memories }
+                            }
+                        }
                     }
                 }
                 if let memoryError {

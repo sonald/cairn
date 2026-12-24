@@ -10,9 +10,15 @@ package final class AIMemoryModel {
         package let record: AIMemory.Record
         package let note: AIMemory.Note
         package let standing: AIMemoryCheck.Standing
-        /// Where each cite is now.
-        package let places: [AIMemoryCheck.Place]
+        package let cited: [Cited]
         package var id: String { record.id }
+    }
+
+    /// Cited code and where it is now; `id` is its place in the note.
+    package struct Cited: Identifiable, Sendable {
+        package let id: Int
+        package let cite: AIMemory.Cite
+        package let place: AIMemoryCheck.Place
     }
 
     package struct Conversation: Identifiable, Sendable {
@@ -53,7 +59,8 @@ package final class AIMemoryModel {
             let contents = AIMemoryContents(memory.records())
             var check = AIMemoryCheck(snapshot)
             let notes = contents.notes.map { record, note in
-                Note(record: record, note: note, standing: check.standing(of: note), places: note.cites.map { check.place(of: $0) })
+                Note(record: record, note: note, standing: check.standing(of: note),
+                     cited: note.cites.enumerated().map { Cited(id: $0, cite: $1, place: check.place(of: $1)) })
             }
             return (contents, notes, memory.moved)
         }.value

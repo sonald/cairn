@@ -998,8 +998,11 @@
 "ai.memory.questions" = "%d 个问题";
 "ai.memory.search" = "搜索";
 "ai.memory.new" = "新笔记";
-"ai.memory.empty.notes" = "选择一条笔记。模型会记下以后用得上的结论，你也可以自己写。";
-"ai.memory.empty.conversations" = "选择一段对话。每个得到回答的问题都会保存在这里。";
+"ai.memory.choose.note" = "选择一条笔记。";
+"ai.memory.choose.conversation" = "选择一段对话。";
+"ai.memory.noMatch" = "没有匹配的内容。";
+"ai.memory.empty.notes" = "还没有笔记。模型会记下以后用得上的结论，你也可以自己写。";
+"ai.memory.empty.conversations" = "还没有旧对话。每个得到回答的问题都会保存在这里。";
 "ai.memory.standing.holds" = "适用于当前版本";
 "ai.memory.standing.changed" = "引用的代码和当前版本不同";
 "ai.memory.standing.gone" = "当前版本没有它引用的代码";

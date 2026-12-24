@@ -394,7 +394,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             if let sheet { self?.dismiss(sheet) }
         }
         let view = AIMemoryView(
-            model: AIMemoryModel(memory: AIMemory(root: snapshot.root, in: AIMemory.defaultParent), snapshot: snapshot),
+            model: AIMemoryModel(memory: AIMemory(root: snapshot.root, in: AIMemory.defaultParent), snapshot: snapshot), theme: theme,
             onOpen: { [weak self] path, line in
                 close()
                 guard let self else { return }
@@ -517,7 +517,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private let searchWords = NSTextField(wrappingLabelWithString: "")
     private var pendingSearch: AIWebRequest?
     private var expanded = false
-    private let answer = AIAnswerTextView(usingTextLayoutManager: false)
+    private let answer = AIAnswerTextView.make()
     private let status = NSTextField(wrappingLabelWithString: "")
     private var lastAnswer: String?
     private var shownSteps: [AIToolStep] = []
@@ -573,13 +573,6 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
             label.widthAnchor.constraint(equalTo: searchBox.widthAnchor).isActive = true
         }
         status.font = .systemFont(ofSize: 11)
-        answer.isEditable = false
-        answer.isSelectable = true
-        answer.drawsBackground = false
-        answer.textContainerInset = .zero
-        answer.textContainer?.lineFragmentPadding = 0
-        answer.textContainer?.widthTracksTextView = true
-        answer.isVerticallyResizable = false
         answer.delegate = self
         answer.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         answer.setAccessibilityLabel(localized("ai.answer"))
@@ -669,10 +662,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         showActivity(turn)
         if turn.answer != lastAnswer {
             lastAnswer = turn.answer
-            let rendered = MarkdownPreviewRenderer(
-                theme: theme, baseURL: nil, bodyPointSize: 13, compactHeadings: true, loadsImages: false
-            ).render(turn.answer) ?? NSAttributedString(string: turn.answer)
-            let linked = NSMutableAttributedString(attributedString: rendered)
+            let linked = AIAnswerTextView.rendered(turn.answer, theme: theme)
             Self.linkCitations(in: linked, snapshot: turn.snapshot, color: theme.accentColor)
             answer.textStorage?.setAttributedString(linked)
             answer.invalidateIntrinsicContentSize()
@@ -910,8 +900,27 @@ private final class AIStepRow: NSButton {
     }
 }
 
-/// The answer's height follows its text.
-private final class AIAnswerTextView: NSTextView {
+/// A model's Markdown to read; the height follows the text.
+final class AIAnswerTextView: NSTextView {
+    static func make() -> AIAnswerTextView {
+        let view = AIAnswerTextView(usingTextLayoutManager: false)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = true
+        view.isVerticallyResizable = false
+        return view
+    }
+
+    static func rendered(_ markdown: String, theme: ReaderTheme) -> NSMutableAttributedString {
+        let text = MarkdownPreviewRenderer(
+            theme: theme, baseURL: nil, bodyPointSize: 13, compactHeadings: true, loadsImages: false
+        ).render(markdown) ?? NSAttributedString(string: markdown)
+        return NSMutableAttributedString(attributedString: text)
+    }
+
     override var intrinsicContentSize: NSSize {
         guard let container = textContainer, let layout = layoutManager else { return super.intrinsicContentSize }
         layout.ensureLayout(for: container)
