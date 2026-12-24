@@ -21,7 +21,7 @@ open .build/distribution/Cairn.app
 
 2026-10-18 核对的 [GitHub 镜像清单](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md)（镜像 20261012.0260.1）包含 27A9275，安装在 `Xcode_27.1_Release_Candidate.app`，`Xcode_27.1.app` 是它的别名；镜像默认仍是 27.0，`xcode-27` 仍标为 preview。镜像更新或移除该版本时，检查会明确失败，需重新选择共同支持的版本。固定构建工具不等于验证 macOS 14 兼容性；旧系统运行仍需独立验收。
 
-AI 提问依赖 Rust 写的辅助程序 `Helpers/cairn-ai`，由 [build-ai-helper.sh](../scripts/build-ai-helper.sh) 构建（输出位置见脚本开头）：`swift run` 启动的应用向上找到 `.build` 后从那里取辅助程序，找不到时 AI 面板提示先运行该脚本；`make-app.sh` 调用同一脚本，把它和链接进去的 crate 的许可文件放进应用包。`ci.sh` 选到 AI 测试时先构建辅助程序。genai 版本在 `Cargo.toml` 中写死，升级时同时更新 `Cargo.lock` 并重新录制 `Tests/CodeInsightAITests/Fixtures`。
+AI 提问依赖 Rust 写的辅助程序 `Helpers/cairn-ai`，由 [build-ai-helper.sh](../scripts/build-ai-helper.sh) 构建（输出位置见脚本开头）：`swift run` 启动的应用向上找到 `.build` 后从那里取辅助程序，找不到时 AI 面板提示先运行该脚本；`make-app.sh` 调用同一脚本，把它和链接进去的 crate 的许可文件放进应用包。`ci.sh` 选到 AI 测试时先构建辅助程序。脚本解释器 Monty 需要 Rust 1.98 或更新的版本。genai 与 Monty 的版本在 `Cargo.toml` 中写死，升级时同时更新 `Cargo.lock` 并重新录制 `Tests/CodeInsightAITests/Fixtures`。
 
 应用自测二进制为 `.build/debug/codeinsight-app` 或 `.build/release/codeinsight-app`；验收产品交互时使用刚打包的 `Cairn.app`，确认没有误操作另一个旧版本实例。
 
