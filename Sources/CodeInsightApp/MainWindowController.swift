@@ -206,8 +206,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         model: DocumentationPanelModel(source: DashIntegration.documentationSource)
     )
     private let symbolsPanel = ProjectSymbolsPanel(model: ProjectSymbolsPanelModel())
-    private lazy var aiController = AIPanelController(
-        conversation: AIConversationModel(hasKey: { AIKeychain.exists() }), appModel: model)
+    private lazy var aiController: AIPanelController = {
+        let conversation = AIConversationModel(hasKey: { AIKeychain.exists() })
+        // A self-test leaves nothing in the user's folder.
+        if !isOffscreenTestWindow { conversation.memory = { AIMemory.configured(for: $0) } }
+        return AIPanelController(conversation: conversation, appModel: model)
+    }()
     let guideController: GuidePanelController
     private var journeyOrigin: NavigationRecord?
     private var journeyLanding: UInt64?

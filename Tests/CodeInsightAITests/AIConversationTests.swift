@@ -95,6 +95,74 @@ struct AIConversationTests {
         }
     }
 
+    /// An answered question is on disk for the next conversation, which is told how much there is.
+    @Test func anAnsweredQuestionIsKeptForLaterConversations() async throws {
+        let answer = FakeProvider.fixture("openai-2-answer")
+        let provider = try FakeProvider(replies: [.init(body: FakeProvider.fixture("openai-1-tools"))] + Array(repeating: .init(body: answer), count: 3))
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        let folder = try AIMemoryTests.Folder()
+        f.model.memory = { folder.memory(of: $0) }
+        for (question, isNew) in [("What do a.txt and b.txt contain?", true), ("And together?", false), ("Another matter", true)] {
+            f.model.ask(question, newConversation: isNew, snapshot: f.snapshot)
+            try await waitUntil { !f.model.isRunning }
+            await f.model.keeping?.value
+        }
+        let kept = folder.memory(of: f.snapshot.root).records().map { record -> (String, AIMemory.Turn)? in
+            if case .turn(let turn) = record.content { (record.id, turn) } else { nil }
+        }.compactMap { $0 }
+        #expect(kept.map(\.1.question) == ["What do a.txt and b.txt contain?", "And together?", "Another matter"])
+        #expect(kept.map(\.1.conversation) == [kept[0].0, kept[0].0, kept[2].0])
+        let first = kept[0].1
+        #expect(first.answer == f.model.turns[0].answer && first.steps.map(\.kind) == ["read", "read"] && first.model == "deepseek-v4-pro")
+        #expect(first.input == 380 + 506 && first.output > 0 && first.at == .init())
+
+        func sent(_ request: FakeProvider.Received) -> (system: String, tools: [String]) {
+            let messages = request.json["messages"] as? [[String: Any]] ?? [], tools = request.json["tools"] as? [[String: Any]] ?? []
+            return (messages.first?["content"] as? String ?? "", tools.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+        }
+        let requests = provider.requests.map(sent)
+        #expect(requests.count == 4 && requests.allSatisfy { Set($0.tools).isSuperset(of: ["recall", "remember"]) })
+        #expect(requests[0].system.contains("earlier questions: 0.") && requests[3].system.contains("earlier questions: 2."))
+        #expect(!requests[3].system.contains("And together?"), "only numbers go in the system prompt")
+    }
+
+    /// Nothing is kept of a question without an answer, of one about a file that may hold secrets,
+    /// or while the user has it off; and one that could not be written says so and keeps its answer.
+    @Test func whatIsNotKept() async throws {
+        let answer = FakeProvider.fixture("openai-2-answer")
+        let provider = try FakeProvider(replies: [.init(body: "", hangAfterEvents: 0)] + Array(repeating: .init(body: answer), count: 4))
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        let folder = try AIMemoryTests.Folder(), memory = folder.memory(of: f.snapshot.root)
+        func ask(_ question: String, about selection: AIConversationModel.Selection? = nil, isNew: Bool = true) async throws {
+            f.model.ask(question, about: selection, newConversation: isNew, snapshot: f.snapshot)
+            try await waitUntil { !f.model.isRunning }
+            await f.model.keeping?.value
+        }
+        f.model.memory = { folder.memory(of: $0) }
+        f.model.ask("stopped", snapshot: f.snapshot)
+        try await waitUntil { provider.requests.count == 1 }
+        f.model.cancel()
+        try await ask("secret", about: .init(path: ".env", startLine: 1, endLine: 1, text: "TOKEN=1"))
+        try await ask("and then?", isNew: false)
+        #expect(f.model.turns.suffix(2).allSatisfy { $0.state == .done && $0.snapshot.memory == nil })
+        f.model.memory = { _ in nil }
+        try await ask("off")
+        #expect(memory.records().isEmpty)
+        for request in provider.requests.dropFirst() {
+            #expect(!String(decoding: request.body, as: UTF8.self).contains("\"recall\""))
+        }
+
+        let blocked = folder.url.appendingPathComponent("file")
+        try Data().write(to: blocked)
+        f.model.memory = { AIMemory(root: $0, in: blocked) }
+        try await ask("unwritable")
+        let last = try #require(f.model.turns.last)
+        #expect(last.state == .done && !last.answer.isEmpty && last.memoryError != nil)
+        #expect(f.model.turns.dropLast().allSatisfy { $0.memoryError == nil })
+    }
+
     /// The recorded answer, cut off at the output limit.
     func cutOffAnswer(_ wire: AIProviderSettings.WireProtocol) -> String {
         wire == .openAI
