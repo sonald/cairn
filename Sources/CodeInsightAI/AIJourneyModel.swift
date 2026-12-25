@@ -212,6 +212,8 @@ public final class AIJourneyModel {
         state = .working
         nudged = false
         run.reset()
+        // These start over by themselves when the service is down (`retry`).
+        run.resends = !strategy.recovers
         #if JOURNEY_EVAL
         evaluation = [:]
         if strategy == .semantic {

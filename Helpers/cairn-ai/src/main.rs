@@ -7,11 +7,12 @@
 //!
 //! In (Cairn → helper):
 //!   {"type":"ask","conversation":ID,"config":{"protocol":"openai"|"anthropic"|"chatgpt","base_url":S,"model":S,"api_key":S},
-//!    "system":S,"tools":[{"name":S,"description":S,"schema":{...}}],"text":S,"trim_above":N}
+//!    "system":S,"tools":[{"name":S,"description":S,"schema":{...}}],"text":S,"trim_above":N,"resend":BOOL}
 //!       Creates the conversation on first use (system and tools are fixed then), appends the user text
 //!       and runs a round. When the last round's input passed `trim_above` tokens, every earlier tool
 //!       result is first replaced by a note saying how to get it back (see `trim`). A first round the
-//!       provider rejects as too long is trimmed and sent once more.
+//!       provider rejects as too long is trimmed and sent once more. With `resend`, a round of this
+//!       question that the service answers with a 5xx is sent again after a wait (see `resend_wait`).
 //!   {"type":"tool_results","conversation":ID,"results":[{"call_id":S,"content":S}]}
 //!       Appends the results of the last round's calls as one message and runs the next round.
 //!   Both may carry "round":N, which every event of that round echoes, so late events of a cancelled
@@ -51,6 +52,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex, mpsc};
 use tokio::task::JoinHandle;
@@ -91,6 +93,8 @@ enum Request {
         #[serde(default)]
         round: u64,
         trim_above: Option<i32>,
+        #[serde(default)]
+        resend: bool,
     },
     ToolResults {
         conversation: String,
@@ -116,6 +120,8 @@ struct Conversation {
     round: Option<JoinHandle<()>>,
     /// Input tokens of the last round that finished.
     last_input: i32,
+    /// Whether a round the service could not take is sent again.
+    resend: bool,
 }
 
 type Conversations = Arc<Mutex<HashMap<String, Conversation>>>;
@@ -213,13 +219,14 @@ fn chat_options(config: &Config, id: &str) -> ChatOptions {
 /// Streams one round and records the assistant's turn in the history.
 async fn run_round(conversations: Conversations, out: Out, id: String, round: u64) {
     let send = |out: &Out, id: &str, event: Value| send(out, id, round, event);
-    let (config, mut request) = {
+    let (config, mut request, resend) = {
         let mut map = conversations.lock().await;
         let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
-        (conversation.config.clone(), conversation.request.clone())
+        (conversation.config.clone(), conversation.request.clone(), conversation.resend)
     };
     let options = chat_options(&config, &id);
     let mut retried = false;
+    let mut waits = RESEND_WAITS.iter().filter(|_| resend);
     let user_round = matches!(request.messages.last(), Some(m) if matches!(m.role, ChatRole::User));
     let end = loop {
         match stream_round(&config, request, &options, &out, &id, round).await {
@@ -238,8 +245,14 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
                 request = conversation.request.clone();
             }
             Err(error) => {
-                rollback_failed_round(&conversations, &id).await;
-                return send(&out, &id, json!({"type": "error", "message": error.to_string()}));
+                let Some(wait) = waits.next().and_then(|&wait| resend_wait(&error, wait)) else {
+                    rollback_failed_round(&conversations, &id).await;
+                    return send(&out, &id, json!({"type": "error", "message": error.to_string()}));
+                };
+                tokio::time::sleep(wait).await;
+                let mut map = conversations.lock().await;
+                let Some(conversation) = owned_by_this_round(&mut map, &id) else { return };
+                request = conversation.request.clone();
             }
         }
     };
@@ -341,6 +354,30 @@ fn too_long(message: &str) -> bool {
         .any(|phrase| message.contains(phrase))
 }
 
+/// How long to wait before each time a round is sent again; OpenAI's own client tries twice too.
+/// One 503 on the ChatGPT plan ended a question after 11 rounds of lookups (2026-12-25).
+const RESEND_WAITS: [Duration; 2] =
+    if cfg!(test) { [Duration::from_millis(1); 2] } else { [Duration::from_secs(2), Duration::from_secs(8)] };
+
+/// The wait before sending a round again that failed with `error`: `wait`, or longer if the service
+/// asks for it. None when the round should fail: only a 5xx says that the trouble is the service's
+/// and may pass. It comes instead of a reply, so nothing of the round has been shown yet.
+/// ponytail: an error inside a reply that has begun (Anthropic's `overloaded_error`) still fails.
+fn resend_wait(error: &genai::Error, wait: Duration) -> Option<Duration> {
+    // A stream wraps the refusal it got instead of a reply.
+    let error = match error {
+        genai::Error::WebStream { error, .. } => error.downcast_ref::<genai::Error>()?,
+        error => error,
+    };
+    let header = |name: &str| error.headers()?.get(name)?.to_str().ok();
+    if !error.status()?.is_server_error() || header("x-should-retry") == Some("false") {
+        return None;
+    }
+    let asked = header("retry-after").and_then(|seconds| seconds.parse().ok()).map_or(wait, Duration::from_secs);
+    // Nobody watches a question longer than that; the error says more.
+    (asked <= Duration::from_secs(30)).then(|| asked.max(wait))
+}
+
 const CLEARED: &str = "[This result was cleared to keep the conversation short. Make the same call again to see it.]";
 
 /// Replaces every tool result with `CLEARED`. On Anthropic it also drops every thinking
@@ -436,7 +473,7 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
     };
     let mut map = conversations.lock().await;
     let (id, round) = match request {
-        Request::Ask { conversation, config, system, tools, text, round, trim_above } => {
+        Request::Ask { conversation, config, system, tools, text, round, trim_above, resend } => {
             let entry = map.entry(conversation.clone()).or_insert_with(|| {
                 let tools = tools
                     .into_iter()
@@ -446,12 +483,13 @@ async fn handle(line: &str, conversations: &Conversations, out: &Out) {
                 if !system.is_empty() {
                     request = request.with_system(system);
                 }
-                Conversation { config: config.clone(), request, round: None, last_input: 0 }
+                Conversation { config: config.clone(), request, round: None, last_input: 0, resend }
             });
             if let Some(round) = entry.round.take() {
                 round.abort();
             }
             entry.config = config;
+            entry.resend = resend;
             drop_unanswered_tail(&mut entry.request);
             if trim_above.is_some_and(|limit| entry.last_input > limit) {
                 trim(&mut entry.request, &entry.config.protocol);
@@ -605,6 +643,7 @@ mod tests {
                     request: req,
                     round: None,
                     last_input: 0,
+                    resend: false,
                 },
             );
         }
@@ -649,6 +688,7 @@ mod tests {
                     request: req,
                     round: None,
                     last_input: 0,
+                    resend: false,
                 },
             );
         }
@@ -672,7 +712,7 @@ mod tests {
         let (out, mut rx) = mpsc::unbounded_channel();
         let ask = |round: u64, text: &str| {
             json!({
-                "type": "ask", "conversation": "c", "round": round, "text": text,
+                "type": "ask", "conversation": "c", "round": round, "text": text, "resend": true,
                 "config": {"protocol": "openai", "base_url": base_url, "model": "m", "api_key": "k"},
             })
             .to_string()
@@ -784,7 +824,7 @@ mod tests {
 
     fn ask(listener: &tokio::net::TcpListener, protocol: &str, round: u64) -> String {
         json!({
-            "type": "ask", "conversation": "c", "round": round, "text": "q",
+            "type": "ask", "conversation": "c", "round": round, "text": "q", "resend": true,
             "config": {"protocol": protocol, "base_url": format!("http://{}", listener.local_addr().unwrap()),
                        "model": "m", "api_key": "k"},
         })
@@ -926,6 +966,92 @@ mod tests {
         assert_cut_off(&round_end(&mut rx).await, [3210, 3000, 32000]);
         assert!(conversations.lock().await["c"].round.is_none(), "the cut-off round is still running");
         assert!(rx.try_recv().is_err());
+    }
+
+    fn refusal(status: &str) -> String {
+        format!("HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+    }
+
+    /// A service that is down for a moment costs a wait, not the question: the same round, with what
+    /// the tools returned, is sent again, twice at most.
+    #[tokio::test]
+    async fn a_round_the_service_could_not_take_is_sent_again() {
+        let calls = json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {"tool_calls": [
+            {"index": 0, "id": "t1", "type": "function", "function": {"name": "read", "arguments": "{}"}}]}}]});
+        let answer = json!({"choices": [{"index": 0, "delta": {"content": "found"}, "finish_reason": "stop"}]});
+        for down in [2, 3] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let conversations: Conversations = Arc::default();
+            let (out, mut rx) = mpsc::unbounded_channel();
+            handle(&ask(&listener, "openai", 1), &conversations, &out).await;
+            serve_round(&listener, std::slice::from_ref(&calls)).await;
+            assert_eq!(round_end(&mut rx).await["type"], "tool_calls");
+            let results = json!({"type": "tool_results", "conversation": "c", "round": 2,
+                                 "results": [{"call_id": "t1", "content": "looked up"}]});
+            handle(&results.to_string(), &conversations, &out).await;
+
+            let mut sent = vec![];
+            for _ in 0..down {
+                sent.push(serve(&listener, &refusal("503 Service Unavailable")).await);
+            }
+            if down == 2 {
+                sent.push(serve_round(&listener, std::slice::from_ref(&answer)).await);
+            }
+            let end = round_end(&mut rx).await;
+            assert!(sent[0].to_string().contains("looked up"));
+            assert!(sent.iter().all(|body| *body == sent[0]), "{sent:?}");
+            // The question, the call, its result and the answer, if there was one. What was looked up
+            // stays for the next question either way.
+            let map = conversations.lock().await;
+            assert!(map["c"].round.is_none());
+            if down == 2 {
+                assert_eq!((&end["type"], map["c"].request.messages.len()), (&json!("done"), 4), "{end}");
+            } else {
+                assert!(end["message"].as_str().unwrap().contains("503"), "{end}");
+                assert_eq!(map["c"].request.messages.len(), 3);
+            }
+        }
+    }
+
+    /// Another refusal would come again, and the service may say when, or not, to come back.
+    #[tokio::test]
+    async fn only_a_passing_failure_of_the_service_is_worth_a_wait() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config: Config =
+            serde_json::from_value(serde_json::from_str::<Value>(&ask(&listener, "openai", 1)).unwrap()["config"].take())
+                .unwrap();
+        let (out, _rx) = mpsc::unbounded_channel();
+        for (status, wait) in [
+            ("503 Service Unavailable", Some(8)),
+            ("500 Internal Server Error", Some(8)),
+            ("529 Overloaded\r\nretry-after: 1", Some(8)),
+            ("503 Service Unavailable\r\nretry-after: 20", Some(20)),
+            ("503 Service Unavailable\r\nretry-after: 3600", None),
+            ("503 Service Unavailable\r\nx-should-retry: false", None),
+            ("429 Too Many Requests\r\nretry-after: 1", None),
+            ("401 Unauthorized", None),
+        ] {
+            let (options, refusal) = (chat_options(&config, "c"), refusal(status));
+            let (end, _) = tokio::join!(
+                stream_round(&config, ChatRequest::from_user("q"), &options, &out, "c", 1),
+                serve(&listener, &refusal)
+            );
+            let error = end.expect_err(status);
+            assert_eq!(resend_wait(&error, Duration::from_secs(8)), wait.map(Duration::from_secs), "{status}: {error}");
+        }
+    }
+
+    /// Topic guides that start over by themselves do not ask for it.
+    #[tokio::test]
+    async fn a_question_that_does_not_ask_for_it_is_sent_once() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let conversations: Conversations = Arc::default();
+        let (out, mut rx) = mpsc::unbounded_channel();
+        let mut ask: Value = serde_json::from_str(&ask(&listener, "openai", 1)).unwrap();
+        ask["resend"] = json!(false);
+        handle(&ask.to_string(), &conversations, &out).await;
+        serve(&listener, &refusal("503 Service Unavailable")).await;
+        assert_eq!(round_end(&mut rx).await["type"], "error");
     }
 
     #[tokio::test]

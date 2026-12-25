@@ -78,6 +78,9 @@ final class AIRun {
     static let closingRounds = 4
     let terminal: Terminal?
     var update: (Update) -> Void = { _ in }
+    /// Whether the helper sends a round again that the service could not take
+    /// just then, so that a moment's outage does not end the task.
+    var resends = true
 
     #if JOURNEY_EVAL
     // Passive accounting only. Tool-call events don't include output tokens.
@@ -176,6 +179,7 @@ final class AIRun {
                 "tools": self.tools + (snapshot.docs == nil ? [] : [AIDocs.spec]) + (snapshot.web == nil ? [] : AIWeb.specs)
                     + (snapshot.script.map { [$0.spec] } ?? []),
                 "trim_above": self.trimAbove,
+                "resend": self.resends,
             ])
         }
     }
