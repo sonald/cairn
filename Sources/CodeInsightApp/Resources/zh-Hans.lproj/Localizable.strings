@@ -980,6 +980,7 @@
 "ai.web.searchAll" = "这个问题都允许";
 "ai.web.decline" = "不搜索";
 "ai.error.helperExited" = "AI 辅助程序已停止。再次提问会重新启动它。";
+"ai.error.streamEnded" = "连接中途断开，这次回答不完整。请重试。";
 "ai.summary.searches" = "查找 %d 次";
 "ai.summary.reads" = "读取 %d 次";
 "ai.card.open" = "在阅读区打开";

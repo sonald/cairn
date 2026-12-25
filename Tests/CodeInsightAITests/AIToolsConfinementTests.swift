@@ -119,4 +119,38 @@ struct AIToolsConfinementTests {
         let missed = try await AITools.search("nowhere", isRegex: false, path: nil, in: snapshot)
         #expect(missed.output.contains("in the 3 analyzed source files"))
     }
+
+    /// A monorepo's packages come as their number, not as a list to choose from.
+    @MainActor
+    @Test func overviewCountsTheUnitsOfAMonorepo() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ai-units-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func overview(packages: Int) throws -> String {
+            var files = ["tool.py": "def tool():\n    pass\n"]
+            for number in 1...packages {
+                // Units with the same configuration would become one at the root.
+                files["packages/p\(number)/tsconfig.json"] = #"{"files": ["\#(number).ts"]}"#
+                files["packages/p\(number)/\(number).ts"] = "export const value = \(number);\n"
+            }
+            for (path, text) in files {
+                let url = root.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try text.write(to: url, atomically: true, encoding: .utf8)
+            }
+            let prepared = try ProjectIndexer().prepareSnapshots(
+                WorktreeSnapshot(repositoryURL: root), into: ProjectIndexStore(), languages: [.python, .typescript])
+            let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
+                (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
+            }
+            return AISnapshot(root: root, revision: nil, id: nil, files: Array(files.keys), source: nil, sessions: sessions).overview()
+        }
+
+        let few = try overview(packages: AITools.maxListedUnits)
+        #expect(few.contains("at packages/p1/ (1 files)"))
+        let count = AITools.maxListedUnits + 1
+        let many = try overview(packages: count)
+        #expect(many.contains("typescript in \(count) units (\(count) files)"))
+        #expect(!many.contains("packages/p1/"))
+        #expect(many.contains("python unit"), "a language with few units keeps them")
+    }
 }

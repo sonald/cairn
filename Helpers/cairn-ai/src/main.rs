@@ -292,16 +292,28 @@ async fn run_round(conversations: Conversations, out: Out, id: String, round: u6
 async fn stream_round(
     config: &Config, mut request: ChatRequest, options: &ChatOptions, out: &Out, id: &str, round: u64,
 ) -> genai::Result<Option<genai::chat::StreamEnd>> {
-    let send = |event: Value| send(out, id, round, event);
     if config.protocol == "anthropic" {
         mark_cache_breakpoints(&mut request);
     }
-    let mut stream = client(config)?.exec_chat_stream(&config.model, request, Some(options)).await?.stream;
+    let response = client(config)?.exec_chat_stream(&config.model, request, Some(options)).await?;
+    forward(response, |event| send(out, id, round, event)).await
+}
+
+/// Sends on what a reply streams. Returns its final event, or None when the stream stopped before it.
+async fn forward(
+    response: genai::chat::ChatStreamResponse, send: impl Fn(Value),
+) -> genai::Result<Option<genai::chat::StreamEnd>> {
+    // When a Responses stream just stops, genai makes up its final event. Only that one has no
+    // stop reason; without this check, half an answer looks finished (2026-12-25).
+    let made_up = |end: &genai::chat::StreamEnd| {
+        response.model_iden.adapter_kind == AdapterKind::OpenAIResp && end.captured_stop_reason.is_none()
+    };
+    let mut stream = response.stream;
     while let Some(event) = stream.next().await {
         match event? {
             ChatStreamEvent::Chunk(chunk) => send(json!({"type": "text", "delta": chunk.content})),
             ChatStreamEvent::ReasoningChunk(chunk) => send(json!({"type": "reasoning", "delta": chunk.content})),
-            ChatStreamEvent::End(end) => return Ok(Some(end)),
+            ChatStreamEvent::End(end) => return Ok(Some(end).filter(|end| !made_up(end))),
             _ => {}
         }
     }
@@ -850,6 +862,50 @@ mod tests {
         handle(&ask(&listener, "openai", 2), &conversations, &out).await;
         serve_round(&listener, &answer[..2]).await;
         assert_cut_off(&round_end(&mut rx).await, [0, 0, 0]);
+    }
+
+    /// The Responses API ends a reply with an event of its own. A connection that closes before it
+    /// leaves half an answer, which must not pass for a whole one.
+    #[tokio::test]
+    async fn a_responses_stream_without_its_final_event_is_not_an_answer() {
+        let text = json!({"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "half"});
+        let ended = |status: &str, details: Value| {
+            json!({"type": format!("response.{status}"), "response": {
+                "id": "r", "status": status, "model": "m", "output": [], "incomplete_details": details,
+                "usage": {"input_tokens": 9, "output_tokens": 1, "total_tokens": 10}}})
+        };
+        for (last, is_final) in [
+            (None, false),
+            (Some(ended("completed", Value::Null)), true),
+            (Some(ended("incomplete", json!({"reason": "max_output_tokens"}))), true),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/v1/", listener.local_addr().unwrap());
+            let resolver = ServiceTargetResolver::from_resolver_fn(
+                move |target: ServiceTarget| -> Result<ServiceTarget, genai::resolver::Error> {
+                    Ok(ServiceTarget {
+                        endpoint: Endpoint::from_owned(url.clone()),
+                        auth: AuthData::from_single("k"),
+                        model: ModelIden::new(AdapterKind::OpenAIResp, target.model.model_name),
+                    })
+                },
+            );
+            let client = Client::builder().with_service_target_resolver(resolver).build().unwrap();
+            let events: Vec<Value> = std::iter::once(text.clone()).chain(last).collect();
+            let response = client.exec_chat_stream("m", ChatRequest::from_user("q"), None).await.unwrap();
+            let sent = std::sync::Mutex::new(vec![]);
+            // The request goes out when the stream is first read.
+            let round = async {
+                tokio::join!(
+                    forward(response, |event| sent.lock().unwrap().push(event)),
+                    serve_round(&listener, &events)
+                )
+            };
+            let (end, _) =
+                tokio::time::timeout(std::time::Duration::from_secs(10), round).await.expect("the round ends");
+            assert_eq!(end.unwrap().is_some(), is_final, "{events:?}");
+            assert_eq!(sent.into_inner().unwrap(), [json!({"type": "text", "delta": "half"})]);
+        }
     }
 
     /// The provider does not bill a request it rejects as too long, so only the second one counts;

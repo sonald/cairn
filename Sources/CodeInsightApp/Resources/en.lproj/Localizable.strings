@@ -980,6 +980,7 @@
 "ai.web.searchAll" = "Allow for This Question";
 "ai.web.decline" = "Don’t Search";
 "ai.error.helperExited" = "the AI helper stopped. Ask again to start it anew.";
+"ai.error.streamEnded" = "the connection closed before the reply was complete. Please try again.";
 "ai.summary.searches" = "Lookups: %d";
 "ai.summary.reads" = "Reads: %d";
 "ai.card.open" = "Open in the reader";

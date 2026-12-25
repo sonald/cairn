@@ -334,6 +334,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
                 case let usage where usage.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")
                 case AIHelper.exitedMessage: localized("ai.error.helperExited")
+                case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
                 default: message
                 }
                 status = localized("ai.status.failed") + " " + reason
