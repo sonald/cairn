@@ -509,6 +509,8 @@ public final class WorktreeSnapshot: Snapshot, Sendable {
 
 /// The one worktree walk shared by snapshot capture, directory indexing and
 /// the file tree: regular non-symlink files, pruned by `ProjectPathRules`.
+/// A directory with the name of build output, such as `internal/target`, is
+/// walked as far down as Git tracks files.
 public enum ProjectTreeWalk {
     public static func regularFiles(
         under root: URL,
@@ -517,8 +519,9 @@ public enum ProjectTreeWalk {
         var files: [URL] = []
         var excluded: [String] = []
         var unreadable: [String] = []
+        var tracked: Set<String>?
         try walk(
-            root, root: root, rules: rules,
+            root, root: root, rules: rules, tracked: &tracked,
             files: &files, excluded: &excluded, unreadable: &unreadable
         )
         return (files.sorted { $0.path < $1.path }, excluded.sorted(), unreadable.sorted())
@@ -534,6 +537,7 @@ public enum ProjectTreeWalk {
         _ directory: URL,
         root: URL,
         rules: ProjectPathRules,
+        tracked: inout Set<String>?,
         files: inout [URL],
         excluded: inout [String],
         unreadable: inout [String]
@@ -557,11 +561,20 @@ public enum ProjectTreeWalk {
             let isDirectory = values.isDirectory == true
             guard isDirectory || values.isRegularFile == true else { continue }
             let relative = relativePath(of: url, under: root)
-            switch rules.verdict(for: relative, isDirectory: isDirectory) {
+            var verdict = rules.verdict(for: relative, isDirectory: isDirectory)
+            if case .skippedByDefault(let name) = verdict, ProjectPathRules.outputDirectories.contains(name) {
+                // Read once, and only for a project that has such a directory.
+                let known = tracked ?? trackedOutputDirectories(of: root)
+                tracked = known
+                if known.contains(isDirectory ? relative : relativePath(of: directory, under: root)) {
+                    verdict = rules.verdict(for: relative, isDirectory: isDirectory, isTracked: true)
+                }
+            }
+            switch verdict {
             case .included:
                 if isDirectory {
                     try walk(
-                        url, root: root, rules: rules,
+                        url, root: root, rules: rules, tracked: &tracked,
                         files: &files, excluded: &excluded, unreadable: &unreadable
                     )
                 } else {
@@ -574,6 +587,30 @@ public enum ProjectTreeWalk {
             }
         }
     }
+}
+
+/// The directories named like build output that hold files Git tracks, and
+/// those below them that do. Empty when `root` is not a repository itself or
+/// its index cannot be read: the names alone then decide.
+private func trackedOutputDirectories(of root: URL) -> Set<String> {
+    let found = try? LibGit2Executor.sync {
+        let repository = try GitRepository(url: root)
+        var index: OpaquePointer?
+        try check(git_repository_index(&index, repository.raw), "git_repository_index")
+        defer { git_index_free(index) }
+        var directories = Set<String>()
+        for position in 0..<git_index_entrycount(index) {
+            guard let path = git_index_get_byindex(index, position)?.pointee.path else { continue }
+            let components = String(cString: path).split(separator: "/").dropLast()
+            guard let first = components.firstIndex(where: { ProjectPathRules.outputDirectories.contains(String($0)) })
+            else { continue }
+            for last in first..<components.endIndex {
+                directories.insert(components[...last].joined(separator: "/"))
+            }
+        }
+        return directories
+    }
+    return found ?? []
 }
 
 /// The last component of a snapshot-relative path. Plain string work: a

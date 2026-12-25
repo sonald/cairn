@@ -8,11 +8,13 @@
 /// Rules are the user's own and live in application data, never in the
 /// repository being read.
 public struct ProjectPathRules: Equatable, Sendable {
+    /// Names of build output. A worktree walk opens such a directory all the
+    /// same when Git tracks files in it: then it holds sources.
+    public static let outputDirectories = ["target", ".build", "__pycache__", "dist", "build"]
+    /// Names of third-party code, skipped by default even when tracked.
+    public static let dependencyDirectories = ["node_modules", "venv", ".venv", "vendor"]
     /// Directories skipped by default in a worktree; a `!` rule can restore them.
-    public static let defaultSkippedDirectories = [
-        "target", "node_modules", ".build", "venv", ".venv", "__pycache__", "dist", "build",
-        "vendor",
-    ]
+    public static let defaultSkippedDirectories = outputDirectories + dependencyDirectories
     /// Never part of a project, whatever the rules say.
     public static let alwaysSkippedDirectories = [".git"]
 
@@ -48,14 +50,19 @@ public struct ProjectPathRules: Equatable, Sendable {
     /// The verdict for a project-relative `path`. Directory verdicts decide
     /// whether a walk descends; `appliesDefaults` is false for commit
     /// snapshots, whose tracked files are never hidden by built-in skips.
-    public func verdict(for path: String, isDirectory: Bool, appliesDefaults: Bool = true) -> Verdict {
+    /// `isTracked` says that Git tracks files in the directory (for a file,
+    /// in the one that holds it), so an output name on the way hides nothing.
+    public func verdict(
+        for path: String, isDirectory: Bool, appliesDefaults: Bool = true, isTracked: Bool = false
+    ) -> Verdict {
         let components = path.split(separator: "/").map(String.init)
         // A linked worktree or submodule keeps a `.git` file, never project content.
         if components.contains(where: Self.alwaysSkippedDirectories.contains) { return .alwaysSkipped }
         // A file's own name never counts as a default-skipped directory.
         let directories = isDirectory ? components : Array(components.dropLast())
         var verdict = Verdict.included
-        if appliesDefaults, let skipped = directories.first(where: Self.defaultSkippedDirectories.contains) {
+        let skippedNames = isTracked ? Self.dependencyDirectories : Self.defaultSkippedDirectories
+        if appliesDefaults, let skipped = directories.first(where: skippedNames.contains) {
             verdict = .skippedByDefault(directory: skipped)
         }
         for rule in rules where isDirectory ? rule.glob.matchesDirectory(path) : rule.glob.matches(path) {

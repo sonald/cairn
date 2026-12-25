@@ -150,8 +150,10 @@ public final class AISources: @unchecked Sendable {
         A definition in a third-party package comes back from symbol with a number such as @1. read accepts \
         that number in place of a path ("@1", with start_line and end_line) and shows the version this project \
         uses; other files of the package cannot be listed or searched. Use it when the answer depends on what a \
-        library does, instead of recalling it. Cite it as `@1`, or `@1:120-130` for lines you read; never write \
-        a number no tool gave you.
+        library does, instead of recalling it. When symbol finds no definition for a library's name, its source \
+        cannot be read here: do not ask about that library again, and say in the answer what you know of it only \
+        from memory. Cite a number as `@1`, or `@1:120-130` for lines you read; never write a number no tool \
+        gave you.
         """
 }
 

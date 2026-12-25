@@ -826,7 +826,8 @@ func projectRulesPruneWorktreeAndFilterCommitWithoutHidingTrackedBuiltInDirector
     let rules = ProjectPathRules(lines: ["third_party/", "*.pb.rs", "!build/"])
 
     let worktree = try WorktreeSnapshot(repositoryURL: fixture.root, pathRules: rules)
-    #expect(Set(worktree.listFiles().map(\.path)) == ["src/lib.rs", "build/gen/schema.rs"])
+    #expect(Set(worktree.listFiles().map(\.path))
+        == ["src/lib.rs", "build/gen/schema.rs", "target/debug/out.rs"])
     #expect(worktree.ruleExcludedPaths == ["src/api.pb.rs", "third_party"],
             "a pruned directory is reported once; built-in skips are not listed")
 
@@ -838,7 +839,38 @@ func projectRulesPruneWorktreeAndFilterCommitWithoutHidingTrackedBuiltInDirector
 
     let unruled = try WorktreeSnapshot(repositoryURL: fixture.root)
     #expect(Set(unruled.listFiles().map(\.path))
-        == ["src/lib.rs", "src/api.pb.rs", "third_party/dep/lib.rs"], "no rules keeps the built-in behavior")
+        == Set(files.keys), "no rules, and every file is tracked")
+}
+
+@Test
+func worktreeOpensOutputDirectoriesOnlyWhereGitTracksFiles() throws {
+    let fixture = try GitFixture()
+    defer { fixture.remove() }
+    func write(_ paths: [String]) throws {
+        for path in paths {
+            let url = fixture.root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x\n".utf8).write(to: url)
+        }
+    }
+    try write(["main.go", "internal/target/target.go", "internal/target/queue/queue.go", "vendor/dep/dep.go",
+               "dist/node_modules/a/index.ts"])
+    try fixture.git("add", "-A", "-f")
+    try fixture.commit("sources in folders named like build output")
+    // Beside tracked files a new one shows; a folder without any stays out.
+    try write(["internal/target/queue/new.go", "internal/target/debug/out.go", "target/debug/out.rs", "build/out.go"])
+
+    let tracked = ["internal/target/queue/new.go", "internal/target/queue/queue.go", "internal/target/target.go", "main.go"]
+    let worktree = try WorktreeSnapshot(repositoryURL: fixture.root)
+    #expect(worktree.listFiles().map(\.path) == tracked)
+
+    let ruled = try WorktreeSnapshot(repositoryURL: fixture.root, pathRules: ProjectPathRules(lines: ["internal/target/queue/"]))
+    #expect(ruled.listFiles().map(\.path) == ["internal/target/target.go", "main.go"])
+    #expect(ruled.ruleExcludedPaths == ["internal/target/queue"])
+
+    // Outside a repository the names alone decide.
+    try FileManager.default.removeItem(at: fixture.root.appendingPathComponent(".git"))
+    #expect(try WorktreeSnapshot(repositoryURL: fixture.root).listFiles().map(\.path) == ["main.go"])
 }
 
 @Test
