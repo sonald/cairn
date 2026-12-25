@@ -3,6 +3,7 @@
 
   jobs.py clone REPOS                    the projects at their commits, one commit deep
   jobs.py cairn REPOS RUNS OUT pilot|rest   the job list the Cairn test build reads
+  jobs.py effort REPOS RUNS OUT          the questions Cairn lost points on, twice each at medium and high effort
   jobs.py spent RUNS                     input tokens used so far, unfinished runs included
 """
 import json, pathlib, subprocess, sys
@@ -54,5 +55,14 @@ if __name__ == "__main__":
         repos, runs, out, phase = a
         jobs = [dict(project=str(project(repos, q)), question=q["question"], model=MODEL,
                      output=str(pathlib.Path(runs).resolve() / "cairn" / q["id"])) for q in chosen(phase)]
+        pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
+    elif do == "effort":
+        repos, runs, out = a
+        # genai reads the effort from the end of the model's name; without one the model uses medium.
+        # Medium and high take turns, so that a slow hour meets both.
+        lost = [q for q in QUESTIONS if q["id"] in ("7ba9a7", "7ba9b6", "7ba999", "7baa14", "7baa16")]
+        jobs = [dict(project=str(project(repos, q)), question=q["question"], model=f"{MODEL}-{effort}",
+                     output=str(pathlib.Path(runs).resolve() / f"{effort}-{time}" / q["id"]))
+                for time in (1, 2) for q in lost for effort in ("medium", "high")]
         pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
     else: sys.exit(__doc__)
