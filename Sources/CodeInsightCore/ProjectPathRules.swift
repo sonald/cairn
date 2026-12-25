@@ -50,8 +50,8 @@ public struct ProjectPathRules: Equatable, Sendable {
     /// The verdict for a project-relative `path`. Directory verdicts decide
     /// whether a walk descends; `appliesDefaults` is false for commit
     /// snapshots, whose tracked files are never hidden by built-in skips.
-    /// `isTracked` says that Git tracks files in the directory (for a file,
-    /// in the one that holds it), so an output name on the way hides nothing.
+    /// `isTracked` says that Git shows the path to be the project's own, so
+    /// an output name on the way hides nothing.
     public func verdict(
         for path: String, isDirectory: Bool, appliesDefaults: Bool = true, isTracked: Bool = false
     ) -> Verdict {

@@ -854,23 +854,26 @@ func worktreeOpensOutputDirectoriesOnlyWhereGitTracksFiles() throws {
         }
     }
     try write(["main.go", "internal/target/target.go", "internal/target/queue/queue.go", "vendor/dep/dep.go",
-               "dist/node_modules/a/index.ts"])
+               "dist/node_modules/a/index.ts", "build/keep.min.js"])
+    try Data("*.min.js\n".utf8).write(to: fixture.root.appendingPathComponent(".gitignore"))
     try fixture.git("add", "-A", "-f")
     try fixture.commit("sources in folders named like build output")
-    // Beside tracked files a new one shows; a folder without any stays out.
-    try write(["internal/target/queue/new.go", "internal/target/debug/out.go", "target/debug/out.rs", "build/out.go"])
+    // Beside tracked files a new one shows, unless Git ignores it; a folder
+    // without any stays out.
+    try write(["internal/target/queue/new.go", "internal/target/debug/out.go", "target/debug/out.rs", "build/app.min.js"])
 
-    let tracked = ["internal/target/queue/new.go", "internal/target/queue/queue.go", "internal/target/target.go", "main.go"]
+    let tracked = [".gitignore", "build/keep.min.js", "internal/target/queue/new.go", "internal/target/queue/queue.go",
+                   "internal/target/target.go", "main.go"]
     let worktree = try WorktreeSnapshot(repositoryURL: fixture.root)
     #expect(worktree.listFiles().map(\.path) == tracked)
 
     let ruled = try WorktreeSnapshot(repositoryURL: fixture.root, pathRules: ProjectPathRules(lines: ["internal/target/queue/"]))
-    #expect(ruled.listFiles().map(\.path) == ["internal/target/target.go", "main.go"])
+    #expect(ruled.listFiles().map(\.path) == [".gitignore", "build/keep.min.js", "internal/target/target.go", "main.go"])
     #expect(ruled.ruleExcludedPaths == ["internal/target/queue"])
 
     // Outside a repository the names alone decide.
     try FileManager.default.removeItem(at: fixture.root.appendingPathComponent(".git"))
-    #expect(try WorktreeSnapshot(repositoryURL: fixture.root).listFiles().map(\.path) == ["main.go"])
+    #expect(try WorktreeSnapshot(repositoryURL: fixture.root).listFiles().map(\.path) == [".gitignore", "main.go"])
 }
 
 @Test
