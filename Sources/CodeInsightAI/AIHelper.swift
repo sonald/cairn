@@ -112,6 +112,8 @@ public final class AIHelper: @unchecked Sendable {
     }
 
     public static let exitedMessage = "The AI helper stopped."
+    /// What the helper reports when a reply's stream stops before its end.
+    public static let streamEndedMessage = "the stream ended without a final event"
 
     private func received(_ data: Data) {
         var lines: [Data] = []

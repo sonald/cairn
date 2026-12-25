@@ -194,6 +194,7 @@ struct JourneyView: View {
         case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
         case let value where value.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")
         case AIHelper.exitedMessage: localized("ai.error.helperExited")
+        case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
         default: message
         }
     }
