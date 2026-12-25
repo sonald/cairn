@@ -266,16 +266,22 @@ public struct AISnapshot: Sendable {
         let name = root.lastPathComponent
         #endif
         var lines = ["Project \(name), \(place), \(files.count) files. Git history: \(hasGit ? "available (history tool)" : "none, not a Git repository")."]
-        let units = sessions.compactMap { session, _ -> String? in
+        var units: [LanguageID: [(line: String, files: Int)]] = [:]
+        for (session, _) in sessions {
             let count = Self.searchedFileCount(session)
-            guard count > 0 else { return nil }
+            guard count > 0 else { continue }
             let profile = session.analysisProfile
             let dir = session.paths.resolve(profile.projectRoot)
-            return "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(count) files)"
+            let line = "\(profile.language) unit \(profile.projectUnitName) at \(dir.isEmpty ? "/" : dir + "/") (\(count) files)"
+            units[profile.language, default: []].append((line, count))
+        }
+        let analyzed = units.sorted { $0.key.rawValue < $1.key.rawValue }.flatMap { language, units in
+            units.count <= AITools.maxListedUnits ? units.map(\.line)
+                : ["\(language) in \(units.count) units (\(units.reduce(0) { $0 + $1.files }) files)"]
         }
         if projectText != nil { lines.append("Search covers project text, including files without language analysis.") }
         let unavailable = projectText != nil ? "No symbol index: use search and read." : "No analyzed languages: search and symbol are unavailable; use read."
-        lines.append(units.isEmpty ? unavailable : "Analyzed: " + units.joined(separator: "; ") + ".")
+        lines.append(analyzed.isEmpty ? unavailable : "Analyzed: " + analyzed.joined(separator: "; ") + ".")
         lines.append("Exact analysis (language server): " + AITools.exactSummary(exact, snapshot: self) + ".")
         var directories: [String: Int] = [:]
         var topFiles: [String] = []
@@ -379,6 +385,10 @@ enum AITools {
     static let maxListed = 200
     static let maxRelations = 30
     static let maxCandidates = 10
+    /// A language with more units than this is described by their number: the
+    /// overview goes out with every round, and the names of a monorepo's
+    /// packages invite picking one that sounds right before searching.
+    static let maxListedUnits = 8
     static let historyCommits = 8
     static let historyDiffs = 3
     static let maxDiffLines = 60
