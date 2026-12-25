@@ -87,10 +87,13 @@ enum AskEvaluation {
         // An interrupted run starts over; what it used is still counted.
         let events = dir.appendingPathComponent("events-\(Int(Date().timeIntervalSince1970)).jsonl")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        // Its own helper, whose output is kept: token counts and the scripts the model wrote.
+        // Its own helper. Its output is kept: token counts and the scripts the model wrote. Of its input
+        // only the tool results are, as the other lines carry the sign-in token.
+        let results = dir.appendingPathComponent("tool-results.jsonl")
         func quoted(_ url: URL) -> String { "'" + url.path.replacingOccurrences(of: "'", with: "'\\''") + "'" }
         let wrapper = dir.appendingPathComponent("helper.sh")
-        try "#!/bin/sh\n\(quoted(real)) | /usr/bin/tee \(quoted(events))\n".write(to: wrapper, atomically: true, encoding: .utf8)
+        try ("#!/bin/bash\n/usr/bin/tee >(/usr/bin/grep --line-buffered '\"type\":\"tool_results\"' > \(quoted(results)))"
+            + " | \(quoted(real)) | /usr/bin/tee \(quoted(events))\n").write(to: wrapper, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: wrapper.path)
         let helper = try AIHelper(executable: wrapper)
 

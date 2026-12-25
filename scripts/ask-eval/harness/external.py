@@ -11,16 +11,19 @@ HERE = pathlib.Path(__file__).resolve().parent
 QUIET = ["--no-session", "--no-extensions", "--no-skills", "--no-context-files"]
 STOP = re.compile(r"usage.?limit|rate.?limit|quota|unauthori[sz]ed|\b(401|403|429)\b|not (logged|signed) in", re.I)
 
+OMP = "/opt/homebrew/Cellar/omp/19.8.14/bin/omp"  # by version: omp and devin update themselves
+DEVIN = os.path.expanduser("~/.local/share/devin/cli/_versions/3000.18.2/bin/devin")
+
 def command(tool, out, question):
     if tool == "pi":
         return ["pi", "-p", "--mode", "json", "--model", f"openai-codex/{MODEL}", "--thinking", "medium",
                 "--tools", "read,grep,find,ls", *QUIET, "--no-prompt-templates", "--no-mcp", "--no-approve", question]
     if tool == "omp":
-        return ["omp", "-p", "--mode", "json", "--model", f"openai-codex/{MODEL}", "--thinking", "medium",
+        return [OMP, "-p", "--config", str(HERE / "omp.yml"), "--mode", "json", "--model", f"openai-codex/{MODEL}", "--thinking", "medium",
                 "--tools", "read,grep,glob", "--no-tools", *QUIET, "--no-rules", "--no-title", "--no-judge",
                 "--no-spotlight", question]
-    return ["devin", "-p", "--model", MODEL.replace(".", "-") + "-medium", "--config", str(HERE / "devin.json"),
-            "--respect-workspace-trust", "false", "--export", str(out / "export.json"), question]
+    return [DEVIN, "-p", "--process-model", "in-process", "--model", MODEL.replace(".", "-") + "-medium", "--config", str(HERE / "devin.json"),
+            "--respect-workspace-trust", "false", "--export", str(out / "export.json"), "--", question]  # without -- it is taken for a path
 
 def lines(path):
     for line in path.read_text(errors="replace").splitlines():
@@ -69,6 +72,7 @@ def ask(tool, repos, runs, q):
     start, status = time.monotonic(), "ok"
     with open(log, "w") as o, open(err, "w") as e:
         p = subprocess.Popen(command(tool, out, q["question"]), cwd=project(repos, q), stdin=subprocess.DEVNULL,
+                             env={**os.environ, "DEVIN_SESSIONS_DIR": str(runs / "devin-sessions")},  # not among the user's
                              stdout=o, stderr=e, start_new_session=True)
         try:
             if p.wait(900): status = "failed"
@@ -78,7 +82,7 @@ def ask(tool, repos, runs, q):
     try: got = (read_devin if tool == "devin" else read_pi)(out, log)
     except (OSError, ValueError) as problem: got = dict(rounds=[], steps=[], answer="", error=f"unreadable output: {problem}")
     if not got["answer"]: status = "failed" if status == "ok" else status
-    if status != "ok": got["error"] = (got["error"] + " " + err.read_text(errors="replace")[-600:]).strip()
+    if status != "ok": got["error"] = (got["error"] + " " + (log.read_text(errors="replace")[-600:] if tool == "devin" else "") + " " + err.read_text(errors="replace")[-600:]).strip()
     for key in ("input", "cached", "output"):
         if got.get(key) is None: got[key] = sum(r[key] for r in got["rounds"])
     refused = status != "ok" and STOP.search(got["error"])  # to be asked again another time

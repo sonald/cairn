@@ -1,0 +1,7 @@
+# for this comparison only, read with --config: stay at this version, no web
+update:
+  auto: false
+fetch:
+  enabled: false
+web_search:
+  enabled: false
