@@ -191,6 +191,34 @@ struct AIChangesTests {
         #expect(try AITools.read("**/*.env", from: nil, to: nil, step: 1, in: snapshot(worktree, sessions)).count == 0)
     }
 
+    /// Nothing found is not nothing there: the model must not read a folder
+    /// Cairn leaves out, or a library without source, as an answer.
+    @Test func emptyAnswersSayWhatWasNotLookedAt() async throws {
+        let made = try Repository()
+        try made.write("src/main.rs", "use dep::connect;\nfn main() {\n    connect();\n}\n")
+        try made.write("vendor/dep/lib.rs", "pub fn connect() {}\n")
+        let worktree = try WorktreeSnapshot(repositoryURL: made.root)
+        let prepared = try ProjectIndexer().prepareSnapshots(worktree, into: ProjectIndexStore(), languages: [.rust])
+        let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
+            (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
+        }
+        func snapshot(revision: String? = nil) -> AISnapshot {
+            AISnapshot(root: made.root, revision: revision, id: nil, files: worktree.listFiles().map(\.path), source: nil,
+                       sessions: sessions, text: worktree)
+        }
+
+        let hidden = try await AITools.search("connect", isRegex: false, path: "vendor/dep", in: snapshot()).output
+        #expect(hidden.contains("nothing was searched") && hidden.contains("leaves out folders named vendor"), "\(hidden)")
+        let misspelt = try await AITools.search("connect", isRegex: false, path: "source", in: snapshot()).output
+        #expect(misspelt.contains("no file is under source") && !misspelt.contains("leaves out"), "\(misspelt)")
+        #expect(throws: (any Error).self) { try AITools.read("vendor/dep/lib.rs", from: nil, to: nil, step: 1, in: snapshot()) }
+        #expect(snapshot().leftOutNote("vendor/dep/lib.rs").contains("vendor"))
+        #expect(snapshot(revision: "HEAD").leftOutNote("vendor/dep/lib.rs").isEmpty, "a commit shows every tracked file")
+
+        let library = try await AITools.symbol("connect", path: "src/main.rs", line: 3, relation: nil, step: 1, in: snapshot())
+        #expect(library.count == 0 && library.output.contains("that library's source cannot be read here"), "\(library.output)")
+    }
+
     /// Too many matches to list still show where each file's first one is.
     @Test func aBroadSearchShowsTheFirstMatchOfEachFile() async throws {
         let made = try Repository()

@@ -509,6 +509,8 @@ public final class WorktreeSnapshot: Snapshot, Sendable {
 
 /// The one worktree walk shared by snapshot capture, directory indexing and
 /// the file tree: regular non-symlink files, pruned by `ProjectPathRules`.
+/// A directory with the name of build output, such as `internal/target`, is
+/// walked as far down as Git tracks files, without the files Git ignores.
 public enum ProjectTreeWalk {
     public static func regularFiles(
         under root: URL,
@@ -517,8 +519,9 @@ public enum ProjectTreeWalk {
         var files: [URL] = []
         var excluded: [String] = []
         var unreadable: [String] = []
+        var output: OutputDirectories?
         try walk(
-            root, root: root, rules: rules,
+            root, root: root, rules: rules, output: &output,
             files: &files, excluded: &excluded, unreadable: &unreadable
         )
         return (files.sorted { $0.path < $1.path }, excluded.sorted(), unreadable.sorted())
@@ -534,6 +537,7 @@ public enum ProjectTreeWalk {
         _ directory: URL,
         root: URL,
         rules: ProjectPathRules,
+        output: inout OutputDirectories?,
         files: inout [URL],
         excluded: inout [String],
         unreadable: inout [String]
@@ -557,11 +561,20 @@ public enum ProjectTreeWalk {
             let isDirectory = values.isDirectory == true
             guard isDirectory || values.isRegularFile == true else { continue }
             let relative = relativePath(of: url, under: root)
-            switch rules.verdict(for: relative, isDirectory: isDirectory) {
+            var verdict = rules.verdict(for: relative, isDirectory: isDirectory)
+            if case .skippedByDefault(let name) = verdict, ProjectPathRules.outputDirectories.contains(name) {
+                // Read once, and only for a project that has such a directory.
+                let known = output ?? OutputDirectories(root: root)
+                output = known
+                if known.holdsSource(at: relative, isDirectory: isDirectory) {
+                    verdict = rules.verdict(for: relative, isDirectory: isDirectory, isTracked: true)
+                }
+            }
+            switch verdict {
             case .included:
                 if isDirectory {
                     try walk(
-                        url, root: root, rules: rules,
+                        url, root: root, rules: rules, output: &output,
                         files: &files, excluded: &excluded, unreadable: &unreadable
                     )
                 } else {
@@ -573,6 +586,51 @@ public enum ProjectTreeWalk {
                 continue
             }
         }
+    }
+}
+
+/// What Git knows of the directories named like build output. Nothing when
+/// `root` is not a repository itself or its index cannot be read: the names
+/// alone then decide.
+private struct OutputDirectories {
+    private var repository: GitRepository?
+    /// The tracked files in them, and the directories those are in, from the
+    /// one with such a name on.
+    private var tracked: Set<String> = []
+
+    init(root: URL) {
+        try? LibGit2Executor.sync {
+            let repository = try GitRepository(url: root)
+            var index: OpaquePointer?
+            try check(git_repository_index(&index, repository.raw), "git_repository_index")
+            defer { git_index_free(index) }
+            for position in 0..<git_index_entrycount(index) {
+                guard let path = git_index_get_byindex(index, position)?.pointee.path else { continue }
+                let components = String(cString: path).split(separator: "/")
+                guard let first = components.dropLast()
+                    .firstIndex(where: { ProjectPathRules.outputDirectories.contains(String($0)) })
+                else { continue }
+                for last in first..<components.endIndex {
+                    tracked.insert(components[...last].joined(separator: "/"))
+                }
+            }
+            self.repository = repository
+        }
+    }
+
+    /// Whether Git tracks `path`, or it is a file beside tracked ones that Git
+    /// does not ignore, such as one just written.
+    func holdsSource(at path: String, isDirectory: Bool) -> Bool {
+        if tracked.contains(path) { return true }
+        guard !isDirectory, let repository,
+              tracked.contains(path.split(separator: "/").dropLast().joined(separator: "/"))
+        else { return false }
+        let ignored = try? LibGit2Executor.sync {
+            var ignored: Int32 = 0
+            try check(git_ignore_path_is_ignored(&ignored, repository.raw, path), "git_ignore_path_is_ignored")
+            return ignored != 0
+        }
+        return ignored == false
     }
 }
 

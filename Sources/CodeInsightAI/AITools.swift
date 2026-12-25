@@ -172,6 +172,21 @@ public struct AISnapshot: Sendable {
         return pathRules.verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded
     }
 
+    /// For an answer that nothing is at `path`: the folder on the way there
+    /// that the snapshot leaves out by its name, if that is why.
+    func leftOutNote(_ path: String) -> String {
+        guard revision == nil else { return "" }
+        var directory = ""
+        for component in path.split(separator: "/").map(String.init) {
+            directory += directory.isEmpty ? component : "/" + component
+            if ProjectPathRules.defaultSkippedDirectories.contains(component),
+               !files.contains(where: { $0.hasPrefix(directory + "/") }) {
+                return ", which leaves out folders named \(component) (build output or third-party code)"
+            }
+        }
+        return ""
+    }
+
     /// The snapshot file a citation names: the exact path, or the one file
     /// whose path ends with it (models often cite `File.swift:12`).
     public func resolve(cited: String) -> String? {
@@ -633,7 +648,7 @@ enum AITools {
         if let resolved = snapshot.resolve(cited: path) { return resolved }
         let base = (path as NSString).lastPathComponent
         let similar = snapshot.files.filter { ($0 as NSString).lastPathComponent == base }.prefix(5)
-        throw AIToolError("no file \(path) in this snapshot"
+        throw AIToolError("no file \(path) in this snapshot\(snapshot.leftOutNote(path))"
             + (similar.isEmpty ? "; read(\"\") lists the project" : "; files with that name: " + similar.joined(separator: ", ")))
     }
 
@@ -973,6 +988,9 @@ enum AITools {
         let found = try await matches(query, isRegex: isRegex, path: filter, limit: maxSearchHits, in: snapshot)
         let (perFile, firsts, hits, total) = (found.perFile, found.firsts, found.hits, found.total)
         let scope = found.filter.map { " under \($0)" } ?? ""
+        if total == 0, let filter = found.filter, !snapshot.files.contains(where: { pathMatches($0, filter) }) {
+            return Outcome(output: "nothing was searched: no file is under \(filter) in this snapshot\(snapshot.leftOutNote(filter))", count: 0)
+        }
         let lowerBound = (found.truncated ? " (the search stopped early; counts are lower bounds)" : "")
             + (found.skipped.isEmpty ? "" : " (\(skippedNote(found.skipped)))")
         if total == 0, snapshot.projectText != nil {
@@ -1268,7 +1286,9 @@ enum AITools {
             }
             if let query {
                 return Outcome(output: "no definition found for \"\(name)\" at \(query.path):\(line ?? 0)"
-                    + notesText(notes, scope) + "\nhelp: search(\"\(name)\") finds where it is written", count: 0, kind: kind)
+                    + notesText(notes, scope) + ". If it comes from a library, that library's source cannot be read here, "
+                    + "and its other uses and relations will not lead there either"
+                    + "\nhelp: search(\"\(name)\") finds where the project uses it", count: 0, kind: kind)
             }
             let similar = fuzzy(name, in: snapshot)
             return Outcome(output: "no symbol named \"\(name)\"\(path.map { " in \($0)" } ?? "")"

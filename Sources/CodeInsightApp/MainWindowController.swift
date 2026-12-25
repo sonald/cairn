@@ -5567,9 +5567,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func allowsOverviewScoring(_ file: URL) -> Bool {
-        guard let root = model.fileTree?.root else { return false }
+        guard let tree = model.fileTree else { return false }
+        // The tree lists a file under `build/` or the like when the project tracks it.
         return Self.allowsOverviewScoring(
-            file, root: root, rules: model.pathRules, appliesDefaults: model.currentRevision == nil
+            file, root: tree.root, rules: model.pathRules,
+            appliesDefaults: model.currentRevision == nil && tree.selectionPath(for: file) == nil
         )
     }
 

@@ -26,6 +26,10 @@ final class ExclusionRulesSheet: NSWindowController {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private static func list(_ directories: [String]) -> String {
+        directories.map { $0 + "/" }.joined(separator: "  ")
+    }
+
     private func configure(lines: [String]) {
         let title = NSTextField(labelWithString: localized("rules.title"))
         title.font = .systemFont(ofSize: 15, weight: .semibold)
@@ -34,8 +38,8 @@ final class ExclusionRulesSheet: NSWindowController {
         explanation.textColor = .secondaryLabelColor
         let defaults = NSTextField(wrappingLabelWithString: localizedFormat(
             "rules.defaults",
-            (ProjectPathRules.alwaysSkippedDirectories + ProjectPathRules.defaultSkippedDirectories)
-                .map { $0 + "/" }.joined(separator: "  ")
+            Self.list(ProjectPathRules.alwaysSkippedDirectories + ProjectPathRules.defaultSkippedDirectories),
+            Self.list(ProjectPathRules.outputDirectories)
         ))
         defaults.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         defaults.textColor = .secondaryLabelColor

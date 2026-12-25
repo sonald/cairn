@@ -27,6 +27,18 @@ func projectPathRulesApplyDefaultsThenLastMatchingRuleWins() {
 }
 
 @Test
+func trackedFilesShowInOutputDirectoriesButNotInDependencies() {
+    let none = ProjectPathRules()
+    #expect(none.verdict(for: "internal/target", isDirectory: true, isTracked: true) == .included)
+    #expect(none.verdict(for: "internal/target/q.go", isDirectory: false, isTracked: true) == .included)
+    #expect(none.verdict(for: "vendor/dep", isDirectory: true, isTracked: true) == .skippedByDefault(directory: "vendor"))
+    #expect(none.verdict(for: "dist/node_modules/a.ts", isDirectory: false, isTracked: true)
+        == .skippedByDefault(directory: "node_modules"))
+    let rules = ProjectPathRules(lines: ["internal/target/"])
+    #expect(rules.verdict(for: "internal/target", isDirectory: true, isTracked: true) == .excludedByRule("internal/target/"))
+}
+
+@Test
 func gitDirectoryStaysSkippedWhateverTheRulesSay() {
     let rules = ProjectPathRules(lines: ["!**", "!.git/"])
     #expect(rules.verdict(for: ".git", isDirectory: true) == .alwaysSkipped)
