@@ -99,8 +99,8 @@ private func readonlyHostReaders(_ controller: NSViewController) -> [ReaderViewC
 
 @MainActor
 private func readonlyHostHasLayout(_ host: ReaderViewController, source: String) -> Bool {
-    guard let text = host.readingSetView.selfTestTextViews.first, text.string == source,
-          let surface = host.selfTestReadingSetSurface as? ReadingSetView else { return false }
+    let surface = host.readingSetView
+    guard let text = surface.selfTestTextViews.first, text.string == source else { return false }
     return !surface.selfTestLayoutPending && surface.selfTestMeasurementCount > 0
         && !text.visibleRect.intersection(text.bounds).isEmpty
 }
@@ -127,7 +127,7 @@ private func readonlyAssertFrozenDraw(_ host: ReaderViewController, source: Stri
     defer { board.releaseGlobally() }
     try #require(text.writeSelection(to: board, types: text.writablePasteboardTypes))
     #expect(board.string(forType: .string) == "中文")
-    let surface = host.selfTestReadingSetSurface
+    let surface = host.readingSetView
     surface.layoutSubtreeIfNeeded()
     let visible = surface.visibleRect.intersection(surface.bounds)
     try #require(!visible.isEmpty)

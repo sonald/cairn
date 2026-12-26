@@ -76,7 +76,7 @@ final class RelationWindowController: NSViewController,
         inspectorView.apply(theme: theme)
         for row in 0..<outlineView.numberOfRows {
             (outlineView.rowView(atRow: row, makeIfNecessary: false)
-                as? ThemeSelectionRowView)?.selectionColor = theme.chromeSelectionColor
+                as? ThemedRowView)?.selectionColor = theme.chromeSelectionColor
             guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node,
                   let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false)
                     as? RelationCellView
@@ -1033,12 +1033,7 @@ final class RelationWindowController: NSViewController,
         _ outlineView: NSOutlineView,
         rowViewForItem item: Any
     ) -> NSTableRowView? {
-        let identifier = NSUserInterfaceItemIdentifier("ThemeSelectionRow")
-        let row = outlineView.makeView(withIdentifier: identifier, owner: self)
-            as? ThemeSelectionRowView ?? ThemeSelectionRowView()
-        row.identifier = identifier
-        row.selectionColor = theme.chromeSelectionColor
-        return row
+        outlineView.themedRow(theme.chromeSelectionColor)
     }
 
     func outlineView(
@@ -1651,6 +1646,13 @@ final class RelationChipView: NSStackView {
         return NSSize(
             width: size.width + edgeInsets.left + edgeInsets.right,
             height: size.height + edgeInsets.top + edgeInsets.bottom
+        )
+    }
+
+    func display(_ text: String?, as style: CairnBadgeView.Style, _ theme: ReaderTheme, dashed: Bool = false) {
+        let colors = CairnBadgeView.colors(for: style, theme: theme)
+        display(
+            text, foreground: colors.text, background: colors.fill, border: colors.border ?? colors.fill, dashed: dashed
         )
     }
 

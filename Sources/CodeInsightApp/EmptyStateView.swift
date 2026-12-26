@@ -7,23 +7,18 @@ import CodeInsightReaderUI
 @MainActor
 final class EmptyStateView: NSView {
     let titleLabel = NSTextField(labelWithString: "Cairn")
-    let taglineLabel = NSTextField(
-        labelWithString: localized("welcome.tagline")
-    )
-    let reasonLabel = NSTextField(
-        wrappingLabelWithString: ""
-    )
+    let taglineLabel = NSTextField(labelWithString: localized("welcome.tagline"))
+    let reasonLabel = NSTextField(wrappingLabelWithString: "")
     let markView = NSImageView()
     let openButton = NSButton()
     private let chooseFolderButton = NSButton()
-    private let recentStack = NSStackView()
+    private let recentStack = NSStackView(.vertical, [], spacing: 4, alignment: .leading)
     private let columns = NSStackView()
     private var recentPaths: [String] = []
-    /// Short language labels (RS, PY, TS…) per recent path; empty when unknown.
     private var recentTrusted: Set<String> = []
     private var recentLastRead: [String: Date] = [:]
     private var isFailure = false
-    private let dropHint = NSTextField(labelWithString: localized("welcome.dropHint"))
+    private let dropHint = NSTextField.label(localized("welcome.dropHint"), size: 11.5)
     private(set) var theme = ReaderTheme(settings: ReaderSettings())
 
     private let onChooseProject: () -> Void
@@ -32,8 +27,6 @@ final class EmptyStateView: NSView {
     private let onRetry: () -> Void
 
     init(
-        recentPaths: [String],
-        failed: Bool,
         onChooseProject: @escaping () -> Void,
         onOpenRecent: @escaping (URL) -> Void,
         onOpenDropped: @escaping (URL) -> Void,
@@ -51,90 +44,53 @@ final class EmptyStateView: NSView {
         markView.image = cairnMarkImage(size: CGSize(width: 48, height: 48))
         markView.imageScaling = .scaleNone
         markView.setAccessibilityIdentifier("CairnMark")
-        markView.translatesAutoresizingMaskIntoConstraints = false
-
+        markView.fix(width: 48, height: 48)
         titleLabel.font = cairnSerifFont(ofSize: 34)
-        titleLabel.alignment = .left
         taglineLabel.font = cairnItalicSerifFont(ofSize: 19)
-        taglineLabel.alignment = .left
         // Short, bounded failure reason; selectable so it stays copyable.
         reasonLabel.font = .systemFont(ofSize: 13)
-        reasonLabel.alignment = .left
         reasonLabel.isSelectable = true
-        reasonLabel.setContentHuggingPriority(
-            .defaultLow,
-            for: .horizontal
-        )
-        reasonLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460)
-            .isActive = true
+        reasonLabel.resists(hugging: .defaultLow)
+        reasonLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460).isActive = true
         reasonLabel.setAccessibilityLabel(localized("welcome.openFailure"))
+        for label in [titleLabel, taglineLabel, reasonLabel, dropHint] { label.alignment = .left }
 
-        openButton.bezelStyle = .rounded
-        openButton.target = self
-        openButton.action = #selector(openOrRetry(_:))
-        openButton.setAccessibilityLabel(localized("welcome.open"))
+        openButton.configure(
+            label: localized("welcome.open"), bezel: .rounded, target: self, action: #selector(openOrRetry(_:))
+        )
+        openButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 180).isActive = true
+        chooseFolderButton.configure(
+            title: localized("welcome.otherFolder"), label: localized("welcome.otherFolderAX"), bezel: .rounded,
+            target: self, action: #selector(chooseFolder(_:))
+        )
 
-        chooseFolderButton.bezelStyle = .rounded
-        chooseFolderButton.title = localized("welcome.otherFolder")
-        chooseFolderButton.target = self
-        chooseFolderButton.action = #selector(chooseFolder(_:))
-        chooseFolderButton.setAccessibilityLabel(localized("welcome.otherFolderAX"))
-        chooseFolderButton.isHidden = true
-
-        dropHint.font = .systemFont(ofSize: 11.5)
-        dropHint.alignment = .left
-
-        recentStack.orientation = .vertical
-        recentStack.alignment = .leading
-        recentStack.spacing = 4
-
-        let stack = NSStackView(views: [
-            markView,
-            titleLabel,
-            taglineLabel,
-            reasonLabel,
-            openButton,
-            chooseFolderButton,
-            dropHint,
-        ])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 0
-        stack.setCustomSpacing(14, after: markView)
-        stack.setCustomSpacing(2, after: titleLabel)
-        stack.setCustomSpacing(18, after: taglineLabel)
-        stack.setCustomSpacing(16, after: reasonLabel)
-        stack.setCustomSpacing(8, after: openButton)
-        stack.setCustomSpacing(24, after: chooseFolderButton)
+        let actions: [(view: NSView, spacing: CGFloat)] = [
+            (markView, 14), (titleLabel, 2), (taglineLabel, 18), (reasonLabel, 16), (openButton, 8),
+            (chooseFolderButton, 24), (dropHint, 0),
+        ]
+        let stack = NSStackView(.vertical, actions.map(\.view), spacing: 0, alignment: .leading)
+        for (view, spacing) in actions.dropLast() { stack.setCustomSpacing(spacing, after: view) }
         // Welcome reads as two columns: the wordmark and actions on the left,
         // recent projects on the right; narrow views stack them.
         columns.setViews([stack, recentStack], in: .leading)
         columns.orientation = .horizontal
         columns.alignment = .centerY
         columns.spacing = 72
-        columns.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(columns)
-
+        recentStack.fix(width: 380)
+        place(columns, centerX: 0, centerY: 0)
         NSLayoutConstraint.activate([
-            markView.widthAnchor.constraint(equalToConstant: 48),
-            markView.heightAnchor.constraint(equalToConstant: 48),
-            openButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 180),
-            recentStack.widthAnchor.constraint(equalToConstant: 380),
-            columns.centerXAnchor.constraint(equalTo: centerXAnchor),
-            columns.centerYAnchor.constraint(equalTo: centerYAnchor),
             columns.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 24),
             columns.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -24),
             columns.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 24),
             columns.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -24),
         ])
-
-        update(recentPaths: recentPaths, failed: failed, reason: nil)
+        update(recentPaths: [], failed: false, reason: nil)
         apply(theme: theme)
     }
 
     func apply(theme: ReaderTheme) {
         self.theme = theme
-        layer?.backgroundColor = theme.backgroundColor.cgColor
+        paint(theme.backgroundColor)
         titleLabel.textColor = theme.foregroundColor
         taglineLabel.textColor = theme.accentColor
         reasonLabel.textColor = theme.chromeSecondaryColor
@@ -170,11 +126,7 @@ final class EmptyStateView: NSView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func update(
-        recentPaths: [String],
-        failed: Bool,
-        reason: String?
-    ) {
+    func update(recentPaths: [String], failed: Bool, reason: String?) {
         isFailure = failed
         titleLabel.stringValue = failed ? localized("welcome.failed") : "Cairn"
         openButton.title = failed ? localized("welcome.retry") : localized("welcome.openShortcut")
@@ -182,9 +134,9 @@ final class EmptyStateView: NSView {
         // binding table (K0a); the chord application goes through the
         // KeyBindings+AppKit adapter.
         openButton.applyKeyChord(KeyChord(modifiers: [], key: .special(.return)))
-        let trimmedReason = reason?.trimmingCharacters(in: .whitespacesAndNewlines)
-        reasonLabel.stringValue = failed ? (trimmedReason ?? "") : ""
-        reasonLabel.isHidden = !failed || trimmedReason == nil
+        let shownReason = failed ? reason?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        reasonLabel.stringValue = shownReason ?? ""
+        reasonLabel.isHidden = shownReason == nil
         chooseFolderButton.isHidden = !failed
 
         let visiblePaths = Array(recentPaths.prefix(5))
@@ -207,72 +159,45 @@ final class EmptyStateView: NSView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let urls = draggedURLs(from: sender)
-        guard isAcceptedProjectDrop(urls), let root = urls.first else {
-            setDropHighlighted(false)
-            return false
-        }
         setDropHighlighted(false)
+        guard isAcceptedProjectDrop(urls), let root = urls.first else { return false }
         onOpenDropped(root)
         return true
     }
 
-    @objc private func openOrRetry(_ sender: Any?) {
-        if isFailure {
-            onRetry()
-        } else {
-            onChooseProject()
-        }
-    }
-
-    @objc private func chooseFolder(_ sender: Any?) {
-        onChooseProject()
-    }
+    @objc private func openOrRetry(_ sender: Any?) { isFailure ? onRetry() : onChooseProject() }
+    @objc private func chooseFolder(_ sender: Any?) { onChooseProject() }
 
     @objc private func openRecent(_ sender: NSButton) {
         guard recentPaths.indices.contains(sender.tag) else { return }
-        onOpenRecent(URL(
-            fileURLWithPath: recentPaths[sender.tag],
-            isDirectory: true
-        ))
+        onOpenRecent(URL(fileURLWithPath: recentPaths[sender.tag], isDirectory: true))
     }
 
     private func rebuildRecents() {
-        recentStack.arrangedSubviews.forEach {
-            recentStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
+        recentStack.removeAll()
         recentStack.isHidden = recentPaths.isEmpty
         guard !recentPaths.isEmpty else { return }
 
-        let heading = NSTextField(labelWithString: localized("welcome.recent"))
-        heading.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        heading.textColor = theme.chromeSecondaryColor
-        recentStack.addArrangedSubview(heading)
-
+        recentStack.addArrangedSubview(.label(
+            localized("welcome.recent"), size: 10.5, weight: .semibold, color: theme.chromeSecondaryColor
+        ))
         for (index, path) in recentPaths.enumerated() {
-            let button = HoverButton(
-                title: "",
-                target: self,
-                action: #selector(openRecent(_:))
+            let url = URL(fileURLWithPath: path, isDirectory: true)
+            let remote = RemoteOrigin(placeholder: url)
+            let button = HoverButton(title: "", target: self, action: #selector(openRecent(_:)))
+            button.configure(
+                label: localizedFormat("welcome.openRecent", RemoteOrigin.displayName(for: url)),
+                help: remote?.displayName ?? path, bordered: false
             )
             button.tag = index
-            button.isBordered = false
             button.imagePosition = .imageLeading
             button.imageScaling = .scaleProportionallyDown
             button.alignment = .left
-            button.attributedTitle = Self.recentTitle(
-                path: path,
-                trusted: recentTrusted.contains(path),
-                lastRead: recentLastRead[path],
-                theme: theme
-            )
+            button.attributedTitle = recentTitle(path: path, remote: remote)
             button.hoverColor = theme.mossSoftColor
-            let url = URL(fileURLWithPath: path, isDirectory: true)
-            button.toolTip = RemoteOrigin(placeholder: url)?.displayName ?? path
-            button.setAccessibilityLabel(localizedFormat("welcome.openRecent", RemoteOrigin.displayName(for: url)))
             recentStack.addArrangedSubview(button)
-            button.widthAnchor.constraint(equalTo: recentStack.widthAnchor).isActive = true
-            button.heightAnchor.constraint(equalToConstant: 42).isActive = true
+            recentStack.stretch([button])
+            button.fix(height: 42)
 
             Task { @MainActor [weak button] in
                 let image = NSWorkspace.shared.icon(forFile: path)
@@ -304,49 +229,23 @@ final class EmptyStateView: NSView {
         layer?.cornerRadius = 14
     }
 
-    private static func recentTitle(
-        path: String,
-        trusted: Bool,
-        lastRead: Date?,
-        theme: ReaderTheme
-    ) -> NSAttributedString {
+    private func recentTitle(path: String, remote: RemoteOrigin?) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .left
         paragraph.lineSpacing = 1
-        let remote = RemoteOrigin(placeholder: URL(fileURLWithPath: path, isDirectory: true))
-        let title = NSMutableAttributedString(
-            string: remote?.displayName ?? URL(fileURLWithPath: path).lastPathComponent,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
-                .foregroundColor: theme.foregroundColor,
-                .paragraphStyle: paragraph,
-            ]
-        )
+        let title = NSMutableAttributedString()
+        func add(_ text: String, _ font: NSFont, _ color: NSColor) { title.append(text, font, color, paragraph) }
+        add(remote?.displayName ?? URL(fileURLWithPath: path).lastPathComponent,
+            .systemFont(ofSize: 13, weight: .semibold), theme.foregroundColor)
         // Safe is the default; only a trusted repository is worth a mark.
-        if trusted {
-            title.append(NSAttributedString(
-                string: "  \(localized("main.trusted"))",
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
-                    .foregroundColor: theme.warningColor,
-                    .paragraphStyle: paragraph,
-                ]
-            ))
+        if recentTrusted.contains(path) {
+            add("  \(localized("main.trusted"))", .systemFont(ofSize: 10.5, weight: .semibold), theme.warningColor)
         }
-        let detailAttributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: theme.chromeSecondaryColor,
-            .paragraphStyle: paragraph,
-        ]
-        title.append(NSAttributedString(
-            string: "\n" + (remote.map { _ in localized("welcome.remote") } ?? (path as NSString).abbreviatingWithTildeInPath),
-            attributes: detailAttributes
-        ))
-        if let lastRead {
-            title.append(NSAttributedString(
-                string: " · " + RelativeDateTimeFormatter().localizedString(for: lastRead, relativeTo: Date()),
-                attributes: detailAttributes.merging([.font: NSFont.systemFont(ofSize: 11)]) { $1 }
-            ))
+        let detail = remote == nil ? (path as NSString).abbreviatingWithTildeInPath : localized("welcome.remote")
+        add("\n" + detail, .monospacedSystemFont(ofSize: 11, weight: .regular), theme.chromeSecondaryColor)
+        if let lastRead = recentLastRead[path] {
+            add(" · " + RelativeDateTimeFormatter().localizedString(for: lastRead, relativeTo: Date()),
+                .systemFont(ofSize: 11), theme.chromeSecondaryColor)
         }
         return title
     }
@@ -358,27 +257,18 @@ private final class HoverButton: NSButton {
     var hoverColor: NSColor = .clear
 
     override func updateTrackingAreas() {
-        if let hoverTrackingArea {
-            removeTrackingArea(hoverTrackingArea)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.activeInKeyWindow, .mouseEnteredAndExited],
-            owner: self
-        )
+        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.activeInKeyWindow, .mouseEnteredAndExited], owner: self)
         addTrackingArea(area)
         hoverTrackingArea = area
         super.updateTrackingAreas()
     }
 
     override func mouseEntered(with event: NSEvent) {
-        wantsLayer = true
-        layer?.cornerRadius = 6
-        layer?.backgroundColor = hoverColor.cgColor
+        paint(hoverColor, cornerRadius: 6)
     }
 
     override func mouseExited(with event: NSEvent) {
         layer?.backgroundColor = nil
     }
 }
-

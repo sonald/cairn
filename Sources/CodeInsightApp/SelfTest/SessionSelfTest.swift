@@ -701,22 +701,23 @@ extension AppDelegate {
             show.keyEquivalent == "b" && show.keyEquivalentModifierMask == [.command, .option]
         )
         guard waitUntil(condition: {
-            controller.selfTestBookmarkPanel?.selfTestState.visible == true
+            controller.selfTestBookmarkPanel?.window?.isVisible == true
         }), let panel = controller.selfTestBookmarkPanel else { fail("panel unavailable") }
-        let shown = panel.selfTestState
-        check("panelAX", shown.accessibilityLabel == "Bookmarks")
+        let shownIDs = panel.rows.map(\.id.uuidString)
+        let panelLabel = panel.tableView.accessibilityLabel() ?? ""
+        check("panelAX", panelLabel == "Bookmarks")
         panel.selfTestSetFilter("no-bookmark-match")
-        let filteredOut = panel.selfTestState.rows == 0
+        let filteredOut = panel.rows.isEmpty
         panel.selfTestSetFilter(record.path)
-        check("filter", filteredOut && panel.selfTestState.rowIDs == [record.id.uuidString])
-        let statusToolTip = panel.selfTestFirstRowToolTip
+        check("filter", filteredOut && panel.rows.map(\.id) == [record.id])
+        let statusToolTip = panel.rows.first.flatMap { panel.selfTestRowToolTip(id: $0.id) }
         check("statusToolTip", statusToolTip == "Exact content")
 
         func storedRecord() -> BookmarkRecord? {
             BookmarkModel(store: BookmarkStore(fileURL: bookmarksURL)).records.first { $0.id == record.id }
         }
         let noteText = "* _ [ ] # > | \\ ` { } ( ) + - . !\nnext"
-        let noteSelected = panel.selfTestSelectFirstRow()
+        let noteSelected = panel.selfTestSelect(row: 0)
         let noteUpdatedAt = storedRecord()?.updatedAt ?? record.updatedAt
         panel.selfTestTypeNote(noteText)
         let typedNote = storedRecord()
@@ -724,7 +725,7 @@ extension AppDelegate {
             "noteWriteThrough",
             noteSelected && typedNote?.note == noteText && typedNote?.updatedAt == noteUpdatedAt
         )
-        panel.selfTestFinalizeNote()
+        panel.finalizeNote()
         let finalizedNote = storedRecord()
         check(
             "noteRestart",
@@ -732,8 +733,8 @@ extension AppDelegate {
         )
 
         let rawBookmarksBefore = try? Data(contentsOf: bookmarksURL)
-        panel.selfTestPressCopyMarkdown()
-        let copiedMarkdown = panel.selfTestLastCopiedMarkdown
+        panel.selfTestPress(panel.copyButton)
+        let copiedMarkdown = panel.lastCopiedMarkdown
         let pasteboardReadback = NSPasteboard.general.string(forType: .string) == copiedMarkdown
         check(
             "copyMarkdown",
@@ -741,7 +742,7 @@ extension AppDelegate {
                 "\\* \\_ \\[ \\] \\# \\> \\| \\\\ \\` \\{ \\} \\( \\) \\+ \\- \\. \\!\nnext"
             )
         )
-        panel.selfTestPressExportMarkdown()
+        panel.selfTestPress(panel.markdownExportButton)
         let markdownPath = environment["CAIRN_BOOKMARK_MARKDOWN_EXPORT_PATH"] ?? ""
         check(
             "markdownExport",
@@ -753,22 +754,22 @@ extension AppDelegate {
         check("normalAX", ["Filter bookmarks", "Bookmarks", "Open bookmark", "Delete bookmark"].allSatisfy {
             axContains(normalAX, $0)
         })
-        let geometry = panel.selfTestGeometry
+        panel.window?.contentView?.layoutSubtreeIfNeeded()
+        let content = panel.window?.contentView?.bounds ?? .zero
+        let tableFrame = panel.tableView.visibleRect
+        let rowFrame = panel.tableView.numberOfRows > 0 ? panel.tableView.rect(ofRow: 0) : .zero
+        let buttons = [panel.copyButton, panel.markdownExportButton]
+        let frames = buttons.map { $0.alignmentRect(forFrame: $0.frame) }
         check(
             "panelGeometry",
-            geometry.content.width >= 500
-                && geometry.content.height >= 400
-                && geometry.table.height > 200
-                && geometry.row.height > 0
-                && geometry.copyVisible
-                && geometry.markdownExportVisible
-                && !geometry.copy.intersects(geometry.markdownExport)
-                && geometry.content.contains(geometry.copy)
-                && geometry.content.contains(geometry.markdownExport)
+            content.width >= 500 && content.height >= 400
+                && tableFrame.height > 200 && rowFrame.height > 0
+                && buttons.allSatisfy { !$0.isHidden && $0.alphaValue > 0 }
+                && !frames[0].intersects(frames[1]) && frames.allSatisfy(content.contains)
         )
 
         let historyBefore = history.records.count
-        let rowPressed = panel.selfTestPressFirstOpen()
+        let rowPressed = panel.rows.first.map { panel.selfTestPress(localized("panel.bookmark.open"), id: $0.id) } == true
         let rowOpened = check("rowOpen", rowPressed && waitUntil {
             history.records.count == historyBefore + 1
                 && model.tabStrip.activeDocument?.contentID == record.contentID
@@ -796,7 +797,7 @@ extension AppDelegate {
                 panel.selfTestRowToolTip(id: $0.id) == "Not evaluated"
             } == true)
             let historyBeforeCommitOpen = history.records.count
-            let commitOpened = commitRecord.map { panel.selfTestPressOpen(id: $0.id) } == true
+            let commitOpened = commitRecord.map { panel.selfTestPress(localized("panel.bookmark.open"), id: $0.id) } == true
             let commitExact = git("commitOpenExact", commitOpened && waitUntil(timeout: 60) {
                 model.currentRevision == gitHEAD
                     && model.tabStrip.activeDocument?.contentID == commitRecord?.contentID
@@ -813,7 +814,7 @@ extension AppDelegate {
             panel.refresh()
             let missingHistory = history.records.count
             let missingRevision = model.currentRevision
-            let missingOpened = missingAdded && panel.selfTestPressOpen(id: missing.id)
+            let missingOpened = missingAdded && panel.selfTestPress(localized("panel.bookmark.open"), id: missing.id)
             let attempted = git("missingObjectAttempt", missingOpened && waitUntil(timeout: 15) {
                 let attempt = model.bookmarkModel.lastAttemptMessage
                 return attempt?.id == missing.id
@@ -849,7 +850,7 @@ extension AppDelegate {
         let driftTarget = model.explicitBookmarkLineOpen(drift, line: drift.line)
         let driftOpened = check(
             "driftLineOpen",
-            driftAdded && panel.selfTestPressOpenLine(id: drift.id) && waitUntil(timeout: 15) {
+            driftAdded && panel.selfTestPress(localized("panel.bookmark.openLine"), id: drift.id) && waitUntil(timeout: 15) {
                 model.selectedByteOffset == driftTarget?.byteOffset
             }
         )
@@ -890,7 +891,7 @@ extension AppDelegate {
                 let toggled = existing != nil || (readerReady && press("m", [.command, .shift]))
                 let languageRecord = worktreeRecord()
                 panel.refresh()
-                let opened = languageRecord.map { panel.selfTestPressOpen(id: $0.id) } == true
+                let opened = languageRecord.map { panel.selfTestPress(localized("panel.bookmark.open"), id: $0.id) } == true
                 languageChecks[String(describing: language)] = opened && waitUntil(timeout: 15) {
                     model.tabStrip.activeDocument?.contentID == languageRecord?.contentID
                 } && toggled
@@ -933,21 +934,18 @@ extension AppDelegate {
         try? corruptBytes.write(to: corruptURL)
         model.bookmarkModel = BookmarkModel(store: BookmarkStore(fileURL: corruptURL))
         panel.refresh()
-        let corrupt = panel.selfTestState
         let errorAX = panel.selfTestAXTree()
         check(
             "errorAX",
             axContains(errorAX, "Bookmark storage error") && axContains(errorAX, "Export Raw Copy…")
         )
-        let exportPressed = panel.selfTestPressExport()
+        let exportPressed = panel.selfTestPress(panel.exportButton)
         let exported = environment["CAIRN_BOOKMARK_RAW_EXPORT_PATH"].flatMap {
             try? Data(contentsOf: URL(fileURLWithPath: $0))
         } == corruptBytes
         check(
             "corruptExport",
-            corrupt.exportVisible && corrupt.exportEnabled
-                && corrupt.exportAccessibilityLabel == "Export Raw Copy…"
-                && exportPressed && exported
+            panel.exportButton.accessibilityLabel() == "Export Raw Copy…" && exportPressed && exported
         )
         try? FileManager.default.removeItem(at: corruptURL)
 
@@ -964,9 +962,9 @@ extension AppDelegate {
                 "compareDisabled": compareDisabled,
             ],
             "panel": [
-                "rows": shown.rows,
-                "rowIDs": shown.rowIDs,
-                "accessibilityLabel": shown.accessibilityLabel,
+                "rows": shownIDs.count,
+                "rowIDs": shownIDs,
+                "accessibilityLabel": panelLabel,
                 "statusToolTip": statusToolTip ?? "",
             ],
             "matrix": [
@@ -992,13 +990,13 @@ extension AppDelegate {
             "axTreeNormal": normalAX,
             "axTreeError": errorAX,
             "panelGeometry": [
-                "content": NSStringFromRect(geometry.content),
-                "table": NSStringFromRect(geometry.table),
-                "row": NSStringFromRect(geometry.row),
-                "copy": NSStringFromRect(geometry.copy),
-                "markdownExport": NSStringFromRect(geometry.markdownExport),
-                "copyVisible": geometry.copyVisible,
-                "markdownExportVisible": geometry.markdownExportVisible,
+                "content": NSStringFromRect(content),
+                "table": NSStringFromRect(tableFrame),
+                "row": NSStringFromRect(rowFrame),
+                "copy": NSStringFromRect(frames[0]),
+                "markdownExport": NSStringFromRect(frames[1]),
+                "copyVisible": !buttons[0].isHidden,
+                "markdownExportVisible": !buttons[1].isHidden,
             ],
             "copy": ["length": copiedMarkdown.count, "pasteboardReadback": pasteboardReadback],
             "markdownPath": markdownPath,

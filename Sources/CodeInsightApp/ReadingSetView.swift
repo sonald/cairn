@@ -18,13 +18,10 @@ final class ReadingSetView: NSView {
 
     private let scrollView = NSScrollView()
     private let documentView = ReadingSetDocumentView()
-    private let content = NSStackView()
+    private let content = NSStackView(.vertical, [], spacing: 14, alignment: .width)
     private let titleLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
-    private let emptyLabel = NSTextField(
-        wrappingLabelWithString:
-            localized("readingSet.empty")
-    )
+    private let subtitleLabel = NSTextField.label(size: 11)
+    private let emptyLabel = NSTextField(wrappingLabelWithString: localized("readingSet.empty"))
     private var cards: [ReadingSetExcerptView] = []
     private var theme = ReaderTheme(settings: ReaderSettings())
     private var settings = ReaderSettings()
@@ -47,39 +44,18 @@ final class ReadingSetView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true
         translatesAutoresizingMaskIntoConstraints = false
-        scrollView.documentView = documentView
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        documentView.translatesAutoresizingMaskIntoConstraints = false
-        content.orientation = .vertical
-        content.alignment = .width
-        content.spacing = 14
-        content.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.show(documentView, autohides: true)
         titleLabel.font = cairnSerifFont(ofSize: 22, weight: .medium)
-        subtitleLabel.font = .systemFont(ofSize: 11)
         emptyLabel.font = .systemFont(ofSize: 12)
         emptyLabel.alignment = .center
         emptyLabel.isHidden = true
         [titleLabel, subtitleLabel, emptyLabel].forEach(content.addArrangedSubview)
-        addSubview(scrollView)
-        documentView.addSubview(content)
-        NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            content.topAnchor.constraint(equalTo: documentView.topAnchor, constant: 18),
-            content.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 18),
-            content.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -18),
-            content.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -18),
-            emptyLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
-        ])
+        fill(with: scrollView)
+        documentView.fill(with: content, inset: 18)
+        documentView.fix()
+        documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor).isActive = true
+        emptyLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 120).isActive = true
         setAccessibilityElement(false)
         scrollObserver = NotificationCenter.default.addObserver(
             forName: NSView.boundsDidChangeNotification,
@@ -87,8 +63,7 @@ final class ReadingSetView: NSView {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, !self.isStopped else { return }
-                self.onScroll?(Double(self.scrollView.contentView.bounds.minY))
+                if let self, !isStopped { onScroll?(scrollOffset) }
             }
         }
         scrollView.contentView.postsBoundsChangedNotifications = true
@@ -107,9 +82,7 @@ final class ReadingSetView: NSView {
 
     deinit {
         if let scrollEventMonitor { NSEvent.removeMonitor(scrollEventMonitor) }
-        if let scrollObserver {
-            NotificationCenter.default.removeObserver(scrollObserver)
-        }
+        if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
     }
 
     func display(
@@ -141,44 +114,27 @@ final class ReadingSetView: NSView {
             subtitle += localizedFormat("readingSet.skipped", Int64(skippedReasons.count), reasons)
         }
         subtitleLabel.stringValue = subtitle
-        cards.forEach {
-            content.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
+        cards.forEach { $0.removeFromSuperview() }
         cards = excerpts.enumerated().map { index, excerpt in
             let card = ReadingSetExcerptView(index: index)
-            let openAvailable = openAvailability.map {
-                $0.indices.contains(index) && $0[index]
-            } ?? true
-            let expandAvailable = expandAvailability.map {
-                $0.indices.contains(index) && $0[index]
-            } ?? true
-            if canOpen && openAvailable {
-                card.onOpen = { [weak self] in self?.onOpen?(index) }
+            func allowed(_ availability: [Bool]?) -> Bool {
+                availability.map { $0.indices.contains(index) && $0[index] } ?? true
             }
-            if canExpand && expandAvailable {
-                card.onExpand = { [weak self] in self?.onExpand?(index) }
-            }
-            if canViewEvidence {
-                card.onViewEvidence = { [weak self] in
-                    self?.onViewEvidence?(index)
-                }
-            }
+            if canOpen && allowed(openAvailability) { card.onOpen = { [weak self] in self?.onOpen?(index) } }
+            if canExpand && allowed(expandAvailability) { card.onExpand = { [weak self] in self?.onExpand?(index) } }
+            if canViewEvidence { card.onViewEvidence = { [weak self] in self?.onViewEvidence?(index) } }
             card.onEdit = { [weak self] move in self?.onEdit?(index, move) }
             card.display(excerpt, settings: settings)
             content.addArrangedSubview(card)
-            card.widthAnchor.constraint(equalTo: content.widthAnchor).isActive = true
             return card
         }
+        content.stretch(cards)
         requestLayout()
         emptyLabel.isHidden = !excerpts.isEmpty
         setAccessibilityLabel(localizedFormat("readingSet.titleAX", title))
-        let skippedValue = skippedReasons.isEmpty
-            ? ""
-            : localizedFormat("readingSet.skippedAX", Int64(skippedReasons.count))
-        setAccessibilityValue(
-            localizedFormat("readingSet.countAX", Int64(excerpts.count), skippedValue)
-        )
+        let skipped = skippedReasons.isEmpty
+            ? "" : localizedFormat("readingSet.skippedAX", Int64(skippedReasons.count))
+        setAccessibilityValue(localizedFormat("readingSet.countAX", Int64(excerpts.count), skipped))
     }
 
     func apply(settings: ReaderSettings) {
@@ -193,7 +149,7 @@ final class ReadingSetView: NSView {
         self.settings = settings
         theme = ReaderTheme(settings: settings)
         // Cards sit on the chrome well so each frozen excerpt reads as a page.
-        layer?.backgroundColor = theme.chromeColor.cgColor
+        paint(theme.chromeColor)
         titleLabel.textColor = theme.foregroundColor
         subtitleLabel.textColor = theme.chromeSecondaryColor
         emptyLabel.textColor = theme.chromeSecondaryColor
@@ -283,9 +239,7 @@ final class ReadingSetView: NSView {
         for card in cards { card.measure() }
         layoutSubtreeIfNeeded()
         if let saved = anchor, cards.indices.contains(saved.card), !isHidden {
-            let card = cards[saved.card]
-            let localY = saved.location.flatMap { card.y(for: $0) } ?? (saved.bottom ? card.bounds.height : 0)
-            let y = card.convert(NSPoint(x: 0, y: localY), to: documentView).y - saved.offset
+            let y = documentY(of: saved) - saved.offset
             let maxY = max(0, documentView.bounds.height - scrollView.contentView.bounds.height)
             scrollView.contentView.scroll(to: NSPoint(x: 0, y: min(max(0, y), maxY)))
             scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -293,6 +247,12 @@ final class ReadingSetView: NSView {
         updatingLayout = false
         if scrollView.contentView.bounds.width != lastWidth { requestLayout() }
         needsDisplay = true
+    }
+
+    private func documentY(of saved: (card: Int, location: Int?, offset: CGFloat, bottom: Bool)) -> CGFloat {
+        let card = cards[saved.card]
+        let y = saved.location.flatMap { card.y(for: $0) } ?? (saved.bottom ? card.bounds.height : 0)
+        return card.convert(NSPoint(x: 0, y: y), to: documentView).y
     }
 
     var selfTestGutterLabels: [[String]] { cards.map { $0.gutterLabels } }
@@ -304,10 +264,7 @@ final class ReadingSetView: NSView {
     var selfTestLayoutPending: Bool { layoutPending }
     var selfTestViewportAnchor: (card: Int, location: Int?, offset: CGFloat)? {
         guard let saved = anchor ?? viewportAnchor(), cards.indices.contains(saved.card) else { return nil }
-        let card = cards[saved.card]
-        let localY = saved.location.flatMap { card.y(for: $0) } ?? (saved.bottom ? card.bounds.height : 0)
-        let y = card.convert(NSPoint(x: 0, y: localY), to: documentView).y
-        return (saved.card, saved.location, y - scrollView.contentView.bounds.minY)
+        return (saved.card, saved.location, documentY(of: saved) - scrollView.contentView.bounds.minY)
     }
     var selfTestLayoutState: [(measurements: Int, heightConstraints: Int, contentBottom: CGFloat, documentHeight: CGFloat)] {
         // The scroll view also owns constraints for its scroller/clip children.
@@ -319,32 +276,15 @@ final class ReadingSetView: NSView {
         }
     }
 
-    var scrollOffset: Double {
-        Double(scrollView.contentView.bounds.minY)
-    }
+    var scrollOffset: Double { Double(scrollView.contentView.bounds.minY) }
 
-    var selfTestTitle: String { titleLabel.stringValue }
-    var selfTestSubtitle: String { subtitleLabel.stringValue }
-    var selfTestEmptyVisible: Bool { !emptyLabel.isHidden }
     var selfTestCardCount: Int { cards.count }
     var selfTestCardFrames: [NSRect] {
         layoutSubtreeIfNeeded()
         return cards.map { $0.convert($0.bounds, to: documentView) }
     }
-    var selfTestCardAccessibility: [(String, String)] {
-        cards.map {
-            ($0.accessibilityLabel() ?? "", $0.accessibilityValue() as? String ?? "")
-        }
-    }
-    var selfTestCodeState: [(String, Bool, Bool)] {
-        cards.map(\.selfTestCodeState)
-    }
-    var selfTestCodeGeometry: [(String, Bool, Bool)] {
-        cards.map(\.selfTestCodeGeometry)
-    }
-    var selfTestActionState: [[(String, Bool, Bool)]] {
-        cards.map(\.selfTestActionState)
-    }
+    var selfTestCodeGeometry: [(String, Bool, Bool)] { cards.map(\.selfTestCodeGeometry) }
+    var selfTestActionState: [[(String, Bool, Bool)]] { cards.map(\.selfTestActionState) }
 }
 
 @MainActor
@@ -357,8 +297,7 @@ private final class ReadingSetExcerptView: NSView {
     override var isFlipped: Bool { true }
 
     private let index: Int
-    private let header = NSStackView()
-    private let roleLabel = NSTextField(labelWithString: "")
+    private let roleLabel = NSTextField.label(size: 9.5, weight: .bold)
     private let symbolLabel = NSTextField(labelWithString: "")
     private let pathLabel = NSTextField(labelWithString: "")
     private let badge = ReadingSetChipView()
@@ -371,7 +310,6 @@ private final class ReadingSetExcerptView: NSView {
     private let openButton = NSButton()
     private let expandButton = NSButton()
     private let evidenceButton = NSButton()
-    private let actions = NSStackView()
     private var excerpt: ReadingSetExcerpt?
     private var theme = ReaderTheme(settings: ReaderSettings())
     private var codeHeight: CGFloat = 40
@@ -399,27 +337,14 @@ private final class ReadingSetExcerptView: NSView {
         self.index = index
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 10
         layer?.borderWidth = 1
         translatesAutoresizingMaskIntoConstraints = false
-        header.orientation = .horizontal
-        header.alignment = .centerY
-        header.spacing = 8
-        header.edgeInsets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
-        roleLabel.font = .systemFont(ofSize: 9.5, weight: .bold)
         symbolLabel.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
         pathLabel.font = .monospacedSystemFont(ofSize: 10.5, weight: .regular)
         pathLabel.lineBreakMode = .byTruncatingMiddle
         let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        [roleLabel, symbolLabel, pathLabel, spacer, badge, caveat, provenance]
-            .forEach(header.addArrangedSubview)
-        codeScroll.documentView = codeDocument
-        codeScroll.hasVerticalScroller = false
-        codeScroll.hasHorizontalScroller = true
-        codeScroll.autohidesScrollers = true
-        codeScroll.drawsBackground = false
-        codeScroll.borderType = .noBorder
+        spacer.resists(hugging: .defaultLow)
+        codeScroll.show(codeDocument, vertical: false, horizontal: true, autohides: true)
         codeView.isEditable = false
         codeView.isSelectable = true
         codeView.isRichText = false
@@ -436,35 +361,31 @@ private final class ReadingSetExcerptView: NSView {
         codeView.setAccessibilityLabel(localized("readingSet.source"))
         codeDocument.addSubview(lineNumbers)
         codeDocument.addSubview(codeView)
-        configure(openButton, title: localized("readingSet.open"), action: #selector(open(_:)))
-        configure(expandButton, title: localized("readingSet.expand"), action: #selector(expand(_:)))
-        configure(evidenceButton, title: localized("readingSet.evidence"), action: #selector(evidence(_:)))
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = 12
-        actions.edgeInsets = header.edgeInsets
-        [openButton, expandButton, evidenceButton].forEach(actions.addArrangedSubview)
-        for (title, move) in [("↑", -1), ("↓", 1), (localized("main.delete"), 0)] {
+        func set(_ button: NSButton, _ title: String, _ action: Selector) {
+            button.configure(title: title, size: 11, weight: .medium, bezel: .inline, target: self, action: action)
+        }
+        set(openButton, localized("readingSet.open"), #selector(open(_:)))
+        set(expandButton, localized("readingSet.expand"), #selector(expand(_:)))
+        set(evidenceButton, localized("readingSet.evidence"), #selector(evidence(_:)))
+        let edits = [("↑", -1), ("↓", 1), (localized("main.delete"), 0)].map { title, move in
             let button = NSButton()
-            configure(button, title: title, action: #selector(edit(_:)))
+            set(button, title, #selector(edit(_:)))
             button.tag = move
             if move != 0 { button.toolTip = move < 0 ? localized("readingSet.up") : localized("readingSet.down") }
-            actions.addArrangedSubview(button)
+            return button
         }
-        let stack = NSStackView(views: [header, codeScroll, actions])
-        stack.orientation = .vertical
-        stack.alignment = .width
-        stack.spacing = 0
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            header.heightAnchor.constraint(equalToConstant: 34),
-            actions.heightAnchor.constraint(equalToConstant: 32),
-        ])
+        let insets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
+        let header = NSStackView(
+            .horizontal, [roleLabel, symbolLabel, pathLabel, spacer, badge, caveat, provenance],
+            spacing: 8, alignment: .centerY, insets: insets
+        )
+        let actions = NSStackView(
+            .horizontal, [openButton, expandButton, evidenceButton] + edits,
+            spacing: 12, alignment: .centerY, insets: insets
+        )
+        header.fix(height: 34)
+        actions.fix(height: 32)
+        fill(with: NSStackView(.vertical, [header, codeScroll, actions], spacing: 0, alignment: .width))
         codeScrollHeightConstraint = codeScroll.heightAnchor.constraint(equalToConstant: 40)
         codeScrollHeightConstraint.isActive = true
         setAccessibilityElement(true)
@@ -517,13 +438,10 @@ private final class ReadingSetExcerptView: NSView {
             || resolvedFont?.key.fontEnvironmentRevision != ReaderFontResolver.shared.fontEnvironmentRevision
         self.settings = settings
         let theme = ReaderTheme(settings: settings)
-        if signature == nil || self.theme != theme {
-            codeView.textColor = theme.foregroundColor
-        }
+        if signature == nil || self.theme != theme { codeView.textColor = theme.foregroundColor }
         self.theme = theme
-        layer?.backgroundColor = theme.backgroundColor.cgColor
+        paint(theme.backgroundColor, cornerRadius: 10)
         layer?.borderColor = theme.chromeDividerColor.cgColor
-        roleLabel.textColor = theme.accentColor
         symbolLabel.textColor = theme.foregroundColor
         pathLabel.textColor = theme.chromeSecondaryColor
         if metricsChanged {
@@ -533,38 +451,20 @@ private final class ReadingSetExcerptView: NSView {
         }
         lineNumbers.textColor = theme.chromeTertiaryColor
         lineNumbers.needsDisplay = true
-        guard let excerpt else { return }
-        // The role eyebrow speaks in the same color as its provenance badge.
-        switch excerpt.inspector.badge {
-        case .verified:
-            roleLabel.textColor = theme.verifiedColor
-            badge.display(
-                localized("readingSet.verified"),
-                foreground: theme.verifiedColor,
-                background: theme.mossSoftColor,
-                border: theme.mossSoftColor
-            )
-        case .inferred:
-            roleLabel.textColor = theme.inferredColor
-            badge.display(
-                localized("readingSet.inferred"),
-                foreground: theme.inferredColor,
-                background: theme.slateSoftColor,
-                border: theme.slateSoftColor
-            )
-        case .unresolved:
-            roleLabel.textColor = theme.unresolvedColor
-            badge.display(
-                localized("readingSet.unresolved"),
-                foreground: theme.unresolvedColor,
-                background: .clear,
-                border: theme.unresolvedBorderColor
-            )
+        guard let excerpt else {
+            roleLabel.textColor = theme.accentColor
+            return
         }
+        // The role eyebrow speaks in the same color as its provenance badge.
+        let (text, color, fill, border): (String, NSColor, NSColor, NSColor) = switch excerpt.inspector.badge {
+        case .verified: (localized("readingSet.verified"), theme.verifiedColor, theme.mossSoftColor, theme.mossSoftColor)
+        case .inferred: (localized("readingSet.inferred"), theme.inferredColor, theme.slateSoftColor, theme.slateSoftColor)
+        case .unresolved: (localized("readingSet.unresolved"), theme.unresolvedColor, .clear, theme.unresolvedBorderColor)
+        }
+        roleLabel.textColor = color
+        badge.display(text, foreground: color, background: fill, border: border)
         caveat.display(
-            excerpt.caveat.map(localizedReadingSetText),
-            foreground: theme.warningColor,
-            background: .clear,
+            excerpt.caveat.map(localizedReadingSetText), foreground: theme.warningColor, background: .clear,
             border: theme.warningColor
         )
         let dependency = excerpt.sourceKind == .dependencyCaptured
@@ -590,35 +490,20 @@ private final class ReadingSetExcerptView: NSView {
         }
     }
 
-    private func configure(_ button: NSButton, title: String, action: Selector) {
-        button.title = title
-        button.bezelStyle = .inline
-        button.font = .systemFont(ofSize: 11, weight: .medium)
-        button.target = self
-        button.action = action
-    }
-
     @objc private func open(_ sender: Any?) { onOpen?() }
-    @objc private func edit(_ sender: NSButton) {
-        onEdit?(sender.tag == 0 ? nil : sender.tag)
-    }
-
+    @objc private func edit(_ sender: NSButton) { onEdit?(sender.tag == 0 ? nil : sender.tag) }
     @objc private func expand(_ sender: Any?) { onExpand?() }
     @objc private func evidence(_ sender: Any?) { onViewEvidence?() }
 
     func measure() {
-        guard bounds.width > 0, let manager = codeView.textLayoutManager,
+        guard bounds.width > 0, let resolvedFont, let manager = codeView.textLayoutManager,
               let content = manager.textContentManager else { return }
-        guard let resolvedFont else { return }
         let wrap = excerpt?.sourceKind == .aiAnswer || settings.wrapLines
         let font = resolvedFont.font
-        let gutterWidth: CGFloat
-        if let measuredGutterWidth {
-            gutterWidth = measuredGutterWidth
-        } else {
-            gutterWidth = ceil(sourceLabels.map { ($0.label as NSString).size(withAttributes: [.font: lineNumbers.font]).width }.max() ?? 0) + 8
-            measuredGutterWidth = gutterWidth
-        }
+        let gutterWidth = measuredGutterWidth ?? ceil(sourceLabels.map {
+            ($0.label as NSString).size(withAttributes: [.font: lineNumbers.font]).width
+        }.max() ?? 0) + 8
+        measuredGutterWidth = gutterWidth
         let nextSignature = ExcerptLayoutKey(
             width: bounds.width, wrap: wrap, font: resolvedFont.key,
             lineHeight: settings.lineHeightMultiple, gutterWidth: gutterWidth,
@@ -717,10 +602,6 @@ private final class ReadingSetExcerptView: NSView {
 
     var gutterLabels: [String] { lineNumbers.labels.map(\.0) }
 
-    var selfTestCodeState: (String, Bool, Bool) {
-        (codeView.string, codeView.isSelectable, codeView.isEditable)
-    }
-
     var selfTestCodeGeometry: (String, Bool, Bool) {
         (
             sourceLabels.map(\.label).joined(separator: "\n"),
@@ -754,7 +635,7 @@ private final class ReadingSetGutterView: NSView {
 
 @MainActor
 private final class ReadingSetChipView: NSStackView {
-    private let label = NSTextField(labelWithString: "")
+    private let label = NSTextField.label(size: 9.5, weight: .medium)
     private let dashedBorder = CAShapeLayer()
 
     override init(frame frameRect: NSRect) {
@@ -763,8 +644,6 @@ private final class ReadingSetChipView: NSStackView {
         alignment = .centerY
         edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
         wantsLayer = true
-        layer?.cornerRadius = 4
-        label.font = .systemFont(ofSize: 9.5, weight: .medium)
         addArrangedSubview(label)
         dashedBorder.fillColor = NSColor.clear.cgColor
         dashedBorder.lineWidth = 1
@@ -777,15 +656,11 @@ private final class ReadingSetChipView: NSStackView {
     }
 
     func display(
-        _ text: String?,
-        foreground: NSColor,
-        background: NSColor,
-        border: NSColor,
-        dashed: Bool = false
+        _ text: String?, foreground: NSColor, background: NSColor, border: NSColor, dashed: Bool = false
     ) {
         label.stringValue = text ?? ""
         label.textColor = foreground
-        layer?.backgroundColor = background.cgColor
+        paint(background, cornerRadius: 4)
         layer?.borderColor = border.cgColor
         layer?.borderWidth = dashed ? 0 : 1
         dashedBorder.strokeColor = border.cgColor
@@ -797,10 +672,7 @@ private final class ReadingSetChipView: NSStackView {
         super.layout()
         dashedBorder.frame = bounds
         dashedBorder.path = CGPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-            cornerWidth: 4,
-            cornerHeight: 4,
-            transform: nil
+            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil
         )
     }
 }

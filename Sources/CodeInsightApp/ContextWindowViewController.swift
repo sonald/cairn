@@ -755,7 +755,7 @@ final class ContextWindowViewController: NSViewController, NSTableViewDataSource
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { 38 }
 
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
-        ThemedTableRowView(selectionColor: theme.chromeSelectionColor)
+        tableView.themedRow(theme.chromeSelectionColor)
     }
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -820,7 +820,7 @@ final class ContextWindowViewController: NSViewController, NSTableViewDataSource
     var selfTestCandidateSelectionColor: NSColor? {
         guard candidateTable.selectedRow >= 0 else { return nil }
         return (candidateTable.rowView(atRow: candidateTable.selectedRow, makeIfNecessary: true)
-            as? ThemedTableRowView)?.selectionColor
+            as? ThemedRowView)?.selectionColor
     }
 
     func selfTestClickCandidate(_ row: Int) {

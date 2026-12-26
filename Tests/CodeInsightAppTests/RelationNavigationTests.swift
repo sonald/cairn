@@ -1356,14 +1356,14 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     #expect(trailFrame.width > 0 && trailFrame.height >= 24)
     #expect(trailFrame.intersection(contentFrame).isEmpty)
     fixture.controller.trailView.showPopover()
-    #expect(fixture.controller.trailView.isPopoverShown)
+    #expect(fixture.controller.trailView.popover.isShown)
     #expect(Set(fixture.controller.trailView.popoverPaths) == [
         "main.rs", "a.rs",
     ])
-    #expect(fixture.controller.trailView.detailValue.contains("Evidence at navigation"))
-    #expect(fixture.controller.trailView.detailValue.contains("Current evidence"))
-    #expect(!fixture.controller.trailView.detailValue.contains("explanation store"))
-    fixture.controller.trailView.closePopover()
+    #expect(fixture.controller.trailView.detailText.stringValue.contains("Evidence at navigation"))
+    #expect(fixture.controller.trailView.detailText.stringValue.contains("Current evidence"))
+    #expect(!fixture.controller.trailView.detailText.stringValue.contains("explanation store"))
+    fixture.controller.trailView.popover.close()
 
     fixture.controller.relationController.selfTestOpenSelection()
     await pumpRunLoop()
@@ -1418,12 +1418,12 @@ func trailOpensObservedNavigationAsReadingSetWithoutReadingDriftedWorktree()
     await pumpRunLoop()
     fixture.controller.trailView.showPopover()
     #expect(fixture.controller.trailView.selectNode(path: "a.rs"))
-    let button = fixture.controller.trailView.readingSetButtonState
+    let button = fixture.controller.trailView.readingSetButton
     #expect(button.title == "Freeze Path as Reading Set")
-    #expect(button.enabled)
-    #expect(button.label == "Freeze Path as Reading Set")
+    #expect(button.isEnabled)
+    #expect(button.accessibilityLabel() == "Freeze Path as Reading Set")
     let layoutBeforeReadingSet = fixture.controller.selfTestPanelCollapses
-    fixture.controller.trailView.openSelectedNodeAsReadingSet()
+    fixture.controller.trailView.openReadingSet(nil)
 
     guard case .readingSet(let title, let excerpts) =
             fixture.model.tabStrip.activeTab?.content
@@ -1519,14 +1519,14 @@ func semanticTrailKeepsBranchesVisibleAndRestorable() async throws {
     }
     fixture.controller.trailView.showPopover()
     #expect(
-        fixture.controller.trailView.popoverContentView?.bounds.width ?? 0
+        fixture.controller.trailView.popover.contentViewController?.view.bounds.width ?? 0
             >= 790
     )
     #expect(fixture.controller.trailView.popoverPaths == [
         "main.rs", "a.rs", "b.rs",
     ])
     #expect(fixture.controller.trailView.selectNode(path: "a.rs"))
-    #expect(fixture.controller.trailView.detailValue.contains("a.rs"))
+    #expect(fixture.controller.trailView.detailText.stringValue.contains("a.rs"))
     if let directory = ProcessInfo.processInfo.environment[
         "CODEINSIGHT_M10_CAPTURE_DIR"
     ] {
@@ -1538,9 +1538,9 @@ func semanticTrailKeepsBranchesVisibleAndRestorable() async throws {
             var settings = ReaderSettings()
             settings.theme = selection
             fixture.controller.applyReaderSettings(settings)
-            fixture.controller.trailView.popoverContentView?
+            fixture.controller.trailView.popover.contentViewController?.view
                 .layoutSubtreeIfNeeded()
-            if let view = fixture.controller.trailView.popoverContentView {
+            if let view = fixture.controller.trailView.popover.contentViewController?.view {
                 try capturePNG(
                     view,
                     at: URL(fileURLWithPath: directory)
@@ -1549,11 +1549,11 @@ func semanticTrailKeepsBranchesVisibleAndRestorable() async throws {
             }
         }
     }
-    fixture.controller.trailView.restoreSelectedNode()
+    fixture.controller.trailView.restore(nil)
     try #require(await relationTestWaitUntil("trail restore opens a") {
         fixture.model.selectedFile?.standardizedFileURL == a.standardizedFileURL
             && fixture.model.readingTrail.activeNodeID
-                == fixture.controller.trailView.selectedTrailNodeID
+                == fixture.controller.trailView.selectedID
     })
     #expect(fixture.model.readingTrail.edges.count == 2)
 }
@@ -2217,8 +2217,8 @@ func keyboardRelationCommandsFollowTheReaderSelection() async throws {
     )
 
     await fixture.controller.readerController.textView.waitForIdentifierPreparation()
-    fixture.controller.readerController.selfTestActivate(
-        at: byteOffset(of: "target() {}", in: fixture.mainSource)
+    fixture.controller.readerController.textView.activate(
+        atByteOffset: byteOffset(of: "target() {}", in: fixture.mainSource)
     )
     fixture.controller.showRelations(direction: .references)
     try #require(await relationTestWaitUntil("references load from the caret") {
@@ -2257,8 +2257,8 @@ func pinnedContextDoesNotStealRelationCommandTargets() async throws {
     // The Reader caret moves to a call of `second`; the global command must
     // query second, leaving the pinned preview untouched.
     await fixture.controller.readerController.textView.waitForIdentifierPreparation()
-    fixture.controller.readerController.selfTestActivate(
-        at: byteOffset(of: "second();", in: fixture.mainSource)
+    fixture.controller.readerController.textView.activate(
+        atByteOffset: byteOffset(of: "second();", in: fixture.mainSource)
     )
     fixture.controller.showRelations(direction: .references)
     try #require(await relationTestWaitUntil("second references load") {
@@ -2296,8 +2296,8 @@ func openingRelationsInTheNarrowestWindowSqueezesZonesWithoutGrowingIt() async t
     fixture.controller.window?.setContentSize(NSSize(width: 900, height: 600))
     fixture.controller.window?.contentView?.layoutSubtreeIfNeeded()
     await fixture.controller.readerController.textView.waitForIdentifierPreparation()
-    fixture.controller.readerController.selfTestActivate(
-        at: byteOffset(of: "target() {}", in: fixture.mainSource)
+    fixture.controller.readerController.textView.activate(
+        atByteOffset: byteOffset(of: "target() {}", in: fixture.mainSource)
     )
     fixture.controller.showRelations(direction: .references)
     try #require(await relationTestWaitUntil("references loaded") {
@@ -2332,8 +2332,8 @@ func inspectorReplacesTheListInNarrowRightAreaAndRestoresIt() async throws {
             == main.standardizedFileURL
     })
     await fixture.controller.readerController.textView.waitForIdentifierPreparation()
-    fixture.controller.readerController.selfTestActivate(
-        at: byteOffset(of: "target() {}", in: fixture.mainSource)
+    fixture.controller.readerController.textView.activate(
+        atByteOffset: byteOffset(of: "target() {}", in: fixture.mainSource)
     )
     fixture.controller.showRelations(direction: .references)
     try #require(await relationTestWaitUntil("references are loaded") {

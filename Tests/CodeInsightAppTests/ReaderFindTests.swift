@@ -31,14 +31,14 @@ struct ReaderFindTests {
         #expect(state.fieldFrame.maxX <= state.caseFrame.minX)
         #expect(state.caseFrame.maxX <= state.closeFrame.minX)
 
-        fixture.controller.selfTestNavigateFind(by: 1)
-        fixture.controller.selfTestNavigateFind(by: 1)
-        fixture.controller.selfTestNavigateFind(by: 1)
+        fixture.controller.findMatch(by: 1)
+        fixture.controller.findMatch(by: 1)
+        fixture.controller.findMatch(by: 1)
         state = fixture.controller.selfTestFindState
         #expect(state.selectedIndex == 0)
         #expect(state.status == "1 / 3 · wrapped")
 
-        fixture.controller.selfTestNavigateFind(by: 1)
+        fixture.controller.findMatch(by: 1)
         fixture.controller.selfTestSetFind("alpha", caseSensitive: true)
         #expect(await waitForFind { fixture.controller.selfTestFindState.count == 2 })
         state = fixture.controller.selfTestFindState

@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 
 // Set-up shared by the window's views and panels. A call names only what
 // differs from AppKit's own default.
@@ -37,6 +38,8 @@ extension NSView {
         height.map { heightAnchor.constraint(equalToConstant: $0).isActive = true }
     }
 
+    var frameInWindow: NSRect { convert(bounds, to: nil) }
+
     func paint(_ color: NSColor?, cornerRadius: CGFloat? = nil) {
         wantsLayer = true
         layer?.backgroundColor = color?.cgColor
@@ -62,6 +65,10 @@ extension NSStackView {
         if let insets { edgeInsets = insets }
     }
 
+    func removeAll() {
+        for view in arrangedSubviews { view.removeFromSuperview() }
+    }
+
     /// Makes `views` as wide as the stack, less `inset`.
     func stretch(_ views: [NSView], inset: CGFloat = 0) {
         for view in views {
@@ -80,6 +87,87 @@ extension NSTextField {
         if let color { label.textColor = color }
         if let mode { label.lineBreakMode = mode }
         return label
+    }
+}
+
+extension NSScrollView {
+    /// Shows `view` without a background or border of its own.
+    func show(_ view: NSView, vertical: Bool = true, horizontal: Bool = false, autohides: Bool = false) {
+        documentView = view
+        hasVerticalScroller = vertical
+        hasHorizontalScroller = horizontal
+        autohidesScrollers = autohides
+        drawsBackground = false
+    }
+}
+
+extension NSTableView {
+    /// Makes this a one-column list without a header, served by `owner`. The
+    /// rows of a `plain` list span its width and size themselves.
+    func makeList(_ column: String, label: String, owner: NSObject, plain: Bool = true) {
+        let column = NSTableColumn(identifier: .init(column))
+        column.resizingMask = .autoresizingMask
+        addTableColumn(column)
+        headerView = nil
+        if let outline = self as? NSOutlineView {
+            outline.outlineTableColumn = column
+            outline.dataSource = owner as? NSOutlineViewDataSource
+            outline.delegate = owner as? NSOutlineViewDelegate
+        } else {
+            dataSource = owner as? NSTableViewDataSource
+            delegate = owner as? NSTableViewDelegate
+        }
+        if plain {
+            style = .plain
+            rowSizeStyle = .custom
+            intercellSpacing = .zero
+        }
+        setAccessibilityLabel(label)
+    }
+}
+
+/// A row whose selection shows a theme color instead of the system accent.
+final class ThemedRowView: NSTableRowView {
+    var selectionColor: NSColor = .selectedContentBackgroundColor {
+        didSet { needsDisplay = true }
+    }
+
+    override func drawSelection(in dirtyRect: NSRect) {
+        guard selectionHighlightStyle != .none else { return }
+        selectionColor.setFill()
+        bounds.fill()
+    }
+}
+
+extension NSTableView {
+    func themedRow(_ selectionColor: NSColor) -> ThemedRowView {
+        let identifier = NSUserInterfaceItemIdentifier("ThemedRow")
+        let row = makeView(withIdentifier: identifier, owner: nil) as? ThemedRowView ?? ThemedRowView()
+        row.identifier = identifier
+        row.selectionColor = selectionColor
+        return row
+    }
+}
+
+/// Return opens the selection and Escape leaves the list.
+final class KeyboardOutlineView: NSOutlineView {
+    var onReturn: (() -> Void)?
+    var onEscape: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 36, 76: onReturn?()
+        case 53: onEscape?()
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+extension NSMutableAttributedString {
+    func append(_ text: String, _ font: NSFont, _ color: NSColor, _ paragraph: NSParagraphStyle? = nil) {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        attributes[.paragraphStyle] = paragraph
+        append(NSAttributedString(string: text, attributes: attributes))
     }
 }
 
@@ -135,6 +223,16 @@ extension NSMenuItem {
     }
 }
 
+extension NSPopover {
+    /// Holds `view` until a click outside it.
+    convenience init(_ view: NSView) {
+        self.init()
+        behavior = .transient
+        contentViewController = NSViewController()
+        contentViewController?.view = view
+    }
+}
+
 extension NSAlert {
     convenience init(_ message: String, detail: String = "", buttons: String...) {
         self.init()
@@ -157,4 +255,11 @@ extension NSPasteboard {
         general.clearContents()
         general.setString(text, forType: .string)
     }
+}
+
+/// Calls `changed` once, after the next change to any observed state that
+/// `reading` touches. To keep watching, `changed` observes again.
+@MainActor
+func observing(_ reading: () -> Void, changed: @escaping @MainActor () -> Void) {
+    withObservationTracking(reading) { Task { @MainActor in changed() } }
 }

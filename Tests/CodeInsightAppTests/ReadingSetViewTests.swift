@@ -22,7 +22,7 @@ func readingSetDisablesDriftedSourceActionsButKeepsFrozenEvidence() {
         readingSetAvailability: excerpts.map { _ in (false, false) }
     )
 
-    let actions = controller.selfTestReadingSetState.actions
+    let actions = controller.readingSetView.selfTestActionState
     #expect(actions[0][0].2 == false)
     #expect(actions[0][1].2 == false)
     #expect(actions[0][2].2 == true)

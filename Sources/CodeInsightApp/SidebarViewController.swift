@@ -496,12 +496,7 @@ final class SidebarViewController: NSViewController,
         _ outlineView: NSOutlineView,
         rowViewForItem item: Any
     ) -> NSTableRowView? {
-        let identifier = NSUserInterfaceItemIdentifier("ThemeSelectionRow")
-        let row = outlineView.makeView(withIdentifier: identifier, owner: self)
-            as? ThemeSelectionRowView ?? ThemeSelectionRowView()
-        row.identifier = identifier
-        row.selectionColor = theme.chromeSelectionColor
-        return row
+        outlineView.themedRow(theme.chromeSelectionColor)
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {

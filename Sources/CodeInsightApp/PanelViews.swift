@@ -41,60 +41,27 @@ final class PanelChromeView: NSView, NSDraggingSource {
 
     init(id: PanelID, title: String, content: NSView, accessories: [NSButton] = []) {
         self.id = id
-        titleLabel = NSTextField(labelWithString: title)
+        titleLabel = .label(title, size: 11.5, weight: .semibold, truncating: .byTruncatingTail)
         self.accessories = accessories
         super.init(frame: .zero)
-        wantsLayer = true
-        header.wantsLayer = true
-        divider.wantsLayer = true
-        titleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        titleLabel.resists(compression: .defaultLow, hugging: .defaultLow)
         for (button, symbol, help, action) in [
             (moreButton, "ellipsis", localized("panel.options"), #selector(showOptions(_:))),
             (closeButton, "xmark", localized("panel.close"), #selector(closePanel(_:))),
         ] {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)
-            button.isBordered = false
-            button.controlSize = .small
-            button.target = self
-            button.action = action
-            button.toolTip = help
-            button.setAccessibilityLabel(help)
-            button.widthAnchor.constraint(equalToConstant: 20).isActive = true
+            button.configure(symbol: symbol, help: help, bordered: false, small: true, target: self, action: action)
+            button.fix(width: 20)
         }
-        let stack = NSStackView(views: [titleLabel] + accessories + [moreButton, closeButton])
-        stack.orientation = .horizontal
-        stack.spacing = 4
+        let stack = NSStackView(
+            .horizontal, [titleLabel] + accessories + [moreButton, closeButton], spacing: 4,
+            insets: NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 6)
+        )
         stack.setCustomSpacing(8, after: titleLabel)
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 6)
         stack.setHuggingPriority(.defaultLow, for: .horizontal)
-        titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        for view in [header, stack, divider, content] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-        }
-        header.addSubview(stack)
-        addSubview(header)
-        addSubview(divider)
-        addSubview(content)
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: Self.headerHeight),
-            stack.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: header.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: header.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: header.bottomAnchor),
-            divider.topAnchor.constraint(equalTo: header.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-            content.topAnchor.constraint(equalTo: divider.bottomAnchor),
-            content.leadingAnchor.constraint(equalTo: leadingAnchor),
-            content.trailingAnchor.constraint(equalTo: trailingAnchor),
-            content.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
+        header.fill(with: stack)
+        place(header, top: 0, sides: 0, height: Self.headerHeight)
+        place(divider, below: header, sides: 0, height: 1)
+        place(content, below: divider, sides: 0, bottom: 0)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilityLabel(title)
@@ -103,9 +70,9 @@ final class PanelChromeView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func apply(theme: ReaderTheme) {
-        layer?.backgroundColor = theme.chromeColor.cgColor
-        header.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        divider.layer?.backgroundColor = theme.chromeDividerColor.cgColor
+        paint(theme.chromeColor)
+        header.paint(theme.chromeHeaderColor)
+        divider.paint(theme.chromeDividerColor)
         titleLabel.textColor = theme.foregroundColor
         for button in [moreButton, closeButton] + accessories {
             button.contentTintColor = theme.chromeSecondaryColor
@@ -120,24 +87,20 @@ final class PanelChromeView: NSView, NSDraggingSource {
         menu.autoenablesItems = false
         let zone = host.panelLayout.zone(of: id).zone
         let bottom = zone == .bottom
-        for (title, action, enabled) in [
-            (localized("panel.move.left"), #selector(panelMoveLeft(_:)), zone != .left),
-            (localized("panel.move.right"), #selector(panelMoveRight(_:)), zone != .right),
-            (localized("panel.move.bottom"), #selector(panelMoveBottom(_:)), !bottom),
-            (localized(bottom ? "panel.move.leftward" : "panel.move.up"), #selector(panelMoveUp(_:)),
-             host.canShiftPanel(id, by: -1)),
-            (localized(bottom ? "panel.move.rightward" : "panel.move.down"), #selector(panelMoveDown(_:)),
-             host.canShiftPanel(id, by: 1)),
-        ] {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.isEnabled = enabled
-            menu.addItem(item)
+        func item(_ title: String, _ action: Selector, _ enabled: Bool = true) -> NSMenuItem {
+            NSMenuItem(title, action, target: self, enabled: enabled)
         }
-        menu.addItem(.separator())
-        let close = NSMenuItem(title: localized("panel.close"), action: #selector(closePanel(_:)), keyEquivalent: "")
-        close.target = self
-        menu.addItem(close)
+        menu.items = [
+            item(localized("panel.move.left"), #selector(panelMoveLeft(_:)), zone != .left),
+            item(localized("panel.move.right"), #selector(panelMoveRight(_:)), zone != .right),
+            item(localized("panel.move.bottom"), #selector(panelMoveBottom(_:)), !bottom),
+            item(localized(bottom ? "panel.move.leftward" : "panel.move.up"), #selector(panelMoveUp(_:)),
+                 host.canShiftPanel(id, by: -1)),
+            item(localized(bottom ? "panel.move.rightward" : "panel.move.down"), #selector(panelMoveDown(_:)),
+                 host.canShiftPanel(id, by: 1)),
+            .separator(),
+            item(localized("panel.close"), #selector(closePanel(_:))),
+        ]
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
     }
 
@@ -202,7 +165,7 @@ final class PanelZoneView: NSView, NSSplitViewDelegate {
     weak var host: MainWindowController?
     let split = DividerTrackingSplitView()
     private let indicator = NSView()
-    private let dropLabel = NSTextField(labelWithString: localized("panel.drop.here"))
+    private let dropLabel = NSTextField.label(localized("panel.drop.here"), size: 11)
     private var dropIndex = 0
     private var minimumSizeConstraint: NSLayoutConstraint?
     private(set) var panels: [PanelChromeView] = []
@@ -212,34 +175,22 @@ final class PanelZoneView: NSView, NSSplitViewDelegate {
     init(zone: PanelZone) {
         self.zone = zone
         super.init(frame: .zero)
-        wantsLayer = true
         split.isVertical = zone == .bottom
         split.dividerStyle = .thin
         split.delegate = self
         split.onDividerDragEnded = { [weak self] in self?.host?.dividerDragEnded() }
-        split.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(split)
-        indicator.wantsLayer = true
+        fill(with: split)
         indicator.isHidden = true
         addSubview(indicator)
         dropLabel.alignment = .center
-        dropLabel.font = .systemFont(ofSize: 11)
         dropLabel.isHidden = true
-        dropLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(dropLabel)
+        place(dropLabel, centerX: 0, centerY: 0)
         // Soft: a small window squeezes the zone rather than growing.
         let minimum = (sideBySide ? heightAnchor : widthAnchor).constraint(greaterThanOrEqualToConstant: 0)
         minimum.priority = .init(rawValue: 495)
         minimumSizeConstraint = minimum
         NSLayoutConstraint.activate([
-            split.topAnchor.constraint(equalTo: topAnchor),
-            split.bottomAnchor.constraint(equalTo: bottomAnchor),
-            split.leadingAnchor.constraint(equalTo: leadingAnchor),
-            split.trailingAnchor.constraint(equalTo: trailingAnchor),
-            dropLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-            dropLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
-            dropLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -8),
-            minimum,
+            dropLabel.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, constant: -8), minimum,
         ])
         registerForDraggedTypes([panelPasteboardType])
     }
@@ -247,15 +198,14 @@ final class PanelZoneView: NSView, NSSplitViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func apply(theme: ReaderTheme) {
-        layer?.backgroundColor = theme.chromeColor.cgColor
-        indicator.layer?.backgroundColor = theme.accentColor.cgColor
+        paint(theme.chromeColor)
+        indicator.paint(theme.accentColor)
         dropLabel.textColor = theme.chromeSecondaryColor
     }
 
     /// Replaces the stacked panels; callers skip zones whose list is unchanged.
     func setPanels(_ next: [PanelChromeView]) {
         for view in panels where view.superview === split {
-            split.removeArrangedSubview(view)
             view.removeFromSuperview()
         }
         panels = next

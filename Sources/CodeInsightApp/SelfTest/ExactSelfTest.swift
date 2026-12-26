@@ -228,7 +228,7 @@ extension AppDelegate {
         if relationFileVisible, waitUntil(timeout: 10, condition: {
             window.readerController.textView.identifierPreparationState == .ready
         }) {
-            _ = window.readerController.selfTestActivate(at: localReferenceDeclarationOffset)
+            _ = window.readerController.textView.activate(atByteOffset: localReferenceDeclarationOffset)
             pumpRunLoop()
             show(.references, at: localReferenceDeclarationOffset)
         }

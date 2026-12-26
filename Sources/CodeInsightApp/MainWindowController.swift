@@ -1152,7 +1152,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
     func selfTestCloseCommitPicker(compare: Bool) {
-        (compare ? compareCommitPickerPopover : commitPickerPopover)?.selfTestClose()
+        (compare ? compareCommitPickerPopover : commitPickerPopover)?.dismiss()
     }
     func selfTestCommitPickerGeometry(compare: Bool) -> (
         contentHeight: CGFloat,
@@ -2030,8 +2030,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     @discardableResult
     func closeFindBar() -> Bool { readerController.closeFindBar() }
 
-    func findNextMatch() { readerController.findNextMatch() }
-    func findPreviousMatch() { readerController.findPreviousMatch() }
+    func findMatch(by delta: Int) { readerController.findMatch(by: delta) }
 
     var canFindInFile: Bool { readerController.canFindInFile }
     var isShowingSkeleton: Bool { readerController.isShowingSkeleton }
@@ -4388,18 +4387,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard let file else { return nil }
         guard projectPath(for: file) != nil, !model.isDependencyFile(file) else { return model.dependencySource }
         return model.documentSource
-    }
-}
-
-@MainActor
-final class ThemeSelectionRowView: NSTableRowView {
-    var selectionColor: NSColor = .selectedContentBackgroundColor {
-        didSet { needsDisplay = true }
-    }
-
-    override func drawSelection(in dirtyRect: NSRect) {
-        selectionColor.setFill()
-        bounds.fill()
     }
 }
 

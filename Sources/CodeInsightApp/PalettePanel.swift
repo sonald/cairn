@@ -97,14 +97,14 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     private let onOpen: (URL, UInt32?, ContentID?) -> Void
     private let input = NSTextField()
     private let modeLabel = NSTextField(labelWithString: "⌘P")
-    private let tableView = NSTableView()
+    let tableView = NSTableView()
     private let scrollView = NSScrollView()
-    private let emptyLabel = NSTextField(labelWithString: "")
-    private let hintLabel = NSTextField(labelWithString: "")
-    private let footerLabel = NSTextField(labelWithString: "")
+    private let emptyLabel = NSTextField.label(size: 12)
+    private let hintLabel = NSTextField.label(size: 10.5, truncating: .byTruncatingTail)
+    private let footerLabel = NSTextField.label(size: 10.5)
     private var theme: ReaderTheme
-    private var rows: [Row] = []
-    private var selectedIndex: Int? {
+    private(set) var rows: [Row] = []
+    private(set) var selectedIndex: Int? {
         didSet { updatePreview() }
     }
     /// Seek preview: a few lines around the selected location, read from the
@@ -115,7 +115,7 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     private var resultsFullWidth: NSLayoutConstraint?
     private var capturedCommands: [Row] = []
     private weak var ownerWindow: NSWindow?
-    private weak var originalResponder: NSResponder?
+    private(set) weak var originalResponder: NSResponder?
     var restoreFocusForTesting: (() -> Void)?
     var revalidateForTesting: ((NSMenuItem) -> Void)?
     var sendActionForTesting: ((Selector, AnyObject?, NSMenuItem) -> Void)?
@@ -175,12 +175,9 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         theme = ReaderTheme(settings: settings)
         window?.appearance = cairnAppearance(for: theme.variant)
         guard let content = window?.contentView else { return }
-        content.layer?.backgroundColor = theme.backgroundColor.cgColor
+        content.paint(theme.backgroundColor)
         content.layer?.borderColor = theme.chromeDividerColor.cgColor
-        footerLabel.textColor = theme.chromeTertiaryColor
-        hintLabel.textColor = theme.chromeTertiaryColor
-        emptyLabel.textColor = theme.chromeTertiaryColor
-        modeLabel.textColor = theme.chromeTertiaryColor
+        for label in [footerLabel, hintLabel, emptyLabel, modeLabel] { label.textColor = theme.chromeTertiaryColor }
         tableView.backgroundColor = theme.backgroundColor
         previewScroll.backgroundColor = theme.chromeColor
         updatePreview()
@@ -191,8 +188,6 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         guard window?.isVisible == true else { return }
         refreshRows()
     }
-
-    var rowsForTesting: [Row] { rows }
 
     static func prefix(for mode: Mode) -> Character? {
         switch mode {
@@ -207,10 +202,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     /// Seek's prefix legend with the active mode's segment in the accent color,
     /// so switching by typing a prefix is visible where the hint already sits.
     static func modeHint(_ hint: String, active: Mode, theme: ReaderTheme) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: hint, attributes: [
-            .font: NSFont.systemFont(ofSize: 10.5),
-            .foregroundColor: theme.chromeTertiaryColor,
-        ])
+        let text = NSMutableAttributedString()
+        text.append(hint, .systemFont(ofSize: 10.5), theme.chromeTertiaryColor)
         guard let prefix = prefix(for: active) else { return text }
         let ns = hint as NSString
         let start = ns.range(of: "\(prefix) ")
@@ -224,32 +217,13 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         ], range: NSRange(location: start.location, length: end - start.location))
         return text
     }
-    var tableViewForTesting: NSTableView { tableView }
     var emptyMessageForTesting: String { emptyLabel.stringValue }
-    var inputFrameForTesting: NSRect { input.convert(input.bounds, to: nil) }
+    var inputFrameForTesting: NSRect { input.frameInWindow }
     var footerForTesting: String { footerLabel.stringValue }
-    var selectedIndexForTesting: Int? { selectedIndex }
-    var originalResponderForTesting: NSResponder? { originalResponder }
 
     func setQueryForTesting(_ query: String) {
         input.stringValue = query
         refreshRows()
-    }
-
-    func openSelectionForTesting() {
-        openSelection()
-    }
-
-    func prepareForTesting(
-        prefill: String,
-        owner: NSWindow?,
-        commands: [Row]
-    ) {
-        prepare(
-            prefill: prefill,
-            owner: owner,
-            commands: commands
-        )
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -262,16 +236,13 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         guard rows.indices.contains(row) else { return nil }
         let value = rows[row]
         let cell = NSTableCellView()
-        let title = NSTextField(labelWithString: value.title)
-        title.font = .systemFont(ofSize: 12.5, weight: .medium)
-        title.textColor = value.isSelectable
-            ? theme.foregroundColor
-            : theme.chromeTertiaryColor
-        title.lineBreakMode = .byTruncatingMiddle
-        title.translatesAutoresizingMaskIntoConstraints = false
-        cell.addSubview(title)
-
-        title.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
+        let title = NSTextField.label(
+            value.title, size: 12.5, weight: .medium,
+            color: value.isSelectable ? theme.foregroundColor : theme.chromeTertiaryColor,
+            truncating: .byTruncatingMiddle
+        )
+        cell.place(title, centerY: 0)
+        title.resists(compression: .defaultHigh)
         cell.textField = title
         var titleLeading = cell.leadingAnchor
         var titleInset: CGFloat = 12
@@ -281,18 +252,9 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             tag.font = .monospacedSystemFont(ofSize: 9.5, weight: .semibold)
             tag.textColor = colors.text
             tag.alignment = .center
-            tag.wantsLayer = true
-            tag.layer?.backgroundColor = colors.fill.cgColor
-            tag.layer?.cornerRadius = 4
+            tag.paint(colors.fill, cornerRadius: 4)
             tag.identifier = NSUserInterfaceItemIdentifier("PaletteKindTag")
-            tag.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(tag)
-            NSLayoutConstraint.activate([
-                tag.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 12),
-                tag.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-                tag.widthAnchor.constraint(equalToConstant: 22),
-                tag.heightAnchor.constraint(equalToConstant: 16),
-            ])
+            cell.place(tag, leading: 12, centerY: 0, width: 22, height: 16)
             titleLeading = tag.trailingAnchor
             titleInset = 8
         }
@@ -301,10 +263,7 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         case .location(let file, _, _): file.path + " · " + value.detail
         default: value.title
         }
-        NSLayoutConstraint.activate([
-            title.leadingAnchor.constraint(equalTo: titleLeading, constant: titleInset),
-            title.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
+        title.leadingAnchor.constraint(equalTo: titleLeading, constant: titleInset).isActive = true
 
         var trailingAnchor = cell.trailingAnchor
         if !value.shortcut.isEmpty {
@@ -312,28 +271,20 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             shortcut.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
             shortcut.textColor = theme.chromeTertiaryColor
             shortcut.alignment = .right
-            shortcut.setContentCompressionResistancePriority(.required, for: .horizontal)
-            shortcut.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(shortcut)
-            NSLayoutConstraint.activate([
-                shortcut.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-                shortcut.centerYAnchor.constraint(equalTo: title.centerYAnchor),
-            ])
+            shortcut.resists(compression: .required)
+            cell.place(shortcut, trailing: 12, centerY: 0)
             trailingAnchor = shortcut.leadingAnchor
         }
         if !value.detail.isEmpty {
-            let detail = NSTextField(labelWithString: value.detail)
-            detail.font = .systemFont(ofSize: 11)
-            detail.textColor = theme.chromeTertiaryColor
+            let detail = NSTextField.label(
+                value.detail, size: 11, color: theme.chromeTertiaryColor, truncating: .byTruncatingHead
+            )
             detail.alignment = .right
-            detail.lineBreakMode = .byTruncatingHead
-            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            detail.translatesAutoresizingMaskIntoConstraints = false
-            cell.addSubview(detail)
+            detail.resists(compression: .defaultLow)
+            cell.place(detail, centerY: 0)
             NSLayoutConstraint.activate([
                 detail.leadingAnchor.constraint(greaterThanOrEqualTo: title.trailingAnchor, constant: 12),
                 detail.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-                detail.centerYAnchor.constraint(equalTo: title.centerYAnchor),
                 detail.widthAnchor.constraint(lessThanOrEqualTo: cell.widthAnchor, multiplier: 0.5),
             ])
         } else {
@@ -350,15 +301,15 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         _ tableView: NSTableView,
         rowViewForRow row: Int
     ) -> NSTableRowView? {
-        ThemedTableRowView(selectionColor: theme.chromeSelectionColor)
+        tableView.themedRow(theme.chromeSelectionColor)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
-        guard tableView.selectedRow >= 0,
-              rows.indices.contains(tableView.selectedRow),
-              rows[tableView.selectedRow].isSelectable
-        else { return }
-        selectedIndex = tableView.selectedRow
+        if let row = selectable(tableView.selectedRow) { selectedIndex = row }
+    }
+
+    private func selectable(_ row: Int) -> Int? {
+        rows.indices.contains(row) && rows[row].isSelectable ? row : nil
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -390,11 +341,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     @objc private func openClickedRow(_ sender: Any?) {
-        guard tableView.clickedRow >= 0,
-              rows.indices.contains(tableView.clickedRow),
-              rows[tableView.clickedRow].isSelectable
-        else { return }
-        selectedIndex = tableView.clickedRow
+        guard let row = selectable(tableView.clickedRow) else { return }
+        selectedIndex = row
         openSelection()
     }
 
@@ -442,24 +390,17 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         guard shows else { previewText.string = ""; return }
         let lines = lines ?? []
         let text = NSMutableAttributedString()
-        if let status {
-            text.append(NSAttributedString(string: status + "\n", attributes: [
-                .foregroundColor: theme.chromeSecondaryColor,
-                .font: NSFont.systemFont(ofSize: 11),
-            ]))
-        }
+        if let status { text.append(status + "\n", .systemFont(ofSize: 11), theme.chromeSecondaryColor) }
         let width = String(lines.map(\.number).max() ?? 0).count
         for line in lines {
             let number = String(line.number)
             let gutter = String(repeating: " ", count: width - number.count) + number + "  "
-            let row = NSMutableAttributedString(string: gutter, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: theme.chromeTertiaryColor,
-            ])
-            row.append(NSAttributedString(string: line.text + "\n", attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: line.isTarget ? .semibold : .regular),
-                .foregroundColor: line.isTarget ? theme.foregroundColor : theme.chromeSecondaryColor,
-            ]))
+            let row = NSMutableAttributedString()
+            row.append(gutter, .monospacedSystemFont(ofSize: 11, weight: .regular), theme.chromeTertiaryColor)
+            row.append(
+                line.text + "\n", .monospacedSystemFont(ofSize: 11, weight: line.isTarget ? .semibold : .regular),
+                line.isTarget ? theme.foregroundColor : theme.chromeSecondaryColor
+            )
             if line.isTarget {
                 row.addAttribute(.backgroundColor, value: theme.amberSoftColor,
                                  range: NSRange(location: 0, length: row.length))
@@ -529,7 +470,6 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         modeLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
         modeLabel.alignment = .center
         modeLabel.setAccessibilityLabel(localized("panel.palette.shortcut"))
-        modeLabel.translatesAutoresizingMaskIntoConstraints = false
 
         input.placeholderString = localized("panel.palette.open")
         input.font = .monospacedSystemFont(ofSize: 13, weight: .regular)
@@ -538,51 +478,26 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         input.focusRingType = .none
         input.delegate = self
         input.setAccessibilityLabel(localized("panel.palette.quickOpen"))
-        input.translatesAutoresizingMaskIntoConstraints = false
 
         let separator = NSBox()
         separator.boxType = .separator
-        separator.translatesAutoresizingMaskIntoConstraints = false
 
-        let column = NSTableColumn(identifier: .init("PaletteResult"))
-        tableView.addTableColumn(column)
-        tableView.headerView = nil
-        tableView.dataSource = self
-        tableView.delegate = self
+        tableView.makeList("PaletteResult", label: localized("panel.palette.results"), owner: self)
         tableView.target = self
         tableView.doubleAction = #selector(openClickedRow(_:))
         tableView.refusesFirstResponder = true
-        tableView.style = .plain
-        tableView.rowSizeStyle = .custom
         tableView.rowHeight = Self.rowHeight
-        tableView.usesAutomaticRowHeights = false
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.intercellSpacing = .zero
-        tableView.setAccessibilityLabel(localized("panel.palette.results"))
 
-        scrollView.documentView = tableView
-        scrollView.borderType = .noBorder
+        scrollView.show(tableView, vertical: false, autohides: true)
         scrollView.scrollerStyle = .overlay
         scrollView.automaticallyAdjustsContentInsets = false
         scrollView.contentInsets = .init()
-        scrollView.hasHorizontalScroller = false
         scrollView.horizontalScrollElasticity = .none
-        scrollView.autohidesScrollers = true
-        scrollView.drawsBackground = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
 
-        emptyLabel.font = .systemFont(ofSize: 12)
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
         emptyLabel.setAccessibilityLabel(localized("panel.palette.status"))
-
-        hintLabel.font = .systemFont(ofSize: 10.5)
-        hintLabel.lineBreakMode = .byTruncatingTail
-        hintLabel.translatesAutoresizingMaskIntoConstraints = false
-        footerLabel.font = .systemFont(ofSize: 10.5)
         footerLabel.alignment = .right
-        footerLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        footerLabel.resists(compression: .required)
         footerLabel.setAccessibilityLabel(localized("panel.palette.limit"))
-        footerLabel.translatesAutoresizingMaskIntoConstraints = false
 
         previewText.isEditable = false
         previewText.isSelectable = false
@@ -592,60 +507,41 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         // Code keeps its lines: long ones run off the edge instead of wrapping.
         previewText.isHorizontallyResizable = true
         previewText.textContainer?.widthTracksTextView = false
-        previewText.textContainer?.containerSize = NSSize(
-            width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude
-        )
-        previewText.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        let unbounded = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        previewText.textContainer?.containerSize = unbounded
+        previewText.maxSize = unbounded
         previewText.setAccessibilityLabel(localized("panel.palette.preview"))
         previewScroll.documentView = previewText
-        previewScroll.hasVerticalScroller = false
-        previewScroll.drawsBackground = true
-        previewScroll.borderType = .noBorder
         previewScroll.wantsLayer = true
         previewScroll.layer?.cornerRadius = 6
         previewScroll.isHidden = true
-        previewScroll.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [modeLabel, input, separator, scrollView, emptyLabel, hintLabel, footerLabel, previewScroll] {
-            content.addSubview(view)
-        }
+        content.place(modeLabel, trailing: 20, width: 44)
+        content.place(input, top: 11, leading: 20, height: 22)
+        content.place(separator, top: 44, sides: 0, height: 1)
+        content.place(scrollView, below: separator, top: 8, leading: 8)
+        content.place(emptyLabel)
+        content.place(hintLabel, leading: 20, bottom: 8, height: 16)
+        content.place(footerLabel, trailing: 20)
+        content.place(previewScroll, below: separator, top: 8, trailing: 8)
         resultsFullWidth = scrollView.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8)
         resultsBesidePreview = scrollView.trailingAnchor.constraint(equalTo: previewScroll.leadingAnchor, constant: -8)
         resultsFullWidth?.isActive = true
         NSLayoutConstraint.activate([
-            previewScroll.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 8),
             previewScroll.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -8),
-            previewScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
             previewScroll.widthAnchor.constraint(equalTo: content.widthAnchor, multiplier: 0.42),
-        ])
-        NSLayoutConstraint.activate([
-            input.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            input.topAnchor.constraint(equalTo: content.topAnchor, constant: 11),
-            input.heightAnchor.constraint(equalToConstant: 22),
             input.trailingAnchor.constraint(equalTo: modeLabel.leadingAnchor, constant: -12),
-            modeLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             modeLabel.centerYAnchor.constraint(equalTo: input.centerYAnchor),
-            modeLabel.widthAnchor.constraint(equalToConstant: 44),
-            separator.topAnchor.constraint(equalTo: content.topAnchor, constant: 44),
-            separator.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            scrollView.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: 8),
-            scrollView.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
             scrollView.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -8),
             emptyLabel.leadingAnchor.constraint(equalTo: input.leadingAnchor),
             emptyLabel.trailingAnchor.constraint(equalTo: input.trailingAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
-            hintLabel.leadingAnchor.constraint(equalTo: input.leadingAnchor),
             hintLabel.trailingAnchor.constraint(lessThanOrEqualTo: footerLabel.leadingAnchor, constant: -8),
-            hintLabel.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
-            hintLabel.heightAnchor.constraint(equalToConstant: 16),
-            footerLabel.trailingAnchor.constraint(equalTo: modeLabel.trailingAnchor),
             footerLabel.centerYAnchor.constraint(equalTo: hintLabel.centerYAnchor),
         ])
     }
 
-    private func prepare(
+    func prepare(
         prefill: String,
         owner: NSWindow?,
         commands: [Row]
@@ -669,86 +565,55 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private func refreshRows() {
-        let parsed = Mode.parse(input.stringValue)
-        modeLabel.stringValue = switch parsed.mode {
-        case .file: "⌘P"
-        case .command: "⇧⌘P"
-        case .currentSymbol: "@"
-        case .projectSymbol: "⌘T"
-        case .line: "⌘L"
+        let (mode, query) = Mode.parse(input.stringValue)
+        let (shortcut, prompt) = switch mode {
+        case .file: ("⌘P", localized("panel.palette.open"))
+        case .command: ("⇧⌘P", localized("panel.palette.command"))
+        case .currentSymbol: ("@", localized("panel.palette.fileSymbol"))
+        case .projectSymbol: ("⌘T", localized("panel.palette.projectSymbol"))
+        case .line: ("⌘L", localized("panel.palette.line"))
         }
-        input.placeholderString = switch parsed.mode {
-        case .file: localized("panel.palette.open")
-        case .command: localized("panel.palette.command")
-        case .currentSymbol: localized("panel.palette.fileSymbol")
-        case .projectSymbol: localized("panel.palette.projectSymbol")
-        case .line: localized("panel.palette.line")
-        }
-        hintLabel.attributedStringValue = Self.modeHint(
-            localized("panel.palette.hint"), active: parsed.mode, theme: theme
-        )
-        switch parsed.mode {
+        modeLabel.stringValue = shortcut
+        input.placeholderString = prompt
+        hintLabel.attributedStringValue = Self.modeHint(localized("panel.palette.hint"), active: mode, theme: theme)
+        if mode != .projectSymbol || query.isEmpty { symbolModel.reset() }
+        switch mode {
         case .file:
-            symbolModel.reset()
-            install(Self.fileRows(
-                query: parsed.query,
-                tree: appModel.fileTree,
-                tabs: appModel.tabStrip.tabs.compactMap(\.fileURL)
-            ), emptyMessage: appModel.fileTree == nil ? localized("panel.palette.noProject") : localized("panel.palette.noFiles"))
+            let tabs = appModel.tabStrip.tabs.compactMap(\.fileURL)
+            install(
+                Self.fileRows(query: query, tree: appModel.fileTree, tabs: tabs),
+                emptyMessage: appModel.fileTree == nil
+                    ? localized("panel.palette.noProject") : localized("panel.palette.noFiles")
+            )
         case .command:
-            symbolModel.reset()
-            install(Self.filterCommandRows(capturedCommands, query: parsed.query),
-                    emptyMessage: localized("panel.palette.noCommands"))
-        case .currentSymbol:
-            symbolModel.reset()
-            guard let document = appModel.tabStrip.activeDocument,
-                  let file = appModel.selectedFile
-            else {
+            install(Self.filterCommandRows(capturedCommands, query: query), emptyMessage: localized("panel.palette.noCommands"))
+        case .currentSymbol, .line:
+            guard let document = appModel.tabStrip.activeDocument, let file = appModel.selectedFile else {
                 install([], emptyMessage: fileModeUnavailableMessage)
                 return
             }
-            install(Self.currentSymbolRows(
-                query: parsed.query,
-                document: document,
-                file: file
-            ), emptyMessage: parsed.query.isEmpty
-                ? localized("panel.palette.enterSymbol")
-                : localized("panel.palette.noSymbols"))
+            if mode == .line {
+                let result = Self.lineRows(query: query, document: document, file: file)
+                install(result.rows, emptyMessage: result.message)
+            } else {
+                install(
+                    Self.currentSymbolRows(query: query, document: document, file: file),
+                    emptyMessage: query.isEmpty
+                        ? localized("panel.palette.enterSymbol") : localized("panel.palette.noSymbols")
+                )
+            }
         case .projectSymbol:
-            guard !parsed.query.isEmpty else {
-                symbolModel.reset()
+            guard !query.isEmpty else {
                 install([], emptyMessage: localized("panel.palette.enterProjectSymbol"))
                 return
             }
             let sessions = appModel.querySessions
             if sessions.isEmpty {
-                symbolModel.updateQuery(
-                    parsed.query,
-                    projectState: appModel.projectState,
-                    currentPath: selectedProjectPath
-                )
+                symbolModel.updateQuery(query, projectState: appModel.projectState, currentPath: selectedProjectPath)
             } else {
-                symbolModel.updateQuery(
-                    parsed.query,
-                    sessions: sessions,
-                    currentPath: selectedProjectPath
-                )
+                symbolModel.updateQuery(query, sessions: sessions, currentPath: selectedProjectPath)
             }
             installProjectSymbolRows()
-        case .line:
-            symbolModel.reset()
-            guard let document = appModel.tabStrip.activeDocument,
-                  let file = appModel.selectedFile
-            else {
-                install([], emptyMessage: fileModeUnavailableMessage)
-                return
-            }
-            let result = Self.lineRows(
-                query: parsed.query,
-                document: document,
-                file: file
-            )
-            install(result.rows, emptyMessage: result.message)
         }
     }
 
@@ -792,9 +657,7 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private func install(_ candidates: [Row], emptyMessage: String) {
-        let previousIdentity = selectedIndex.flatMap {
-            rows.indices.contains($0) ? rows[$0].identity : nil
-        }
+        let previousIdentity = selectedIndex.map { rows[$0].identity }
         let total = candidates.count
         rows = Array(candidates.prefix(Self.resultLimit))
         emptyLabel.stringValue = rows.isEmpty ? emptyMessage : ""
@@ -809,12 +672,12 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         } ?? rows.firstIndex(where: \.isSelectable)
         tableView.reloadData()
         positionPanel()
-        if let selectedIndex {
-            tableView.selectRowIndexes([selectedIndex], byExtendingSelection: false)
-            tableView.scrollRowToVisible(selectedIndex)
-        } else {
-            tableView.deselectAll(nil)
-        }
+        if let selectedIndex { showSelection(selectedIndex) } else { tableView.deselectAll(nil) }
+    }
+
+    private func showSelection(_ row: Int) {
+        tableView.selectRowIndexes([row], byExtendingSelection: false)
+        tableView.scrollRowToVisible(row)
     }
 
     /// Screen coordinates; resizing results keeps the input's top edge fixed.
@@ -866,26 +729,16 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private func moveSelection(by delta: Int) {
+        // `install` selects a row whenever one can be selected.
         let selectable = rows.indices.filter { rows[$0].isSelectable }
-        guard !selectable.isEmpty else { return }
-        guard let selectedIndex,
-              let position = selectable.firstIndex(of: selectedIndex)
-        else {
-            self.selectedIndex = delta < 0 ? selectable.last : selectable.first
-            return
-        }
-        self.selectedIndex = selectable[
-            (position + delta + selectable.count) % selectable.count
-        ]
-        tableView.selectRowIndexes([self.selectedIndex!], byExtendingSelection: false)
-        tableView.scrollRowToVisible(self.selectedIndex!)
+        guard let position = selectable.firstIndex(where: { $0 == selectedIndex }) else { return }
+        let row = selectable[(position + delta + selectable.count) % selectable.count]
+        selectedIndex = row
+        showSelection(row)
     }
 
-    private func openSelection() {
-        guard let selectedIndex,
-              rows.indices.contains(selectedIndex),
-              let payload = rows[selectedIndex].payload
-        else { return }
+    func openSelection() {
+        guard let selectedIndex, let payload = rows[selectedIndex].payload else { return }
         switch payload {
         case .file(let file):
             dismiss()
@@ -900,19 +753,12 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
 
     private func execute(_ item: NSMenuItem) {
         dismiss()
-        if let revalidateForTesting {
-            revalidateForTesting(item)
-        } else {
-            item.menu?.update()
-        }
-        guard !item.isHidden,
-              item.action != nil,
-              item.isEnabled
-        else { return }
+        if let revalidateForTesting { revalidateForTesting(item) } else { item.menu?.update() }
+        guard !item.isHidden, item.isEnabled, let action = item.action else { return }
         if let sendActionForTesting {
-            sendActionForTesting(item.action!, item.target, item)
+            sendActionForTesting(action, item.target, item)
         } else {
-            NSApp.sendAction(item.action!, to: item.target, from: item)
+            NSApp.sendAction(action, to: item.target, from: item)
         }
     }
 
@@ -943,17 +789,13 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private func observeSymbolModel() {
-        withObservationTracking {
+        observing {
             _ = symbolModel.rows
             _ = symbolModel.selectedIndex
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if Mode.parse(self.input.stringValue).mode == .projectSymbol {
-                    self.installProjectSymbolRows()
-                }
-                self.observeSymbolModel()
-            }
+        } changed: { [weak self] in
+            guard let self else { return }
+            if Mode.parse(input.stringValue).mode == .projectSymbol { installProjectSymbolRows() }
+            observeSymbolModel()
         }
     }
 
@@ -969,57 +811,44 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             let file: URL
             let standardized: URL
             let path: String
-            let sortKey: (Int, String)
+            let parents: ArraySlice<Substring>
         }
         let root = tree.root.resolvingSymlinksInPath()
         let entries = flatten(tree.children).map { file in
             let path = relativePath(file, resolvedRoot: root)
             return Entry(
-                file: file,
-                standardized: file.standardizedFileURL,
-                path: path,
-                sortKey: fileSortKey(path)
+                file: file, standardized: file.standardizedFileURL, path: path,
+                parents: path.split(separator: "/").dropLast()
             )
         }
-        let relative = Dictionary(uniqueKeysWithValues: entries.map {
-            ($0.standardized, $0.path)
-        })
-        let ordered: [Entry]
+        var open: [Entry] = []
+        var others = entries
         if query.isEmpty {
-            let byURL = Dictionary(uniqueKeysWithValues: entries.map { ($0.standardized, $0) })
-            var seen: Set<URL> = []
-            let open = tabs.map(\.standardizedFileURL).compactMap { url -> Entry? in
-                guard let entry = byURL[url], seen.insert(url).inserted else { return nil }
-                // Rows built from tabs carry the standardized URL.
-                return Entry(file: url, standardized: url, path: entry.path, sortKey: entry.sortKey)
-            }
-            let remaining = entries.filter {
-                seen.insert($0.standardized).inserted
-            }.map {
-                Entry(file: $0.standardized, standardized: $0.standardized, path: $0.path, sortKey: $0.sortKey)
-            }.sorted { $0.sortKey < $1.sortKey }
-            ordered = open + remaining
+            var closed = Dictionary(entries.map { ($0.standardized, $0) }) { first, _ in first }
+            open = tabs.compactMap { closed.removeValue(forKey: $0.standardizedFileURL) }
+            others.removeAll { closed[$0.standardized] == nil }
         } else {
-            ordered = entries.filter { contains($0.path, query: query) }
-                .map { ($0, hasPrefix($0.file.lastPathComponent, query: query)) }
-                .sorted {
-                    if $0.1 != $1.1 { return $0.1 }
-                    return $0.0.sortKey < $1.0.sortKey
-                }
-                .map(\.0)
+            others.removeAll { !contains($0.path, query: query) }
         }
-        let disambiguation = parentDisambiguation(
-            ordered.map(\.standardized),
-            relativePaths: relative
-        )
+        let ordered = open + others
+            .map { ($0, (rank($0.file.lastPathComponent, query: query), $0.parents.count, $0.path)) }
+            .sorted { $0.1 < $1.1 }
+            .map(\.0)
+        // Files that share a name show as much of their directory as tells them apart.
+        let namesakes = Dictionary(grouping: ordered, by: \.standardized.lastPathComponent)
         return ordered.map { entry in
-            Row(
+            let parents = entry.parents
+            let siblings = namesakes[entry.standardized.lastPathComponent] ?? []
+            let depth = siblings.count < 2 ? nil : (1...max(1, parents.count)).first { depth in
+                siblings.count { $0.parents.suffix(depth) == parents.suffix(depth) } == 1
+            }
+            let directory = parents.suffix(depth ?? parents.count)
+            return Row(
                 title: entry.file.lastPathComponent,
-                detail: disambiguation[entry.standardized]
-                    ?? parentPath(entry.path),
+                detail: directory.isEmpty ? "./" : directory.joined(separator: "/") + "/",
                 shortcut: "",
                 identity: "file:\(entry.standardized.path)",
-                payload: .file(entry.file)
+                payload: .file(query.isEmpty ? entry.standardized : entry.file)
             )
         }
     }
@@ -1030,22 +859,15 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         file: URL
     ) -> [Row] {
         guard !query.isEmpty else { return [] }
-        let kindOrder: [OutlineKind: Int] = Dictionary(uniqueKeysWithValues: [
-            OutlineKind.mod, .trait, .impl, .struct, .class, .enum, .typeAlias,
-            .const, .static, .fn, .method,
-        ].enumerated().map { ($0.element, $0.offset) })
+        let kindOrder: [OutlineKind] = [
+            .mod, .trait, .impl, .struct, .class, .enum, .typeAlias, .const, .static, .fn, .method,
+        ]
+        func order(_ facet: OutlineFacet) -> (Int, Int, String, UInt32) {
+            (rank(facet.name, query: query), kindOrder.firstIndex(of: facet.kind) ?? .max, facet.name, facet.range.lowerBound)
+        }
         return document.outlineFacets.filter {
             contains($0.name, query: query)
-        }.sorted { lhs, rhs in
-            let lhsPrefix = hasPrefix(lhs.name, query: query)
-            let rhsPrefix = hasPrefix(rhs.name, query: query)
-            if lhsPrefix != rhsPrefix { return lhsPrefix }
-            let lhsKind = kindOrder[lhs.kind] ?? .max
-            let rhsKind = kindOrder[rhs.kind] ?? .max
-            if lhsKind != rhsKind { return lhsKind < rhsKind }
-            if lhs.name != rhs.name { return lhs.name < rhs.name }
-            return lhs.range.lowerBound < rhs.range.lowerBound
-        }.map { facet in
+        }.sorted { order($0) < order($1) }.map { facet in
             let line = document.lineTable.lineColumn(at: facet.nameRange.lowerBound)?.line
             return Row(
                 title: facet.name,
@@ -1069,19 +891,14 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         }
         let last = document.lineTable.lineStarts.count
         let line = min(requested, last)
-        let detail = requested > last
-            ? localizedFormat("panel.palette.pastEnd", Int64(requested), Int64(last))
-            : localizedFormat("panel.palette.lineNumber", Int64(line))
         return ([Row(
             title: localizedFormat("panel.palette.goToLine", Int64(line)),
-            detail: detail,
+            detail: requested > last
+                ? localizedFormat("panel.palette.pastEnd", Int64(requested), Int64(last))
+                : localizedFormat("panel.palette.lineNumber", Int64(line)),
             shortcut: "↩",
             identity: "line:\(line)",
-            payload: .location(
-                file,
-                document.lineTable.lineStarts[line - 1],
-                expectedContentID: nil
-            )
+            payload: .location(file, document.lineTable.lineStarts[line - 1], expectedContentID: nil)
         )], "")
     }
 
@@ -1089,29 +906,18 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         guard let menu else { return [] }
         var result: [Row] = []
         collectCommands(in: menu, path: [], into: &result)
-        return result.sorted {
-            let lhsDepth = $0.title.components(separatedBy: " ▸ ").count
-            let rhsDepth = $1.title.components(separatedBy: " ▸ ").count
-            if lhsDepth != rhsDepth { return lhsDepth < rhsDepth }
-            return $0.title < $1.title
-        }
+        return result.sorted { commandOrder($0) < commandOrder($1) }
     }
 
     static func filterCommandRows(_ rows: [Row], query: String) -> [Row] {
         guard !query.isEmpty else { return rows }
-        return rows.filter {
-            contains($0.title, query: query)
-        }.sorted {
-            let lhsLeaf = $0.title.components(separatedBy: " ▸ ").last ?? $0.title
-            let rhsLeaf = $1.title.components(separatedBy: " ▸ ").last ?? $1.title
-            let lhsPrefix = hasPrefix(lhsLeaf, query: query)
-            let rhsPrefix = hasPrefix(rhsLeaf, query: query)
-            if lhsPrefix != rhsPrefix { return lhsPrefix }
-            let lhsDepth = $0.title.components(separatedBy: " ▸ ").count
-            let rhsDepth = $1.title.components(separatedBy: " ▸ ").count
-            if lhsDepth != rhsDepth { return lhsDepth < rhsDepth }
-            return $0.title < $1.title
-        }
+        return rows.filter { contains($0.title, query: query) }
+            .sorted { commandOrder($0, query: query) < commandOrder($1, query: query) }
+    }
+
+    private static func commandOrder(_ row: Row, query: String = "") -> (Int, Int, String) {
+        let path = row.title.components(separatedBy: " ▸ ")
+        return (rank(path.last ?? row.title, query: query), path.count, row.title)
     }
 
     private static func collectCommands(
@@ -1180,82 +986,15 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             .joined(separator: "/")
     }
 
-    private static func fileSortKey(_ path: String) -> (Int, String) {
-        (path.split(separator: "/").count, path)
-    }
-
-    private static func parentPath(_ relativePath: String) -> String {
-        let parent = relativePath.split(separator: "/").dropLast()
-        return parent.isEmpty ? "./" : parent.joined(separator: "/") + "/"
-    }
-
-    private static func parentDisambiguation(
-        _ files: [URL],
-        relativePaths: [URL: String]
-    ) -> [URL: String] {
-        var result: [URL: String] = [:]
-        for group in Dictionary(grouping: files, by: \.lastPathComponent).values {
-            guard group.count > 1 else { continue }
-            let parents = group.map { file in
-                relativePaths[file.standardizedFileURL]!
-                    .split(separator: "/").dropLast().map(String.init)
-            }
-            for (index, file) in group.enumerated() {
-                if parents[index].isEmpty {
-                    result[file.standardizedFileURL] = "./"
-                    continue
-                }
-                for depth in 1...parents[index].count {
-                    let suffix = parents[index].suffix(depth).joined(separator: "/")
-                    let unique = parents.indices.filter { other in
-                        parents[other].suffix(depth).joined(separator: "/") == suffix
-                    }.count == 1
-                    if unique || depth == parents[index].count {
-                        result[file.standardizedFileURL] = suffix + "/"
-                        break
-                    }
-                }
-            }
-        }
-        return result
-    }
-
     private static func contains(_ value: String, query: String) -> Bool {
         guard !query.isEmpty else { return true }
-        return ((try? literalRanges(
-            Array(query.utf8),
-            in: Array(value.utf8),
-            caseSensitive: false,
-            maximumMatches: 1
-        )) ?? []).isEmpty == false
+        return (try? literalRanges(
+            Array(query.utf8), in: Array(value.utf8), caseSensitive: false, maximumMatches: 1
+        ))?.isEmpty == false
     }
 
-    private static func hasPrefix(_ value: String, query: String) -> Bool {
-        let value = Array(value.utf8)
-        let query = Array(query.utf8)
-        guard query.count <= value.count else { return false }
-        return query.indices.allSatisfy {
-            asciiFold(value[$0]) == asciiFold(query[$0])
-        }
-    }
-}
-
-/// A table row whose selection uses a theme color instead of the system accent.
-final class ThemedTableRowView: NSTableRowView {
-    let selectionColor: NSColor
-
-    init(selectionColor: NSColor) {
-        self.selectionColor = selectionColor
-        super.init(frame: .zero)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func drawSelection(in dirtyRect: NSRect) {
-        guard selectionHighlightStyle != .none else { return }
-        selectionColor.setFill()
-        bounds.fill()
+    /// Names that start with the query sort ahead of those that only contain it.
+    private static func rank(_ name: String, query: String) -> Int {
+        name.utf8.starts(with: query.utf8) { asciiFold($0) == asciiFold($1) } ? 0 : 1
     }
 }

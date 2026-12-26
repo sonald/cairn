@@ -100,7 +100,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     second.showWindow(nil)
     second.openFileForSelfTest(root.appendingPathComponent("main.rs"))
     try #require(await waitForLigatureSurface { second.readerController.displayedBytes == Array(source.utf8) })
-    #expect(second.readerController.selfTestFontName(at: 0) == "Menlo-Regular")
+    #expect(second.readerController.textView.font(atByteOffset: 0)?.fontName == "Menlo-Regular")
     let secondContent = try #require(second.window?.contentView)
     let secondText = try #require(ligatureTextViews(secondContent).first { $0.string == source })
     #expect(secondText.textStorage?.attribute(.ligature, at: 0, effectiveRange: nil) as? Int == 0)

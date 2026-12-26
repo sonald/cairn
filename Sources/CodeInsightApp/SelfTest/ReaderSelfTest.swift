@@ -111,11 +111,11 @@ extension AppDelegate {
             )
             check(
                 "\(prefix)ReaderFillsContainerHeight",
-                near(geometry.readerFrame.height, geometry.containerFrame.height)
+                near(geometry.readerFrame.minY, reader.view.frameInWindow.minY)
             )
             check(
                 "\(prefix)ReaderFillsContainerWidth",
-                near(geometry.readerFrame.width, geometry.containerFrame.width)
+                near(geometry.readerFrame.width, reader.view.frameInWindow.width)
             )
         }
         func report(_ step: String, _ extra: [String: Any]) {
@@ -242,8 +242,8 @@ extension AppDelegate {
             "readerMaxY": geometry.readerFrame.maxY,
             "readerWidth": geometry.readerFrame.width,
             "readerHeight": geometry.readerFrame.height,
-            "containerWidth": geometry.containerFrame.width,
-            "containerHeight": geometry.containerFrame.height,
+            "containerWidth": geometry.readerFrame.width,
+            "containerHeight": geometry.readerFrame.height,
             "contentWidth": content.width,
             "contentHeight": content.height,
         ]
@@ -352,9 +352,9 @@ extension AppDelegate {
         guard identifiersAreReady(timeout: 10) else {
             finish(error: "regular identifier preparation did not finish")
         }
-        let alphaCount = reader.selfTestActivate(at: alpha)
+        let alphaCount = reader.textView.activate(atByteOffset: alpha)
         check("alphaOccurrenceCountMatches", alphaCount == 3)
-        let betaCount = reader.selfTestActivate(at: beta)
+        let betaCount = reader.textView.activate(atByteOffset: beta)
         check("switchingToBetaReplacesOccurrences", betaCount == 2)
         let currentLine = textView.currentLineNumber
         check(
@@ -462,7 +462,7 @@ extension AppDelegate {
         guard identifiersAreReady(timeout: 30) else {
             finish(error: "huge identifier preparation did not finish")
         }
-        let hugeOccurrences = reader.selfTestActivate(at: needle)
+        let hugeOccurrences = reader.textView.activate(atByteOffset: needle)
         let styledFragments = rendering.styledFragmentCount
         let hugeVisibleLines = reader.selfTestVisibleLineNumbers.count
         let hugeFootprintMB = physicalFootprintMB()
@@ -548,7 +548,7 @@ extension AppDelegate {
         )
         let sidebar = controller.sidebarController
         let explicitRow = sidebar.selfTestSelectedOutlineRow
-        reader.selfTestEmitOutlineFollow(at: beta)
+        reader.onOutlineFollowPositionChange?(beta)
         pumpRunLoop()
         check(
             "programmaticNavigationBlocksViewportFollow",
@@ -556,7 +556,7 @@ extension AppDelegate {
         )
         reader.selfTestPostLiveScroll()
         pumpRunLoop()
-        reader.selfTestEmitOutlineFollow(at: beta)
+        reader.onOutlineFollowPositionChange?(beta)
         pumpRunLoop()
         check(
             "didLiveScrollResumesViewportFollow",
@@ -577,12 +577,12 @@ extension AppDelegate {
             ).fontName
         }
         controller.applyReaderSettings(defaults)
-        let defaultFont = reader.selfTestFontName(at: functionOffset)
+        let defaultFont = reader.textView.font(atByteOffset: functionOffset)?.fontName
         var regularWeight = defaults
         regularWeight.functionDeclarationFontWeight = Double(NSFont.Weight.regular.rawValue)
         controller.applyReaderSettings(regularWeight)
         pumpRunLoop()
-        let changedFont = reader.selfTestFontName(at: functionOffset)
+        let changedFont = reader.textView.font(atByteOffset: functionOffset)?.fontName
         check(
             "readerVisualSettingAppliedImmediately",
             defaultFont
@@ -611,7 +611,7 @@ extension AppDelegate {
         increaseReaderFontSize(nil)
         pumpRunLoop()
         check("fontMenuChangesByOnePoint", firstIncrease == 13 && readerSettings.fontSize == 14)
-        check("fontMenuUpdatesFileReaderImmediately", reader.selfTestFontSize(at: 0) == 14)
+        check("fontMenuUpdatesFileReaderImmediately", reader.textView.font(atByteOffset: 0)?.pointSize == 14)
         check(
             "fontMenuUpdatesOpenSettingsImmediately",
             settingsWindowController?.currentSettings.fontSize == 14

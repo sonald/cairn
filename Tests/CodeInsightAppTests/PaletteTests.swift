@@ -22,7 +22,7 @@ struct PaletteTests {
         let panel = PalettePanel(appModel: AppModel(), settings: ReaderSettings(), onOpen: { _, _, _ in })
         defer { panel.close(); owner.close() }
         let item = NSMenuItem(title: "Check", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "")
-        panel.prepareForTesting(prefill: ">", owner: owner, commands: [
+        panel.prepare(prefill: ">", owner: owner, commands: [
             PalettePanel.Row(title: "Check", detail: "", shortcut: "", identity: "check", payload: .command(item))
         ])
         var invoked = false
@@ -32,7 +32,7 @@ struct PaletteTests {
             #expect(owner.firstResponder === responder)
             #expect(panel?.window?.isVisible == false)
         }
-        panel.openSelectionForTesting()
+        panel.openSelection()
         #expect(invoked)
     }
 
@@ -185,24 +185,24 @@ struct PaletteTests {
             panel.close()
         }
 
-        panel.prepareForTesting(
+        panel.prepare(
             prefill: ">",
             owner: nil,
             commands: commands
         )
-        #expect(panel.rowsForTesting.count == 20)
+        #expect(panel.rows.count == 20)
         #expect(panel.footerForTesting == "5 more results")
-        #expect(panel.originalResponderForTesting == nil)
+        #expect(panel.originalResponder == nil)
         let manyFrame = panel.window!.frame
         let inputTop = panel.inputFrameForTesting.maxY + manyFrame.minY
-        let table = panel.tableViewForTesting
+        let table = panel.tableView
         let scroll = table.enclosingScrollView!
         #expect(scroll.hasVerticalScroller)
         #expect(scroll.documentVisibleRect.height < table.rect(ofRow: 19).maxY)
         // Always-visible system scrollers must not take space from one result.
         scroll.scrollerStyle = .legacy
         panel.setQueryForTesting("> Item 05")
-        #expect(panel.rowsForTesting.map(\.title) == ["Go ▸ Item 05"])
+        #expect(panel.rows.map(\.title) == ["Go ▸ Item 05"])
         #expect(panel.window!.frame.maxY == manyFrame.maxY)
         #expect(panel.inputFrameForTesting.maxY + panel.window!.frame.minY == inputTop)
         #expect(scroll.hasVerticalScroller == false)
@@ -210,19 +210,19 @@ struct PaletteTests {
         #expect(table.rect(ofRow: 0).height >= 30)
         #expect(table.rect(ofRow: 0).width == scroll.contentSize.width)
         panel.setQueryForTesting("> unavailable-command")
-        #expect(panel.rowsForTesting.isEmpty)
+        #expect(panel.rows.isEmpty)
         #expect(panel.emptyMessageForTesting == "No commands found")
-        #expect(panel.selectedIndexForTesting == nil)
+        #expect(panel.selectedIndex == nil)
         #expect(scroll.isHidden)
         #expect(scroll.hasVerticalScroller == false)
         #expect(panel.window!.frame.maxY == manyFrame.maxY)
         panel.setQueryForTesting("> Item 05")
         panel.setQueryForTesting("> Item")
-        #expect(panel.selectedIndexForTesting == 5)
+        #expect(panel.selectedIndex == 5)
         panel.setQueryForTesting("> Item 12")
-        #expect(panel.selectedIndexForTesting == 0)
+        #expect(panel.selectedIndex == 0)
 
-        panel.openSelectionForTesting()
+        panel.openSelection()
         #expect(sentActionCount == 1)
         #expect(sentTargetMatches)
         #expect(sentTitle == "Item 12")
@@ -309,8 +309,8 @@ struct PaletteTests {
         defer { panel.close() }
         panel.show(prefill: "#shared", relativeTo: nil)
         #expect(await waitUntil {
-            panel.rowsForTesting.count == 3
-                && panel.rowsForTesting.allSatisfy { $0.title == "shared" }
+            panel.rows.count == 3
+                && panel.rows.allSatisfy { $0.title == "shared" }
         })
     }
 
@@ -399,8 +399,8 @@ func seekPreviewShowsLinesAroundALocationAndHidesOtherwise() throws {
         PalettePanel.Row(title: "stale", detail: "lib.rs:10", shortcut: "", identity: "c",
                          payload: .location(file, offset, expectedContentID: ContentID.sha256(of: Data("old".utf8)))),
     ]
-    panel.prepareForTesting(prefill: ">", owner: nil, commands: rows)
-    let table = panel.tableViewForTesting
+    panel.prepare(prefill: ">", owner: nil, commands: rows)
+    let table = panel.tableView
     table.selectRowIndexes([0], byExtendingSelection: false)
 
     let preview = panel.selfTestPreview

@@ -18,11 +18,11 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     private let regexButton = NSButton()
     private let textScopeButton = NSButton()
     private let chips = QueryChipRow()
-    private let errorLabel = NSTextField(labelWithString: "")
-    private let outlineView = QueryOutlineView()
+    private let errorLabel = NSTextField.label(size: 11.5)
+    private let outlineView = KeyboardOutlineView()
     private let scrollView = NSScrollView()
-    private let placeholderLabel = NSTextField(labelWithString: "")
-    private let statusLabel = NSTextField(labelWithString: "")
+    private let placeholderLabel = NSTextField.label(size: 12, truncating: .byWordWrapping)
+    private let statusLabel = NSTextField.label(size: 11.5, truncating: .byTruncatingTail)
     private let coverageLabel = NSTextField(wrappingLabelWithString: "")
     private let header = NSStackView()
     private let summary = NSStackView()
@@ -70,13 +70,13 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         hintsEnabled = settings.showQuerySuggestions
         panelModel.setSuggestionsEnabled(hintsEnabled)
         view.appearance = cairnAppearance(for: theme.variant)
-        view.layer?.backgroundColor = theme.backgroundColor.cgColor
-        header.layer?.backgroundColor = theme.chromeColor.cgColor
-        summary.layer?.backgroundColor = theme.backgroundColor.cgColor
+        view.paint(theme.backgroundColor)
+        header.paint(theme.chromeColor)
+        summary.paint(theme.backgroundColor)
         input.textColor = theme.foregroundColor
         input.backgroundColor = theme.backgroundColor
         // The layer fills the whole rounded field; the cell fills only its text rect.
-        input.layer?.backgroundColor = theme.backgroundColor.cgColor
+        input.paint(theme.backgroundColor, cornerRadius: 7)
         input.ghostColor = theme.chromeTertiaryColor
         input.errorColor = theme.unresolvedColor
         input.borderColor = theme.chromeDividerColor
@@ -130,81 +130,44 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
 
     func selfTestSetQuery(_ query: String) {
         input.stringValue = query
-        controlTextDidChange(Notification(
-            name: NSControl.textDidChangeNotification,
-            object: input
-        ))
+        controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: input))
     }
 
     func selfTestRevealTruncationRow() {
         reloadTask?.cancel()
         reloadTask = nil
         render()
-        for group in panelModel.groups {
-            outlineView.expandItem(group)
-        }
+        for group in panelModel.groups { outlineView.expandItem(group) }
+        outlineView.layoutSubtreeIfNeeded()
+        if let row = truncationRow { outlineView.scrollRowToVisible(row) }
         outlineView.layoutSubtreeIfNeeded()
         outlineView.window?.displayIfNeeded()
-        guard let message = panelModel.displayTruncationMessage else { return }
-        for row in 0..<outlineView.numberOfRows
-        where outlineView.item(atRow: row) as? String == message {
-            outlineView.scrollRowToVisible(row)
-            outlineView.layoutSubtreeIfNeeded()
-            outlineView.window?.displayIfNeeded()
-            return
-        }
+    }
+
+    private var truncationRow: Int? {
+        guard let message = panelModel.displayTruncationMessage else { return nil }
+        return (0..<outlineView.numberOfRows).first { outlineView.item(atRow: $0) as? String == message }
     }
 
     var selfTestOutlineState: (
-        totalRows: Int,
-        groupRows: Int,
-        matchRows: Int,
-        truncationRows: Int,
-        truncationVisible: Bool,
-        truncationDiagnostic: [String: String]?,
-        status: String,
-        searching: Bool
+        totalRows: Int, groupRows: Int, matchRows: Int, truncationRows: Int, truncationVisible: Bool,
+        truncationDiagnostic: [String: String]?, status: String, searching: Bool
     ) {
-        let totalRows = outlineView.numberOfRows
-        var groupRows = 0
-        var matchRows = 0
-        var truncationRows = 0
-        var truncationVisible = false
-        var diagnosticRow: [String: String]?
-        for row in 0..<totalRows {
-            switch outlineView.item(atRow: row) {
-            case is SearchPanelModel.Group:
-                groupRows += 1
-            case is SearchPanelModel.Match:
-                matchRows += 1
-            case let message as String
-                where message == panelModel.displayTruncationMessage:
-                truncationRows += 1
-                let frame = outlineView.rect(ofRow: row)
-                let visibleRect = outlineView.visibleRect
-                let intersection = frame.intersection(visibleRect)
-                truncationVisible = view.window?.isVisible == true
-                    && !intersection.isNull
-                    && intersection.width > 0
-                    && intersection.height > 0
-                diagnosticRow = [
-                    "truncationRow": String(row),
-                    "windowVisible": String(view.window?.isVisible == true),
-                    "rowRect": NSStringFromRect(frame),
-                    "visibleRect": NSStringFromRect(visibleRect),
-                    "intersection": NSStringFromRect(intersection),
-                ]
-            default:
-                break
-            }
-        }
+        let items = (0..<outlineView.numberOfRows).map { outlineView.item(atRow: $0) }
+        let windowVisible = view.window?.isVisible == true
+        let frame = truncationRow.map(outlineView.rect(ofRow:)) ?? .null
+        let shown = frame.intersection(outlineView.visibleRect)
         return (
-            totalRows,
-            groupRows,
-            matchRows,
-            truncationRows,
-            truncationVisible,
-            diagnosticRow,
+            items.count,
+            items.count { $0 is SearchPanelModel.Group },
+            items.count { $0 is SearchPanelModel.Match },
+            items.count { $0 is String },
+            windowVisible && !shown.isEmpty,
+            truncationRow.map {
+                ["truncationRow": String($0), "windowVisible": String(windowVisible),
+                 "rowRect": NSStringFromRect(frame), "visibleRect": NSStringFromRect(outlineView.visibleRect),
+                 "intersection": NSStringFromRect(shown)]
+            },
             statusLabel.stringValue,
             panelModel.isSearching
         )
@@ -212,7 +175,6 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
 
     private func configureView() {
         view = NSView()
-        view.wantsLayer = true
         input.delegate = self
         input.font = .monospacedSystemFont(ofSize: 12.5, weight: .regular)
         // The overlay draws the placeholder without resetting the active field editor.
@@ -224,10 +186,9 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         input.isBezeled = false
         input.drawsBackground = false
         input.wantsLayer = true
-        input.layer?.cornerRadius = 7
         input.layer?.borderWidth = 1
-        input.heightAnchor.constraint(equalToConstant: 28).isActive = true
-        input.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        input.fix(height: 28)
+        input.resists(hugging: .defaultLow)
         input.onAcceptGhost = { [weak self] in
             guard let self, !self.fullGhost.isEmpty else { return false }
             self.setQuery(self.panelModel.query + self.fullGhost)
@@ -240,116 +201,78 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
             self.input.stringValue = self.panelModel.query
             return true
         }
-        for (button, title, key, action) in [
-            (caseButton, "Aa", "panel.search.case", #selector(caseChanged)),
-            (wordButton, "ab", "panel.search.word", #selector(wordChanged)),
-            (regexButton, ".*", "panel.search.regex", #selector(regexChanged)),
+        for (button, title, help) in [
+            (caseButton, "Aa", localized("panel.search.case")),
+            (wordButton, "ab", localized("panel.search.word")),
+            (regexButton, ".*", localized("panel.search.regex")),
         ] {
-            configureButton(button, title: title, action: action)
+            configureButton(button, title: title, help: help, action: #selector(optionChanged(_:)))
             button.setButtonType(.toggle)
-            button.toolTip = localized(key)
-            button.setAccessibilityLabel(localized(key))
         }
-        configureButton(textScopeButton, title: localized("panel.search.allText"), action: #selector(textScopeChanged))
+        configureButton(textScopeButton, title: localized("panel.search.allText"), action: #selector(optionChanged(_:)))
         textScopeButton.setButtonType(.toggle)
         textScopeButton.toolTip = localized("panel.search.allTextTip")
-        let history = button("⌄", #selector(showHistory))
-        history.toolTip = localized("panel.query.history")
-        history.setAccessibilityLabel(localized("panel.query.history"))
-        let help = button("?", #selector(showHelp))
-        help.toolTip = localized("panel.query.help")
-        help.setAccessibilityLabel(localized("panel.query.help"))
-        let row = NSStackView(views: [input, caseButton, wordButton, regexButton, history, help])
-        row.spacing = 6
-        row.alignment = .centerY
-        chips.identifier = .init("QueryChips")
-        errorLabel.font = .systemFont(ofSize: 11.5)
+        let row = NSStackView(.horizontal, [
+            input, caseButton, wordButton, regexButton,
+            button("⌄", help: localized("panel.query.history"), #selector(showHistory)),
+            button("?", help: localized("panel.query.help"), #selector(showHelp)),
+        ], spacing: 6, alignment: .centerY)
         errorLabel.isHidden = true
         header.setViews([row, textScopeButton, chips, errorLabel], in: .leading)
         header.orientation = .vertical
         header.alignment = .leading
         header.spacing = 6
         header.edgeInsets = .init(top: 8, left: 10, bottom: 6, right: 10)
-        header.wantsLayer = true
-        row.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -20).isActive = true
-        chips.widthAnchor.constraint(equalTo: row.widthAnchor).isActive = true
-        statusLabel.font = .systemFont(ofSize: 11.5)
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        header.stretch([row, chips], inset: 20)
+        statusLabel.resists(compression: .defaultLow)
         let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.resists(hugging: .defaultLow)
         summary.setViews([statusLabel, spacer, button("↑", #selector(previous)), button("↓", #selector(next))], in: .leading)
         summary.spacing = 8
         summary.edgeInsets = .init(top: 2, left: 10, bottom: 2, right: 10)
-        summary.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        summary.wantsLayer = true
-        let column = NSTableColumn(identifier: .init("SearchResult"))
-        column.resizingMask = .autoresizingMask
-        outlineView.addTableColumn(column)
-        outlineView.outlineTableColumn = column
-        outlineView.headerView = nil
-        outlineView.dataSource = self
-        outlineView.delegate = self
+        summary.fix(height: 26)
+        outlineView.makeList("SearchResult", label: localized("panel.search.results"), owner: self)
         outlineView.target = self
         outlineView.action = #selector(clicked)
         outlineView.doubleAction = #selector(doubleClicked)
-        outlineView.style = .plain
         outlineView.floatsGroupRows = true
         outlineView.indentationPerLevel = 0
-        outlineView.rowSizeStyle = .custom
-        outlineView.intercellSpacing = .zero
-        outlineView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        outlineView.setAccessibilityLabel(localized("panel.search.results"))
         outlineView.onReturn = { [weak self] in self?.openSelection(focusReader: true) }
         outlineView.onEscape = { [weak self] in self?.onReturnToReader() }
-        scrollView.documentView = outlineView
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
+        scrollView.show(outlineView, autohides: true)
         placeholderLabel.maximumNumberOfLines = 3
-        placeholderLabel.font = .systemFont(ofSize: 12)
-        placeholderLabel.lineBreakMode = .byWordWrapping
         coverageLabel.font = .systemFont(ofSize: 11)
         coverageLabel.maximumNumberOfLines = 2
         coverageLabel.lineBreakMode = .byWordWrapping
         let footer = NSStackView(views: [coverageLabel])
         footer.edgeInsets = .init(top: 5, left: 10, bottom: 5, right: 10)
-        let stack = NSStackView(views: [header, summary, scrollView, footer])
-        stack.orientation = .vertical
-        stack.spacing = 0
-        stack.alignment = .leading
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        view.addSubview(placeholderLabel)
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor), stack.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: view.topAnchor), stack.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            header.widthAnchor.constraint(equalTo: stack.widthAnchor), summary.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scrollView.widthAnchor.constraint(equalTo: stack.widthAnchor), footer.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 30),
-            placeholderLabel.leadingAnchor.constraint(equalTo: scrollView.leadingAnchor, constant: 14),
-            placeholderLabel.trailingAnchor.constraint(equalTo: scrollView.trailingAnchor, constant: -14),
-            placeholderLabel.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 16),
-        ])
+        let rows = [header, summary, scrollView, footer]
+        let stack = NSStackView(.vertical, rows, spacing: 0, alignment: .leading)
+        view.fill(with: stack)
+        stack.stretch(rows)
+        view.place(placeholderLabel, sides: 14)
+        placeholderLabel.topAnchor.constraint(equalTo: scrollView.topAnchor, constant: 16).isActive = true
+        scrollView.heightAnchor.constraint(greaterThanOrEqualToConstant: 30).isActive = true
         scrollView.setContentHuggingPriority(.defaultLow, for: .vertical)
         scrollView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
     }
 
-    private func button(_ title: String, _ action: Selector) -> NSButton {
+    private func button(_ title: String, help: String? = nil, _ action: Selector) -> NSButton {
         let result = NSButton()
-        configureButton(result, title: title, action: action)
+        configureButton(result, title: title, help: help, action: action)
         return result
     }
-    private func configureButton(_ button: NSButton, title: String, action: Selector) {
-        button.title = title
-        button.target = self
-        button.action = action
-        button.isBordered = false
+    private func configureButton(_ button: NSButton, title: String, help: String? = nil, action: Selector) {
+        button.configure(title: title, help: help, bordered: false, target: self, action: action)
         button.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
         button.heightAnchor.constraint(equalToConstant: 22).isActive = true
         button.widthAnchor.constraint(greaterThanOrEqualToConstant: 24).isActive = true
+    }
+    private func swatch(_ condition: Int, width: CGFloat = 8) -> NSView {
+        let swatch = NSView()
+        swatch.paint(conditionColor(condition), cornerRadius: 2)
+        swatch.fix(width: width, height: 8)
+        return swatch
     }
     private func conditionColor(_ index: Int) -> NSColor {
         let theme = theme
@@ -422,13 +345,17 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         }
         return true
     }
-    @objc private func caseChanged() { panelModel.setCaseSensitive(caseButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
-    @objc private func textScopeChanged() {
-        panelModel.setAllProjectText(textScopeButton.state == .on)
+    @objc private func optionChanged(_ sender: NSButton) {
+        let on = sender.state == .on
+        switch sender {
+        case caseButton: panelModel.setCaseSensitive(on)
+        case wordButton: panelModel.setWholeWord(on)
+        case regexButton: panelModel.setRegex(on)
+        default: panelModel.setAllProjectText(on)
+        }
         view.window?.makeFirstResponder(input)
+        if sender !== textScopeButton { scheduleHints() }
     }
-    @objc private func wordChanged() { panelModel.setWholeWord(wordButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
-    @objc private func regexChanged() { panelModel.setRegex(regexButton.state == .on); view.window?.makeFirstResponder(input); scheduleHints() }
     @objc private func previous() { moveResult(by: -1) }
     @objc private func next() { moveResult(by: 1) }
     @objc private func clicked() { openSelection(focusReader: false); view.window?.makeFirstResponder(outlineView) }
@@ -447,7 +374,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     private func renderChips() {
         guard chipEditor == nil, let query = panelModel.parsedQuery, query != lastChipQuery else { return }
         lastChipQuery = query
-        chips.arrangedSubviews.forEach { chips.removeArrangedSubview($0); $0.removeFromSuperview() }
+        chips.subviews.forEach { $0.removeFromSuperview() }
         chipTexts = []; chipRemovals = []
         func append(_ text: String, label: String, value: String = "", color: Int? = nil, remove: @escaping (inout ProjectSearchQuery) -> Void) {
             let index = chipTexts.count
@@ -455,36 +382,23 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
             let edit = button(label, #selector(editChip(_:)))
             edit.tag = index
             // Caption in words, value in code font, as in the design's chips.
-            let title = NSMutableAttributedString(string: label, attributes: [
-                .font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: theme.chromeTertiaryColor])
+            let title = NSMutableAttributedString()
+            title.append(label, .systemFont(ofSize: 11.5), theme.chromeTertiaryColor)
             if !value.isEmpty {
-                title.append(NSAttributedString(string: " " + value, attributes: [
-                    .font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: theme.foregroundColor]))
+                title.append(" " + value, .monospacedSystemFont(ofSize: 11.5, weight: .regular), theme.foregroundColor)
             }
             edit.attributedTitle = title
             edit.setAccessibilityLabel(title.string)
             let close = button("×", #selector(removeChip(_:)))
             close.tag = index
-            var items: [NSView] = []
-            if let color {
-                let swatch = NSView()
-                swatch.wantsLayer = true
-                swatch.layer?.backgroundColor = conditionColor(color).cgColor
-                swatch.layer?.cornerRadius = 2
-                swatch.widthAnchor.constraint(equalToConstant: 8).isActive = true
-                swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
-                items.append(swatch)
-            }
-            items += [edit, close]
-            let chip = NSStackView(views: items)
-            chip.spacing = 5
-            chip.edgeInsets = .init(top: 0, left: 6, bottom: 0, right: 2)
-            chip.wantsLayer = true
-            chip.layer?.cornerRadius = 6
+            let chip = NSStackView(
+                .horizontal, (color.map { [swatch($0)] } ?? []) + [edit, close], spacing: 5,
+                insets: .init(top: 0, left: 6, bottom: 0, right: 2)
+            )
+            chip.paint(theme.backgroundColor, cornerRadius: 6)
             chip.layer?.borderWidth = 1
             chip.layer?.borderColor = theme.chromeDividerColor.cgColor
-            chip.layer?.backgroundColor = theme.backgroundColor.cgColor
-            chips.addArrangedSubview(chip)
+            chips.addSubview(chip)
         }
         for (i, terms) in query.includes.enumerated() {
             let text = terms.map(\.serialized).joined(separator: " OR ")
@@ -508,10 +422,10 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         }
         if let near = query.near { append("near:\(near)", label: localizedFormat("panel.query.chip.near", Int64(near))) { $0.near = nil } }
         if query.sameFunction { append("same:fn", label: localized("panel.query.same")) { $0.sameFunction = false } }
-        chips.addArrangedSubview(button(localized("panel.query.add"), #selector(showAddMenu)))
+        chips.addSubview(button(localized("panel.query.add"), #selector(showAddMenu)))
         chips.layoutSubtreeIfNeeded()
         chips.invalidateIntrinsicContentSize()
-        header.arrangedSubviews.first(where: { $0.identifier?.rawValue == "QueryChips" })?.isHidden = query.isEmpty || query.isSimpleWord
+        chips.isHidden = query.isEmpty || query.isSimpleWord
     }
     @objc private func removeChip(_ sender: NSButton) {
         guard var query = panelModel.parsedQuery, chipRemovals.indices.contains(sender.tag) else { return }
@@ -525,7 +439,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         field.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
         field.tag = sender.tag
         field.delegate = self
-        field.widthAnchor.constraint(equalToConstant: max(100, CGFloat(field.stringValue.count * 8))).isActive = true
+        field.fix(width: max(100, CGFloat(field.stringValue.count * 8)))
         // NSStackView can insert a private gravity-area view between itself and a button.
         var container = sender.superview
         while let current = container, !(current is NSStackView) { container = current.superview }
@@ -559,8 +473,9 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         for (key, value) in [("include", "lock"), ("or", "lock OR acquire"), ("exclude", "-test"),
                              ("path", "path:src/"), ("notpath", "-path:tests/"), ("code", "in:code"),
                              ("notcomment", "-in:comment"), ("near", "near:5"), ("same", "same:fn")] {
-            let item = NSMenuItem(title: localized("panel.query." + key) + "   " + value, action: #selector(addCondition(_:)), keyEquivalent: "")
-            item.target = self; item.representedObject = value; menu.addItem(item)
+            menu.addItem(NSMenuItem(
+                localized("panel.query." + key) + "   " + value, #selector(addCondition(_:)), target: self, value: value
+            ))
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 10, y: header.frame.minY), in: view)
     }
@@ -572,10 +487,9 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         hideHints()
         let menu = NSMenu()
         for entry in panelModel.history {
-            let item = NSMenuItem(title: entry.text, action: #selector(applyHistory(_:)), keyEquivalent: "")
-            item.representedObject = entry; item.target = self; menu.addItem(item)
+            menu.addItem(NSMenuItem(entry.text, #selector(applyHistory(_:)), target: self, value: entry))
         }
-        if menu.items.isEmpty { menu.addItem(withTitle: localized("panel.query.history.empty"), action: nil, keyEquivalent: "") }
+        if menu.items.isEmpty { menu.addItem(NSMenuItem(localized("panel.query.history.empty"))) }
         menu.popUp(positioning: nil, at: NSPoint(x: 10, y: header.frame.minY), in: view)
     }
     @objc private func applyHistory(_ item: NSMenuItem) {
@@ -586,24 +500,22 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     }
 
     private func observe() {
-        withObservationTracking {
+        observing {
             _ = panelModel.groups; _ = panelModel.selectedIndex; _ = panelModel.isSearching
             _ = panelModel.query; _ = panelModel.parsedQuery; _ = panelModel.syntaxError
             _ = panelModel.isStale; _ = panelModel.placeholder; _ = panelModel.totalMatches
             _ = panelModel.isTruncated; _ = panelModel.suggestions
             _ = panelModel.allProjectText
             _ = panelModel.isCaseSensitive; _ = panelModel.isWholeWord; _ = panelModel.isRegex
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.observe()
-                guard self.reloadTask == nil else { return }
-                self.reloadTask = Task { [weak self] in
-                    try? await Task.sleep(for: .milliseconds(34))
-                    guard let self, !Task.isCancelled else { return }
-                    self.reloadTask = nil
-                    self.render()
-                }
+        } changed: { [weak self] in
+            guard let self else { return }
+            observe()
+            guard reloadTask == nil else { return }
+            reloadTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(34))
+                guard let self, !Task.isCancelled else { return }
+                reloadTask = nil
+                render()
             }
         }
     }
@@ -617,9 +529,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         textScopeButton.state = panelModel.allProjectText ? .on : .off
         for button in [caseButton, wordButton, regexButton, textScopeButton] {
             button.contentTintColor = button.state == .on ? theme.accentColor : theme.chromeSecondaryColor
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 5
-            button.layer?.backgroundColor = (button.state == .on ? theme.accentColor.withAlphaComponent(0.16) : .clear).cgColor
+            button.paint(button.state == .on ? theme.accentColor.withAlphaComponent(0.16) : .clear, cornerRadius: 5)
         }
         renderChips()
         errorLabel.isHidden = panelModel.syntaxError == nil
@@ -695,63 +605,50 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         if item is SearchPanelModel.Group {
             return QueryGroupRowView(fill: theme.chromeColor, divider: theme.chromeDividerColor)
         }
-        return ThemedTableRowView(selectionColor: theme.chromeSelectionColor)
+        return outlineView.themedRow(theme.chromeSelectionColor)
     }
     func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         if let group = item as? SearchPanelModel.Group {
             let label = NSTextField(labelWithAttributedString: styledGroup(path: group.path + (group.isTruncated ? " · " + localized("panel.search.truncated") : ""), count: group.matches.count))
             label.toolTip = group.path
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            label.resists(compression: .defaultLow)
             // Which conditions hit inside this file, after the count.
-            let conditions = Set(group.matches.flatMap { $0.value.conditionIndices }).sorted()
-            let swatches = conditions.map { condition -> NSView in
-                let swatch = NSView(); swatch.wantsLayer = true
-                swatch.layer?.backgroundColor = conditionColor(condition).cgColor; swatch.layer?.cornerRadius = 2
-                swatch.widthAnchor.constraint(equalToConstant: 8).isActive = true
-                swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
-                return swatch
-            }
-            let row = NSStackView(views: [label] + swatches)
-            row.spacing = 4
-            if !swatches.isEmpty { row.setCustomSpacing(6, after: label) }
+            let swatches = Set(group.matches.flatMap { $0.value.conditionIndices }).sorted().map { swatch($0) }
             // Keep child result columns flush while reserving a gutter for the group's disclosure button.
-            row.edgeInsets = .init(top: 0, left: 20, bottom: 0, right: 10)
+            let row = NSStackView(
+                .horizontal, [label] + swatches, spacing: 4, insets: .init(top: 0, left: 20, bottom: 0, right: 10)
+            )
+            if !swatches.isEmpty { row.setCustomSpacing(6, after: label) }
             return row
         }
-        if let message = item as? String {
-            let label = NSTextField(labelWithString: message); label.textColor = theme.warningColor; return label
-        }
+        if let message = item as? String { return NSTextField.label(message, color: theme.warningColor) }
         guard let match = item as? SearchPanelModel.Match else { return nil }
         let repeated: Bool = if let index = flatIndex(of: match), index > 0, let previous = self.item(atFlatIndex: index - 1) {
             match.value.symbolName != nil && previous.1.value.pathID == match.value.pathID && previous.1.value.symbolName == match.value.symbolName
         } else { false }
-        let symbol = NSTextField(labelWithString: repeated ? "│" : (match.value.symbolName ?? ""))
+        let symbol = NSTextField.label(
+            repeated ? "│" : (match.value.symbolName ?? ""),
+            color: repeated ? theme.chromeDividerColor : theme.chromeSecondaryColor, truncating: .byTruncatingTail
+        )
         symbol.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        symbol.textColor = repeated ? theme.chromeDividerColor : theme.chromeSecondaryColor
         symbol.toolTip = match.value.symbolName
-        symbol.lineBreakMode = .byTruncatingTail
-        symbol.widthAnchor.constraint(equalToConstant: 150).isActive = true
-        let swatches = NSStackView()
-        swatches.spacing = 2
-        swatches.widthAnchor.constraint(equalToConstant: 22).isActive = true
-        for condition in match.value.conditionIndices {
-            let swatch = NSView(); swatch.wantsLayer = true
-            swatch.layer?.backgroundColor = conditionColor(condition).cgColor; swatch.layer?.cornerRadius = 2
-            swatch.widthAnchor.constraint(equalToConstant: match.value.conditionIndices.count > 2 ? 4 : 8).isActive = true
-            swatch.heightAnchor.constraint(equalToConstant: 8).isActive = true
-            swatches.addArrangedSubview(swatch)
-        }
-        let line = NSTextField(labelWithString: String(match.value.line))
+        symbol.fix(width: 150)
+        let conditions = match.value.conditionIndices
+        let swatches = NSStackView(
+            .horizontal, conditions.map { swatch($0, width: conditions.count > 2 ? 4 : 8) }, spacing: 2
+        )
+        swatches.fix(width: 22)
+        let line = NSTextField.label(String(match.value.line), color: theme.lineNumberColor)
         line.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-        line.textColor = theme.lineNumberColor; line.alignment = .right
-        line.widthAnchor.constraint(equalToConstant: 34).isActive = true
+        line.alignment = .right
+        line.fix(width: 34)
         let text = NSTextField(labelWithAttributedString: styledMatch(match.value))
-        text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        text.resists(compression: .defaultLow)
         text.lineBreakMode = .byTruncatingTail
-        let row = NSStackView(views: [symbol, swatches, line, text])
-        row.spacing = 0
+        let row = NSStackView(
+            .horizontal, [symbol, swatches, line, text], spacing: 0, insets: .init(top: 1, left: 10, bottom: 1, right: 10)
+        )
         row.setCustomSpacing(8, after: line)
-        row.edgeInsets = .init(top: 1, left: 10, bottom: 1, right: 10)
         row.toolTip = match.value.lineText
         return row
     }
@@ -857,24 +754,27 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         shownSuggestions = suggestions
         let rows = suggestions.enumerated().map { index, suggestion -> NSView in
             let button = NSButton(title: suggestion.title, target: self, action: #selector(chooseSuggestion(_:)))
-            let title = NSMutableAttributedString(string: suggestion.title, attributes: [.font: NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular), .foregroundColor: theme.foregroundColor])
-            title.append(NSAttributedString(string: "   " + suggestion.explanation, attributes: [.font: NSFont.systemFont(ofSize: 11.5), .foregroundColor: theme.chromeTertiaryColor]))
+            let title = NSMutableAttributedString()
+            title.append(suggestion.title, .monospacedSystemFont(ofSize: 11.5, weight: .regular), theme.foregroundColor)
+            title.append("   " + suggestion.explanation, .systemFont(ofSize: 11.5), theme.chromeTertiaryColor)
             button.attributedTitle = title
-            button.tag = index; button.isBordered = false; button.alignment = .left
-            button.font = .systemFont(ofSize: 11.5)
+            button.tag = index
+            button.isBordered = false
+            button.alignment = .left
             button.toolTip = suggestion.query
-            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            button.resists(compression: .defaultLow)
             return button
         }
         // Topic on the left, how to act on the right edge of the bubble.
         let paragraph = NSMutableParagraphStyle()
         paragraph.tabStops = [NSTextTab(textAlignment: .right, location: bubbleWidth - 22)]
-        let heading = NSTextField(labelWithAttributedString: NSAttributedString(
-            string: localized(panelModel.query.isEmpty ? "panel.query.hints.empty" : panelModel.totalMatches == 0 ? "panel.query.hints.relax" : "panel.query.hints.narrow")
+        let heading = NSMutableAttributedString()
+        heading.append(
+            localized(panelModel.query.isEmpty ? "panel.query.hints.empty" : panelModel.totalMatches == 0 ? "panel.query.hints.relax" : "panel.query.hints.narrow")
                 + "\t" + localized("panel.query.hints.actions"),
-            attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: theme.chromeTertiaryColor, .paragraphStyle: paragraph]
-        ))
-        showBubble(rows: [heading] + rows)
+            .systemFont(ofSize: 11), theme.chromeTertiaryColor, paragraph
+        )
+        showBubble(rows: [NSTextField(labelWithAttributedString: heading)] + rows)
         if let suggestion = suggestions.first(where: { $0.query.hasPrefix(panelModel.query) }) {
             startGhost(String(suggestion.query.dropFirst(panelModel.query.count)))
         }
@@ -914,31 +814,29 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     }
     private func hideHints() {
         idleTask?.cancel(); clearGhost()
+        closeBubble()
+        shownSuggestions = []
+    }
+    private func closeBubble() {
         if let bubble { bubble.parent?.removeChildWindow(bubble); bubble.orderOut(nil) }
         bubble = nil
-        shownSuggestions = []
     }
     private var bubbleWidth: CGFloat { min(440, max(220, input.bounds.width)) }
     private func showBubble(rows: [NSView]) {
-        if let bubble { bubble.parent?.removeChildWindow(bubble); bubble.orderOut(nil) }
+        closeBubble()
         guard let owner = view.window else { return }
         let width = bubbleWidth
-        let content = NSStackView(views: rows)
-        content.orientation = .vertical; content.alignment = .leading; content.spacing = 4
-        content.edgeInsets = .init(top: 8, left: 8, bottom: 8, right: 8)
+        let content = NSStackView(
+            .vertical, rows, spacing: 4, alignment: .leading, insets: .init(top: 8, left: 8, bottom: 8, right: 8)
+        )
         let background = QueryBubbleBackground()
         background.fillColor = theme.backgroundColor
         background.borderColor = theme.chromeDividerColor
-        content.translatesAutoresizingMaskIntoConstraints = false
-        background.addSubview(content)
-        NSLayoutConstraint.activate([
-            content.leadingAnchor.constraint(equalTo: background.leadingAnchor), content.trailingAnchor.constraint(equalTo: background.trailingAnchor),
-            content.topAnchor.constraint(equalTo: background.topAnchor, constant: 6), content.bottomAnchor.constraint(equalTo: background.bottomAnchor),
-        ])
+        background.place(content, top: 6, sides: 0, bottom: 0)
         let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: width, height: CGFloat(rows.count * 28 + 22)), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isOpaque = false; panel.backgroundColor = .clear; panel.hasShadow = true
         panel.contentView = background
-        let rect = owner.convertToScreen(input.convert(input.bounds, to: nil))
+        let rect = owner.convertToScreen(input.frameInWindow)
         let final = NSRect(x: rect.minX, y: rect.minY - panel.frame.height - 4, width: width, height: panel.frame.height)
         panel.setFrame(final, display: true)
         owner.addChildWindow(panel, ordered: .above)
@@ -959,9 +857,8 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         let rows = [("lock await", "and"), ("lock OR mutex", "or"), ("-test", "exclude"),
                     ("\"fn spawn(\"", "phrase"), ("/sp[a-z]+n/", "regex"), ("path:src/ -path:tests/", "path"),
                     ("in:code -in:comment", "area"), ("near:5", "near"), ("same:fn", "same")].map { syntax, key -> NSView in
-            let label = NSTextField(labelWithString: syntax + "   " + localized("panel.query.help." + key))
+            let label = NSTextField.label(syntax + "   " + localized("panel.query.help." + key), color: theme.foregroundColor)
             label.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            label.textColor = theme.foregroundColor
             return label
         }
         showBubble(rows: rows)
@@ -987,17 +884,6 @@ private final class QueryGroupRowView: NSTableRowView {
     }
 }
 
-@MainActor
-private final class QueryOutlineView: NSOutlineView {
-    var onReturn: (() -> Void)?
-    var onEscape: (() -> Void)?
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 36 { onReturn?() }
-        else if event.keyCode == 53 { onEscape?() }
-        else { super.keyDown(with: event) }
-    }
-}
-
 /// Paints completion separately from editable text, including the active field editor.
 @MainActor
 private final class QueryInputField: NSTextField {
@@ -1005,14 +891,10 @@ private final class QueryInputField: NSTextField {
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         cell = QueryInputCell(textCell: "")
-        glyph.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        glyph.image = NSImage(symbol: "magnifyingglass")
         glyph.symbolConfiguration = .init(pointSize: 11, weight: .regular)
-        glyph.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glyph)
-        NSLayoutConstraint.activate([
-            glyph.centerXAnchor.constraint(equalTo: leadingAnchor, constant: QueryInputCell.leadingInset / 2 + 1),
-            glyph.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        place(glyph, centerY: 0)
+        glyph.centerXAnchor.constraint(equalTo: leadingAnchor, constant: QueryInputCell.leadingInset / 2 + 1).isActive = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     var onPaste: ((String) -> Bool)?
@@ -1037,12 +919,14 @@ private final class QueryInputField: NSTextField {
     private lazy var overlay = QueryInputOverlay(field: self)
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if overlay.superview == nil { addSubview(overlay); overlay.frame = bounds; overlay.autoresizingMask = [.width, .height] }
+        if overlay.superview == nil { showOverlay(in: self) }
     }
     fileprivate func attachOverlay(to editor: NSTextView?) {
         editing = editor != nil
         updateFocusBorder()
-        let host: NSView = editor.map { $0 as NSView } ?? self
+        showOverlay(in: editor ?? self)
+    }
+    private func showOverlay(in host: NSView) {
         if overlay.superview !== host { host.addSubview(overlay) }
         overlay.frame = host.bounds
         overlay.autoresizingMask = [.width, .height]
@@ -1150,16 +1034,18 @@ private final class QueryInputCell: NSTextFieldCell {
                       width: max(0, rect.width - Self.leadingInset - Self.trailingInset), height: height)
     }
     override func edit(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, event: NSEvent?) {
-        let frame = drawingRect(forBounds: rect)
-        adjustingEditFrame = true
-        defer { adjustingEditFrame = false }
-        super.edit(withFrame: frame, in: controlView, editor: textObj, delegate: delegate, event: event)
+        placing(rect) { super.edit(withFrame: $0, in: controlView, editor: textObj, delegate: delegate, event: event) }
     }
     override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText, delegate: Any?, start selStart: Int, length selLength: Int) {
+        placing(rect) {
+            super.select(withFrame: $0, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        }
+    }
+    private func placing(_ rect: NSRect, _ edit: (NSRect) -> Void) {
         let frame = drawingRect(forBounds: rect)
         adjustingEditFrame = true
         defer { adjustingEditFrame = false }
-        super.select(withFrame: frame, in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
+        edit(frame)
     }
 }
 @MainActor
@@ -1187,9 +1073,6 @@ private final class QueryFieldEditor: NSTextView {
 
 @MainActor
 private final class QueryChipRow: NSView {
-    var arrangedSubviews: [NSView] { subviews }
-    func addArrangedSubview(_ view: NSView) { addSubview(view); invalidateIntrinsicContentSize() }
-    func removeArrangedSubview(_ view: NSView) { view.removeFromSuperview(); invalidateIntrinsicContentSize() }
     override var isFlipped: Bool { true }
     private var lastWidth: CGFloat = 0
     private func positionChips(apply: Bool) -> CGFloat {

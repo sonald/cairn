@@ -1282,11 +1282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }
 
     @objc private func findNext(_ sender: Any?) {
-        projectCommandTarget()?.findNextMatch()
+        projectCommandTarget()?.findMatch(by: 1)
     }
 
     @objc private func findPrevious(_ sender: Any?) {
-        projectCommandTarget()?.findPreviousMatch()
+        projectCommandTarget()?.findMatch(by: -1)
     }
 
     @objc func openSelectedFileInNewTab(_ sender: Any?) {

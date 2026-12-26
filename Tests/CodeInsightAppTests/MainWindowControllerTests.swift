@@ -200,7 +200,7 @@ func bookmarkPanelExportsTheOriginalCorruptBytes() throws {
     model.bookmarkModel = BookmarkModel(store: BookmarkStore(fileURL: input))
     let panel = BookmarkPanel(appModel: model, onOpen: { _ in }, onLineOpen: { _, _ in })
 
-    #expect(panel.exportRawCopy(to: output))
+    #expect(panel.export(model.bookmarkModel.rescueBytes, to: output))
     #expect(try Data(contentsOf: output) == bytes)
 }
 
@@ -234,20 +234,20 @@ func bookmarkPanelClearsInvalidFilteredAndDeletedSelectionsBeforeEditingANote() 
     let panel = BookmarkPanel(appModel: model, onOpen: { _ in }, onLineOpen: { _, _ in })
     defer { panel.closePanel() }
     panel.show(relativeTo: nil)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
 
-    panel.selfTestClearSelection()
+    panel.selfTestSelect(row: nil)
     panel.selfTestTypeNote("must not attach to a stale row")
 
     #expect(model.bookmarkModel.records.first(where: { $0.id == record.id })?.note.isEmpty == true)
 
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     panel.selfTestSetFilter("no-bookmark-match")
     panel.selfTestTypeNote("must not attach after filtering")
     #expect(model.bookmarkModel.records.first(where: { $0.id == record.id })?.note.isEmpty == true)
 
     panel.selfTestSetFilter(record.path)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     #expect(model.bookmarkModel.delete(id: record.id))
     panel.refresh()
     panel.selfTestTypeNote("must not attach after deletion")
@@ -302,7 +302,7 @@ func bookmarkPanelSelfTestActionsTargetRowsByUUIDAndExposeTheirStatus() async th
         $0.accessibilityLabel() == "Bookmark note"
     })
     #expect(!note.isEditable)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     #expect(note.isEditable)
     #expect(note.string == record.note)
 
@@ -322,7 +322,7 @@ func bookmarkPanelSelfTestActionsTargetRowsByUUIDAndExposeTheirStatus() async th
     panel.selfTestSetFilter("")
 
     #expect(panel.selfTestRowToolTip(id: record.id) == "Not evaluated")
-    #expect(panel.selfTestPressOpen(id: record.id))
+    #expect(panel.selfTestPress("Open", id: record.id))
     #expect(opened == record.id)
     #expect(openedLine == nil)
 }
