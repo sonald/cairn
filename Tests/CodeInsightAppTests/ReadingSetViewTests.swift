@@ -57,7 +57,7 @@ func readingSetScrollPublishesItsNumericCheckpointOffset() async throws {
     ))
     window.contentView?.layoutSubtreeIfNeeded()
 
-    controller.setReadingSetScrollOffsetForSelfTest(80)
+    controller.readingSetView.restoreScrollOffset(80)
     #expect(await mainWindowWaitUntil(observedOffset == 80))
 
     #expect(observedOffset == 80)

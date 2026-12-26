@@ -35,10 +35,10 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     try #require(await waitForLigatureSurface { model.snapshotPhase == .fullReady })
     first.showWindow(nil)
     first.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await waitForLigatureSurface { first.selfTestLeftReaderBytes == Array(source.utf8) })
+    try #require(await waitForLigatureSurface { first.readerController.displayedBytes == Array(source.utf8) })
     model.selectCompareCommit("HEAD")
     first.applyPanelPreset(.compare)
-    try #require(await waitForLigatureSurface { first.selfTestRightReaderBytes == Array(source.utf8) })
+    try #require(await waitForLigatureSurface { first.secondaryReaderController.displayedBytes == Array(source.utf8) })
     model.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
     try #require(await waitForLigatureSurface { model.contextWindow.displayedCandidate != nil })
     model.contextWindow.setMode(.pinned)
@@ -85,7 +85,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
                     "path": "main.rs", "sourceScope": isContext ? "candidate-excerpt" : "file",
                     "snapshotID": snapshot?.rawValue.uuidString ?? "missing",
                     "revision": isContext ? "pinned-candidate" : role == "secondary" ? "HEAD" : "worktree",
-                ], drawCount: { isContext ? context.selfTestReaderDrawCount : readers[surfaceIndex].selfTestReaderDrawCount })
+                ], drawCount: { isContext ? context.selfTestReaderDrawCount : readers[surfaceIndex].textView.backgroundDrawCount })
         }
     }
     ReaderFontResolver.shared.refresh()
@@ -99,14 +99,14 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     try #require(await waitForLigatureSurface { secondModel.snapshotPhase == .fullReady })
     second.showWindow(nil)
     second.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await waitForLigatureSurface { second.selfTestLeftReaderBytes == Array(source.utf8) })
-    #expect(second.selfTestLeftReaderFontName(at: 0) == "Menlo-Regular")
+    try #require(await waitForLigatureSurface { second.readerController.displayedBytes == Array(source.utf8) })
+    #expect(second.readerController.selfTestFontName(at: 0) == "Menlo-Regular")
     let secondContent = try #require(second.window?.contentView)
     let secondText = try #require(ligatureTextViews(secondContent).first { $0.string == source })
     #expect(secondText.textStorage?.attribute(.ligature, at: 0, effectiveRange: nil) as? Int == 0)
     secondModel.selectCompareCommit("HEAD")
     second.applyPanelPreset(.compare)
-    try #require(await waitForLigatureSurface { second.selfTestRightReaderBytes == Array(source.utf8) })
+    try #require(await waitForLigatureSurface { second.secondaryReaderController.displayedBytes == Array(source.utf8) })
     secondModel.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
     try #require(await waitForLigatureSurface { secondModel.contextWindow.displayedCandidate != nil })
     second.renderForSelfTest()
@@ -124,7 +124,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
 
     first.closeComparison()
     first.openFileForSelfTest(root.appendingPathComponent("notes.txt"))
-    try #require(await waitForLigatureSurface { first.selfTestReaderPreviewText == plain })
+    try #require(await waitForLigatureSurface { first.readerController.selfTestPreviewState.renderedText == plain })
     let plainView = try #require(ligatureTextViews(rootController.view).first { $0.string == plain })
     let oldFont = try #require(plainView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
     let oldLigature = plainView.textStorage?.attribute(.ligature, at: 0, effectiveRange: nil) as? Int
@@ -194,7 +194,7 @@ func appDelegateFontEnvironmentNotificationAutomaticallyRefreshesReaderAndSettin
     controller.openProject(root: project)
     try #require(await waitForLigatureSurface { model.snapshotPhase == .fullReady })
     controller.openFileForSelfTest(file)
-    try #require(await waitForLigatureSurface { controller.selfTestLeftReaderBytes == Array(source.utf8) })
+    try #require(await waitForLigatureSurface { controller.readerController.displayedBytes == Array(source.utf8) })
     delegate.showSettings(nil)
     let settings = try #require(delegate.settingsWindowController)
     let readerContent = try #require(controller.window?.contentView)

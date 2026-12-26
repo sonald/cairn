@@ -75,7 +75,7 @@ struct ReadonlyFontRegistrationTests {
         controller.openProject(root: project)
         try #require(await readonlyFontWait { model.snapshotPhase == .fullReady })
         controller.openFileForSelfTest(file)
-        try #require(await readonlyFontWait { controller.selfTestLeftReaderBytes == Array(source.utf8) })
+        try #require(await readonlyFontWait { controller.readerController.displayedBytes == Array(source.utf8) })
         let content = try #require(controller.window?.contentView)
         let view = try #require(readonlyFontTextViews(content).first { $0.string == source })
         let rootController = try #require(controller.window?.contentViewController)
@@ -92,7 +92,7 @@ struct ReadonlyFontRegistrationTests {
         let selectedRanges = view.selectedRanges
         let affinity = view.selectionAffinity
         try readonlyCaptureSurfaceEvidence("font-registration-before", textView: view,
-            expectedSource: source, drawCount: { reader.selfTestReaderDrawCount })
+            expectedSource: source, drawCount: { reader.textView.backgroundDrawCount })
         evidence["before"] = ["name": before.name, "url": before.url,
                               "hmtxSHA256": before.table, "advance": before.advance]
         let unregisterA = readonlyUnregisterFont(a)
@@ -129,7 +129,7 @@ struct ReadonlyFontRegistrationTests {
         #expect(view.selectedRanges == selectedRanges)
         #expect(view.selectionAffinity == affinity)
         try readonlyCaptureSurfaceEvidence("font-registration-after", textView: view,
-            expectedSource: source, drawCount: { reader.selfTestReaderDrawCount })
+            expectedSource: source, drawCount: { reader.textView.backgroundDrawCount })
         evidence["after"] = ["name": after.name, "url": after.url, "hmtxSHA256": after.table, "advance": after.advance]
         evidence["status"] = "replacement-observed"
         evidence["sourceUnchanged"] = view.string == source

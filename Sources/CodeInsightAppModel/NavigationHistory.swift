@@ -258,12 +258,6 @@ private func originLabel(_ origin: ExactOrigin, language: String?) -> String {
     }
 }
 
-public struct LiveResolutionExplanation: Sendable {
-    public let trace: ResolutionTrace
-    public let contextID: RelationQueryContextID
-    public var reconciliationRefs: [ReconciliationRef] = []
-}
-
 public struct RelationFactsSnapshot: Sendable {
     public let candidateRelationSet: RelationSetObservation?
     public let relationQuery: RelationQueryObservation?
@@ -371,18 +365,6 @@ public struct NavigationExplanation: Sendable {
         self.frozenInspectorDisplay = frozenInspectorDisplay
         self.readingSetRole = readingSetRole
     }
-}
-
-public enum TargetScope: Sendable {
-    case project
-    case dependency
-    case importBinding
-}
-
-public enum TargetAvailability: Sendable {
-    case available
-    case notIndexed
-    case unavailable
 }
 
 public enum TargetComparison: Equatable, Sendable {

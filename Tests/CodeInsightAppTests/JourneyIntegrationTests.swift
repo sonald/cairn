@@ -56,7 +56,7 @@ struct JourneyIntegrationTests {
             try await wait("project") { model.snapshotPhase == .fullReady }
             if !empty {
                 window.openFileForSelfTest(origin)
-                try await wait("origin") { model.selectedFile == origin && window.selfTestLeftReaderBytes != nil }
+                try await wait("origin") { model.selectedFile == origin && window.readerController.displayedBytes != nil }
             }
             window.setPanelVisible(.guide, true)
             window.guideController.showJourneys()
@@ -95,13 +95,13 @@ struct JourneyIntegrationTests {
             panel.onJourneyStep?(index)
             try await wait("step \(index) in \(step.path)") {
                 writer.isStale || (model.selectedFile == target && writer.journey?.index == index
-                    && window.selfTestJourneySelection != nil && panel.readerNote != nil)
+                    && window.readerController.selfTestJourneySelection != nil && panel.readerNote != nil)
             }
             try #require(!writer.isStale)
             let note = try #require(panel.readerNote)
             #expect(note.rootView.item == step)
             #expect(note.bounds.width > 0 && note.bounds.height > 0)
-            let selection = try #require(window.selfTestJourneySelection)
+            let selection = try #require(window.readerController.selfTestJourneySelection)
             // A Markdown step is shown as source text in the preview, which
             // offers no selection to ask about.
             if target.pathExtension != "md" {

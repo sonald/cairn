@@ -59,10 +59,10 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1360, height: 860))
     let view = try #require(window.contentView)
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(source.utf8)))
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(source.utf8)))
     try #require(await mainWindowWaitUntil(controller.canTraceHistory))
-    _ = controller.selfTestActivateReading(at: 48)
-    let selection = controller.selfTestPrimarySelectionRange
+    _ = controller.readerController.textView.activate(atByteOffset: 48)
+    let selection = controller.readerController.textView.primarySelectionRange
     func find(_ id: String, in element: AnyObject) -> AnyObject? {
         if element.accessibilityIdentifier?() == id { return element }
         for child in element.accessibilityChildren?() ?? [] {
@@ -177,8 +177,8 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     try await wait("arch.peek.next", visible: false)
     try await escape()
     try await wait("arch.replay", visible: false)
-    #expect(controller.selfTestLeftReaderBytes == Array(source.utf8))
-    #expect(controller.selfTestPrimarySelectionRange == selection)
+    #expect(controller.readerController.displayedBytes == Array(source.utf8))
+    #expect(controller.readerController.textView.primarySelectionRange == selection)
     #expect(model.currentRevision == nil)
 
     // The setting and the question icon each keep the clock away.

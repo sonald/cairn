@@ -532,7 +532,7 @@ extension AppDelegate {
         {
             _ = validateMenuItem(item)
         }
-        let heightHeader = windowController.selfTestReadingHeightHeader
+        let heightHeader = windowController.readerController.selfTestReadingHeightHeader
         let readingHeightInputsStaySynchronized =
             structureActionSent
             && windowController.readingHeightLevel == .structure
@@ -626,47 +626,36 @@ extension AppDelegate {
             "sidebarRetiredWithoutProject":
                 windowController.selfTestSidebarPaneCollapsed,
             "emptyStateCarriesOpenProjectWithoutProject":
-                windowController.selfTestEmptyStateExists
-                && windowController.selfTestEmptyStateOpenButtonIsVisibleDefaultAction,
+                windowController.readerController.selfTestEmptyStateExists
+                && (windowController.readerController.emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true),
             "contextRetiredWithoutProject":
                 windowController.selfTestContextPaneCollapsed
-                && !windowController.selfTestContextPlaceholderVisible,
+                && !windowController.contextController.selfTestPlaceholderVisible,
             "contextPlaceholderTextWithoutCandidate":
-                windowController.selfTestContextPlaceholderText
+                windowController.contextController.selfTestPlaceholderText
                 == "Click a symbol to see its definition here. ⌘-click jumps to it.",
             "contextReaderHiddenWithoutCandidate":
-                !windowController.selfTestContextReaderVisible,
-            "emptyStateExists": windowController.selfTestEmptyStateExists,
-            "emptyStateHasCairn": windowController.selfTestEmptyStateTexts
+                !windowController.contextController.selfTestReaderVisible,
+            "emptyStateExists": windowController.readerController.selfTestEmptyStateExists,
+            "emptyStateHasCairn": (windowController.readerController.emptyStateView?.selfTestTextValues ?? [])
                 .contains("Cairn"),
-            "emptyStateHasOpenProjectButton": windowController
-                .selfTestEmptyStateButtonTitles.contains {
+            "emptyStateHasOpenProjectButton": (windowController.readerController.emptyStateView?.selfTestButtonTitles ?? []).contains {
                     $0.contains("Open Project…")
                 },
-            "emptyStateOpenProjectButtonShowsCommandO": windowController
-                .selfTestEmptyStateButtonVisibleInWindow
-                && windowController.selfTestEmptyStateButtonTitles.contains {
+            "emptyStateOpenProjectButtonShowsCommandO": (windowController.readerController.emptyStateView?.selfTestButtonVisibleInWindow == true)
+                && (windowController.readerController.emptyStateView?.selfTestButtonTitles ?? []).contains {
                     $0.contains("⌘O")
                 },
-            "emptyStateOpenProjectButtonIsVisibleDefaultAction": windowController
-                .selfTestEmptyStateOpenButtonIsVisibleDefaultAction,
-            "emptyStateAttachedToWindow": windowController
-                .selfTestEmptyStateAttachedToWindow,
-            "emptyStateUnhidden": windowController.selfTestEmptyStateUnhidden,
-            "emptyStateFrameVisibleInWindow": windowController
-                .selfTestEmptyStateFrameVisibleInWindow,
-            "emptyStateMarkVisibleInWindow": windowController
-                .selfTestEmptyStateMarkVisibleInWindow,
-            "emptyStateMarkIs48Square": windowController
-                .selfTestEmptyStateMarkIs48Square,
-            "emptyStateMarkUsesCairnDrawing": windowController
-                .selfTestEmptyStateMarkUsesCairnDrawing,
-            "emptyStateNotCoveredByReader": windowController
-                .selfTestEmptyStateNotCoveredByReader,
-            "emptyStateTitleVisibleInWindow": windowController
-                .selfTestEmptyStateTitleVisibleInWindow,
-            "emptyStateOpenProjectButtonVisibleInWindow": windowController
-                .selfTestEmptyStateButtonVisibleInWindow,
+            "emptyStateOpenProjectButtonIsVisibleDefaultAction": (windowController.readerController.emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true),
+            "emptyStateAttachedToWindow": (windowController.readerController.emptyStateView?.selfTestAttachedToWindow == true),
+            "emptyStateUnhidden": (windowController.readerController.emptyStateView?.selfTestUnhidden == true),
+            "emptyStateFrameVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestFrameVisibleInWindow == true),
+            "emptyStateMarkVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestMarkVisibleInWindow == true),
+            "emptyStateMarkIs48Square": (windowController.readerController.emptyStateView?.selfTestMarkIs48Square == true),
+            "emptyStateMarkUsesCairnDrawing": (windowController.readerController.emptyStateView?.selfTestMarkUsesCairnDrawing == true),
+            "emptyStateNotCoveredByReader": (windowController.readerController.emptyStateView?.superview === readerArea && scrollView?.isHidden == true),
+            "emptyStateTitleVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestTitleVisibleInWindow == true),
+            "emptyStateOpenProjectButtonVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestButtonVisibleInWindow == true),
             "symbolsToolbarItemExistsAndVisible": windowController
                 .selfTestSymbolsToolbarItemExistsAndVisible,
             "settingsToolbarItemExistsAndVisible": windowController

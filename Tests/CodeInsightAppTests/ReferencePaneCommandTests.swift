@@ -51,7 +51,7 @@ func foldCommandActsOnTheFocusedReferencePane() async throws {
     controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
     controller.openReference(root.appendingPathComponent("other.rs"), byteOffset: 0)
     try #require(controller.isReferenceActive)
-    controller.selfTestFocusSecondaryReaderText()
+    controller.secondaryReaderController.focusText()
     #expect(await referenceCommandWaitUntil(controller.canToggleFoldAtSelection))
     #expect(controller.toggleFoldAtSelection())
 }
@@ -98,7 +98,7 @@ func typeDefinitionCommandReadsTheFocusedReferenceCaret() async throws {
     controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
     controller.openReference(root.appendingPathComponent("other.rs"), byteOffset: UInt32(prefix.utf8.count))
     try #require(controller.isReferenceActive)
-    controller.selfTestFocusSecondaryReaderText()
+    controller.secondaryReaderController.focusText()
     controller.jumpToTypeDefinitionAtCaret()
     let declaration = UInt32("pub struct ".utf8.count)
     #expect(await referenceCommandWaitUntil(model.referencePane?.byteOffset == declaration))
@@ -151,20 +151,20 @@ func referencePaneFollowsRefreshAndCommitSwitches() async throws {
     let target = UInt32("fn first() {}\nfn ".utf8.count)
     controller.openReference(other, byteOffset: target)
     try #require(controller.isReferenceActive)
-    #expect(controller.selfTestRightReaderBytes == Array(committed.utf8))
+    #expect(controller.secondaryReaderController.displayedBytes == Array(committed.utf8))
 
     let added = "// one\n// two\n"
     let edited = added + committed
     try edited.write(to: other, atomically: true, encoding: .utf8)
     controller.refreshIndex()
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(edited.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(edited.utf8)
             && model.referencePane?.byteOffset == target + UInt32(added.utf8.count)))
 
     let commits = model.commitPicker.commits
     try #require(controller.selectCommit(commits[0].fullSHA))
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(committed.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(committed.utf8)
             && model.referencePane?.byteOffset == target))
 
     try #require(controller.selectCommit(commits[1].fullSHA))
@@ -175,7 +175,7 @@ func referencePaneFollowsRefreshAndCommitSwitches() async throws {
 
     try #require(controller.selectCommit(commits[0].fullSHA))
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(committed.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(committed.utf8)
             && model.referencePane?.byteOffset == target))
 
     // Compare says the same about a commit without the file.

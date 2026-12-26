@@ -12,13 +12,13 @@ struct ReaderFindTests {
         let fixture = makeFindFixture("Alpha alpha alpha beta\n")
         defer { fixture.window.close() }
 
-        await fixture.controller.selfTestWaitForIdentifierPreparation()
-        #expect(fixture.controller.selfTestActivate(at: 6) == 2)
+        await fixture.controller.textView.waitForIdentifierPreparation()
+        #expect(fixture.controller.textView.activate(atByteOffset: 6) == 2)
         #expect(fixture.controller.showFindBar())
         fixture.controller.selfTestSetFind("beta")
         #expect(await waitForFind { fixture.controller.selfTestFindState.count == 1 })
         #expect(fixture.controller.closeFindBar())
-        #expect(fixture.controller.selfTestOccurrenceCount == 2)
+        #expect(fixture.controller.textView.occurrenceCount == 2)
 
         #expect(fixture.controller.showFindBar())
         fixture.controller.selfTestSetFind("alpha")

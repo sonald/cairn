@@ -151,12 +151,6 @@ public final class SymbolHoverModel {
         startDwell(token, after: delay)
     }
 
-    public func pointerExitedText() {
-        cancelDwell()
-        if case .dwelling = phase { phase = .idle }
-        if shownToken != nil { scheduleClose() }
-    }
-
     public func pointerEnteredCard() {
         pointerInCard = true
         cancelClose()

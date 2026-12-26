@@ -119,7 +119,7 @@ extension AppDelegate {
         let nextTabItem = goMenu?.item(withTitle: "Next Tab")
         let menuChecks = [
             "sidebarHasOpenInNewTab":
-                controller.selfTestFileContextMenuHasOpenInNewTab,
+                controller.sidebarController.selfTestFileContextMenuHasOpenInNewTab,
             "commandShiftReturnOpensNewTab":
                 openInNewTabItem?.keyEquivalent == "\r"
                 && openInNewTabItem?.keyEquivalentModifierMask
@@ -156,7 +156,7 @@ extension AppDelegate {
               }),
               waitUntil(timeout: 5, condition: {
                   controller.displayedReaderFile?.standardizedFileURL == fileA
-                      && controller.selfTestLeftReaderBytes == bytesA
+                      && controller.readerController.displayedBytes == bytesA
               })
         else {
             finish(
@@ -171,7 +171,7 @@ extension AppDelegate {
             selectionByteOffset: selectionByteOffset
         )
         pumpRunLoop()
-        guard let recordedScroll = controller.selfTestReadingByteOffset else {
+        guard let recordedScroll = controller.readerController.currentReadingPosition()?.byteOffset else {
             finish(
                 checks: [:],
                 geometry: [:],
@@ -185,7 +185,7 @@ extension AppDelegate {
         )
         let openedA = controller.selfTestTabCount == 1
             && controller.selfTestActiveTabIndex == 0
-            && controller.selfTestLeftReaderBytes == bytesA
+            && controller.readerController.displayedBytes == bytesA
         Self.writeJSON([
             "step": "openA",
             "tabs": controller.selfTestTabCount,
@@ -197,7 +197,7 @@ extension AppDelegate {
         controller.openFileInNewTabForSelfTest(fileB)
         guard waitUntil(timeout: 5, condition: {
             controller.displayedReaderFile?.standardizedFileURL == fileB
-                && controller.selfTestLeftReaderBytes == bytesB
+                && controller.readerController.displayedBytes == bytesB
         }) else {
             finish(
                 checks: oneTabGeometry,
@@ -214,7 +214,7 @@ extension AppDelegate {
         let openedB = controller.selfTestTabCount == 2
             && controller.selfTestActiveTabIndex == 1
             && controller.selfTestActiveTabFile?.standardizedFileURL == fileB
-            && controller.selfTestLeftReaderBytes == bytesB
+            && controller.readerController.displayedBytes == bytesB
         let dualTabFootprintMB = physicalFootprintBytes().map {
             Double($0) / 1_048_576
         } ?? -1
@@ -224,7 +224,7 @@ extension AppDelegate {
             "step": "openB",
             "tabs": controller.selfTestTabCount,
             "active": controller.selfTestActiveTabIndex ?? -1,
-            "bytesEqual": controller.selfTestLeftReaderBytes == bytesB,
+            "bytesEqual": controller.readerController.displayedBytes == bytesB,
             "footprintMB": dualTabFootprintMB,
             "footprintUnderBudget": dualTabFootprintUnderBudget,
             "geometry": Self.tabGeometryJSON(controller.selfTestTabGeometry),
@@ -242,10 +242,10 @@ extension AppDelegate {
         let restoredA = previousTabActionSent
             && waitUntil(timeout: 5, condition: {
                 controller.displayedReaderFile?.standardizedFileURL == fileA
-                    && controller.selfTestLeftReaderBytes == bytesA
+                    && controller.readerController.displayedBytes == bytesA
             })
         pumpRunLoop()
-        let restoredScroll = controller.selfTestReadingByteOffset
+        let restoredScroll = controller.readerController.currentReadingPosition()?.byteOffset
         let scrollRestored = restoredScroll.map {
             abs(Int64($0) - Int64(recordedScroll)) <= 4
         } == true
@@ -253,7 +253,7 @@ extension AppDelegate {
             controller.selfTestActiveTabSelectionByteOffset == selectionByteOffset
         Self.writeJSON([
             "step": "switchA",
-            "bytesEqual": controller.selfTestLeftReaderBytes == bytesA,
+            "bytesEqual": controller.readerController.displayedBytes == bytesA,
             "recordedScroll": recordedScroll,
             "restoredScroll": restoredScroll.map(Int.init) ?? -1,
             "scrollRestored": scrollRestored,
@@ -272,7 +272,7 @@ extension AppDelegate {
         let selectedBByCommand = nextTabActionSent
             && waitUntil(timeout: 5, condition: {
                 controller.displayedReaderFile?.standardizedFileURL == fileB
-                    && controller.selfTestLeftReaderBytes == bytesB
+                    && controller.readerController.displayedBytes == bytesB
             })
         let closeTabActionSent = closeTabItem.flatMap { item in
             item.action.map {
@@ -288,7 +288,7 @@ extension AppDelegate {
                 controller.selfTestTabCount == 1
                     && controller.displayedReaderFile?
                         .standardizedFileURL == fileA
-                    && controller.selfTestLeftReaderBytes == bytesA
+                    && controller.readerController.displayedBytes == bytesA
             })
         pumpRunLoop()
         let closedB = selectedBByCommand
@@ -296,7 +296,7 @@ extension AppDelegate {
             && controller.selfTestTabCount == 1
             && controller.selfTestActiveTabIndex == 0
             && controller.displayedReaderFile?.standardizedFileURL == fileA
-            && controller.selfTestLeftReaderBytes == bytesA
+            && controller.readerController.displayedBytes == bytesA
         let hiddenAfterCloseGeometry = Self.tabGeometryChecks(
             controller.selfTestTabGeometry,
             prefix: "oneTabAfterClose",
@@ -333,17 +333,17 @@ extension AppDelegate {
         controller.selectNextTab()
         let missingFilePlaceholder = waitUntil(timeout: 5, condition: {
             controller.displayedReaderFile?.standardizedFileURL == fileB
-                && controller.selfTestLeftReaderBytes == nil
-                && controller.selfTestReaderPlaceholderVisible
-                && controller.selfTestReaderPlaceholderText
+                && controller.readerController.displayedBytes == nil
+                && controller.readerController.selfTestPlaceholderVisible
+                && controller.readerController.selfTestPlaceholderText
                     == "Could not open b.rs"
         })
         Self.writeJSON([
             "step": "missingSnapshotFile",
             "revision": previousRevision,
             "file": controller.displayedReaderFile?.path ?? "",
-            "placeholder": controller.selfTestReaderPlaceholderText ?? "",
-            "bytesAreNil": controller.selfTestLeftReaderBytes == nil,
+            "placeholder": controller.readerController.selfTestPlaceholderText ?? "",
+            "bytesAreNil": controller.readerController.displayedBytes == nil,
             "honestPlaceholder": missingFilePlaceholder,
         ])
 
@@ -437,22 +437,22 @@ extension AppDelegate {
         }
 
         controller.showProjectSearch()
-        controller.selfTestSetProjectSearchQuery("zzqqmarker")
+        controller.searchPanel?.selfTestSetQuery("zzqqmarker")
         guard waitUntil(timeout: 30, condition: {
-            guard let state = controller.selfTestProjectSearchOutlineState else {
+            guard let state = controller.searchPanel?.selfTestOutlineState else {
                 return false
             }
             return !state.searching && state.status.contains(localizedFormat("panel.search.matches", Int64(2_001)))
         }) else {
             finish(
-                state: controller.selfTestProjectSearchOutlineState,
+                state: controller.searchPanel?.selfTestOutlineState,
                 error: "search did not finish"
             )
         }
 
-        controller.selfTestRevealProjectSearchTruncationRow()
+        controller.searchPanel?.selfTestRevealTruncationRow()
         pumpRunLoop()
-        finish(state: controller.selfTestProjectSearchOutlineState)
+        finish(state: controller.searchPanel?.selfTestOutlineState)
     }
 
     func runReadingSelfTest() -> Never {
@@ -518,7 +518,7 @@ extension AppDelegate {
         }
         controller.openFileForSelfTest(regular)
         guard waitUntil(timeout: 5, condition: {
-            controller.selfTestLeftReaderBytes == regularBytes
+            controller.readerController.displayedBytes == regularBytes
         }) else {
             finish(checks: [:], metrics: [:], error: "regular reader did not open")
         }
@@ -526,23 +526,23 @@ extension AppDelegate {
 
         let geometryOn = controller.selfTestReadingGeometry
         guard waitUntil(timeout: 10, condition: {
-            controller.selfTestIdentifierPreparationState == .ready
+            controller.readerController.textView.identifierPreparationState == .ready
         }) else {
             finish(checks: [:], metrics: [:], error: "regular identifier preparation did not finish")
         }
-        let alphaCount = controller.selfTestActivateReading(
+        let alphaCount = controller.readerController.selfTestActivate(
             at: UInt32(alphaOffset)
         )
-        let betaCount = controller.selfTestActivateReading(
+        let betaCount = controller.readerController.selfTestActivate(
             at: UInt32(betaOffset)
         )
-        let currentLine = controller.selfTestCurrentLineNumber
-        let currentLineState = controller.selfTestVisibleCurrentLineNumbers
-        let visibleLineNumbers = controller.selfTestVisibleLineNumbers
+        let currentLine = controller.readerController.textView.currentLineNumber
+        let currentLineState = controller.readerController.selfTestVisibleCurrentLineNumbers
+        let visibleLineNumbers = controller.readerController.selfTestVisibleLineNumbers
         let regularFootprintMB = physicalFootprintBytes().map {
             Double($0) / 1_048_576
         } ?? -1
-        let blankCount = controller.selfTestActivateReading(at: 2)
+        let blankCount = controller.readerController.textView.activate(atByteOffset: 2)
 
         var disabledSettings = readerSettings
         disabledSettings.lineNumbers = false
@@ -574,7 +574,7 @@ extension AppDelegate {
                 - occupiedRulerWidth) <= tolerance
         let legacySettings = ReaderSettings()
         controller.applyReaderSettings(legacySettings)
-        let legacyFunctionFontName = controller.selfTestLeftReaderFontName(
+        let legacyFunctionFontName = controller.readerController.selfTestFontName(
             at: UInt32(alphaOffset)
         )
         var changedVisualSettings = legacySettings
@@ -582,7 +582,7 @@ extension AppDelegate {
             Double(NSFont.Weight.regular.rawValue)
         controller.applyReaderSettings(changedVisualSettings)
         pumpRunLoop()
-        let changedFunctionFontName = controller.selfTestLeftReaderFontName(
+        let changedFunctionFontName = controller.readerController.selfTestFontName(
             at: UInt32(alphaOffset)
         )
         let visualSettingAppliedImmediately =
@@ -625,7 +625,7 @@ extension AppDelegate {
         let secondIncrease = readerSettings.fontSize
         let fontChangesByOnePoint = firstIncrease == 13 && secondIncrease == 14
         let fileReaderFontUpdatesImmediately =
-            controller.selfTestLeftReaderFontSize(at: 0) == 14
+            controller.readerController.selfTestFontSize(at: 0) == 14
         let openSettingsWindowUpdatesImmediately =
             settingsWindowController?.currentSettings.fontSize == 14
         let defaultsRoundTripAfterMenuChange =
@@ -704,7 +704,7 @@ extension AppDelegate {
             "currentLineIsExclusive":
                 currentLine == 2 && currentLineState == [2],
             "blankClickClearsOccurrences":
-                blankCount == 0 && controller.selfTestOccurrenceCount == 0,
+                blankCount == 0 && controller.readerController.textView.occurrenceCount == 0,
             "readerVisualSettingAppliedImmediately":
                 visualSettingAppliedImmediately,
             "fontMenuUsesExactKeyEquivalents":
@@ -801,7 +801,7 @@ extension AppDelegate {
         }
         controller.openFileForSelfTest(regular)
         guard waitUntil(timeout: 5, condition: {
-            controller.selfTestLeftReaderBytes == regularBytes
+            controller.readerController.displayedBytes == regularBytes
         }) else {
             finish(
                 checks: checks,
@@ -958,47 +958,46 @@ extension AppDelegate {
             direction: .references
         )
         let referenceDisclosureReady = waitUntil(timeout: 10, condition: {
-            controller.selfTestPossibleRelationDisclosureTitle
+            controller.relationController.selfTestPossibleDisclosureTitle
                 == "Show \(referenceProbe.verifiedCount) possible matches"
         })
         let referencePossibleDefaultCollapsed =
             referenceDisclosureReady
-            && controller.selfTestVisibleRelationEdgeTitles(
+            && controller.relationController.selfTestVisibleEdgeTitles(
                 inGroup: "References"
             ).isEmpty
         let referenceResultVisible =
             referencePossibleDefaultCollapsed
-            && controller.selfTestExpandPossibleRelations()
+            && controller.relationController.selfTestExpandPossibleMatches()
             && waitUntil(timeout: 10, condition: {
-                controller.selfTestVisibleRelationEdgeTitles(
+                controller.relationController.selfTestVisibleEdgeTitles(
                     inGroup: "References"
                 ).count == referenceProbe.verifiedCount
             })
         let referenceResultTotalMS = milliseconds(
             since: referenceResultStartedAt
         )
-        let referenceVisibleRowCount = controller
-            .selfTestVisibleRelationEdgeTitles(inGroup: "References").count
+        let referenceVisibleRowCount = controller.relationController.selfTestVisibleEdgeTitles(inGroup: "References").count
         let referenceFooter = model.relationTree.root?.children?.first {
             $0.kind == .truncated
                 && $0.title.hasSuffix("verified references · partial")
         }?.title
         let referenceResultVisibleWithGeometry =
-            controller.selfTestReferenceGroupVisibleWithGeometry
+            controller.relationController.selfTestReferenceGroupVisibleWithGeometry
         let referenceScaleAfterFootprintMB = physicalFootprintBytes().map {
             Double($0) / 1_048_576
         } ?? -1
         let referenceScaleDeltaFootprintMB =
             referenceScaleAfterFootprintMB
                 - referenceScaleBaselineFootprintMB
-        let referenceOriginOffset = controller.selfTestReadingByteOffset
+        let referenceOriginOffset = controller.readerController.currentReadingPosition()?.byteOffset
         let historyCountBeforeReferenceOpen =
             model.navigationHistory.records.count
-        let referenceFirstTitle = controller.selfTestVisibleRelationEdgeTitles(
+        let referenceFirstTitle = controller.relationController.selfTestVisibleEdgeTitles(
             inGroup: "References"
         ).first
         let referenceSelected = referenceFirstTitle.map {
-            controller.selfTestSelectRelationEdge(titled: $0)
+            controller.relationController.selfTestSelectEdge(titled: $0)
         } == true
         let referenceOpenedCrossFile = referenceSelected
             && waitUntil(timeout: 5, condition: {
@@ -1081,7 +1080,7 @@ extension AppDelegate {
         let hugeOpenedAt = ContinuousClock.now
         controller.openFileForSelfTest(huge)
         guard waitUntil(timeout: 10, condition: {
-            controller.selfTestLeftReaderBytes?.count == hugeBytes.count
+            controller.readerController.displayedBytes?.count == hugeBytes.count
         }) else {
             finish(checks: checks, metrics: [:], error: "huge reader did not open")
         }
@@ -1091,15 +1090,15 @@ extension AppDelegate {
             Double($0) / 1_048_576
         } ?? -1
         guard waitUntil(timeout: 30, condition: {
-            controller.selfTestIdentifierPreparationState == .ready
+            controller.readerController.textView.identifierPreparationState == .ready
         }) else {
             finish(checks: checks, metrics: [:], error: "huge identifier preparation did not finish")
         }
-        let hugeOccurrenceCount = controller.selfTestActivateReading(
+        let hugeOccurrenceCount = controller.readerController.selfTestActivate(
             at: UInt32(needleOffset)
         )
-        let styledFragments = controller.selfTestStyledFragmentCount
-        let hugeVisibleLines = controller.selfTestVisibleLineNumbers.count
+        let styledFragments = controller.readerController.textView.renderingCoordinator.styledFragmentCount
+        let hugeVisibleLines = controller.readerController.selfTestVisibleLineNumbers.count
         let hugeFootprintMB = physicalFootprintBytes().map {
             Double($0) / 1_048_576
         } ?? -1
@@ -1167,8 +1166,8 @@ extension AppDelegate {
 
         controller.openFileForSelfTest(referenceFixture)
         guard waitUntil(timeout: 30, condition: {
-            controller.selfTestLeftReaderBytes?.count == referenceBytes.count
-                && controller.selfTestReferenceAttributeRunCount > 0
+            controller.readerController.displayedBytes?.count == referenceBytes.count
+                && controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount > 0
         }) else {
             finish(
                 checks: checks,
@@ -1177,19 +1176,19 @@ extension AppDelegate {
             )
         }
         pumpRunLoop()
-        let referenceRuns = controller.selfTestReferenceAttributeRunCount
+        let referenceRuns = controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount
         let referenceFragments =
-            controller.selfTestReferenceStyledFragmentCount
-        let referenceScanned = controller.selfTestReferenceScannedCount
+            controller.readerController.textView.renderingCoordinator.referenceStyledFragmentCount
+        let referenceScanned = controller.readerController.textView.renderingCoordinator.referenceScannedCount
 
         var syntaxOffSettings = readerSettings
         syntaxOffSettings.syntaxFormatting = false
         controller.applyReaderSettings(syntaxOffSettings)
         pumpRunLoop()
         let referenceRunsWhenOff =
-            controller.selfTestReferenceAttributeRunCount
+            controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount
         let referenceFragmentsWhenOff =
-            controller.selfTestReferenceStyledFragmentCount
+            controller.readerController.textView.renderingCoordinator.referenceStyledFragmentCount
         checks.merge([
             "referenceRunsTrackViewport":
                 referenceRuns > 0 && referenceRuns < 350,
@@ -1219,15 +1218,15 @@ extension AppDelegate {
         ])
         controller.selfTestNavigate(to: regular, byteOffset: UInt32(alphaOffset))
         pumpRunLoop()
-        let primarySelectionRange = controller.selfTestPrimarySelectionRange
-        let explicitOutlineRow = controller.selfTestSelectedOutlineRow
-        controller.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
+        let primarySelectionRange = controller.readerController.textView.primarySelectionRange
+        let explicitOutlineRow = controller.sidebarController.selfTestSelectedOutlineRow
+        controller.readerController.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
         pumpRunLoop()
         let programmaticFollowIsBlocked = explicitOutlineRow >= 0
-            && controller.selfTestSelectedOutlineRow == explicitOutlineRow
-        controller.selfTestPostLiveScroll()
+            && controller.sidebarController.selfTestSelectedOutlineRow == explicitOutlineRow
+        controller.readerController.selfTestPostLiveScroll()
         pumpRunLoop()
-        controller.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
+        controller.readerController.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
         pumpRunLoop()
         checks.merge([
             "navigationSetsNativePrimarySelection":
@@ -1235,8 +1234,8 @@ extension AppDelegate {
             "programmaticNavigationBlocksViewportFollow":
                 programmaticFollowIsBlocked,
             "didLiveScrollResumesViewportFollow":
-                controller.selfTestSelectedOutlineRow >= 0
-                && controller.selfTestSelectedOutlineRow != explicitOutlineRow,
+                controller.sidebarController.selfTestSelectedOutlineRow >= 0
+                && controller.sidebarController.selfTestSelectedOutlineRow != explicitOutlineRow,
         ]) { _, new in new }
         finish(checks: checks, metrics: metrics)
     }

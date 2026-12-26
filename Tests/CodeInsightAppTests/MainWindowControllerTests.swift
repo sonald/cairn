@@ -77,7 +77,7 @@ func bookmarkCommandReportsTheEligibilityReasonOutsideThePrimaryReader() async t
     let fileA = root.appendingPathComponent("a.rs").standardizedFileURL
     let fileB = root.appendingPathComponent("b.rs").standardizedFileURL
     controller.openFileInNewTabForSelfTest(fileA)
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(sourceA.utf8)))
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(sourceA.utf8)))
     controller.showWindow(nil)
     let window = try #require(controller.window)
     func descendants(_ view: NSView) -> [NSView] {
@@ -369,15 +369,15 @@ func projectSearchQueriesAllWorkspaceSessions() async throws {
     )
     defer { controller.close() }
     controller.showProjectSearch()
-    controller.selfTestSetProjectSearchQuery("needle")
+    controller.searchPanel?.selfTestSetQuery("needle")
 
     try #require(await mainWindowWaitUntil(
-        controller.selfTestProjectSearchOutlineState.map {
+        controller.searchPanel?.selfTestOutlineState.map {
             // All matches can be listed a moment before the search reports done.
             $0.matchRows == 3 && $0.status.contains("3 matches in 3 files") && !$0.searching
         } ?? false
     ))
-    let state = try #require(controller.selfTestProjectSearchOutlineState)
+    let state = try #require(controller.searchPanel?.selfTestOutlineState)
     #expect(state.groupRows == 3)
     #expect(state.matchRows == 3)
 }
@@ -811,10 +811,10 @@ func lensSwitchToEnclosingShowsTheCurrentCaretsScope() async throws {
     controller.selfTestFollowCaret(offset: insideMain)
     #expect(await mainWindowWaitUntil(model.contextWindow.displayedCandidate != nil))
 
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "main")
 
-    controller.selfTestChooseLensTracking(.symbol)
+    controller.contextController.selfTestChooseTracking(.symbol)
     #expect(await mainWindowWaitUntil(model.contextWindow.displayedCandidate != nil))
 
     // The menu command path replays the caret too.
@@ -854,7 +854,7 @@ func plainReaderClickMovesTheEnclosingLens() async throws {
 
     // A click made while tracking symbols is the caret a later switch shows.
     controller.selfTestReaderClick(offset: try offset(of: "target();"), commandClick: false)
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "main")
 
     // A click in another function moves the lens there.
@@ -909,7 +909,7 @@ func enclosingLensFollowsJumps() async throws {
     controller.selfTestReaderClick(offset: try offset(of: "first();"), commandClick: false)
     controller.selfTestReaderClick(offset: try offset(of: "first();"), commandClick: true)
     #expect(await mainWindowWaitUntil(model.selectedByteOffset == (try? offset(of: "first()"))))
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "first")
 
     // Tracking the enclosing function: a jump moves the lens with the caret.
@@ -1024,7 +1024,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(source.utf8)))
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(source.utf8)))
     controller.showWindow(nil)
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1200, height: 850))
@@ -1049,7 +1049,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
         return reader.convert(window.convertFromScreen(screen), from: nil)
     }
     try await settle()
-    await controller.selfTestWaitForIdentifierPreparation()
+    await controller.readerController.textView.waitForIdentifierPreparation()
     try #require(controller.selfTestContextPaneCollapsed)
     let firstTarget = "pub fn ".utf16.count
     let lastTarget = (source as NSString).range(of: "target();", options: .backwards).location
@@ -1058,7 +1058,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
             to: root.appendingPathComponent("main.rs"), byteOffset: UInt32(destination)
         )
         try await settle()
-        #expect(controller.selfTestPrimarySelectionRange?.length == "target".utf16.count)
+        #expect(controller.readerController.textView.primarySelectionRange?.length == "target".utf16.count)
         #expect(scroll.contentView.bounds.contains(sourceRect(destination)),
                 "App navigation must leave destination \(destination) visible after primary selection activation")
         let centeredY = min(max(-scroll.contentView.contentInsets.top,
@@ -1086,7 +1086,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
     window.makeFirstResponder(reader)
     for hasCandidate in [true, false, true, false] {
         let clicked = hasCandidate ? target : empty
-        _ = controller.selfTestActivateReading(at: UInt32(clicked))
+        _ = controller.readerController.textView.activate(atByteOffset: UInt32(clicked))
         controller.selfTestReaderClick(offset: UInt32(clicked), commandClick: false)
         try #require(await mainWindowWaitUntil(
             model.contextWindow.candidateCount > 0
@@ -1539,15 +1539,15 @@ func lensTypeFollowSurfacesRenderInTheNativeWindow() async throws {
 
     // 1. `ps` in `ps.n`: the lens shows `ps: &S → S`.
     controller.selfTestReaderClick(offset: offset(of: "ps.n"), commandClick: false)
-    #expect(await mainWindowWaitUntil(controller.selfTestTypeHop?.target == "S"))
-    #expect(controller.selfTestTypeHop?.via == "ps: &S")
-    #expect(controller.selfTestTypeHop?.showing == "type")
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestTypeHop?.target == "S"))
+    #expect(controller.contextController.selfTestTypeHop?.via == "ps: &S")
+    #expect(controller.contextController.selfTestTypeHop?.showing == "type")
     controller.renderForSelfTest()
     #expect(!controller.selfTestContextPaneCollapsed)
     // The label must reach the screen, not just the model. The lens renders
     // on its own observation pass, so wait for it rather than racing it.
-    #expect(await mainWindowWaitUntil(controller.selfTestRenderedTypeHop?.target == "S"))
-    let rendered = try #require(controller.selfTestRenderedTypeHop)
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestRenderedTypeHop?.target == "S"))
+    let rendered = try #require(controller.contextController.selfTestRenderedTypeHop)
     #expect(rendered.via == "ps: &S")
     #expect(rendered.target == "S")
     #expect(rendered.viaWidth > 20 && rendered.targetWidth > 5)
@@ -1556,25 +1556,25 @@ func lensTypeFollowSurfacesRenderInTheNativeWindow() async throws {
 
     // 2. `o.inner` — a field declared in types.rs hops to `Inner`.
     controller.selfTestReaderClick(offset: offset(of: "o.inner", plus: 2), commandClick: false)
-    #expect(await mainWindowWaitUntil(controller.selfTestTypeHop?.target == "Inner"))
-    #expect(controller.selfTestTypeHop?.via.hasPrefix("inner") == true)
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestTypeHop?.target == "Inner"))
+    #expect(controller.contextController.selfTestTypeHop?.via.hasPrefix("inner") == true)
     controller.renderForSelfTest()
     try renderEvidence("02-lens-cross-file-field", view: content)
 
     // 3. Enclosing mode on the nested `helper` shows `helper`, not `use_it`.
     controller.selfTestFollowCaret(offset: offset(of: "x + 1"))
-    controller.selfTestChooseLensTracking(.enclosing)
-    #expect(controller.selfTestContextEnclosingTitle?.contains("helper") == true)
+    controller.contextController.selfTestChooseTracking(.enclosing)
+    #expect(controller.contextController.selfTestEnclosingTitle?.contains("helper") == true)
     controller.renderForSelfTest()
     #expect(!controller.selfTestContextPaneCollapsed, "the enclosing mode must stay on screen")
     try renderEvidence("03-lens-enclosing-nested-function", view: content)
 
     // 4. The pin: amber header, the scope stays while the caret moves.
-    controller.selfTestSetContextPinned(true)
+    controller.contextController.selfTestSetPinned(true)
     controller.selfTestFollowCaret(offset: offset(of: "fn main"))
     try await Task.sleep(for: .milliseconds(100))
-    #expect(controller.selfTestContextPinned)
-    #expect(controller.selfTestContextEnclosingTitle?.contains("helper") == true)
+    #expect(controller.contextController.selfTestPinned)
+    #expect(controller.contextController.selfTestEnclosingTitle?.contains("helper") == true)
     controller.renderForSelfTest()
     try renderEvidence("04-lens-pinned", view: content)
 }

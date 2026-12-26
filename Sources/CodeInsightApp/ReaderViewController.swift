@@ -404,8 +404,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var candidateSearch: Task<Void, Never>?
     var onFunctionChange: ((DiffCore.FunctionChange) -> Void)?
     private let label = NSTextField(labelWithString: "")
-    private let textView: ReaderTextView
-    private let readingSetView = ReadingSetView()
+    let textView: ReaderTextView
+    let readingSetView = ReadingSetView()
     private let previewArea = NSView()
     private let loader = DocumentLoader()
     private let showsCompareControls: Bool
@@ -596,7 +596,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         onTypeDefinitionClick?(offset)
     }
     private var readingPositionTask: Task<Void, Never>?
-    private var emptyStateView: EmptyStateView?
+    private(set) var emptyStateView: EmptyStateView?
     private var readerTheme = ReaderTheme(settings: ReaderSettings())
     private var scopeHeaderByteOffset: UInt32?
     nonisolated(unsafe) private var liveScrollObserver: NSObjectProtocol?
@@ -1929,42 +1929,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     var selfTestEmptyStateExists: Bool { emptyStateView != nil }
-    var selfTestEmptyStateTexts: [String] {
-        emptyStateView?.selfTestTextValues ?? []
-    }
-    var selfTestEmptyStateButtonTitles: [String] {
-        emptyStateView?.selfTestButtonTitles ?? []
-    }
-    var selfTestEmptyStateAttachedToWindow: Bool {
-        emptyStateView?.selfTestAttachedToWindow == true
-    }
-    var selfTestEmptyStateUnhidden: Bool {
-        emptyStateView?.selfTestUnhidden == true
-    }
-    var selfTestEmptyStateFrameVisibleInWindow: Bool {
-        emptyStateView?.selfTestFrameVisibleInWindow == true
-    }
-    var selfTestEmptyStateMarkVisibleInWindow: Bool {
-        emptyStateView?.selfTestMarkVisibleInWindow == true
-    }
-    var selfTestEmptyStateMarkIs48Square: Bool {
-        emptyStateView?.selfTestMarkIs48Square == true
-    }
-    var selfTestEmptyStateMarkUsesCairnDrawing: Bool {
-        emptyStateView?.selfTestMarkUsesCairnDrawing == true
-    }
-    var selfTestEmptyStateNotCoveredByReader: Bool {
-        emptyStateView?.superview === readerArea && scrollView?.isHidden == true
-    }
-    var selfTestEmptyStateTitleVisibleInWindow: Bool {
-        emptyStateView?.selfTestTitleVisibleInWindow == true
-    }
-    var selfTestEmptyStateButtonVisibleInWindow: Bool {
-        emptyStateView?.selfTestButtonVisibleInWindow == true
-    }
-    var selfTestEmptyStateOpenButtonIsVisibleDefaultAction: Bool {
-        emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true
-    }
     var selfTestReaderDocumentVisibleInWindow: Bool {
         guard let scrollView else { return false }
         return !scrollView.isHiddenOrHasHiddenAncestor
@@ -2559,7 +2523,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.gutterShowsLineNumbersAndDiff
     }
     var selectedDiffLine: Int? { textView.selectedLineNumber }
-    var selfTestOccurrenceCount: Int { textView.occurrenceCount }
     var selfTestFindState: (
         visible: Bool,
         query: String,
@@ -2604,19 +2567,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         navigateFind(by: delta)
     }
     var selfTestFindWorkerActive: Bool { findWorker != nil }
-    var selfTestCurrentLineNumber: Int? { textView.currentLineNumber }
-    var selfTestStyledFragmentCount: Int {
-        textView.renderingCoordinator.styledFragmentCount
-    }
-    var selfTestReferenceStyledFragmentCount: Int {
-        textView.renderingCoordinator.referenceStyledFragmentCount
-    }
-    var selfTestReferenceAttributeRunCount: Int {
-        textView.renderingCoordinator.referenceAttributeRunCount
-    }
-    var selfTestReferenceScannedCount: Int {
-        textView.renderingCoordinator.referenceScannedCount
-    }
     func selfTestFontName(at byteOffset: UInt32) -> String? {
         textView.font(atByteOffset: byteOffset)?.fontName
     }
@@ -2631,31 +2581,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.captureVisibleDecorationState()
         return textView.visibleCurrentLineNumbers
     }
-    var selfTestReaderDrawCount: Int { textView.backgroundDrawCount }
     var selfTestPlainTextDrawCount: Int {
         ((previewView as? NSScrollView)?.documentView as? PlainTextPreviewView)?.backgroundDrawCount ?? 0
     }
-    var selfTestReadingSetDrawCount: Int { readingSetView.selfTestDrawCount }
     var selfTestReadingSetSurface: NSView { readingSetView }
-    var selfTestReadingSetTextViews: [NSTextView] { readingSetView.selfTestTextViews }
     var selfTestSyntaxLoadPending: Bool { syntaxLoadPending }
-    func selfTestWaitForIdentifierPreparation() async {
-        await textView.waitForIdentifierPreparation()
-    }
-    var selfTestIdentifierPreparationState: ReaderIdentifierState {
-        textView.identifierPreparationState
-    }
     func selfTestActivate(at byteOffset: UInt32) -> Int {
         textView.activate(atByteOffset: byteOffset)
     }
     var selfTestJourneySelection: String? { (previewReader ?? textView).selectedSourceText }
 
-    var selfTestPrimarySelectionRange: NSRange? {
-        textView.primarySelectionRange
-    }
-    var selfTestReaderCaretByteOffset: UInt32? {
-        textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)
-    }
     func selfTestEmitOutlineFollow(at byteOffset: UInt32) {
         onOutlineFollowPositionChange?(byteOffset)
     }
@@ -3257,10 +3192,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     var currentReadingSetScrollOffset: Double? {
         displayedReadingSetKey == nil ? nil : readingSetView.scrollOffset
-    }
-
-    func setReadingSetScrollOffsetForSelfTest(_ offset: Double) {
-        readingSetView.restoreScrollOffset(offset)
     }
 
     var selfTestReadingSetState: (

@@ -108,19 +108,19 @@ extension AppDelegate {
             exactSelfTestProviderState?.trustModes.count ?? 0
         let relationColdFirstActionableSelectable =
             !relationColdTiming.relationFirstActionableTitle.isEmpty
-            && windowController.selfTestSelectRelationEdge(
+            && windowController.relationController.selfTestSelectEdge(
                 titled: relationColdTiming.relationFirstActionableTitle
             )
-            && windowController.selfTestSelectedRelationEdgeTitle
+            && windowController.relationController.selfTestSelectedEdgeTitle
                 == relationColdTiming.relationFirstActionableTitle
         let relationWarmFirstActionableSelectable =
             !relationWarmTiming.relationFirstActionableTitle.isEmpty
-            && windowController.selfTestSelectRelationEdge(
+            && windowController.relationController.selfTestSelectEdge(
                 titled: relationWarmTiming.relationFirstActionableTitle
             )
-            && windowController.selfTestSelectedRelationEdgeTitle
+            && windowController.relationController.selfTestSelectedEdgeTitle
                 == relationWarmTiming.relationFirstActionableTitle
-        windowController.selfTestDeselectRelation()
+        windowController.relationController.selfTestDeselect()
         let relationColdTimingFieldsValid =
             relationColdTiming.relationFirstActionableMS > 0
             && relationColdTiming.relationAllResultsMS
@@ -201,11 +201,11 @@ extension AppDelegate {
             commandClick: false
         )
         let fuzzyVisible = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextCandidateCount >= 1
+            windowController.contextController.selfTestCandidateCount >= 1
                 && windowController.selfTestContextProvenance?.contains("Exact") == false
         })
         let fuzzyFirstAnswerMS = milliseconds(since: clickedAt)
-        let fuzzyCount = windowController.selfTestContextCandidateCount
+        let fuzzyCount = windowController.contextController.selfTestCandidateCount
         emitExactStep(
             "fuzzy",
             variant: "fake",
@@ -217,15 +217,15 @@ extension AppDelegate {
             windowController.selfTestContextProvenance?.contains("Exact") == true
         })
         let exactUpgradeMS = milliseconds(since: clickedAt)
-        let fuzzyRetained = windowController.selfTestContextCandidateCount >= fuzzyCount
+        let fuzzyRetained = windowController.contextController.selfTestCandidateCount >= fuzzyCount
         emitExactStep(
             "exact",
             variant: "fake",
             controller: windowController,
             extra: ["exactUpgradeMS": exactUpgradeMS]
         )
-        var exactSummary = windowController.selfTestContextSummary
-        var exactCount = windowController.selfTestContextCandidateCount
+        var exactSummary = windowController.contextController.selfTestSummary
+        var exactCount = windowController.contextController.selfTestCandidateCount
 
         let featureProbeFileVisible = waitUntil(timeout: 5, condition: {
             windowController.selectFileInSidebar(target.relationFile)
@@ -267,7 +267,7 @@ extension AppDelegate {
         let oldGenerationRequestInFlight = waitUntil(timeout: 5, condition: {
             exactSelfTestProviderState?.definitionIsBlocked == true
                 && exactSelfTestProviderState?.relationIsBlocked == true
-                && windowController.selfTestContextCandidateCount >= 1
+                && windowController.contextController.selfTestCandidateCount >= 1
                 && windowController.selfTestContextProvenance?
                     .contains("Exact") == false
         })
@@ -283,7 +283,7 @@ extension AppDelegate {
                         == .allFeatures
             })
         let contextVisibleDuringSwitch =
-            windowController.selfTestContextCandidateCount >= 1
+            windowController.contextController.selfTestCandidateCount >= 1
         exactSelfTestProviderState?.releaseBlockedDefinition()
         exactSelfTestProviderState?.releaseBlockedRelation()
         let oldGenerationResultReturned = waitUntil(timeout: 5, condition: {
@@ -309,7 +309,7 @@ extension AppDelegate {
             )
         }
         let fuzzyAfterSwitch = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextCandidateCount >= 1
+            windowController.contextController.selfTestCandidateCount >= 1
                 && windowController.selfTestContextProvenance?
                     .contains("Exact") == false
         })
@@ -328,8 +328,8 @@ extension AppDelegate {
             -1
         }
         if switchedExactVisible {
-            exactSummary = windowController.selfTestContextSummary
-            exactCount = windowController.selfTestContextCandidateCount
+            exactSummary = windowController.contextController.selfTestSummary
+            exactCount = windowController.contextController.selfTestCandidateCount
         }
         let switchedProfileTitle =
             "Rust · \(projectRoot.lastPathComponent) · all · Safe"
@@ -378,9 +378,9 @@ extension AppDelegate {
                 == target.relationFile.standardizedFileURL
         })
         if relationFileVisible && waitUntil(timeout: 10, condition: {
-            windowController.selfTestIdentifierPreparationState == .ready
+            windowController.readerController.textView.identifierPreparationState == .ready
         }) {
-            _ = windowController.selfTestActivateReading(
+            _ = windowController.readerController.selfTestActivate(
                 at: localReferenceDeclarationOffset
             )
             pumpRunLoop()
@@ -391,35 +391,35 @@ extension AppDelegate {
         }
         let localReferencesVisible = waitUntil(timeout: 5, condition: {
             model.relationTree.direction == .references
-                && windowController.selfTestReferenceGroupTitle == nil
-                && windowController.selfTestVisibleRelationEdgeTitles(
+                && windowController.relationController.selfTestReferenceGroupTitle == nil
+                && windowController.relationController.selfTestVisibleEdgeTitles(
                     inGroup: "References"
                 ).count == 1
         })
         let localReferenceCountHonest =
-            windowController.selfTestVisibleRelationEdgeTitles(
+            windowController.relationController.selfTestVisibleEdgeTitles(
                 inGroup: "References"
             ).count == 1
         let localReferenceGroupVisibleWithGeometry =
-            windowController.selfTestReferenceGroupVisibleWithGeometry
+            windowController.relationController.selfTestReferenceGroupVisibleWithGeometry
         let localReferenceGroupFrame =
-            windowController.selfTestReferenceGroupFrame
+            windowController.relationController.selfTestReferenceGroupFrame
         let localReferenceVisibleRect =
-            windowController.selfTestRelationsVisibleRect
+            windowController.relationController.selfTestRelationsVisibleRect
         let localReferenceIntersection =
             localReferenceVisibleRect.intersection(localReferenceGroupFrame)
         let referenceSegmentVisibleWithGeometry =
-            windowController.selfTestReferenceSegmentVisibleWithGeometry
+            windowController.relationController.selfTestReferenceSegmentVisibleWithGeometry
         let referenceSegmentDoesNotOverlapOtherDirections =
-            windowController.selfTestReferenceSegmentDoesNotOverlapOtherDirections
-        let localReferenceOriginOffset = windowController.selfTestReadingByteOffset
+            windowController.relationController.selfTestReferenceSegmentDoesNotOverlapOtherDirections
+        let localReferenceOriginOffset = windowController.readerController.currentReadingPosition()?.byteOffset
         let historyCountBeforeLocalReferenceOpen =
             model.navigationHistory.records.count
-        let localReferenceTitle = windowController.selfTestVisibleRelationEdgeTitles(
+        let localReferenceTitle = windowController.relationController.selfTestVisibleEdgeTitles(
             inGroup: "References"
         ).first
         let localReferenceSelected = localReferenceTitle.map {
-            windowController.selfTestSelectRelationEdge(titled: $0)
+            windowController.relationController.selfTestSelectEdge(titled: $0)
         } == true
         let localReferenceOpenedAtCorrectOffset = waitUntil(timeout: 5, condition: {
             model.selectedByteOffset == localReferenceUseOffset
@@ -448,8 +448,8 @@ extension AppDelegate {
             windowController.selfTestContextProvenance?.contains("Exact") == true
         })
         if localReferenceContextRestored {
-            exactSummary = windowController.selfTestContextSummary
-            exactCount = windowController.selfTestContextCandidateCount
+            exactSummary = windowController.contextController.selfTestSummary
+            exactCount = windowController.contextController.selfTestCandidateCount
         }
         emitExactStep(
             "local-references",
@@ -457,7 +457,7 @@ extension AppDelegate {
             controller: windowController,
             extra: [
                 "direction": "\(model.relationTree.direction)",
-                "groupTitle": windowController.selfTestReferenceGroupTitle ?? "",
+                "groupTitle": windowController.relationController.selfTestReferenceGroupTitle ?? "",
                 "groupFrame": NSStringFromRect(
                     localReferenceGroupFrame
                 ),
@@ -465,9 +465,9 @@ extension AppDelegate {
                     localReferenceVisibleRect
                 ),
                 "intersection": NSStringFromRect(localReferenceIntersection),
-                "treeVisible": windowController.selfTestRelationsTreeVisible,
+                "treeVisible": windowController.relationController.selfTestTreeVisible,
                 "segmentFrames":
-                    windowController.selfTestDirectionSegmentFrames.map(
+                    windowController.relationController.selfTestDirectionSegmentFrames.map(
                         NSStringFromRect
                     ),
                 "groupVisibleWithGeometry":
@@ -513,7 +513,7 @@ extension AppDelegate {
                     $0.title.hasPrefix("main.rs:")
                 }
         })
-        _ = windowController.selfTestExpandPossibleRelations()
+        _ = windowController.relationController.selfTestExpandPossibleMatches()
         let projectReferenceNodes = projectReferenceRows()
         let exactReferenceNodes = exactRelationEdges(in: model)
         let fuzzyReferenceNodes = projectReferenceNodes.filter {
@@ -572,7 +572,7 @@ extension AppDelegate {
             $0.subtitle?.contains("heuristic also matched") == true
         }
         let projectReferenceAccessibility = exactReferenceAXNode.flatMap {
-            windowController.selfTestRelationAccessibility(
+            windowController.relationController.selfTestAccessibility(
                 titled: $0.title,
                 inGroup: ""
             )
@@ -590,13 +590,13 @@ extension AppDelegate {
                     && !$0.valueSettable
             } == true
         let relationLayoutPassesBeforeGeometryRead =
-            windowController.selfTestRelationLayoutPasses
+            windowController.relationController.selfTestLayoutPasses
         let projectReferenceEdgeFrames =
-            windowController.selfTestVisibleRelationEdgeFrames(
+            windowController.relationController.selfTestVisibleEdgeFrames(
                 inGroup: ""
             )
         let projectReferenceVisibleRect =
-            windowController.selfTestRelationsVisibleRect
+            windowController.relationController.selfTestRelationsVisibleRect
         let projectReferenceRowsVisibleWithGeometry =
             !projectReferenceEdgeFrames.isEmpty
             && projectReferenceEdgeFrames.allSatisfy {
@@ -607,20 +607,20 @@ extension AppDelegate {
             }
         let projectReferenceGroupsDoNotOverlap =
             possibleReferenceDisclosure == nil
-                || windowController.selfTestExactAndReferenceGroupsDoNotOverlap
+                || windowController.relationController.selfTestExactAndReferenceGroupsDoNotOverlap
         let projectReferenceResultsAndControlsDoNotOverlap =
             windowController
-                .selfTestRelationResultsAndDirectionControlDoNotOverlap
+                .relationController.selfTestResultsAndDirectionControlDoNotOverlap
         let relationGeometryReadDidNotForceLayout =
             relationLayoutPassesBeforeGeometryRead
-                == windowController.selfTestRelationLayoutPasses
+                == windowController.relationController.selfTestLayoutPasses
         emitExactStep(
             "project-references",
             variant: "exact+fuzzy",
             controller: windowController,
             extra: [
                 "direction": "\(model.relationTree.direction)",
-                "groupTitle": windowController.selfTestReferenceGroupTitle ?? "",
+                "groupTitle": windowController.relationController.selfTestReferenceGroupTitle ?? "",
                 "edgeCount": projectReferenceTitles.count,
                 "edgeTitles": projectReferenceTitles,
                 "exactEdgeTitles": exactReferenceTitles,
@@ -670,7 +670,7 @@ extension AppDelegate {
             originalRelationOnSelect(node)
         }
         let referenceSingleClickSelected = projectReferenceNode.map {
-            windowController.selfTestSelectRelationEdge(titled: $0.title)
+            windowController.relationController.selfTestSelectEdge(titled: $0.title)
         } == true
         let referenceSingleClickNavigated = projectReferenceNode?.target.map { target in
             waitUntil(timeout: 5, condition: {
@@ -690,7 +690,7 @@ extension AppDelegate {
             && projectReferenceNode?.symbol == nil
         let navigationAfterReferenceSingleClick = model.navigationGeneration
         if referenceSingleClickSelected {
-            windowController.selfTestOpenRelationSelection()
+            windowController.relationController.selfTestOpenSelection()
         }
         pumpRunLoop()
         let referenceDoubleClickDidNotNavigateTwice =
@@ -715,14 +715,14 @@ extension AppDelegate {
             let firstTitle = projectReferenceTitles[0]
             let secondTitle = projectReferenceTitles[1]
             let selectedFirst =
-                windowController.selfTestSelectRelationEdge(titled: firstTitle)
+                windowController.relationController.selfTestSelectEdge(titled: firstTitle)
             let navigationBeforeDown = model.navigationGeneration
             let notificationsBeforeDown =
-                windowController.selfTestRelationAccessibilityNotificationCount
+                windowController.relationController.selfTestAccessibilityNotificationCount
             referenceKeyboardDownMovedSelection =
                 selectedFirst
-                && windowController.selfTestPressRelationKey(125)
-                && windowController.selfTestSelectedRelationEdgeTitle
+                && windowController.relationController.selfTestPressKey(125)
+                && windowController.relationController.selfTestSelectedEdgeTitle
                     == secondTitle
             referenceKeyboardSelectionNavigated =
                 referenceKeyboardDownMovedSelection
@@ -730,26 +730,26 @@ extension AppDelegate {
                     model.navigationGeneration > navigationBeforeDown
                 })
             referenceKeyboardAXNotificationCorrect =
-                windowController.selfTestLastRelationAccessibilityNotification
+                windowController.relationController.selfTestLastAccessibilityNotification
                     == NSAccessibility.Notification.selectedRowsChanged.rawValue
                 && windowController
-                    .selfTestRelationAccessibilityNotificationCount
+                    .relationController.selfTestAccessibilityNotificationCount
                     == notificationsBeforeDown + 1
             referenceKeyboardUpMovedSelection =
-                windowController.selfTestPressRelationKey(126)
-                && windowController.selfTestSelectedRelationEdgeTitle
+                windowController.relationController.selfTestPressKey(126)
+                && windowController.relationController.selfTestSelectedEdgeTitle
                     == firstTitle
             let openCountBeforeEnter =
-                windowController.selfTestRelationOpenCount
+                windowController.relationController.selfTestOpenCount
             referenceKeyboardEnterOpened =
-                windowController.selfTestPressRelationKey(36)
-                && windowController.selfTestRelationOpenCount
+                windowController.relationController.selfTestPressKey(36)
+                && windowController.relationController.selfTestOpenCount
                     == openCountBeforeEnter + 1
             let openCountBeforeKeypadEnter =
-                windowController.selfTestRelationOpenCount
+                windowController.relationController.selfTestOpenCount
             referenceKeyboardKeypadEnterOpened =
-                windowController.selfTestPressRelationKey(76)
-                && windowController.selfTestRelationOpenCount
+                windowController.relationController.selfTestPressKey(76)
+                && windowController.relationController.selfTestOpenCount
                     == openCountBeforeKeypadEnter + 1
             referenceKeyboardRestoredRelationFile =
                 windowController.selectFileInSidebar(target.relationFile)
@@ -801,7 +801,7 @@ extension AppDelegate {
                 }
         })
         let contextAndRelationsReadyMS = milliseconds(since: reprofiledAt)
-        let verifiedRowCount = windowController.selfTestExactGroupRowCount
+        let verifiedRowCount = windowController.relationController.selfTestExactGroupRowCount
         let verifiedBadgesHonest =
             verifiedRowCount > 0
             && exactRelationEdges(in: model).allSatisfy {
@@ -819,13 +819,13 @@ extension AppDelegate {
         let exactCallerIsOneLevel = exactCallerVisible
             && exactCaller?.isExpandable == false
             && exactCaller?.children?.isEmpty == true
-            && !windowController.selfTestExpandRelationEdge(
+            && !windowController.relationController.selfTestExpandEdge(
                 titled: "exact_dependency_caller"
             )
         let verifiedBadgeVisibleWithGeometry =
-            windowController.selfTestExactGroupVisibleWithGeometry
+            windowController.relationController.selfTestExactGroupVisibleWithGeometry
         let verifiedAndInferredRowsDoNotOverlap =
-            windowController.selfTestExactAndHeuristicGroupsDoNotOverlap
+            windowController.relationController.selfTestExactAndHeuristicGroupsDoNotOverlap
         // metric-only：physicalFootprint 是进程级净指标，而本通道在同一进程里可能
         // 已经跑过真实 rust-analyzer 变体（RA 子进程 + 真实索引会把 footprint 抬到
         // ~150MB）。用 100MB 空载预算去守这个场景不可归因——沿用 M5 对巨档
@@ -845,13 +845,13 @@ extension AppDelegate {
                 "exactCallerCallSitesHonest": exactCallerCallSitesHonest,
                 "exactCallerIsOneLevel": exactCallerIsOneLevel,
                 "verifiedRowFrame": NSStringFromRect(
-                    windowController.selfTestExactGroupFrame
+                    windowController.relationController.selfTestExactGroupFrame
                 ),
                 "inferredRowFrame": NSStringFromRect(
-                    windowController.selfTestHeuristicGroupFrame
+                    windowController.relationController.selfTestHeuristicGroupFrame
                 ),
                 "relationsVisibleRect": NSStringFromRect(
-                    windowController.selfTestRelationsVisibleRect
+                    windowController.relationController.selfTestRelationsVisibleRect
                 ),
                 "footprintMB": exactRelationsFootprintMB.map { $0 as Any }
                     ?? NSNull(),
@@ -873,7 +873,7 @@ extension AppDelegate {
         }
         let exactImplementationsVisible = waitUntil(timeout: 5, condition: {
             model.relationTree.direction == .implementations
-                && windowController.selfTestExactGroupRowCount > 0
+                && windowController.relationController.selfTestExactGroupRowCount > 0
         })
         emitExactStep(
             "relation-exact-implementations",
@@ -887,35 +887,35 @@ extension AppDelegate {
         let exactCallersRestored = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "answer"
                 && model.relationTree.direction == .callers
-                && windowController.selfTestExactGroupRowCount > 0
-                && windowController.selfTestVisibleRelationEdgeTitles(inGroup: "")
+                && windowController.relationController.selfTestExactGroupRowCount > 0
+                && windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "")
                     .contains("relation_root")
         })
 
         let selectedFirstFollowCaller =
-            windowController.selfTestSelectRelationEdge(titled: "relation_root")
+            windowController.relationController.selfTestSelectEdge(titled: "relation_root")
         let firstFollowSummary = selectedFirstFollowCaller
             && waitUntil(timeout: 5, condition: {
-                windowController.selfTestContextSummary != exactSummary
+                windowController.contextController.selfTestSummary != exactSummary
             })
-            ? windowController.selfTestContextSummary
+            ? windowController.contextController.selfTestSummary
             : nil
-        _ = windowController.selfTestExpandPossibleRelations()
+        _ = windowController.relationController.selfTestExpandPossibleMatches()
         let secondFollowCallerReady = waitUntil(timeout: 5, condition: {
-            windowController.selfTestVisibleRelationEdgeTitles(inGroup: "")
+            windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "")
                 .contains("main")
         })
         let selectedSecondFollowCaller =
             secondFollowCallerReady
-            && windowController.selfTestSelectRelationEdge(titled: "main")
+            && windowController.relationController.selfTestSelectEdge(titled: "main")
         let relationRowsUpdateFollowContext = firstFollowSummary != nil
             && selectedSecondFollowCaller
             && waitUntil(timeout: 5, condition: {
-                let summary = windowController.selfTestContextSummary
+                let summary = windowController.contextController.selfTestSummary
                 return summary != nil && summary != firstFollowSummary
             })
         let secondFollowSummary = relationRowsUpdateFollowContext
-            ? windowController.selfTestContextSummary
+            ? windowController.contextController.selfTestSummary
             : nil
         // S2a made offset navigations commit after their content-identity
         // validation task, so the reader can legitimately sit on the last
@@ -931,7 +931,7 @@ extension AppDelegate {
             commandClick: false
         )
         let relationFollowContextRestored = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextSummary == exactSummary
+            windowController.contextController.selfTestSummary == exactSummary
         })
         emitExactStep(
             "relation-follow-context",
@@ -947,11 +947,11 @@ extension AppDelegate {
             ]
         )
 
-        windowController.selfTestSetContextPinned(true)
+        windowController.contextController.selfTestSetPinned(true)
         let pinnedStable = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextPinned
-                && windowController.selfTestContextSummary == exactSummary
-                && windowController.selfTestContextCandidateCount == exactCount
+            windowController.contextController.selfTestPinned
+                && windowController.contextController.selfTestSummary == exactSummary
+                && windowController.contextController.selfTestCandidateCount == exactCount
         })
         emitExactStep(
             "pinnedExact",
@@ -959,12 +959,12 @@ extension AppDelegate {
             controller: windowController
         )
 
-        let selectedForDirection = windowController.selfTestSelectRelationEdge(
+        let selectedForDirection = windowController.relationController.selfTestSelectEdge(
             titled: "relation_root"
         )
         let directionGeneration = model.relationTree.generation
         if selectedForDirection {
-            windowController.selfTestChangeRelationDirection(.calls)
+            windowController.relationController.selfTestChangeDirection(.calls)
         }
         let selectedEdgeDrivesRoot = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "relation_root"
@@ -990,26 +990,26 @@ extension AppDelegate {
         let deselectRootReady = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "answer"
                 && model.relationTree.direction == .callers
-                && windowController.selfTestExactGroupRowCount > 0
+                && windowController.relationController.selfTestExactGroupRowCount > 0
         })
         let selectedForDeselect = deselectRootReady
-            && windowController.selfTestSelectRelationEdge(titled: "relation_root")
+            && windowController.relationController.selfTestSelectEdge(titled: "relation_root")
         let contextBeforeDeselect = (
-            summary: windowController.selfTestContextSummary,
+            summary: windowController.contextController.selfTestSummary,
             provenance: windowController.selfTestContextProvenance,
-            candidateCount: windowController.selfTestContextCandidateCount,
-            pinned: windowController.selfTestContextPinned
+            candidateCount: windowController.contextController.selfTestCandidateCount,
+            pinned: windowController.contextController.selfTestPinned
         )
-        windowController.selfTestDeselectRelation()
+        windowController.relationController.selfTestDeselect()
         let deselectPreservedContext =
-            windowController.selfTestContextSummary == contextBeforeDeselect.summary
+            windowController.contextController.selfTestSummary == contextBeforeDeselect.summary
             && windowController.selfTestContextProvenance
                 == contextBeforeDeselect.provenance
-            && windowController.selfTestContextCandidateCount
+            && windowController.contextController.selfTestCandidateCount
                 == contextBeforeDeselect.candidateCount
-            && windowController.selfTestContextPinned == contextBeforeDeselect.pinned
+            && windowController.contextController.selfTestPinned == contextBeforeDeselect.pinned
         if selectedForDeselect {
-            windowController.selfTestChangeRelationDirection(.calls)
+            windowController.relationController.selfTestChangeDirection(.calls)
         }
         let deselectedRootPreserved = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "answer"
@@ -1033,16 +1033,16 @@ extension AppDelegate {
         let answerCallersReady = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "answer"
                 && model.relationTree.direction == .callers
-                && windowController.selfTestExactGroupRowCount > 0
+                && windowController.relationController.selfTestExactGroupRowCount > 0
         })
-        _ = windowController.selfTestExpandPossibleRelations()
+        _ = windowController.relationController.selfTestExpandPossibleMatches()
         // The exact row can arrive before the inferred caller we want to open.
         let selectedForOpen = answerCallersReady && waitUntil(timeout: 5, condition: {
-            windowController.selfTestVisibleRelationEdgeTitles(inGroup: "").contains("main")
-        }) && windowController.selfTestSelectRelationEdge(titled: "main")
+            windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "").contains("main")
+        }) && windowController.relationController.selfTestSelectEdge(titled: "main")
         let openGeneration = model.relationTree.generation
         if selectedForOpen {
-            windowController.selfTestOpenRelationSelection()
+            windowController.relationController.selfTestOpenSelection()
         }
         let doubleClickNavigatesAndSetsRoot = waitUntil(timeout: 5, condition: {
             windowController.displayedReaderFile?.standardizedFileURL
@@ -1079,17 +1079,17 @@ extension AppDelegate {
         }
         let externalGroupVisible = waitUntil(timeout: 5, condition: {
             model.relationTree.root?.title == "Backend"
-                && windowController.selfTestExternalGroupTitle == nil
+                && windowController.relationController.selfTestExternalGroupTitle == nil
         })
         let externalGroupHeaderHonest =
-            windowController.selfTestExternalGroupTitle == nil
+            windowController.relationController.selfTestExternalGroupTitle == nil
         emitExactStep(
             "relation-empty-external",
             variant: "fake",
             controller: windowController,
             extra: [
                 "externalGroupTitle":
-                    windowController.selfTestExternalGroupTitle ?? "",
+                    windowController.relationController.selfTestExternalGroupTitle ?? "",
                 "rootTitle": model.relationTree.root?.title ?? "",
             ]
         )
@@ -1109,7 +1109,7 @@ extension AppDelegate {
             let definitionRequestsBefore =
                 exactSelfTestProviderState?.definitionRequestCount ?? -1
             let nodeReloadsBefore =
-                windowController.selfTestRelationNodeReloads
+                windowController.relationController.selfTestNodeReloads
             windowController.selfTestReaderRelation(
                 offset: externalRootOffset,
                 direction: .calls
@@ -1119,13 +1119,12 @@ extension AppDelegate {
                 condition: {
                     exactSelfTestProviderState?.relationIsBlocked == true
                         && model.relationTree.root?.title == "dependency_call"
-                        && windowController
-                            .selfTestPossibleRelationDisclosureTitle
+                        && windowController.relationController.selfTestPossibleDisclosureTitle
                             == "Show 1 possible match"
                 }
             )
             let firstBatchUsedNodeReload =
-                windowController.selfTestRelationNodeReloads > nodeReloadsBefore
+                windowController.relationController.selfTestNodeReloads > nodeReloadsBefore
             exactSelfTestProviderState?.releaseBlockedRelation()
             let bothRelationQueriesFinished = waitUntil(
                 timeout: 5,
@@ -1141,10 +1140,10 @@ extension AppDelegate {
             let defaultDefinitionPromotionSkipped =
                 defaultDefinitionPromotionRequests == 0
             let possibleRowRetained =
-                windowController.selfTestPossibleRelationDisclosureTitle
+                windowController.relationController.selfTestPossibleDisclosureTitle
                     == "Show 1 possible match"
             let possibleExpanded =
-                windowController.selfTestExpandPossibleRelations()
+                windowController.relationController.selfTestExpandPossibleMatches()
             let onDemandDefinitionValidation = waitUntil(
                 timeout: 5,
                 condition: {
@@ -1222,26 +1221,26 @@ extension AppDelegate {
             )
             if expectedGroup == "Possible" {
                 _ = waitUntil(timeout: 5, condition: {
-                    windowController.selfTestPossibleRelationDisclosureTitle != nil
+                    windowController.relationController.selfTestPossibleDisclosureTitle != nil
                 })
-                _ = windowController.selfTestExpandPossibleRelations()
+                _ = windowController.relationController.selfTestExpandPossibleMatches()
             }
             let present = waitUntil(timeout: 5, condition: {
                 if expectedGroup == "Possible" {
-                    _ = windowController.selfTestExpandPossibleRelations()
+                    _ = windowController.relationController.selfTestExpandPossibleMatches()
                 }
                 return model.relationTree.root?.title == rootTitle
-                    && windowController.selfTestVisibleRelationEdgeTitles(
+                    && windowController.relationController.selfTestVisibleEdgeTitles(
                         inGroup: expectedGroup
                     ).contains(edgeTitle)
             })
             let absent = absentGroups.allSatisfy {
-                !windowController.selfTestVisibleRelationEdgeTitles(
+                !windowController.relationController.selfTestVisibleEdgeTitles(
                     inGroup: $0
                 ).contains(edgeTitle)
             }
             let subtitle =
-                windowController.selfTestVisibleRelationEdgeSubtitle(
+                windowController.relationController.selfTestVisibleEdgeSubtitle(
                     titled: edgeTitle,
                     inGroup: expectedGroup
                 ) ?? ""
@@ -2038,19 +2037,19 @@ extension AppDelegate {
         }
         let realRelationColdSelectable =
             !realRelationColdTiming.relationFirstActionableTitle.isEmpty
-            && controller.selfTestSelectRelationEdge(
+            && controller.relationController.selfTestSelectEdge(
                 titled: realRelationColdTiming.relationFirstActionableTitle
             )
-            && controller.selfTestSelectedRelationEdgeTitle
+            && controller.relationController.selfTestSelectedEdgeTitle
                 == realRelationColdTiming.relationFirstActionableTitle
         let realRelationWarmSelectable =
             !realRelationWarmTiming.relationFirstActionableTitle.isEmpty
-            && controller.selfTestSelectRelationEdge(
+            && controller.relationController.selfTestSelectEdge(
                 titled: realRelationWarmTiming.relationFirstActionableTitle
             )
-            && controller.selfTestSelectedRelationEdgeTitle
+            && controller.relationController.selfTestSelectedEdgeTitle
                 == realRelationWarmTiming.relationFirstActionableTitle
-        controller.selfTestDeselectRelation()
+        controller.relationController.selfTestDeselect()
         let realRelationColdTimingFieldsValid =
             realRelationColdTiming.relationFirstActionableMS > 0
             && realRelationColdTiming.relationAllResultsMS
@@ -2129,14 +2128,14 @@ extension AppDelegate {
         let contextStartedAt = ContinuousClock.now
         controller.selfTestReaderClick(offset: target.clickOffset, commandClick: false)
         let contextVisible = waitUntil(timeout: 5, condition: {
-            controller.selfTestContextCandidateCount >= 1
+            controller.contextController.selfTestCandidateCount >= 1
         })
         let contextFirstActionableMS = contextVisible
             ? milliseconds(since: contextStartedAt)
             : 0
         let fuzzyVisible = contextVisible
             && controller.selfTestContextProvenance?.contains("Exact") == false
-        let fuzzyCount = controller.selfTestContextCandidateCount
+        let fuzzyCount = controller.contextController.selfTestCandidateCount
         emitExactStep(
             "fuzzy",
             variant: "rust-analyzer",
@@ -2179,7 +2178,7 @@ extension AppDelegate {
         let contextExactMS = exactVisible
             ? milliseconds(since: contextStartedAt)
             : 0
-        let fuzzyRetained = controller.selfTestContextCandidateCount >= fuzzyCount
+        let fuzzyRetained = controller.contextController.selfTestCandidateCount >= fuzzyCount
         emitExactStep(
             "exact",
             variant: "rust-analyzer",
@@ -2472,14 +2471,14 @@ extension AppDelegate {
             "variant": variant,
             "readerFile": (controller?.displayedReaderFile?.lastPathComponent as Any?)
                 ?? NSNull(),
-            "contextSummary": (controller?.selfTestContextSummary as Any?)
+            "contextSummary": (controller?.contextController.selfTestSummary as Any?)
                 ?? NSNull(),
             "contextProvenance": (controller?.selfTestContextProvenance as Any?)
                 ?? NSNull(),
-            "candidateCount": controller?.selfTestContextCandidateCount ?? 0,
-            "pinned": controller?.selfTestContextPinned ?? false,
-            "exactGroupRowCount": controller?.selfTestExactGroupRowCount ?? 0,
-            "exactGroupTitle": (controller?.selfTestExactGroupTitle as Any?)
+            "candidateCount": controller?.contextController.selfTestCandidateCount ?? 0,
+            "pinned": controller?.contextController.selfTestPinned ?? false,
+            "exactGroupRowCount": controller?.relationController.selfTestExactGroupRowCount ?? 0,
+            "exactGroupTitle": (controller?.relationController.selfTestExactGroupTitle as Any?)
                 ?? NSNull(),
             "exactStatusText": controller?.selfTestExactStatusText
                 ?? "Exact: unavailable",

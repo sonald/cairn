@@ -92,12 +92,12 @@ extension AppDelegate {
         model: AppModel,
         controller: MainWindowController
     ) -> (kind: String, title: String)? {
-        guard controller.selfTestRelationsTreeVisible,
+        guard controller.relationController.selfTestTreeVisible,
               let root = model.relationTree.root
         else { return nil }
-        let visibleRect = controller.selfTestRelationsVisibleRect
-        let titles = controller.selfTestVisibleRelationEdgeTitles(inGroup: "")
-        let frames = controller.selfTestVisibleRelationEdgeFrames(inGroup: "")
+        let visibleRect = controller.relationController.selfTestRelationsVisibleRect
+        let titles = controller.relationController.selfTestVisibleEdgeTitles(inGroup: "")
+        let frames = controller.relationController.selfTestVisibleEdgeFrames(inGroup: "")
         let rows = root.children?.flatMap { child in
             child.kind == .edge
                 ? [child]

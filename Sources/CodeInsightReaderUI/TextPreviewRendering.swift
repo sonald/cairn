@@ -534,7 +534,6 @@ package struct MarkdownPreviewRenderer {
         var seenListItems: Set<Int> = []
         var tables: [Int: NSTextTable] = [:]
         var quoteBlocks: [Int: NSTextBlock] = [:]
-        var codeBlockCount = 0
         var anchorCounts: [String: Int] = [:]
     }
 

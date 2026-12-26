@@ -19,10 +19,10 @@ extension AppDelegate {
         let projectStartedAt = ContinuousClock.now
         windowController?.openProject(root: root)
         let filesLoadingPlaceholderVisibleDuringIndexing =
-            windowController?.selfTestFilesPlaceholderVisible == true
-            && windowController?.selfTestFilesPlaceholderText == "Loading files…"
+            windowController?.sidebarController.selfTestFilesPlaceholderVisible == true
+            && windowController?.sidebarController.selfTestFilesPlaceholderText == "Loading files…"
         let filesSpinnerVisibleDuringIndexing =
-            windowController?.selfTestFilesLoadingIndicatorVisible == true
+            windowController?.sidebarController.selfTestFilesLoadingIndicatorVisible == true
         var indexStatusVisibleDuringIndexing = false
         var indexStatusTextDuringIndexing = ""
         func recordIndexStatus() {
@@ -71,9 +71,9 @@ extension AppDelegate {
         let indexReadyMS = milliseconds(since: projectStartedAt)
         _ = waitUntil(timeout: 5) { !self.model.commitPicker.isLoading }
         windowController?.window?.contentView?.layoutSubtreeIfNeeded()
-        let emptyStateRemoved = windowController?.selfTestEmptyStateExists == false
+        let emptyStateRemoved = windowController?.readerController.selfTestEmptyStateExists == false
         let readerDocumentVisible = windowController?
-            .selfTestReaderDocumentVisibleInWindow == true
+            .readerController.selfTestReaderDocumentVisibleInWindow == true
         let statusBarVisibleAfterReady = waitUntil(timeout: 5) {
             self.windowController?.selfTestStatusBarVisible == true
         }
@@ -81,11 +81,11 @@ extension AppDelegate {
             self.windowController?.selfTestIndexStatusVisible == false
         }
         let filesPlaceholderHiddenAfterReady =
-            windowController?.selfTestFilesPlaceholderVisible == false
-            && windowController?.selfTestFilesContentVisible == true
+            windowController?.sidebarController.selfTestFilesPlaceholderVisible == false
+            && windowController?.sidebarController.selfTestFilesContentVisible == true
         let outlinePlaceholderVisibleWithoutFile =
-            windowController?.selfTestOutlinePlaceholderVisible == true
-            && windowController?.selfTestOutlinePlaceholderText == "No file open"
+            windowController?.sidebarController.selfTestOutlinePlaceholderVisible == true
+            && windowController?.sidebarController.selfTestOutlinePlaceholderText == "No file open"
 
         let loader = DocumentLoader()
         let outlineEmptyFile = rustFiles(in: model.fileTree?.children ?? []).first {
@@ -102,8 +102,8 @@ extension AppDelegate {
            })
         {
             outlineNoSymbolsPlaceholderVisible = waitUntil(timeout: 5) {
-                self.windowController?.selfTestOutlinePlaceholderVisible == true
-                    && self.windowController?.selfTestOutlinePlaceholderText
+                self.windowController?.sidebarController.selfTestOutlinePlaceholderVisible == true
+                    && self.windowController?.sidebarController.selfTestOutlinePlaceholderText
                         == "No symbols in this file"
             }
         } else {
@@ -122,8 +122,8 @@ extension AppDelegate {
            })
         {
             outlinePlaceholderHiddenWithContent = waitUntil(timeout: 5) {
-                self.windowController?.selfTestOutlinePlaceholderVisible == false
-                    && self.windowController?.selfTestOutlineContentVisible == true
+                self.windowController?.sidebarController.selfTestOutlinePlaceholderVisible == false
+                    && self.windowController?.sidebarController.selfTestOutlineContentVisible == true
             }
         } else {
             outlinePlaceholderHiddenWithContent = false
@@ -406,8 +406,8 @@ extension AppDelegate {
         )
         guard waitUntil(timeout: 5, condition: {
                   self.pinContextSummary != nil
-                      && !windowController.selfTestContextPlaceholderVisible
-                      && windowController.selfTestContextReaderVisible
+                      && !windowController.contextController.selfTestPlaceholderVisible
+                      && windowController.contextController.selfTestReaderVisible
               }),
               let initialContext = pinContextSummary
         else {
@@ -417,8 +417,8 @@ extension AppDelegate {
             )
         }
         let contextPlaceholderHiddenWithContent =
-            !windowController.selfTestContextPlaceholderVisible
-            && windowController.selfTestContextReaderVisible
+            !windowController.contextController.selfTestPlaceholderVisible
+            && windowController.contextController.selfTestReaderVisible
         emitPinStep(
             "contextLoaded",
             controller: windowController,
@@ -440,8 +440,8 @@ extension AppDelegate {
         pumpRunLoop()
         windowController.applyPanelPreset(.relations)
         let relationsPlaceholderHiddenWithRoot = waitUntil(timeout: 5, condition: {
-            !windowController.selfTestRelationsPlaceholderVisible
-                && windowController.selfTestRelationsTreeVisible
+            !windowController.relationController.selfTestPlaceholderVisible
+                && windowController.relationController.selfTestTreeVisible
         })
         windowController.applyPanelPreset(.reading)
         pumpRunLoop()
@@ -468,7 +468,7 @@ extension AppDelegate {
                 error: "could not open main.rs"
             )
         }
-        windowController.selfTestSetContextPinned(true)
+        windowController.contextController.selfTestSetPinned(true)
         let pinnedContext = pinContextSummary
         let readerBeforeCommandClick = windowController.displayedReaderFile
         windowController.selfTestReaderClick(
@@ -511,7 +511,7 @@ extension AppDelegate {
             ]
         )
 
-        windowController.selfTestSetContextPinned(false)
+        windowController.contextController.selfTestSetPinned(false)
         windowController.selfTestReaderClick(offset: realOffset, commandClick: false)
         let followUpdatedContext = waitUntil(timeout: 5, condition: {
             self.pinContextSummary != nil && self.pinContextSummary != pinnedContext
@@ -752,8 +752,8 @@ extension AppDelegate {
             scrollByteOffset: UInt32(lineStart), selectionByteOffset: selection
         )
         guard waitUntil(timeout: 10, condition: {
-            controller.selfTestReaderCaretByteOffset == selection
-                && controller.selfTestReadingByteOffset != nil
+            (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) == selection
+                && controller.readerController.currentReadingPosition()?.byteOffset != nil
         }) else { Self.exitSelfTest(channel: channel, status: 1) }
 
         let tabs = model.tabStrip.tabs
@@ -761,8 +761,8 @@ extension AppDelegate {
             "root": root.standardizedFileURL.path,
             "tabPaths": tabs.map { $0.fileURL?.lastPathComponent ?? "" },
             "activeIndex": model.tabStrip.activeIndex ?? -1,
-            "scrollAnchor": controller.selfTestReadingByteOffset ?? UInt32.max,
-            "selectionAnchor": controller.selfTestReaderCaretByteOffset ?? UInt32.max,
+            "scrollAnchor": controller.readerController.currentReadingPosition()?.byteOffset ?? UInt32.max,
+            "selectionAnchor": (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? UInt32.max,
             "trailNodeIDs": model.readingTrail.orderedNodes().map { $0.id.rawValue.uuidString },
             "trailEdges": model.readingTrail.edges.map { [$0.from.rawValue.uuidString, $0.to.rawValue.uuidString] },
             "trailActiveID": model.readingTrail.activeNodeID?.rawValue.uuidString ?? "",
@@ -1013,8 +1013,8 @@ extension AppDelegate {
         let readerReady = restored && waitUntil(timeout: 15, condition: {
             expectedPaths.indices.contains(expectedActive)
                 && controller.displayedReaderFile?.lastPathComponent == expectedPaths[expectedActive]
-                && Int(controller.selfTestReadingByteOffset ?? .max) == (expected["scrollAnchor"] as? Int ?? -1)
-                && Int(controller.selfTestReaderCaretByteOffset ?? .max) == (expected["selectionAnchor"] as? Int ?? -1)
+                && Int(controller.readerController.currentReadingPosition()?.byteOffset ?? .max) == (expected["scrollAnchor"] as? Int ?? -1)
+                && Int((controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? .max) == (expected["selectionAnchor"] as? Int ?? -1)
         })
         guard readerReady else {
             Self.writeJSON([
@@ -1036,10 +1036,10 @@ extension AppDelegate {
         var checks: [String: Bool] = [
             "tabOrder": tabPaths == (expected["tabPaths"] as? [String] ?? []),
             "activeTab": activeIndex == (expected["activeIndex"] as? Int ?? -1),
-            "scrollAnchor": Int(controller.selfTestReadingByteOffset ?? .max)
+            "scrollAnchor": Int(controller.readerController.currentReadingPosition()?.byteOffset ?? .max)
                 == (expected["scrollAnchor"] as? Int ?? -1),
             "selectionAnchor": Int(
-                controller.selfTestReaderCaretByteOffset ?? .max
+                (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? .max
             ) == (expected["selectionAnchor"] as? Int ?? -1),
             "trailNodes": trailNodes == (expected["trailNodeIDs"] as? [String] ?? []),
             "trailEdges": trailEdges == (expected["trailEdges"] as? [[String]] ?? []),
@@ -1156,10 +1156,10 @@ extension AppDelegate {
             Self.writeJSON(["channel": channel, "passed": false, "error": "bookmark toggle failed"])
             Self.exitSelfTest(channel: channel, status: 1)
         }
-        let gutterMarker = controller.selfTestBookmarkMarkerLines.contains(Int(record.line))
-            && !(controller.selfTestBookmarkMarkerAccessibilityLabel ?? "").isEmpty
-        let gutterLines = controller.selfTestBookmarkMarkerLines
-        let gutterAccessibilityLabel = controller.selfTestBookmarkMarkerAccessibilityLabel ?? ""
+        let gutterMarker = controller.readerController.bookmarkMarkerLines.contains(Int(record.line))
+            && !(controller.readerController.bookmarkMarkerAccessibilityLabel ?? "").isEmpty
+        let gutterLines = controller.readerController.bookmarkMarkerLines
+        let gutterAccessibilityLabel = controller.readerController.bookmarkMarkerAccessibilityLabel ?? ""
         let openedPanel = performMenuShortcut(
             characters: "b", modifiers: [.command, .option], window: window
         )
@@ -1382,7 +1382,7 @@ extension AppDelegate {
                 label: theme.rawValue
             )
             return (
-                capture.pass && !controller.selfTestBookmarkMarkerLines.isEmpty,
+                capture.pass && !controller.readerController.bookmarkMarkerLines.isEmpty,
                 capture.json
             )
         }

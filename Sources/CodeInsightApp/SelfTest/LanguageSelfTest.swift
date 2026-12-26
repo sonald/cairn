@@ -114,7 +114,7 @@ extension AppDelegate {
         }
         // Markdown previews fold by heading, so they skip the fold check.
         func sourceControlsAreLocked(foldable: Bool = false) -> Bool {
-            let height = controller.selfTestReadingHeightHeader
+            let height = controller.readerController.selfTestReadingHeightHeader
             return !controller.canFindInFile
                 && !controller.canFocusCurrentScope
                 && (foldable || !controller.canToggleFoldAtSelection)
@@ -320,18 +320,18 @@ extension AppDelegate {
         let guide = root.appendingPathComponent("docs/guide.md")
 
         let markdownSelected = select(readme)
-        let markdownState = controller.selfTestReaderPreviewKind == "Markdown"
+        let markdownState = controller.readerController.selfTestPreviewState.kind == "Markdown"
         let markdownView = labeled("Markdown preview")
         recordContentSize("markdown")
         checks["markdownPreview"] = markdownSelected
             && markdownState
             && visible(markdownView)
-            && controller.selfTestReaderPreviewText?.contains("guide") == true
+            && controller.readerController.selfTestPreviewState.renderedText?.contains("guide") == true
             && sourceControlsAreLocked(foldable: true)
             && previewContentSizeIsStable()
         files.append([
             "path": "README.md",
-            "kind": controller.selfTestReaderPreviewKind ?? "",
+            "kind": controller.readerController.selfTestPreviewState.kind ?? "",
             "accessibilityLabel": markdownView?.accessibilityLabel() ?? "",
             "frameWidth": markdownView?.frame.width ?? 0,
             "frameHeight": markdownView?.frame.height ?? 0,
@@ -346,7 +346,7 @@ extension AppDelegate {
         checks["captureLightMarkdown"] = lightCapture["visiblePixels"] as? Bool == true
 
         let historyBeforeLink = model.navigationHistory.records.count
-        let linkActivated = controller.selfTestActivatePreviewLink(at: 0)
+        let linkActivated = controller.readerController.selfTestActivatePreviewLink(at: 0)
         let guideSelected = waitUntil(timeout: 5) {
             controller.displayedReaderFile?.standardizedFileURL
                 == guide.standardizedFileURL
@@ -383,11 +383,11 @@ extension AppDelegate {
                 allViews(in: content).compactMap { $0 as? WKWebView }.first
             }
         let htmlLoaded = waitUntil(timeout: 5) {
-            controller.selfTestReaderHTMLFinished
+            controller.readerController.selfTestReaderHTMLFinished
                 && htmlWebView != nil
                 && htmlWebView?.isLoading == false
         }
-        let htmlKind = controller.selfTestReaderPreviewKind
+        let htmlKind = controller.readerController.selfTestPreviewState.kind
         recordContentSize("html")
         let htmlWebViewHasNonPersistentDataStore =
             htmlWebView?.configuration.websiteDataStore.isPersistent == false
@@ -413,8 +413,8 @@ extension AppDelegate {
             "frameHeight": htmlHeight,
             "visible": visible(htmlWebView),
             "loaded": htmlLoaded,
-            "didFinish": controller.selfTestReaderHTMLFinished,
-            "loadError": controller.selfTestReaderHTMLLoadError ?? "",
+            "didFinish": controller.readerController.selfTestReaderHTMLFinished,
+            "loadError": controller.readerController.selfTestReaderHTMLLoadError ?? "",
             "javaScriptEnabled": !htmlWebViewHasJavaScriptDisabled,
             "dataStorePersistent": !htmlWebViewHasNonPersistentDataStore,
         ])
@@ -422,7 +422,7 @@ extension AppDelegate {
         dark.theme = .dark
         controller.applyReaderSettings(dark)
         let htmlReloaded = waitUntil(timeout: 5) {
-            controller.selfTestReaderHTMLFinished
+            controller.readerController.selfTestReaderHTMLFinished
                 && htmlWebView != nil
                 && htmlWebView?.isLoading == false
         }
@@ -438,7 +438,7 @@ extension AppDelegate {
                 "width": 0,
                 "height": 0,
                 "visiblePixels": false,
-                "error": controller.selfTestReaderHTMLLoadError
+                "error": controller.readerController.selfTestReaderHTMLLoadError
                     ?? "HTML did not finish loading",
             ]
         }
@@ -449,7 +449,7 @@ extension AppDelegate {
         let image = root.appendingPathComponent("image.png")
         let imageSelected = select(image)
         let imageView = labeled("Image preview") as? NSImageView
-        let imageKind = controller.selfTestReaderPreviewKind
+        let imageKind = controller.readerController.selfTestPreviewState.kind
         recordContentSize("image")
         checks["imagePreview"] = imageSelected
             && imageKind == "Image"
@@ -477,7 +477,7 @@ extension AppDelegate {
         let pdf = root.appendingPathComponent("paper.pdf")
         let pdfSelected = select(pdf)
         let pdfView = labeled("PDF preview") as? PDFView
-        let pdfKind = controller.selfTestReaderPreviewKind
+        let pdfKind = controller.readerController.selfTestPreviewState.kind
         recordContentSize("pdf")
         checks["pdfPreview"] = pdfSelected
             && pdfKind == "PDF"
@@ -522,8 +522,8 @@ extension AppDelegate {
 
         let notes = root.appendingPathComponent("notes.txt")
         let notesSelected = select(notes)
-        let notesKind = controller.selfTestReaderPreviewKind
-        let notesPreviewText = controller.selfTestReaderPreviewText
+        let notesKind = controller.readerController.selfTestPreviewState.kind
+        let notesPreviewText = controller.readerController.selfTestPreviewState.renderedText
         recordContentSize("plainText")
         let notesText = (try? Data(contentsOf: notes))
             .flatMap { String(data: $0, encoding: .utf8) }
@@ -543,10 +543,10 @@ extension AppDelegate {
 
         let main = root.appendingPathComponent("main.rs")
         let sourceSelected = select(main)
-        let sourceHeight = controller.selfTestReadingHeightHeader
+        let sourceHeight = controller.readerController.selfTestReadingHeightHeader
         checks["sourceSurfaceRestored"] = sourceSelected
-            && controller.selfTestReaderPreviewKind == nil
-            && controller.selfTestLeftReaderBytes != nil
+            && controller.readerController.selfTestPreviewState.kind == nil
+            && controller.readerController.displayedBytes != nil
             && controller.canFindInFile
             && sourceHeight.enabled
             && !sourceHeight.hidden
@@ -673,20 +673,20 @@ extension AppDelegate {
               waitUntil(timeout: 30, condition: {
                   self.model.compare.rightRevision == revision
                       && self.model.compare.diff != nil
-                      && controller.selfTestRightReaderBytes != nil
+                      && controller.secondaryReaderController.displayedBytes != nil
               })
         else {
             finishDiffSelfTest(error: "right CommitPicker selection did not finish")
         }
         pumpRunLoop()
 
-        let rightReaderMatchesCommitBlob = controller.selfTestRightReaderBytes
+        let rightReaderMatchesCommitBlob = controller.secondaryReaderController.displayedBytes
             == target.commitBytes
-        let rightReaderDiffersFromWorktree = controller.selfTestRightReaderBytes
+        let rightReaderDiffersFromWorktree = controller.secondaryReaderController.displayedBytes
             != target.worktreeBytes
         emitDiffStep("selectHEAD~1", controller: controller, extra: [
             "revision": revision,
-            "rightReaderByteCount": controller.selfTestRightReaderBytes?.count ?? 0,
+            "rightReaderByteCount": controller.secondaryReaderController.displayedBytes?.count ?? 0,
             "commitBlobByteCount": target.commitBytes.count,
             "rightReaderMatchesCommitBlob": rightReaderMatchesCommitBlob,
             "rightReaderDiffersFromWorktree": rightReaderDiffersFromWorktree,
@@ -746,7 +746,7 @@ extension AppDelegate {
             "comparisonPreserved": readingPresetPreservedComparison,
         ])
 
-        let leftReaderBytesBeforeClear = controller.selfTestLeftReaderBytes
+        let leftReaderBytesBeforeClear = controller.readerController.displayedBytes
         let closeItem = NSApp.mainMenu?.items.compactMap(\.submenu)
             .first { $0.title == "View" }?.item(withTitle: "Close Comparison")
         let closeActionDispatched: Bool
@@ -772,9 +772,9 @@ extension AppDelegate {
         pumpRunLoop()
         controller.window?.contentView?.layoutSubtreeIfNeeded()
         controller.window?.displayIfNeeded()
-        let themeSwitchPreservedLeftReader = controller.selfTestLeftReaderBytes
+        let themeSwitchPreservedLeftReader = controller.readerController.displayedBytes
             == leftReaderBytesBeforeClear
-        let themeSwitchClearedRightReader = controller.selfTestRightReaderBytes == nil
+        let themeSwitchClearedRightReader = controller.secondaryReaderController.displayedBytes == nil
         emitDiffStep("clearCompareAndApplySIClassic", controller: controller, extra: [
             "themeSwitchPreservedLeftReader": themeSwitchPreservedLeftReader,
             "themeSwitchClearedRightReader": themeSwitchClearedRightReader,
@@ -1028,8 +1028,8 @@ extension AppDelegate {
               controller.selectFileInSidebar(configFile),
               await pythonWait(timeout: 30, {
                   controller.displayedReaderFile?.standardizedFileURL == configFile
-                      && controller.selfTestReaderPreviewKind == "TOML"
-                      && controller.selfTestReaderPreviewText == String(decoding: configBytes, as: UTF8.self)
+                      && controller.readerController.selfTestPreviewState.kind == "TOML"
+                      && controller.readerController.selfTestPreviewState.renderedText == String(decoding: configBytes, as: UTF8.self)
                       && pythonModel.tabStrip.activeDocument == nil
               })
         else { finish("Python configuration preview did not match the worktree snapshot") }
@@ -1089,18 +1089,18 @@ extension AppDelegate {
                   controller.displayedReaderFile?.standardizedFileURL
                       == memoryFile.standardizedFileURL
                       && pythonModel.tabStrip.activeDocument != nil
-                      && controller.selfTestStyledFragmentCount > 0
+                      && controller.readerController.textView.renderingCoordinator.styledFragmentCount > 0
               })
         else {
             finish("could not open memory.py in reader")
         }
-        let readerBytes = controller.selfTestLeftReaderBytes ?? []
+        let readerBytes = controller.readerController.displayedBytes ?? []
         let activeDocument = pythonModel.tabStrip.activeDocument
         let outlineCount = activeDocument?.outlineFacets.count ?? 0
         let bindingCount = activeDocument?.localBindings.count ?? 0
         let localReferenceCount = activeDocument?.referencesByBinding
             .compactMap(\.count).reduce(0, +) ?? 0
-        let styledFragments = controller.selfTestStyledFragmentCount
+        let styledFragments = controller.readerController.textView.renderingCoordinator.styledFragmentCount
         let foldRegions = activeDocument?.foldRegions.count ?? 0
         guard !readerBytes.isEmpty,
               outlineCount > 0,
@@ -1231,7 +1231,7 @@ extension AppDelegate {
         controller.selfTestNavigate(to: hierarchyFile, byteOffset: hierarchyOffset)
         controller.showRelations(direction: .implementations)
         let implementationsUnsupported = await pythonWait(timeout: 5) {
-            if controller.selfTestVisibleRelationText.contains(where: {
+            if controller.relationController.selfTestVisibleText().contains(where: {
                 $0.contains("Verified unavailable: server does not support implementations")
             }) {
                 return true
@@ -1269,12 +1269,12 @@ extension AppDelegate {
                 edge.target?.path == target.path
                     && edge.target?.byteOffset == range.lowerBound
                     && edge.line == hierarchyDocument.lineTable.lineColumn(at: range.lowerBound)?.line
-            } && !controller.selfTestVisibleRelationText.contains {
+            } && !controller.relationController.selfTestVisibleText().contains {
                 $0.contains("server does not support implementations")
             }
         }
         let referencesVisibleAfterUnsupported =
-            controller.selfTestVisibleRelationText
+            controller.relationController.selfTestVisibleText()
         let coordinatorReadinessAfterUnsupported =
             pythonModel.exactCoordinator.readiness
         guard localReferencesAfterUnsupported else {
@@ -1345,11 +1345,11 @@ extension AppDelegate {
                 && pythonModel.compare.diff?.hunks.isEmpty == false
                 && pythonModel.compare.diff?.truncated == false
                 && pythonModel.compare.rightRevision == previousRevision
-                && controller.selfTestRightReaderBytes != nil
+                && controller.secondaryReaderController.displayedBytes != nil
         }) else {
             finish("compare HEAD~1 did not finish")
         }
-        let rightBytes = controller.selfTestRightReaderBytes ?? []
+        let rightBytes = controller.secondaryReaderController.displayedBytes ?? []
         let rightReaderMatchesCommit = rightBytes == commitBytes
         let rightReaderDiffersFromWorktree = rightBytes != worktreeBytes
         guard rightReaderMatchesCommit, rightReaderDiffersFromWorktree else {
@@ -1386,8 +1386,8 @@ extension AppDelegate {
               controller.selectFileInSidebar(configFile),
               await pythonWait(timeout: 30, {
                   controller.displayedReaderFile?.standardizedFileURL == configFile
-                      && controller.selfTestReaderPreviewKind == "TOML"
-                      && controller.selfTestReaderPreviewText == String(decoding: expectedConfigBytes, as: UTF8.self)
+                      && controller.readerController.selfTestPreviewState.kind == "TOML"
+                      && controller.readerController.selfTestPreviewState.renderedText == String(decoding: expectedConfigBytes, as: UTF8.self)
                       && pythonModel.tabStrip.activeDocument == nil
               })
         else { finish("Python configuration preview did not match HEAD~1") }
@@ -1598,8 +1598,8 @@ extension AppDelegate {
               controller.selectFileInSidebar(configFile),
               await tsWait(timeout: 30, {
                   controller.displayedReaderFile?.standardizedFileURL == configFile
-                      && controller.selfTestReaderPreviewKind == "JSON"
-                      && controller.selfTestReaderPreviewText == String(decoding: configBytes, as: UTF8.self)
+                      && controller.readerController.selfTestPreviewState.kind == "JSON"
+                      && controller.readerController.selfTestPreviewState.renderedText == String(decoding: configBytes, as: UTF8.self)
                       && tsModel.tabStrip.activeDocument == nil
               })
         else { finish("TypeScript configuration preview did not match the worktree snapshot") }
@@ -1672,7 +1672,7 @@ extension AppDelegate {
                       controller.displayedReaderFile?.standardizedFileURL
                           == file.standardizedFileURL
                           && tsModel.tabStrip.activeDocument != nil
-                          && controller.selfTestStyledFragmentCount > 0
+                          && controller.readerController.textView.renderingCoordinator.styledFragmentCount > 0
                   }),
                   let activeDocument = tsModel.tabStrip.activeDocument,
                   !activeDocument.outlineFacets.isEmpty,
@@ -1690,7 +1690,7 @@ extension AppDelegate {
         let localReferenceCount = activeDocument?.referencesByBinding
             .compactMap(\.count).reduce(0, +) ?? 0
         let foldRegions = activeDocument?.foldRegions.count ?? 0
-        let styledFragments = controller.selfTestStyledFragmentCount
+        let styledFragments = controller.readerController.textView.renderingCoordinator.styledFragmentCount
         guard tsxModeExplicit, outlineCount > 0, bindingCount > 0,
               localReferenceCount > 0, foldRegions > 0,
               styledFragments > 0
@@ -1894,11 +1894,11 @@ extension AppDelegate {
                 && tsModel.compare.diff?.hunks.isEmpty == false
                 && tsModel.compare.diff?.truncated == false
                 && tsModel.compare.rightRevision == previousRevision
-                && controller.selfTestRightReaderBytes != nil
+                && controller.secondaryReaderController.displayedBytes != nil
         }) else {
             finish("compare HEAD~1 did not finish")
         }
-        let rightBytes = controller.selfTestRightReaderBytes ?? []
+        let rightBytes = controller.secondaryReaderController.displayedBytes ?? []
         let compareRightMatchesCommit = rightBytes == commitBytes
         let compareRightDiffersFromWorktree = rightBytes != worktreeBytes
         let compareHunksNonempty =
@@ -1939,8 +1939,8 @@ extension AppDelegate {
               controller.selectFileInSidebar(configFile),
               await tsWait(timeout: 30, {
                   controller.displayedReaderFile?.standardizedFileURL == configFile
-                      && controller.selfTestReaderPreviewKind == "JSON"
-                      && controller.selfTestReaderPreviewText == String(decoding: expectedConfigBytes, as: UTF8.self)
+                      && controller.readerController.selfTestPreviewState.kind == "JSON"
+                      && controller.readerController.selfTestPreviewState.renderedText == String(decoding: expectedConfigBytes, as: UTF8.self)
                       && tsModel.tabStrip.activeDocument == nil
               })
         else { finish("TypeScript configuration preview did not match HEAD~1") }
@@ -2433,7 +2433,7 @@ extension AppDelegate {
                     == file.standardizedFileURL,
                    let document = model.tabStrip.activeDocument,
                    document.languageMode == mode,
-                   controller.selfTestStyledFragmentCount > 0,
+                   controller.readerController.textView.renderingCoordinator.styledFragmentCount > 0,
                    !document.outlineFacets.isEmpty,
                    !document.foldRegions.isEmpty
                 {
@@ -2451,7 +2451,7 @@ extension AppDelegate {
             var output: [String: Any] = [
                 "path": path,
                 "mode": mode.variant ?? "base",
-                "styled": controller.selfTestStyledFragmentCount,
+                "styled": controller.readerController.textView.renderingCoordinator.styledFragmentCount,
                 "outline": document.outlineFacets.count,
                 "folds": document.foldRegions.count,
                 "activeLanguage": String(describing: language),
@@ -2460,7 +2460,7 @@ extension AppDelegate {
             var contextResolved = false
             let previousRelationRoot = model.relationTree.root
             if let needle,
-               let bytes = controller.selfTestLeftReaderBytes
+               let bytes = controller.readerController.displayedBytes
             {
                 let offsets = utf8Offsets(of: needle, in: bytes)
                     .dropFirst(needleIndex)
@@ -2575,7 +2575,7 @@ extension AppDelegate {
                   case let .ready(session, context) = model.projectState,
                   session.analysisProfile.language == language,
                   controller.displayedReaderFile?.standardizedFileURL == file,
-                  controller.selfTestLeftReaderBytes != nil
+                  controller.readerController.displayedBytes != nil
             else {
                 finish("mixed exact \(provider) not ready for \(path): "
                     + "\(String(describing: model.exactCoordinator.readiness))"
@@ -2805,7 +2805,7 @@ extension AppDelegate {
         let compareWaitDeadline = Date(timeIntervalSinceNow: 30)
         while Date() < compareWaitDeadline {
             if model.compare.diff != nil,
-               controller.selfTestRightReaderBytes != nil
+               controller.secondaryReaderController.displayedBytes != nil
             {
                 break
             }
@@ -2813,7 +2813,7 @@ extension AppDelegate {
         }
         guard comparePicked,
               model.compare.diff != nil,
-              controller.selfTestRightReaderBytes != nil
+              controller.secondaryReaderController.displayedBytes != nil
         else {
             finish("compare picker/diff did not complete")
         }
@@ -2828,8 +2828,8 @@ extension AppDelegate {
                   revision: fixedHistoricalCommit
               ),
               let commitBytes = try? commitSnapshot.readBytes(path: fixedCompareFile),
-              controller.selfTestRightReaderBytes == commitBytes,
-              controller.selfTestRightReaderBytes
+              controller.secondaryReaderController.displayedBytes == commitBytes,
+              controller.secondaryReaderController.displayedBytes
                 != (try? Data(contentsOf: compareFile)).map(Array.init)
         else {
             finish("compare fixed Rust hunk mismatch")

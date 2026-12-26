@@ -70,12 +70,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private static let profileItemIdentifier = NSToolbarItem.Identifier("Profile")
 
     let model: AppModel
-    private let sidebarController = SidebarViewController()
+    let sidebarController = SidebarViewController()
     private var archaeology: ArchaeologyController?
-    private let readerController: ReaderViewController
-    private let secondaryReaderController: ReaderViewController
-    private let contextController: ContextWindowViewController
-    private let relationController: RelationWindowController
+    let readerController: ReaderViewController
+    let secondaryReaderController: ReaderViewController
+    let contextController: ContextWindowViewController
+    let relationController: RelationWindowController
     /// Left zone | (reader group / bottom zone) | right zone. Panels live
     /// in the zones; the reader group (primary | secondary reader) never
     /// moves.
@@ -117,7 +117,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private var activationObserver: NSObjectProtocol?
     private var keyWindowObserver: NSObjectProtocol?
     private let contextButton = NSButton(title: localized("main.context"), target: nil, action: nil)
-    private let trailView = ReadingTrailView()
+    let trailView = ReadingTrailView()
     private let statusBar = NSView()
     private let statusSeparator = NSView()
     /// The highest certainty Exact can currently deliver, as stones.
@@ -174,7 +174,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private var displayedNavigationGeneration: UInt64?
     nonisolated(unsafe) private var escapeMonitor: Any?
     private var palettePanel: PalettePanel?
-    private var searchPanel: SearchPanel?
+    private(set) var searchPanel: SearchPanel?
     private var bookmarkPanel: BookmarkPanel?
     private var commitPickerPopover: CommitPickerPopover?
     private var compareCommitPickerPopover: CommitPickerPopover?
@@ -1165,10 +1165,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
 
-    func clearReadingSessionForSelfTest() {
-        clearReadingSession()
-    }
-
     private func clearReadingSession() {
         cancelSessionRestore()
         // A write failure here already surfaces through the model's
@@ -1258,38 +1254,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestActiveTabSelectionByteOffset: UInt32? {
         model.tabStrip.activeTab?.selectionByteOffset
     }
-    var selfTestReaderPlaceholderText: String? {
-        readerController.selfTestPlaceholderText
-    }
-    var selfTestReaderPreviewKind: String? {
-        readerController.selfTestPreviewState.kind
-    }
-    var selfTestReaderPreviewText: String? {
-        readerController.selfTestPreviewState.renderedText
-    }
-    var selfTestReaderPreviewTopParagraph: String? {
-        readerController.selfTestPreviewTopParagraph
-    }
-    var selfTestReaderHTMLFinished: Bool {
-        readerController.selfTestReaderHTMLFinished
-    }
-    var selfTestReaderHTMLLoadError: String? {
-        readerController.selfTestReaderHTMLLoadError
-    }
-    var selfTestReaderPlaceholderVisible: Bool {
-        readerController.selfTestPlaceholderVisible
-    }
-    var selfTestReaderSourceVisible: Bool {
-        readerController.selfTestPreviewState.sourceVisible
-    }
-    var selfTestReadingByteOffset: UInt32? {
-        readerController.currentReadingPosition()?.byteOffset
-    }
     func selfTestScrollReader(toByteOffset offset: UInt32) {
         readerController.restoreReadingPosition(scrollByteOffset: offset, selectionByteOffset: nil)
-    }
-    var selfTestReaderCaretByteOffset: UInt32? {
-        readerController.selfTestReaderCaretByteOffset
     }
     var selfTestReadingGeometry: (
         scrollFrame: NSRect,
@@ -1316,42 +1282,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             geometry.firstGlyphGap
         )
     }
-    var selfTestOccurrenceCount: Int { readerController.selfTestOccurrenceCount }
-    var selfTestCurrentLineNumber: Int? {
-        readerController.selfTestCurrentLineNumber
-    }
-    var selfTestVisibleLineNumbers: [Int] {
-        readerController.selfTestVisibleLineNumbers
-    }
-    var selfTestVisibleCurrentLineNumbers: [Int] {
-        readerController.selfTestVisibleCurrentLineNumbers
-    }
-    var selfTestStyledFragmentCount: Int {
-        readerController.selfTestStyledFragmentCount
-    }
-    var selfTestReferenceStyledFragmentCount: Int {
-        readerController.selfTestReferenceStyledFragmentCount
-    }
-    var selfTestReferenceAttributeRunCount: Int {
-        readerController.selfTestReferenceAttributeRunCount
-    }
-    func selfTestWaitForIdentifierPreparation() async {
-        await readerController.selfTestWaitForIdentifierPreparation()
-    }
-    var selfTestIdentifierPreparationState: ReaderIdentifierState {
-        readerController.selfTestIdentifierPreparationState
-    }
-    func selfTestActivateReading(at byteOffset: UInt32) -> Int {
-        readerController.selfTestActivate(at: byteOffset)
-    }
-    var selfTestJourneySelection: String? { readerController.selfTestJourneySelection }
 
-    var selfTestPrimarySelectionRange: NSRange? {
-        readerController.selfTestPrimarySelectionRange
-    }
-    var selfTestSelectedOutlineRow: Int {
-        sidebarController.selfTestSelectedOutlineRow
-    }
     func selfTestNavigate(to file: URL, byteOffset: UInt32) {
         navigate(to: file, byteOffset: byteOffset)
     }
@@ -1359,20 +1290,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func selfTestOpenPreviewLink(_ url: URL) -> Bool {
         openPreviewLink(url)
     }
-    @discardableResult
-    func selfTestActivatePreviewLink(at index: Int) -> Bool {
-        readerController.selfTestActivatePreviewLink(at: index)
-    }
-    func selfTestEmitOutlineFollow(at byteOffset: UInt32) {
-        readerController.selfTestEmitOutlineFollow(at: byteOffset)
-    }
-    func selfTestPostLiveScroll() {
-        readerController.selfTestPostLiveScroll()
-    }
 
-    var selfTestReferenceScannedCount: Int {
-        readerController.selfTestReferenceScannedCount
-    }
     var selfTestTabGeometry: (
         stripFrame: NSRect,
         headerFrame: NSRect,
@@ -1406,80 +1324,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var readerHasReadingPosition: Bool {
         readerController.currentReadingPosition() != nil
     }
-    var selfTestContextSummary: String? { contextController.selfTestSummary }
     var selfTestContextProvenance: String? {
         // S6 moved full provider/environment detail to the tooltip; checks
         // about provenance content read the complete source.
         contextController.selfTestProvenanceTooltip
             ?? contextController.selfTestProvenance
-    }
-    var selfTestContextCandidateCount: Int {
-        contextController.selfTestCandidateCount
-    }
-    var selfTestContextPinned: Bool { contextController.selfTestPinned }
-    var selfTestContextEnclosingTitle: String? { contextController.selfTestEnclosingTitle }
-    var selfTestRenderedTypeHop: (via: String, target: String, viaWidth: CGFloat, targetWidth: CGFloat)? {
-        contextController.selfTestRenderedTypeHop
-    }
-    var selfTestTypeHop: (via: String, target: String?, showing: String)? {
-        contextController.selfTestTypeHop
-    }
-    var selfTestFilesPlaceholderText: String? {
-        sidebarController.selfTestFilesPlaceholderText
-    }
-    var selfTestFilesPlaceholderVisible: Bool {
-        sidebarController.selfTestFilesPlaceholderVisible
-    }
-    var selfTestFilesLoadingIndicatorVisible: Bool {
-        sidebarController.selfTestFilesLoadingIndicatorVisible
-    }
-    var selfTestFilesContentVisible: Bool {
-        sidebarController.selfTestFilesContentVisible
-    }
-    var selfTestFileContextMenuHasOpenInNewTab: Bool {
-        sidebarController.selfTestFileContextMenuHasOpenInNewTab
-    }
-    var selfTestOutlinePlaceholderText: String? {
-        sidebarController.selfTestOutlinePlaceholderText
-    }
-    var selfTestOutlinePlaceholderVisible: Bool {
-        sidebarController.selfTestOutlinePlaceholderVisible
-    }
-    var selfTestOutlineContentVisible: Bool {
-        sidebarController.selfTestOutlineContentVisible
-    }
-    var selfTestSidebarGeometry: (
-        filesPaneHeight: CGFloat,
-        outlinePaneHeight: CGFloat,
-        filePlaceholderHeight: CGFloat,
-        filePlaceholderCenterOffset: CGFloat,
-        outlinePlaceholderCenterOffset: CGFloat
-    ) {
-        sidebarController.selfTestGeometry
-    }
-    var selfTestContextPlaceholderText: String? {
-        contextController.selfTestPlaceholderText
-    }
-    var selfTestContextPlaceholderVisible: Bool {
-        contextController.selfTestPlaceholderVisible
-    }
-    var selfTestContextReaderVisible: Bool {
-        contextController.selfTestReaderVisible
-    }
-    var selfTestRelationsPlaceholderVisible: Bool {
-        relationController.selfTestPlaceholderVisible
-    }
-    var selfTestRelationsTreeVisible: Bool {
-        relationController.selfTestTreeVisible
-    }
-    var selfTestListPaneHidden: Bool {
-        relationController.selfTestListPaneHidden
-    }
-    var selfTestResolutionInspectorVisible: Bool {
-        relationController.selfTestInspectorVisible
-    }
-    func selfTestCloseResolutionInspector() {
-        relationController.selfTestCloseInspector()
     }
     var selfTestExactStatusText: String { exactLabel.stringValue }
     var selfTestSidebarPaneCollapsed: Bool { !isPanelShown(.files) }
@@ -1521,13 +1370,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestTrailBarVisible: Bool {
         selfTestViewIsVisibleInWindow(trailView)
     }
-    var selfTestTrailBreadcrumbTitles: [String] {
-        trailView.breadcrumbTitles
-    }
-    var selfTestTrailBreadcrumbText: String {
-        trailView.breadcrumbText
-    }
-    var selfTestTrailBranchCount: Int { trailView.branchCount }
     var selfTestTrailBarAccessibility: (
         label: String,
         value: String,
@@ -1546,33 +1388,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestTrailBarFrameInContentView: NSRect {
         guard let contentView = window?.contentView else { return .zero }
         return trailView.convert(trailView.bounds, to: contentView)
-    }
-    var selfTestTrailPopoverVisible: Bool { trailView.isPopoverShown }
-    var selfTestTrailPopoverPaths: [String] { trailView.popoverPaths }
-    var selfTestTrailDetailText: String { trailView.detailValue }
-    var selfTestTrailPopoverContentView: NSView? {
-        trailView.popoverContentView
-    }
-    var selfTestSelectedTrailNodeID: TrailNodeID? {
-        trailView.selectedTrailNodeID
-    }
-    func selfTestShowTrailPopover() { trailView.showPopover() }
-    func selfTestCloseTrailPopover() { trailView.closePopover() }
-    func selfTestSelectTrailNode(path: String) -> Bool {
-        trailView.selectNode(path: path)
-    }
-    func selfTestRestoreSelectedTrailNode() {
-        trailView.restoreSelectedNode()
-    }
-    var selfTestTrailReadingSetButtonState: (
-        title: String,
-        enabled: Bool,
-        label: String
-    ) {
-        trailView.readingSetButtonState
-    }
-    func selfTestOpenSelectedTrailAsReadingSet() {
-        trailView.openSelectedNodeAsReadingSet()
     }
     var selfTestContentSplitFrameInContentView: NSRect {
         guard let contentView = window?.contentView else { return .zero }
@@ -1606,130 +1421,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             && exactLabel.isDescendant(of: statusBar)
             && selfTestViewIsVisibleInWindow(exactLabel)
     }
-    var selfTestExactGroupTitle: String? {
-        relationController.selfTestExactGroupTitle
-    }
-    var selfTestExactGroupRowCount: Int {
-        relationController.selfTestExactGroupRowCount
-    }
-    var selfTestExactGroupFrame: NSRect {
-        relationController.selfTestExactGroupFrame
-    }
-    var selfTestHeuristicGroupFrame: NSRect {
-        relationController.selfTestHeuristicGroupFrame
-    }
-    var selfTestReferenceGroupTitle: String? {
-        relationController.selfTestReferenceGroupTitle
-    }
-    var selfTestReferenceGroupFrame: NSRect {
-        relationController.selfTestReferenceGroupFrame
-    }
-    var selfTestDirectionSegmentFrames: [NSRect] {
-        relationController.selfTestDirectionSegmentFrames
-    }
-    var selfTestReferenceGroupVisibleWithGeometry: Bool {
-        relationController.selfTestReferenceGroupVisibleWithGeometry
-    }
-    var selfTestReferenceSegmentVisibleWithGeometry: Bool {
-        relationController.selfTestReferenceSegmentVisibleWithGeometry
-    }
-    var selfTestReferenceSegmentDoesNotOverlapOtherDirections: Bool {
-        relationController.selfTestReferenceSegmentDoesNotOverlapOtherDirections
-    }
-    var selfTestRelationsVisibleRect: NSRect {
-        relationController.selfTestRelationsVisibleRect
-    }
-    var selfTestExactGroupVisibleWithGeometry: Bool {
-        relationController.selfTestExactGroupVisibleWithGeometry
-    }
-    var selfTestExactAndHeuristicGroupsDoNotOverlap: Bool {
-        relationController.selfTestExactAndHeuristicGroupsDoNotOverlap
-    }
-    var selfTestExternalGroupTitle: String? {
-        relationController.selfTestExternalGroupTitle
-    }
-    func selfTestVisibleRelationEdgeTitles(inGroup titlePrefix: String) -> [String] {
-        relationController.selfTestVisibleEdgeTitles(inGroup: titlePrefix)
-    }
-    func selfTestVisibleRelationEdgeSubtitle(
-        titled title: String,
-        inGroup titlePrefix: String
-    ) -> String? {
-        relationController.selfTestVisibleEdgeSubtitle(
-            titled: title,
-            inGroup: titlePrefix
-        )
-    }
-    func selfTestRelationAccessibility(
-        titled title: String,
-        inGroup titlePrefix: String
-    ) -> (
-        label: String,
-        value: String,
-        role: String,
-        valueSettable: Bool
-    )? {
-        relationController.selfTestAccessibility(
-            titled: title,
-            inGroup: titlePrefix
-        )
-    }
-    func selfTestVisibleRelationEdgeFrames(
-        inGroup titlePrefix: String
-    ) -> [NSRect] {
-        relationController.selfTestVisibleEdgeFrames(inGroup: titlePrefix)
-    }
-    var selfTestPossibleRelationDisclosureTitle: String? {
-        relationController.selfTestPossibleDisclosureTitle
-    }
-    func selfTestExpandPossibleRelations() -> Bool {
-        relationController.selfTestExpandPossibleMatches()
-    }
-    var selfTestVisibleRelationText: [String] {
-        relationController.selfTestVisibleText()
-    }
-    var selfTestExactAndReferenceGroupsDoNotOverlap: Bool {
-        relationController.selfTestExactAndReferenceGroupsDoNotOverlap
-    }
-    var selfTestRelationResultsAndDirectionControlDoNotOverlap: Bool {
-        relationController.selfTestResultsAndDirectionControlDoNotOverlap
-    }
-    var selfTestRelationLayoutPasses: Int {
-        relationController.selfTestLayoutPasses
-    }
-    var selfTestSelectedRelationEdgeTitle: String? {
-        relationController.selfTestSelectedEdgeTitle
-    }
-    var selfTestLastRelationAccessibilityNotification: String? {
-        relationController.selfTestLastAccessibilityNotification
-    }
-    var selfTestRelationAccessibilityNotificationCount: Int {
-        relationController.selfTestAccessibilityNotificationCount
-    }
-    var selfTestRelationOpenCount: Int {
-        relationController.selfTestOpenCount
-    }
-    var selfTestRelationNodeReloads: Int {
-        relationController.selfTestNodeReloads
-    }
-    func selfTestPressRelationKey(_ keyCode: UInt16) -> Bool {
-        relationController.selfTestPressKey(keyCode)
-    }
-    func selfTestExpandRelationEdge(titled title: String) -> Bool {
-        relationController.selfTestExpandEdge(titled: title)
-    }
-    var selfTestLeftReaderBytes: [UInt8]? { readerController.displayedBytes }
-    var selfTestBookmarkMarkerLines: [Int] { readerController.bookmarkMarkerLines }
-    var selfTestBookmarkMarkerAccessibilityLabel: String? {
-        readerController.bookmarkMarkerAccessibilityLabel
-    }
-    func selfTestLeftReaderFontName(at byteOffset: UInt32) -> String? {
-        readerController.selfTestFontName(at: byteOffset)
-    }
-    func selfTestLeftReaderFontSize(at byteOffset: UInt32) -> CGFloat? {
-        readerController.selfTestFontSize(at: byteOffset)
-    }
-    var selfTestRightReaderBytes: [UInt8]? { secondaryReaderController.displayedBytes }
     var selfTestGutterCounts: [DiffCore.MarkerKind: Int] {
         let left = readerController.diffMarkerCounts
         let right = secondaryReaderController.diffMarkerCounts
@@ -1746,42 +1437,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 || secondaryReaderController.gutterShowsLineNumbersAndDiff)
     }
     var selfTestSecondaryReaderCollapsed: Bool { secondaryReaderItem.isCollapsed }
-    func selfTestFocusSecondaryReaderText() { secondaryReaderController.focusText() }
-    var selfTestEmptyStateExists: Bool { readerController.selfTestEmptyStateExists }
-    var selfTestEmptyStateTexts: [String] { readerController.selfTestEmptyStateTexts }
-    var selfTestEmptyStateButtonTitles: [String] {
-        readerController.selfTestEmptyStateButtonTitles
-    }
-    var selfTestEmptyStateAttachedToWindow: Bool {
-        readerController.selfTestEmptyStateAttachedToWindow
-    }
-    var selfTestEmptyStateUnhidden: Bool {
-        readerController.selfTestEmptyStateUnhidden
-    }
-    var selfTestEmptyStateFrameVisibleInWindow: Bool {
-        readerController.selfTestEmptyStateFrameVisibleInWindow
-    }
-    var selfTestEmptyStateMarkVisibleInWindow: Bool {
-        readerController.selfTestEmptyStateMarkVisibleInWindow
-    }
-    var selfTestEmptyStateMarkIs48Square: Bool {
-        readerController.selfTestEmptyStateMarkIs48Square
-    }
-    var selfTestEmptyStateMarkUsesCairnDrawing: Bool {
-        readerController.selfTestEmptyStateMarkUsesCairnDrawing
-    }
-    var selfTestEmptyStateNotCoveredByReader: Bool {
-        readerController.selfTestEmptyStateNotCoveredByReader
-    }
-    var selfTestEmptyStateTitleVisibleInWindow: Bool {
-        readerController.selfTestEmptyStateTitleVisibleInWindow
-    }
-    var selfTestEmptyStateButtonVisibleInWindow: Bool {
-        readerController.selfTestEmptyStateButtonVisibleInWindow
-    }
-    var selfTestEmptyStateOpenButtonIsVisibleDefaultAction: Bool {
-        readerController.selfTestEmptyStateOpenButtonIsVisibleDefaultAction
-    }
     var selfTestCommitButtonTitle: String { commitButton.title }
     var selfTestCommitToolbarItemExistsAndVisible: Bool {
         selfTestToolbarItemExistsAndVisible(identifier: Self.commitItemIdentifier)
@@ -1862,9 +1517,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         window.displayIfNeeded()
         toolbar.validateVisibleItems()
     }
-    var selfTestReaderDocumentVisibleInWindow: Bool {
-        readerController.selfTestReaderDocumentVisibleInWindow
-    }
     func selfTestNavigateNextDiffHunk() -> (before: Int?, after: Int?) {
         guard let hunk = model.compare.diff?.hunks.first else { return (nil, nil) }
         if let target = hunk.lines.first(where: {
@@ -1894,18 +1546,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         return (nil, nil)
     }
 
-    func selfTestSetContextPinned(_ pinned: Bool) {
-        contextController.selfTestSetPinned(pinned)
-    }
-
     /// Feeds a user caret move from the primary reader, as `onCaretFollow` does.
     func selfTestFollowCaret(offset: UInt32) {
         handleReaderCaret(offset: offset, from: readerController)
-    }
-
-    /// Switches the lens tracking through its segmented control.
-    func selfTestChooseLensTracking(_ tracking: ContextWindowModel.Tracking) {
-        contextController.selfTestChooseTracking(tracking)
     }
 
     func selfTestReaderClick(offset: UInt32, commandClick: Bool) {
@@ -1917,22 +1560,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         direction: RelationTreeModel.Direction
     ) {
         handleReaderRelation(offset: offset, direction: direction)
-    }
-
-    func selfTestSelectRelationEdge(titled title: String) -> Bool {
-        relationController.selfTestSelectEdge(titled: title)
-    }
-
-    func selfTestDeselectRelation() {
-        relationController.selfTestDeselect()
-    }
-
-    func selfTestChangeRelationDirection(_ direction: RelationTreeModel.Direction) {
-        relationController.selfTestChangeDirection(direction)
-    }
-
-    func selfTestOpenRelationSelection() {
-        relationController.selfTestOpenSelection()
     }
 
     private func selfTestToolbarItemExistsAndVisible(
@@ -2081,27 +1708,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
            LanguageMode.classify(path: path, languages: model.projectLanguages) != nil {
             symbolsPanel.model.setCurrentFile(path)
         }
-    }
-
-    func selfTestSetProjectSearchQuery(_ query: String) {
-        searchPanel?.selfTestSetQuery(query)
-    }
-
-    func selfTestRevealProjectSearchTruncationRow() {
-        searchPanel?.selfTestRevealTruncationRow()
-    }
-
-    var selfTestProjectSearchOutlineState: (
-        totalRows: Int,
-        groupRows: Int,
-        matchRows: Int,
-        truncationRows: Int,
-        truncationVisible: Bool,
-        truncationDiagnostic: [String: String]?,
-        status: String,
-        searching: Bool
-    )? {
-        searchPanel?.selfTestOutlineState
     }
 
     // MARK: - Tab commands
@@ -2918,21 +2524,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     var canToggleFoldAtSelection: Bool {
         focusedPaneReader.canToggleFoldAtSelection
-    }
-
-    var selfTestReadingHeightHeader:
-        (
-            fileName: String,
-            level: ReadingHeightLevel,
-            labels: [String],
-            frame: NSRect,
-            controlFrame: NSRect,
-            accessibilityLabel: String,
-            hidden: Bool,
-            enabled: Bool
-        )
-    {
-        readerController.selfTestReadingHeightHeader
     }
 
     var selfTestUpperPaneWidths: (sidebar: CGFloat, reader: CGFloat) {
@@ -4071,10 +3662,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     @objc private func showSeekFromToolbar(_ sender: Any?) {
         showPalette()
-    }
-
-    @objc private func showSymbolSearchFromToolbar(_ sender: Any?) {
-        showSymbolSearch()
     }
 
     @objc private func showSettingsFromToolbar(_ sender: Any?) {

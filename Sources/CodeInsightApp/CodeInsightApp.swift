@@ -619,7 +619,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         let trailOccupancyHeight =
             controller.selfTestTrailBarVisible ? trailFrame.height : 0
         let statusFrame = controller.selfTestStatusBarFrameInContentView
-        let sidebar = controller.selfTestSidebarGeometry
+        let sidebar = controller.sidebarController.selfTestGeometry
         let sidebarAvailableHeight =
             sidebar.filesPaneHeight + sidebar.outlinePaneHeight
         let tolerance: CGFloat = 1

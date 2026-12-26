@@ -193,7 +193,6 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     var rowsForTesting: [Row] { rows }
-    var hintForTesting: NSAttributedString { hintLabel.attributedStringValue }
 
     static func prefix(for mode: Mode) -> Character? {
         switch mode {
@@ -231,19 +230,10 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     var footerForTesting: String { footerLabel.stringValue }
     var selectedIndexForTesting: Int? { selectedIndex }
     var originalResponderForTesting: NSResponder? { originalResponder }
-    var inputSelectionForTesting: NSRange? {
-        (input.currentEditor() as? NSTextView)?.selectedRange()
-    }
 
     func setQueryForTesting(_ query: String) {
         input.stringValue = query
         refreshRows()
-    }
-
-    func selectForTesting(_ index: Int) {
-        guard rows.indices.contains(index), rows[index].isSelectable else { return }
-        selectedIndex = index
-        tableView.selectRowIndexes([index], byExtendingSelection: false)
     }
 
     func openSelectionForTesting() {
