@@ -989,6 +989,12 @@
 "ai.steps.hide" = "Hide the reading steps";
 "ai.steps.expanded" = "expanded";
 "ai.steps.collapsed" = "collapsed";
+"ai.difference" = "The code this answer cites is not the same in %@ (%@).";
+"ai.difference.changed" = "changed: %@";
+"ai.difference.missing" = "missing: %@";
+"ai.difference.separator" = "; ";
+"ai.difference.more" = "%@ and %d more";
+"ai.difference.askAgain" = "Ask Again · %@";
 
 /* Settings → AI */
 "settings.ai" = "AI";

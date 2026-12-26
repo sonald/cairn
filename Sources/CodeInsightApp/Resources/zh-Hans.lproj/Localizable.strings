@@ -989,6 +989,12 @@
 "ai.steps.hide" = "隐藏阅读步骤";
 "ai.steps.expanded" = "已展开";
 "ai.steps.collapsed" = "已折叠";
+"ai.difference" = "这个回答引用的代码在 %@ 里不一样：%@。";
+"ai.difference.changed" = "%@ 不同";
+"ai.difference.missing" = "没有 %@";
+"ai.difference.separator" = "；";
+"ai.difference.more" = "%@ 和另外 %d 处";
+"ai.difference.askAgain" = "按 %@ 再问一次";
 
 /* Settings → AI */
 "settings.ai" = "AI";
