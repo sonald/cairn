@@ -101,8 +101,8 @@ func userThemeFolderLoadsGoodFilesAndSkipsBadOnes() throws {
     ThemeCatalog.reloadUserThemes(in: folder)
     defer { ThemeCatalog.reloadUserThemes(in: folder.appendingPathComponent("missing")) }
     let user = ThemeCatalog.entries.filter { $0.source == .user }
-    #expect(user.map(\.theme.id) == ["base16:\(good)"])
+    #expect(user.map(\.theme.rawValue) == ["base16:\(good)"])
     #expect(user.first?.name == "Nord")
     #expect(user.first?.variant == .dark)
-    #expect(ThemeCatalog.entry(for: .init(id: "base16:bad")) == nil)
+    #expect(ThemeCatalog.entry(for: .init(rawValue: "base16:bad")) == nil)
 }

@@ -73,7 +73,7 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             case .function: (theme.verifiedColor, theme.mossSoftColor)
             case .type: (theme.inferredColor, theme.slateSoftColor)
             case .trait: (theme.warningColor, theme.amberSoftColor)
-            case .container, .value: (theme.chipForegroundColor, theme.chipBackgroundColor)
+            case .container, .value: (theme.chipForegroundColor, theme.chromeHeaderColor)
             }
         }
     }

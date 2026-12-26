@@ -80,7 +80,6 @@ public final class ReaderTextView {
     }
     private var displayedDocument: ReaderDocument?
     private var theme: ReaderTheme
-    private var typographyKey: ReaderTypographyKey
     private var fontEnvironmentRevision: UInt64
     private var isDrawingRuler = false
     package var usesPreparedDecorations = ProcessInfo.processInfo.environment["CAIRN_READONLY_DECORATION_CACHE"] != "0"
@@ -256,7 +255,6 @@ public final class ReaderTextView {
         self.reflowPolicy = reflowPolicy
         self.derivedDataStore = derivedDataStore
         theme = ReaderTheme(settings: settings)
-        typographyKey = ReaderTypographyKey(settings: settings)
         fontEnvironmentRevision = ReaderFontResolver.shared.fontEnvironmentRevision
         lineNumbers = settings.lineNumbers
         relativeLineNumbers = settings.relativeLineNumbers
@@ -1524,11 +1522,11 @@ public final class ReaderTextView {
             projectionRejectedCount += 1
             return false
         }
-        let intent = (projectionRevision, theme, typographyKey, fontEnvironmentRevision)
+        let intent = (projectionRevision, theme, fontEnvironmentRevision)
         func targetIsCurrent() -> Bool {
             displayedDocument === document
                 && displayMap?.identity == oldMap.identity
-                && (projectionRevision, theme, typographyKey, fontEnvironmentRevision) == intent
+                && (projectionRevision, theme, fontEnvironmentRevision) == intent
         }
         let rendered = ReadingPlan.maximalFoldIDs(logical, in: document)
         // Logical child overrides may change while hidden by the same ancestor.
@@ -2303,7 +2301,7 @@ public final class ReaderTextView {
             remaining: remaining,
             staleAttempts: staleAttempts,
             targetWidth: view.textContainer?.size.width ?? 0,
-            targetTypography: typographyKey,
+            targetTypography: theme.typography,
             targetFontEnvironment: fontEnvironmentRevision
         )
         DispatchQueue.main.async { [weak self] in
@@ -2333,7 +2331,7 @@ public final class ReaderTextView {
               state.surfaceFileURL == activeFoldScope?.file,
               state.projectionRevision == projectionRevision,
               correction.targetWidth == view.textContainer?.size.width,
-              correction.targetTypography == typographyKey,
+              correction.targetTypography == theme.typography,
               correction.targetFontEnvironment == fontEnvironmentRevision,
               fontEnvironmentRevision == ReaderFontResolver.shared.fontEnvironmentRevision,
               let scrollView = view.enclosingScrollView,
@@ -2646,9 +2644,8 @@ public final class ReaderTextView {
         guard !readerWorkStopped else { return }
         let newTheme = ReaderTheme(settings: settings)
         let themeChanged = newTheme != theme
-        let newTypographyKey = ReaderTypographyKey(settings: settings)
         let environmentRevision = ReaderFontResolver.shared.fontEnvironmentRevision
-        let typographyChanged = newTypographyKey != typographyKey
+        let typographyChanged = newTheme.typography != theme.typography
             || environmentRevision != fontEnvironmentRevision
         let wrapChanged = settings.wrapLines != wrapLines
         if settings.relativeLineNumbers != relativeLineNumbers {
@@ -2697,7 +2694,6 @@ public final class ReaderTextView {
         let selectionAffinity = view.selectionAffinity
 
         theme = newTheme
-        typographyKey = newTypographyKey
         fontEnvironmentRevision = environmentRevision
         lineNumbers = settings.lineNumbers
         wrapLines = settings.wrapLines

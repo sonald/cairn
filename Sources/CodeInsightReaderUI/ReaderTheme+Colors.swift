@@ -1,155 +1,64 @@
 @preconcurrency import AppKit
 import CodeInsightReaderCore
 
-private func readerDynamicColor(
-    value: @escaping @Sendable (Bool) -> UInt32,
-    alpha: @escaping @Sendable (Bool) -> CGFloat
-) -> NSColor {
-    NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        let rgb = value(isDark)
-        return NSColor(
-            red: CGFloat((rgb >> 16) & 0xff) / 255,
-            green: CGFloat((rgb >> 8) & 0xff) / 255,
-            blue: CGFloat(rgb & 0xff) / 255,
-            alpha: alpha(isDark)
-        )
-    }
-}
-
 @MainActor
 public extension ReaderTheme {
-    func color(for kind: HighlightKind) -> NSColor {
-        dynamicColor { isDark in rgb(for: kind, isDark: isDark) }
+    /// A palette color that follows the appearance it is drawn in. AppKit may
+    /// ask for it off the main thread.
+    private nonisolated func color(
+        _ rgb: @escaping @Sendable (ThemePalette) -> UInt32,
+        alpha: @escaping @Sendable (ThemePalette) -> Double = { _ in 1 }
+    ) -> NSColor {
+        NSColor(name: nil) { appearance in
+            let palette = palette(isDark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+            let rgb = rgb(palette)
+            return NSColor(
+                red: CGFloat((rgb >> 16) & 0xff) / 255,
+                green: CGFloat((rgb >> 8) & 0xff) / 255,
+                blue: CGFloat(rgb & 0xff) / 255,
+                alpha: alpha(palette)
+            )
+        }
     }
 
-    func color(for kind: DiffCore.MarkerKind) -> NSColor {
-        dynamicColor { isDark in diffRGB(for: kind, isDark: isDark) }
-    }
-
-    var backgroundColor: NSColor {
-        dynamicColor(backgroundRGB(isDark:))
-    }
-
-    var foregroundColor: NSColor {
-        dynamicColor(foregroundRGB(isDark:))
-    }
-
-    var lineNumberColor: NSColor {
-        dynamicColor(lineNumberRGB(isDark:))
-    }
-
-    var currentLineColor: NSColor {
-        dynamicColor(currentLineRGB(isDark:))
-    }
-
-    var occurrenceColor: NSColor {
-        dynamicColor(occurrenceRGB(isDark:))
-    }
-
-    func highlightColor(slot: UInt8) -> NSColor {
-        dynamicColor { isDark in highlightRGB(slot: slot, isDark: isDark) }
-    }
-
+    func color(for kind: HighlightKind) -> NSColor { color { $0.syntax(kind) } }
+    func color(for kind: DiffCore.MarkerKind) -> NSColor { color { $0.diff(kind) } }
+    func highlightColor(slot: UInt8) -> NSColor { color { $0.highlight(slot: slot) } }
+    func overviewHighlightColor(slot: UInt8) -> NSColor { color { $0.overviewHighlight(slot: slot) } }
     /// Project-search condition color; drawn as an underline, never a fill.
-    func queryConditionColor(index: Int) -> NSColor {
-        dynamicColor { isDark in queryConditionRGB(index: index, isDark: isDark) }
-    }
+    func queryConditionColor(index: Int) -> NSColor { color { $0.queryCondition(index) } }
 
-    func overviewHighlightColor(slot: UInt8) -> NSColor {
-        dynamicColor { isDark in overviewHighlightRGB(slot: slot, isDark: isDark) }
-    }
+    var backgroundColor: NSColor { color { $0.background } }
+    var foregroundColor: NSColor { color { $0.foreground } }
+    var lineNumberColor: NSColor { color { $0.lineNumber } }
+    var currentLineColor: NSColor { color { $0.currentLine } }
+    var occurrenceColor: NSColor { color { $0.occurrence } }
+    var overviewOccurrenceColor: NSColor { color { $0.overviewOccurrence } }
 
-    var overviewOccurrenceColor: NSColor {
-        dynamicColor(overviewOccurrenceRGB(isDark:))
-    }
+    var chromeColor: NSColor { color { $0.chrome } }
+    var chromeHeaderColor: NSColor { color { $0.chromeHeader } }
+    var chromeDividerColor: NSColor { color { $0.chromeDivider } }
+    /// Custom rows keep their normal foreground, so they use this subdued
+    /// fill rather than AppKit's white-text selection fill.
+    var chromeSelectionColor: NSColor { color { $0.chromeSelection } }
+    var chromeSecondaryColor: NSColor { color { $0.chromeSecondary } }
+    var chromeTertiaryColor: NSColor { color { $0.chromeTertiary } }
+    var accentColor: NSColor { color { $0.accent } }
+    var primarySelectionFillColor: NSColor { color({ $0.accent }, alpha: { $0.primarySelectionFillAlpha }) }
+    var chipForegroundColor: NSColor { color { $0.chipForeground } }
 
-    var chromeColor: NSColor {
-        dynamicColor(chromeRGB(isDark:))
-    }
-
-    var chromeHeaderColor: NSColor {
-        dynamicColor(chromeHeaderRGB(isDark:))
-    }
-
-    var chromeDividerColor: NSColor {
-        dynamicColor(chromeDividerRGB(isDark:))
-    }
-
-    var chromeSelectionColor: NSColor {
-        // Custom rows keep their normal foreground, so use the matching
-        // subdued theme fill rather than AppKit's white-text selection fill.
-        dynamicColor(chromeSelectionRGB(isDark:))
-    }
-
-    var accentColor: NSColor {
-        dynamicColor(accentRGB(isDark:))
-    }
-
-    var chromeSecondaryColor: NSColor {
-        dynamicColor(chromeSecondaryRGB(isDark:))
-    }
-
-    var chromeTertiaryColor: NSColor {
-        dynamicColor(chromeTertiaryRGB(isDark:))
-    }
-
-    var verifiedColor: NSColor {
-        dynamicColor(verifiedRGB(isDark:))
-    }
-
-    var inferredColor: NSColor {
-        dynamicColor(inferredRGB(isDark:))
-    }
-
-    var unresolvedColor: NSColor {
-        dynamicColor(unresolvedRGB(isDark:))
-    }
-
-    var unresolvedBorderColor: NSColor {
-        dynamicColor(unresolvedBorderRGB(isDark:))
-    }
-
-    var warningColor: NSColor {
-        dynamicColor(warningRGB(isDark:))
-    }
-
-    var warningBackgroundColor: NSColor {
-        dynamicColor(
-            warningRGB(isDark:),
-            alpha: { CGFloat(warningFillAlpha(isDark: $0)) }
-        )
-    }
-
-    var warningBorderColor: NSColor {
-        dynamicColor(warningBorderRGB(isDark:))
-    }
-
-    var chipBackgroundColor: NSColor {
-        dynamicColor(chipBackgroundRGB(isDark:))
-    }
-
-    var chipForegroundColor: NSColor {
-        dynamicColor(chipForegroundRGB(isDark:))
-    }
-
-    var primarySelectionFillColor: NSColor {
-        dynamicColor(
-            accentRGB(isDark:),
-            alpha: { CGFloat(primarySelectionFillAlpha(isDark: $0)) }
-        )
-    }
-
-    private func dynamicColor(
-        _ value: @escaping @Sendable (Bool) -> UInt32
-    ) -> NSColor {
-        dynamicColor(value, alpha: { _ in 1 })
-    }
-
-    private func dynamicColor(
-        _ value: @escaping @Sendable (Bool) -> UInt32,
-        alpha: @escaping @Sendable (Bool) -> CGFloat
-    ) -> NSColor {
-        readerDynamicColor(value: value, alpha: alpha)
-    }
+    var verifiedColor: NSColor { color { $0.verified } }
+    var inferredColor: NSColor { color { $0.inferred } }
+    var unresolvedColor: NSColor { color { $0.unresolved } }
+    var warningColor: NSColor { color { $0.warning } }
+    var warningBackgroundColor: NSColor { color({ $0.warning }, alpha: { $0.warningFillAlpha }) }
+    var warningBorderColor: NSColor { color { $0.warningBorder } }
+    var amberMarkColor: NSColor { color { $0.amberMark } }
+    var amberSoftColor: NSColor { color { $0.amberSoft } }
+    var histColor: NSColor { color { $0.hist } }
+    var histSoftColor: NSColor { color { $0.histSoft } }
+    var histReaderColor: NSColor { color { $0.histReader } }
+    var mossSoftColor: NSColor { color { $0.mossSoft } }
+    var slateSoftColor: NSColor { color { $0.slateSoft } }
+    var rustSoftColor: NSColor { color { $0.rustSoft } }
 }

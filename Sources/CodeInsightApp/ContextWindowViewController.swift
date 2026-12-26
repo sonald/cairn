@@ -126,7 +126,7 @@ final class ContextWindowViewController: NSViewController, NSTableViewDataSource
         case .exact: (theme.mossSoftColor, theme.verifiedColor)
         case .strong: (theme.slateSoftColor, theme.inferredColor)
         case .possible: (theme.amberSoftColor, theme.warningColor)
-        default: (theme.chipBackgroundColor, theme.chipForegroundColor)
+        default: (theme.chromeHeaderColor, theme.chipForegroundColor)
         }
         candidateBadge.paint(fill, cornerRadius: 4)
         candidateLabel.textColor = text

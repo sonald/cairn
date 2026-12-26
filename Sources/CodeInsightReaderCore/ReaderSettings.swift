@@ -48,26 +48,19 @@ public struct ReaderTypographyKey: Hashable, Sendable {
 }
 
 public struct ReaderSettings: Equatable, Sendable {
-    /// A theme by id: the four built-ins keep their historical stored
-    /// strings; base16 themes are `base16:<file name>`.
-    public struct Theme: Hashable, Sendable {
-        public let id: String
+    /// A theme by its stored string: the four built-ins keep their historical
+    /// ones; base16 themes are `base16:<file name>`.
+    public struct Theme: RawRepresentable, Hashable, Sendable {
+        public let rawValue: String
 
-        public init(id: String) {
-            self.id = id
-        }
-
-        /// Alias of `init(id:)` for the stored string.
         public init(rawValue: String) {
-            self.init(id: rawValue)
+            self.rawValue = rawValue
         }
 
-        public var rawValue: String { id }
-
-        public static let auto = Theme(id: "Auto")
-        public static let light = Theme(id: "Light")
-        public static let dark = Theme(id: "Dark")
-        public static let siClassic = Theme(id: "SI Classic")
+        public static let auto = Theme(rawValue: "Auto")
+        public static let light = Theme(rawValue: "Light")
+        public static let dark = Theme(rawValue: "Dark")
+        public static let siClassic = Theme(rawValue: "SI Classic")
         public static let builtIns: [Theme] = [.auto, .light, .dark, .siClassic]
     }
 
@@ -90,41 +83,27 @@ public struct ReaderSettings: Equatable, Sendable {
         didSet { fontSize = fontSize.clamped(to: Self.fontSizeRange) }
     }
     public var functionNameDelta: Double {
-        didSet {
-            functionNameDelta = functionNameDelta.clamped(
-                to: Self.functionNameDeltaRange
-            )
-        }
+        didSet { functionNameDelta = functionNameDelta.clamped(to: Self.functionNameDeltaRange) }
     }
     public var typeNameDelta: Double {
         didSet { typeNameDelta = typeNameDelta.clamped(to: Self.typeNameDeltaRange) }
     }
     public var parameterReferenceAlpha: Double {
-        didSet {
-            parameterReferenceAlpha = parameterReferenceAlpha.clamped(
-                to: Self.parameterReferenceAlphaRange
-            )
-        }
+        didSet { parameterReferenceAlpha = parameterReferenceAlpha.clamped(to: Self.parameterReferenceAlphaRange) }
     }
     public var declarationMarkerAlpha: Double {
-        didSet {
-            declarationMarkerAlpha = declarationMarkerAlpha.clamped(
-                to: Self.declarationMarkerAlphaRange
-            )
-        }
+        didSet { declarationMarkerAlpha = declarationMarkerAlpha.clamped(to: Self.declarationMarkerAlphaRange) }
     }
     public var functionDeclarationFontWeight: Double {
         didSet {
-            functionDeclarationFontWeight = functionDeclarationFontWeight.clamped(
-                to: Self.functionDeclarationFontWeightRange
-            )
+            functionDeclarationFontWeight = functionDeclarationFontWeight
+                .clamped(to: Self.functionDeclarationFontWeightRange)
         }
     }
     public var declarationEmphasisFontWeight: Double {
         didSet {
-            declarationEmphasisFontWeight = declarationEmphasisFontWeight.clamped(
-                to: Self.declarationEmphasisFontWeightRange
-            )
+            declarationEmphasisFontWeight = declarationEmphasisFontWeight
+                .clamped(to: Self.declarationEmphasisFontWeightRange)
         }
     }
     public var codeFont: CodeFontSelection {
@@ -133,38 +112,36 @@ public struct ReaderSettings: Equatable, Sendable {
     public var codeLigatures: CodeLigatureMode
     public var theme: Theme
     /// The pair Auto switches between with the system appearance.
-    public var autoLightTheme: Theme
-    public var autoDarkTheme: Theme
+    public var autoLightTheme = Theme.light
+    public var autoDarkTheme = Theme.dark
     /// Base16 themes keep calls, properties and parameters in body text,
     /// function names in body text and types in blue; off follows the base16
     /// conventions fully. Built-in themes ignore it.
-    public var quietSyntax: Bool
+    public var quietSyntax = true
     public var syntaxFormatting: Bool
     public var humanistComments: Bool
     public var lineNumbers: Bool
     /// Gutter shows distance from the caret line; the caret line keeps its number.
-    public var relativeLineNumbers: Bool
-    package var wrapLines: Bool
+    public var relativeLineNumbers = false
+    package var wrapLines = false
     /// Show the symbol documentation card when the pointer rests on a symbol.
     /// Keyboard and ⌥-click requests work either way.
-    public var hoverDocs: Bool
+    public var hoverDocs = true
     /// Show the code archaeology clock when the pointer rests on a line.
-    public var historyClock: Bool
+    public var historyClock = true
     /// Name long blocks after their closing `}` (Rust, TypeScript).
-    public var blockEndAnnotations: Bool
+    public var blockEndAnnotations = true
     /// Dotted lines down each block's body at its header's indent.
-    public var indentGuides: Bool
+    public var indentGuides = true
     /// Columns a tab advances to; clamped to `tabWidthRange`.
-    public var tabWidth: Int {
-        get { storedTabWidth }
-        set { storedTabWidth = newValue.clamped(to: Self.tabWidthRange) }
+    public var tabWidth = 4 {
+        didSet { tabWidth = tabWidth.clamped(to: Self.tabWidthRange) }
     }
-    private var storedTabWidth = 4
     /// Show the overview ruler beside the reader's scroller.
-    public var overviewRuler: Bool
+    public var overviewRuler = true
     /// Color the overview ruler's right edge by when each line last changed (Git).
-    public var overviewChangeAge: Bool
-    public var showQuerySuggestions: Bool
+    public var overviewChangeAge = false
+    public var showQuerySuggestions = true
 
     public init(
         lineHeightMultiple: Double = 1.3,
@@ -184,212 +161,93 @@ public struct ReaderSettings: Equatable, Sendable {
     ) {
         self.lineHeightMultiple = lineHeightMultiple.clamped(to: Self.lineHeightRange)
         self.fontSize = fontSize.clamped(to: Self.fontSizeRange)
-        self.functionNameDelta = functionNameDelta.clamped(
-            to: Self.functionNameDeltaRange
-        )
+        self.functionNameDelta = functionNameDelta.clamped(to: Self.functionNameDeltaRange)
         self.typeNameDelta = typeNameDelta.clamped(to: Self.typeNameDeltaRange)
-        self.parameterReferenceAlpha = parameterReferenceAlpha.clamped(
-            to: Self.parameterReferenceAlphaRange
-        )
-        self.declarationMarkerAlpha = declarationMarkerAlpha.clamped(
-            to: Self.declarationMarkerAlphaRange
-        )
-        self.functionDeclarationFontWeight = functionDeclarationFontWeight.clamped(
-            to: Self.functionDeclarationFontWeightRange
-        )
-        self.declarationEmphasisFontWeight = declarationEmphasisFontWeight.clamped(
-            to: Self.declarationEmphasisFontWeightRange
-        )
+        self.parameterReferenceAlpha = parameterReferenceAlpha.clamped(to: Self.parameterReferenceAlphaRange)
+        self.declarationMarkerAlpha = declarationMarkerAlpha.clamped(to: Self.declarationMarkerAlphaRange)
+        self.functionDeclarationFontWeight = functionDeclarationFontWeight
+            .clamped(to: Self.functionDeclarationFontWeightRange)
+        self.declarationEmphasisFontWeight = declarationEmphasisFontWeight
+            .clamped(to: Self.declarationEmphasisFontWeightRange)
         self.codeFont = codeFont.validated
         self.codeLigatures = codeLigatures
         self.theme = theme
         self.syntaxFormatting = syntaxFormatting
         self.humanistComments = humanistComments
         self.lineNumbers = lineNumbers
-        wrapLines = false
-        relativeLineNumbers = false
-        hoverDocs = true
-        historyClock = true
-        blockEndAnnotations = true
-        indentGuides = true
-        overviewRuler = true
-        overviewChangeAge = false
-        showQuerySuggestions = true
-        autoLightTheme = .light
-        autoDarkTheme = .dark
-        quietSyntax = true
+    }
+
+    // Every setting under its stored key, after `reader.`, but for the ones
+    // `init(defaults:)` and `save(to:)` spell out.
+    private static var numbers: [(String, WritableKeyPath<Self, Double>)] {
+        [
+            ("lineHeightMultiple", \.lineHeightMultiple), ("fontSize", \.fontSize),
+            ("functionNameDelta", \.functionNameDelta), ("typeNameDelta", \.typeNameDelta),
+            ("parameterReferenceAlpha", \.parameterReferenceAlpha),
+            ("declarationMarkerAlpha", \.declarationMarkerAlpha),
+            ("functionDeclarationFontWeight", \.functionDeclarationFontWeight),
+            ("declarationEmphasisFontWeight", \.declarationEmphasisFontWeight),
+        ]
+    }
+    private static var switches: [(String, WritableKeyPath<Self, Bool>)] {
+        [
+            ("theme.quietSyntax", \.quietSyntax), ("syntaxFormatting", \.syntaxFormatting),
+            ("humanistComments", \.humanistComments), ("lineNumbers", \.lineNumbers), ("wrapLines", \.wrapLines),
+            ("relativeLineNumbers", \.relativeLineNumbers), ("hoverDocs", \.hoverDocs),
+            ("historyClock", \.historyClock), ("blockEndAnnotations", \.blockEndAnnotations),
+            ("indentGuides", \.indentGuides), ("overviewRuler", \.overviewRuler),
+            ("overviewChangeAge", \.overviewChangeAge), ("showQuerySuggestions", \.showQuerySuggestions),
+        ]
+    }
+    private static var themes: [(String, WritableKeyPath<Self, Theme>)] {
+        [("theme", \.theme), ("theme.light", \.autoLightTheme), ("theme.dark", \.autoDarkTheme)]
     }
 
     public init(defaults: UserDefaults) {
-        self.init(
-            lineHeightMultiple: (defaults.object(forKey: Keys.lineHeightMultiple) as? NSNumber)?
-                .doubleValue
-                ?? 1.3,
-            fontSize: (defaults.object(forKey: Keys.fontSize) as? NSNumber)?.doubleValue
-                ?? 13,
-            functionNameDelta: (defaults.object(forKey: Keys.functionNameDelta) as? NSNumber)?
-                .doubleValue
-                ?? 4.5,
-            typeNameDelta: (defaults.object(forKey: Keys.typeNameDelta) as? NSNumber)?
-                .doubleValue
-                ?? 2,
-            parameterReferenceAlpha:
-                (defaults.object(forKey: Keys.parameterReferenceAlpha) as? NSNumber)?
-                    .doubleValue
-                    ?? 0.9,
-            declarationMarkerAlpha:
-                (defaults.object(forKey: Keys.declarationMarkerAlpha) as? NSNumber)?
-                    .doubleValue
-                    ?? 0.7,
-            functionDeclarationFontWeight:
-                (defaults.object(
-                    forKey: Keys.functionDeclarationFontWeight
-                ) as? NSNumber)?.doubleValue
-                    ?? 0.23,
-            declarationEmphasisFontWeight:
-                (defaults.object(
-                    forKey: Keys.declarationEmphasisFontWeight
-                ) as? NSNumber)?.doubleValue
-                    ?? 0.23,
-            theme: defaults.string(forKey: Keys.theme).map(Theme.init(rawValue:))
-                ?? .auto,
-            syntaxFormatting: (defaults.object(forKey: Keys.syntaxFormatting) as? NSNumber)?
-                .boolValue
-                ?? true,
-            humanistComments: (defaults.object(forKey: Keys.humanistComments) as? NSNumber)?
-                .boolValue
-                ?? true,
-            lineNumbers: (defaults.object(forKey: Keys.lineNumbers) as? NSNumber)?
-                .boolValue
-                ?? true,
-            codeFont: (defaults.object(forKey: Keys.codeFontKind) as? String) == "postScriptName"
-                ? .postScriptName((defaults.object(forKey: Keys.codeFontPostScriptName) as? String) ?? "")
-                : .systemMonospaced,
-            codeLigatures: (defaults.object(forKey: Keys.codeLigatures) as? String)
-                .flatMap(CodeLigatureMode.init(rawValue:)) ?? .fontDefault
-        )
-        wrapLines = (defaults.object(forKey: Keys.wrapLines) as? NSNumber)?
-            .boolValue
-            ?? false
-        relativeLineNumbers = (defaults.object(forKey: Keys.relativeLineNumbers) as? NSNumber)?
-            .boolValue
-            ?? false
-        hoverDocs = (defaults.object(forKey: Keys.hoverDocs) as? NSNumber)?
-            .boolValue
-            ?? true
-        historyClock = (defaults.object(forKey: Keys.historyClock) as? NSNumber)?
-            .boolValue
-            ?? true
-        blockEndAnnotations = (defaults.object(forKey: Keys.blockEndAnnotations) as? NSNumber)?
-            .boolValue
-            ?? true
-        indentGuides = (defaults.object(forKey: Keys.indentGuides) as? NSNumber)?
-            .boolValue
-            ?? true
-        tabWidth = (defaults.object(forKey: Keys.tabWidth) as? NSNumber)?.intValue ?? 4
-        overviewRuler = (defaults.object(forKey: Keys.overviewRuler) as? NSNumber)?
-            .boolValue
-            ?? true
-        overviewChangeAge = defaults.bool(forKey: Keys.overviewChangeAge)
-        showQuerySuggestions = (defaults.object(forKey: Keys.showQuerySuggestions) as? NSNumber)?
-            .boolValue
-            ?? true
-        autoLightTheme = defaults.string(forKey: Keys.autoLightTheme).map(Theme.init(rawValue:))
-            ?? .light
-        autoDarkTheme = defaults.string(forKey: Keys.autoDarkTheme).map(Theme.init(rawValue:))
-            ?? .dark
-        quietSyntax = (defaults.object(forKey: Keys.quietSyntax) as? NSNumber)?.boolValue ?? true
+        self.init()
+        func number(_ key: String) -> NSNumber? { defaults.object(forKey: "reader." + key) as? NSNumber }
+        func text(_ key: String) -> String? { defaults.object(forKey: "reader." + key) as? String }
+        for (key, path) in Self.numbers {
+            if let value = number(key) { self[keyPath: path] = value.doubleValue }
+        }
+        for (key, path) in Self.switches {
+            if let value = number(key) { self[keyPath: path] = value.boolValue }
+        }
+        for (key, path) in Self.themes {
+            if let name = text(key) { self[keyPath: path] = Theme(rawValue: name) }
+        }
+        // An initializer's own assignments skip `didSet`, unlike key paths.
+        if let width = number("tabWidth") { tabWidth = width.intValue.clamped(to: Self.tabWidthRange) }
+        if text("codeFont.kind") == "postScriptName" {
+            codeFont = CodeFontSelection.postScriptName(text("codeFont.postScriptName") ?? "").validated
+        }
+        if let mode = text("codeLigatures").flatMap(CodeLigatureMode.init) { codeLigatures = mode }
         self = validatingThemes()
         // Revision 2 (UI redesign): settings saved before it hold the old
         // defaults for every key; adopt the new ones once where unchanged.
-        if defaults.integer(forKey: Keys.defaultsRevision) < 2 {
-            if (defaults.object(forKey: Keys.functionNameDelta) as? NSNumber)?.doubleValue == 0 {
-                functionNameDelta = 4.5
-            }
-            if (defaults.object(forKey: Keys.humanistComments) as? NSNumber)?.boolValue == false {
-                humanistComments = true
-            }
+        if defaults.integer(forKey: "reader.defaultsRevision") < 2 {
+            if number("functionNameDelta")?.doubleValue == 0 { functionNameDelta = 4.5 }
+            humanistComments = true
         }
     }
 
     public func save(to defaults: UserDefaults) {
-        var validated = ReaderSettings(
-            lineHeightMultiple: lineHeightMultiple,
-            fontSize: fontSize,
-            functionNameDelta: functionNameDelta,
-            typeNameDelta: typeNameDelta,
-            parameterReferenceAlpha: parameterReferenceAlpha,
-            declarationMarkerAlpha: declarationMarkerAlpha,
-            functionDeclarationFontWeight: functionDeclarationFontWeight,
-            declarationEmphasisFontWeight: declarationEmphasisFontWeight,
-            theme: theme,
-            syntaxFormatting: syntaxFormatting,
-            humanistComments: humanistComments,
-            lineNumbers: lineNumbers,
-            codeFont: codeFont,
-            codeLigatures: codeLigatures
-        )
-        validated.wrapLines = wrapLines
-        validated.relativeLineNumbers = relativeLineNumbers
-        validated.hoverDocs = hoverDocs
-        validated.historyClock = historyClock
-        validated.blockEndAnnotations = blockEndAnnotations
-        validated.indentGuides = indentGuides
-        validated.tabWidth = tabWidth
-        validated.overviewRuler = overviewRuler
-        validated.overviewChangeAge = overviewChangeAge
-        validated.showQuerySuggestions = showQuerySuggestions
-        validated.autoLightTheme = autoLightTheme
-        validated.autoDarkTheme = autoDarkTheme
-        validated.quietSyntax = quietSyntax
-        validated = validated.validatingThemes()
-        defaults.set(validated.lineHeightMultiple, forKey: Keys.lineHeightMultiple)
-        defaults.set(validated.fontSize, forKey: Keys.fontSize)
-        defaults.set(validated.functionNameDelta, forKey: Keys.functionNameDelta)
-        defaults.set(validated.typeNameDelta, forKey: Keys.typeNameDelta)
-        defaults.set(Self.defaultsRevision, forKey: Keys.defaultsRevision)
-        defaults.set(
-            validated.parameterReferenceAlpha,
-            forKey: Keys.parameterReferenceAlpha
-        )
-        defaults.set(
-            validated.declarationMarkerAlpha,
-            forKey: Keys.declarationMarkerAlpha
-        )
-        defaults.set(
-            validated.functionDeclarationFontWeight,
-            forKey: Keys.functionDeclarationFontWeight
-        )
-        defaults.set(
-            validated.declarationEmphasisFontWeight,
-            forKey: Keys.declarationEmphasisFontWeight
-        )
-        switch validated.codeFont {
+        let validated = validatingThemes()
+        func set(_ value: Any, _ key: String) { defaults.set(value, forKey: "reader." + key) }
+        for (key, path) in Self.numbers { set(validated[keyPath: path], key) }
+        for (key, path) in Self.switches { set(validated[keyPath: path], key) }
+        for (key, path) in Self.themes { set(validated[keyPath: path].rawValue, key) }
+        set(tabWidth, "tabWidth")
+        set(codeLigatures.rawValue, "codeLigatures")
+        set(Self.defaultsRevision, "defaultsRevision")
+        switch codeFont {
         case .systemMonospaced:
-            defaults.set("systemMonospaced", forKey: Keys.codeFontKind)
-            defaults.removeObject(forKey: Keys.codeFontPostScriptName)
+            set("systemMonospaced", "codeFont.kind")
+            defaults.removeObject(forKey: "reader.codeFont.postScriptName")
         case let .postScriptName(name):
-            defaults.set("postScriptName", forKey: Keys.codeFontKind)
-            defaults.set(name, forKey: Keys.codeFontPostScriptName)
+            set("postScriptName", "codeFont.kind")
+            set(name, "codeFont.postScriptName")
         }
-        defaults.set(validated.codeLigatures.rawValue, forKey: Keys.codeLigatures)
-        defaults.set(validated.theme.rawValue, forKey: Keys.theme)
-        defaults.set(validated.autoLightTheme.rawValue, forKey: Keys.autoLightTheme)
-        defaults.set(validated.autoDarkTheme.rawValue, forKey: Keys.autoDarkTheme)
-        defaults.set(validated.quietSyntax, forKey: Keys.quietSyntax)
-        defaults.set(validated.syntaxFormatting, forKey: Keys.syntaxFormatting)
-        defaults.set(validated.humanistComments, forKey: Keys.humanistComments)
-        defaults.set(validated.lineNumbers, forKey: Keys.lineNumbers)
-        defaults.set(validated.wrapLines, forKey: Keys.wrapLines)
-        defaults.set(validated.relativeLineNumbers, forKey: Keys.relativeLineNumbers)
-        defaults.set(validated.hoverDocs, forKey: Keys.hoverDocs)
-        defaults.set(validated.historyClock, forKey: Keys.historyClock)
-        defaults.set(validated.blockEndAnnotations, forKey: Keys.blockEndAnnotations)
-        defaults.set(validated.indentGuides, forKey: Keys.indentGuides)
-        defaults.set(validated.tabWidth, forKey: Keys.tabWidth)
-        defaults.set(validated.overviewRuler, forKey: Keys.overviewRuler)
-        defaults.set(validated.overviewChangeAge, forKey: Keys.overviewChangeAge)
-        defaults.set(validated.showQuerySuggestions, forKey: Keys.showQuerySuggestions)
     }
 
     /// Settings whose theme ids all name catalog themes: an unknown theme
@@ -398,67 +256,22 @@ public struct ReaderSettings: Equatable, Sendable {
     public func validatingThemes() -> ReaderSettings {
         var validated = self
         if ThemeCatalog.entry(for: theme) == nil { validated.theme = .auto }
-        if ThemeCatalog.entry(for: autoLightTheme)?.variant != .light {
-            validated.autoLightTheme = .light
-        }
-        if ThemeCatalog.entry(for: autoDarkTheme)?.variant != .dark {
-            validated.autoDarkTheme = .dark
-        }
+        if ThemeCatalog.entry(for: autoLightTheme)?.variant != .light { validated.autoLightTheme = .light }
+        if ThemeCatalog.entry(for: autoDarkTheme)?.variant != .dark { validated.autoDarkTheme = .dark }
         return validated
-    }
-
-    private enum Keys {
-        static let codeFontKind = "reader.codeFont.kind"
-        static let codeFontPostScriptName = "reader.codeFont.postScriptName"
-        static let codeLigatures = "reader.codeLigatures"
-        static let lineHeightMultiple = "reader.lineHeightMultiple"
-        static let fontSize = "reader.fontSize"
-        static let functionNameDelta = "reader.functionNameDelta"
-        static let typeNameDelta = "reader.typeNameDelta"
-        static let defaultsRevision = "reader.defaultsRevision"
-        static let parameterReferenceAlpha = "reader.parameterReferenceAlpha"
-        static let declarationMarkerAlpha = "reader.declarationMarkerAlpha"
-        static let functionDeclarationFontWeight =
-            "reader.functionDeclarationFontWeight"
-        static let declarationEmphasisFontWeight =
-            "reader.declarationEmphasisFontWeight"
-        static let theme = "reader.theme"
-        static let autoLightTheme = "reader.theme.light"
-        static let autoDarkTheme = "reader.theme.dark"
-        static let quietSyntax = "reader.theme.quietSyntax"
-        static let syntaxFormatting = "reader.syntaxFormatting"
-        static let humanistComments = "reader.humanistComments"
-        static let lineNumbers = "reader.lineNumbers"
-        static let wrapLines = "reader.wrapLines"
-        static let relativeLineNumbers = "reader.relativeLineNumbers"
-        static let hoverDocs = "reader.hoverDocs"
-        static let historyClock = "reader.historyClock"
-        static let blockEndAnnotations = "reader.blockEndAnnotations"
-        static let indentGuides = "reader.indentGuides"
-        static let tabWidth = "reader.tabWidth"
-        static let overviewRuler = "reader.overviewRuler"
-        static let overviewChangeAge = "reader.overviewChangeAge"
-        static let showQuerySuggestions = "reader.showQuerySuggestions"
     }
 }
 
+/// How code is drawn under some settings: its typography, whose fields read
+/// as the theme's own, and a palette for each appearance.
+@dynamicMemberLookup
 public struct ReaderTheme: Equatable, Sendable {
-    public let codeFont: CodeFontSelection
-    public let codeLigatures: CodeLigatureMode
+    public let typography: ReaderTypographyKey
     public let selection: ReaderSettings.Theme
-    public let lineHeightMultiple: Double
-    public let fontSize: Double
-    public let functionNameFontSize: Double
-    public let typeNameFontSize: Double
     public let parameterReferenceAlpha: Double
     public let declarationMarkerAlpha: Double
-    public let functionDeclarationFontWeight: Double
-    public let declarationEmphasisFontWeight: Double
-    public let syntaxFormatting: Bool
-    public let humanistComments: Bool
     public let blockEndAnnotations: Bool
     public let indentGuides: Bool
-    public let tabWidth: Int
     /// The palettes used under a light and a dark system appearance; a fixed
     /// theme uses the same palette for both.
     private let lightPalette: ThemePalette
@@ -467,22 +280,12 @@ public struct ReaderTheme: Equatable, Sendable {
     public let variant: ThemePalette.Variant?
 
     public init(settings: ReaderSettings) {
-        codeFont = settings.codeFont
-        codeLigatures = settings.codeLigatures
+        typography = ReaderTypographyKey(settings: settings)
         selection = settings.theme
-        lineHeightMultiple = settings.lineHeightMultiple
-        fontSize = settings.fontSize
-        functionNameFontSize = settings.fontSize + settings.functionNameDelta
-        typeNameFontSize = settings.fontSize + settings.typeNameDelta
         parameterReferenceAlpha = settings.parameterReferenceAlpha
         declarationMarkerAlpha = settings.declarationMarkerAlpha
-        functionDeclarationFontWeight = settings.functionDeclarationFontWeight
-        declarationEmphasisFontWeight = settings.declarationEmphasisFontWeight
-        syntaxFormatting = settings.syntaxFormatting
-        humanistComments = settings.humanistComments
         blockEndAnnotations = settings.blockEndAnnotations
         indentGuides = settings.indentGuides
-        tabWidth = settings.tabWidth
         let quiet = settings.quietSyntax
         if let fixed = ThemeCatalog.entry(for: settings.theme)?.palette(quiet: quiet) {
             lightPalette = fixed
@@ -491,185 +294,29 @@ public struct ReaderTheme: Equatable, Sendable {
         } else {
             // Auto, or an id the catalog no longer has: follow the system
             // with the Auto pair, each slot falling back to its default.
-            func slot(_ theme: ReaderSettings.Theme, _ variant: ThemePalette.Variant) -> ThemePalette? {
-                ThemeCatalog.entry(for: theme)?.palette(quiet: quiet).flatMap {
-                    $0.variant == variant ? $0 : nil
-                }
+            func slot(_ theme: ReaderSettings.Theme, _ fallback: ThemePalette) -> ThemePalette {
+                let palette = ThemeCatalog.entry(for: theme)?.palette(quiet: quiet)
+                return palette?.variant == fallback.variant ? palette! : fallback
             }
-            lightPalette = slot(settings.autoLightTheme, .light) ?? .light
-            darkPalette = slot(settings.autoDarkTheme, .dark) ?? .dark
+            lightPalette = slot(settings.autoLightTheme, .light)
+            darkPalette = slot(settings.autoDarkTheme, .dark)
             variant = nil
         }
     }
 
-    private func palette(isDark: Bool) -> ThemePalette {
-        isDark ? darkPalette : lightPalette
+    public subscript<Value>(dynamicMember path: KeyPath<ReaderTypographyKey, Value>) -> Value {
+        typography[keyPath: path]
     }
 
-    /// Zero-based inclusion condition color for result markers and underlines.
-    public func queryConditionRGB(index: Int, isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).queryConditions[max(0, index) % 4]
+    public var functionNameFontSize: Double { typography.fontSize + typography.functionNameDelta }
+    public var typeNameFontSize: Double { typography.fontSize + typography.typeNameDelta }
+
+    public func palette(isDark: Bool) -> ThemePalette {
+        isDark ? darkPalette : lightPalette
     }
 
     /// Number of colors a reader can assign to highlighted names.
     public static let highlightSlotCount: UInt8 = 6
-
-    /// Background of highlighted-name slot `slot` (1...6). The amber family
-    /// stays reserved for the click occurrence highlight.
-    public func highlightRGB(slot: UInt8, isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).highlights[Self.slotIndex(slot)]
-    }
-
-    /// Overview-ruler mark of highlight slot `slot`: the fill's hue at a
-    /// strength that stays visible as a 3pt mark.
-    public func overviewHighlightRGB(slot: UInt8, isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).overviewHighlights[Self.slotIndex(slot)]
-    }
-
-    private static func slotIndex(_ slot: UInt8) -> Int {
-        Int((max(slot, 1) - 1) % highlightSlotCount)
-    }
-
-    /// Overview-ruler mark of find matches and the clicked name's occurrences.
-    public func overviewOccurrenceRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).overviewOccurrence
-    }
-
-    public func backgroundRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).background
-    }
-
-    public func foregroundRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).foreground
-    }
-
-    public func rgb(for kind: HighlightKind, isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).syntax(kind)
-    }
-
-    public func diffRGB(for kind: DiffCore.MarkerKind, isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).diff(kind)
-    }
-
-    public func lineNumberRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).lineNumber
-    }
-
-    public func currentLineRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).currentLine
-    }
-
-    public func occurrenceRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).occurrence
-    }
-
-    public func chromeRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chrome
-    }
-
-    public func chromeHeaderRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chromeHeader
-    }
-
-    public func chromeDividerRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chromeDivider
-    }
-
-    public func chromeSelectionRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chromeSelection
-    }
-
-    public func accentRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).accent
-    }
-
-    public func chromeSecondaryRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chromeSecondary
-    }
-
-    public func chromeTertiaryRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chromeTertiary
-    }
-
-    public func verifiedRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).verified
-    }
-
-    public func inferredRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).inferred
-    }
-
-    public func unresolvedRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).unresolved
-    }
-
-    public func unresolvedBorderRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).unresolvedBorder
-    }
-
-    public func warningRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).warning
-    }
-
-    public func warningBorderRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).warningBorder
-    }
-
-    public func warningFillAlpha(isDark: Bool) -> Double {
-        palette(isDark: isDark).warningFillAlpha
-    }
-
-    public func chipBackgroundRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chipBackground
-    }
-
-    public func chipForegroundRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).chipForeground
-    }
-
-    public func amberMarkRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).amberMark
-    }
-
-    public func amberSoftRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).amberSoft
-    }
-
-    public func histRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).hist
-    }
-
-    public func histSoftRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).histSoft
-    }
-
-    public func histReaderRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).histReader
-    }
-
-    public func mossSoftRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).mossSoft
-    }
-
-    public func slateSoftRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).slateSoft
-    }
-
-    public func rustSoftRGB(isDark: Bool) -> UInt32 {
-        palette(isDark: isDark).rustSoft
-    }
-
-    public func primarySelectionFillAlpha(isDark: Bool) -> Double {
-        palette(isDark: isDark).primarySelectionFillAlpha
-    }
-
-    public func verifiedFillAlpha(isDark: Bool) -> Double {
-        palette(isDark: isDark).verifiedFillAlpha
-    }
-
-    public func inferredFillAlpha(isDark: Bool) -> Double {
-        palette(isDark: isDark).inferredFillAlpha
-    }
 }
 
 private extension Comparable {

@@ -44,7 +44,7 @@ public enum ThemeCatalog {
         func builtIn(_ theme: ReaderSettings.Theme, _ palette: ThemePalette?) -> ThemeEntry {
             ThemeEntry(
                 theme: theme,
-                name: theme.id,
+                name: theme.rawValue,
                 source: .builtIn,
                 quietPalette: palette,
                 fullPalette: palette
@@ -85,7 +85,7 @@ public enum ThemeCatalog {
         let fixedIDs = Set(store.fixed.map(\.theme))
         let found = entries(in: folder, source: .user).filter { entry in
             guard fixedIDs.contains(entry.theme) else { return true }
-            logSkipped(entry.theme.id, "the id is already taken by a bundled theme")
+            logSkipped(entry.theme.rawValue, "the id is already taken by a bundled theme")
             return false
         }
         store.lock.withLock { store.user = found }
@@ -105,7 +105,7 @@ public enum ThemeCatalog {
                 do {
                     let scheme = try Base16Scheme.load(contentsOf: file)
                     return ThemeEntry(
-                        theme: ReaderSettings.Theme(id: id),
+                        theme: ReaderSettings.Theme(rawValue: id),
                         name: scheme.name.isEmpty ? id : scheme.name,
                         source: source,
                         quietPalette: ThemePalette(scheme: scheme, quiet: true),

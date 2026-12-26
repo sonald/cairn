@@ -286,47 +286,30 @@ extension TextLexer {
         let blockComments = syntax.blockComments.map { (Array($0.open.utf16), Array($0.close.utf16)) }
         var i = 0
         var lineStart = true
-        scan: while i < n {
+        while i < n {
             let c = s[i]
             if c == Self.newline { lineStart = true; i += 1; continue }
             if Self.isSpace(c) { i += 1; continue }
             let atLineStart = lineStart
             lineStart = false
-            for marker in lineComments where has(marker, at: i) {
-                let end = lineEnd(i)
-                emit(i, end, .comment)
-                i = end
-                continue scan
-            }
-            for (open, close) in blockComments where has(open, at: i) {
-                var end = i + open.count
-                while end < n, !has(close, at: end) { end += 1 }
-                end = min(n, end + close.count)
-                emit(i, end, .comment)
-                i = end
-                continue scan
-            }
-            if syntax.preprocessor, atLineStart, c == 0x23 {
-                var end = skipSpaces(i + 1, n)
-                while end < n, Self.isWord(s[end]) { end += 1 }
-                emit(i, end, .macro)
-                i = end
+            if lineComments.contains(where: { has($0, at: i) }) {
+                i = emit(i, lineEnd(i), .comment)
                 continue
             }
-            if syntax.tripleQuotes, c == 0x22, char(i + 1) == 0x22, char(i + 2) == 0x22 {
-                var end = i + 3
-                while end < n, !(s[end] == 0x22 && char(end + 1) == 0x22 && char(end + 2) == 0x22) {
-                    end += s[end] == 0x5C ? 2 : 1
-                }
-                end = min(n, end + 3)
-                emit(i, end, .string)
-                i = end
+            if let (open, close) = blockComments.first(where: { has($0.0, at: i) }) {
+                i = emit(i, past(close, from: i + open.count), .comment)
+                continue
+            }
+            if syntax.preprocessor, atLineStart, c == 0x23 {
+                i = emit(i, skip(skipSpaces(i + 1, n), n, Self.wordUnits), .macro)
+                continue
+            }
+            if syntax.tripleQuotes, c == 0x22, let end = tripleQuoted(i) {
+                i = emit(i, end, .string)
                 continue
             }
             if syntax.quotes.contains(c) {
-                let end = quoted(i, limit: lineEnd(i), escapes: syntax.backslashEscapes)
-                emit(i, end, .string)
-                i = end
+                i = emit(i, quoted(i, limit: lineEnd(i), escapes: syntax.backslashEscapes), .string)
                 continue
             }
             if Self.isDigit(c) || (c == 0x2E && Self.isDigit(char(i + 1))) {
@@ -341,15 +324,13 @@ extension TextLexer {
                         break
                     }
                 }
-                emit(i, end, .number)
-                i = end
+                i = emit(i, end, .number)
                 continue
             }
             // `$name` (PHP, Perl), `@name` (annotations, Objective-C), `!important`.
             let sigil = c == 0x24 || c == 0x40 || c == 0x21
             if Self.isAlpha(c) || c == 0x5F || (sigil && Self.isAlpha(char(i + 1))) {
-                var end = i + 1
-                while end < n, Self.isWord(s[end]) { end += 1 }
+                let end = skip(i + 1, n, Self.wordUnits)
                 var text = word(i, end)
                 if syntax.caseInsensitive { text = text.lowercased() }
                 if syntax.keywords.contains(text) {
@@ -364,11 +345,5 @@ extension TextLexer {
             }
             i += 1
         }
-    }
-
-    private func has(_ marker: [UInt16], at i: Int) -> Bool {
-        guard i + marker.count <= n else { return false }
-        for (offset, unit) in marker.enumerated() where s[i + offset] != unit { return false }
-        return true
     }
 }
