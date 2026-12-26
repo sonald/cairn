@@ -16,7 +16,7 @@
  *     still reach the conversation lock and try to commit or roll back.
  *
  *   - A round that the service could not take (5xx) waits and sends its request again. An
- *     ask, a cancel or a close may land during the wait.
+ *     ask, a cancel or a close may land during the wait. AIRetry.tla takes that step apart.
  *
  *   - The helper checks that tool results answer the pending call and rejects them
  *     otherwise. FixRoundOwnership already keeps that from happening, so the check is a
@@ -250,9 +250,9 @@ RoundEnds(r) ==
     /\ abortedRounds' = abortedRounds \ {r}
     /\ trackedRound' = 0
 
-(* main.rs run_round after resend_wait: the round takes the lock again and sends the history as it
-   is now. Nothing of the refused attempt was recorded, so the history still ends with what this
-   round has to answer. Before the fix a round that an ask or a cancel replaced would send too. *)
+(* main.rs stream_round after resend_wait: holding the lock, the round checks that it is still the
+   tracked one and sends the history as it is now. Nothing of the refused attempt was recorded, so
+   the history still ends with what this round has to answer. *)
 RustRoundResends(r) ==
     /\ r \in activeRounds \cup abortedRounds
     /\ FixRoundOwnership => r = trackedRound
