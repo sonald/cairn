@@ -7,12 +7,6 @@ public struct AIRoundUsage: Equatable, Sendable {
     public var input = 0
     public var cached = 0
     public var output = 0
-
-    public init(input: Int = 0, cached: Int = 0, output: Int = 0) {
-        self.input = input
-        self.cached = cached
-        self.output = output
-    }
 }
 
 /// What the helper reports about one conversation.

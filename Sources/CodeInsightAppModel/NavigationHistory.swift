@@ -3,27 +3,15 @@ import CodeInsightExact
 import Foundation
 
 public struct ResolutionExplanationID: Hashable, Sendable {
-    public let rawValue: UUID
-
-    public init(rawValue: UUID = UUID()) {
-        self.rawValue = rawValue
-    }
+    public var rawValue: UUID = UUID()
 }
 
 public struct RelationQueryContextID: Hashable, Sendable {
-    public let rawValue: UUID
-
-    public init(rawValue: UUID = UUID()) {
-        self.rawValue = rawValue
-    }
+    public var rawValue: UUID = UUID()
 }
 
 public struct ReconciliationID: Hashable, Sendable {
-    public let rawValue: UUID
-
-    public init(rawValue: UUID = UUID()) {
-        self.rawValue = rawValue
-    }
+    public var rawValue: UUID = UUID()
 }
 
 public enum ObservedTarget: Sendable {
@@ -35,16 +23,6 @@ public struct VerificationObservation: Sendable {
     public let target: ExactTarget
     public let attribution: ExactAttribution
     public let origin: ExactOrigin
-
-    public init(
-        target: ExactTarget,
-        attribution: ExactAttribution,
-        origin: ExactOrigin
-    ) {
-        self.target = target
-        self.attribution = attribution
-        self.origin = origin
-    }
 }
 
 public enum RelationQueryObservation: Sendable {
@@ -60,17 +38,7 @@ public enum RelationQueryObservation: Sendable {
 public struct RelationSetObservation: Sendable {
     public let completeness: Completeness
     public let returnedCount: Int
-    public let totalCount: Int?
-
-    public init(
-        completeness: Completeness,
-        returnedCount: Int,
-        totalCount: Int? = nil
-    ) {
-        self.completeness = completeness
-        self.returnedCount = returnedCount
-        self.totalCount = totalCount
-    }
+    public var totalCount: Int? = nil
 }
 
 public enum ReconciliationRole: Hashable, Sendable {
@@ -82,41 +50,17 @@ public enum ReconciliationRole: Hashable, Sendable {
 }
 
 public struct CallSiteReconciliation: Sendable {
-    public let id: ReconciliationID
+    public var id: ReconciliationID = ReconciliationID()
     public let querySite: SourceLocation
     public let candidates: [CandidateObservation]
     public let providerTargets: [VerificationObservation]
     public let roles: [ReconciliationRole]
-
-    public init(
-        id: ReconciliationID = ReconciliationID(),
-        querySite: SourceLocation,
-        candidates: [CandidateObservation],
-        providerTargets: [VerificationObservation],
-        roles: [ReconciliationRole]
-    ) {
-        self.id = id
-        self.querySite = querySite
-        self.candidates = candidates
-        self.providerTargets = providerTargets
-        self.roles = roles
-    }
 }
 
 public struct ReconciliationRef: Hashable, Sendable {
     public let contextID: RelationQueryContextID
     public let reconciliationID: ReconciliationID
     public let role: ReconciliationRole
-
-    public init(
-        contextID: RelationQueryContextID,
-        reconciliationID: ReconciliationID,
-        role: ReconciliationRole
-    ) {
-        self.contextID = contextID
-        self.reconciliationID = reconciliationID
-        self.role = role
-    }
 }
 
 public enum ResolutionTrace: Sendable {
@@ -145,35 +89,15 @@ public enum ExactRelationQueryState: Sendable {
 }
 
 public struct RelationQueryContext: Sendable {
-    public var candidateQuery: CandidateRelationQueryState
-    public var exactQuery: ExactRelationQueryState
-    public var reconciliations: [ReconciliationID: CallSiteReconciliation]
-
-    public init(
-        candidateQuery: CandidateRelationQueryState = .pending,
-        exactQuery: ExactRelationQueryState = .notStarted,
-        reconciliations: [ReconciliationID: CallSiteReconciliation] = [:]
-    ) {
-        self.candidateQuery = candidateQuery
-        self.exactQuery = exactQuery
-        self.reconciliations = reconciliations
-    }
+    public var candidateQuery: CandidateRelationQueryState = .pending
+    public var exactQuery: ExactRelationQueryState = .notStarted
+    public var reconciliations: [ReconciliationID: CallSiteReconciliation] = [:]
 }
 
 public struct RelationRowExplanation: Sendable {
     public let primaryTrace: ResolutionTrace
     public let contextID: RelationQueryContextID
-    public let reconciliationRefs: [ReconciliationRef]
-
-    public init(
-        primaryTrace: ResolutionTrace,
-        contextID: RelationQueryContextID,
-        reconciliationRefs: [ReconciliationRef] = []
-    ) {
-        self.primaryTrace = primaryTrace
-        self.contextID = contextID
-        self.reconciliationRefs = reconciliationRefs
-    }
+    public var reconciliationRefs: [ReconciliationRef] = []
 }
 
 public enum NarrativeClause: Sendable {
@@ -337,30 +261,12 @@ private func originLabel(_ origin: ExactOrigin, language: String?) -> String {
 public struct LiveResolutionExplanation: Sendable {
     public let trace: ResolutionTrace
     public let contextID: RelationQueryContextID
-    public let reconciliationRefs: [ReconciliationRef]
-
-    public init(
-        trace: ResolutionTrace,
-        contextID: RelationQueryContextID,
-        reconciliationRefs: [ReconciliationRef] = []
-    ) {
-        self.trace = trace
-        self.contextID = contextID
-        self.reconciliationRefs = reconciliationRefs
-    }
+    public var reconciliationRefs: [ReconciliationRef] = []
 }
 
 public struct RelationFactsSnapshot: Sendable {
     public let candidateRelationSet: RelationSetObservation?
     public let relationQuery: RelationQueryObservation?
-
-    public init(
-        candidateRelationSet: RelationSetObservation?,
-        relationQuery: RelationQueryObservation?
-    ) {
-        self.candidateRelationSet = candidateRelationSet
-        self.relationQuery = relationQuery
-    }
 }
 
 public struct ReconciliationSnapshot: Sendable {
@@ -392,28 +298,12 @@ public enum MaterializedResolutionTrace: Sendable {
 
 public struct MaterializedResolutionExplanation: Sendable {
     public var trace: MaterializedResolutionTrace
-    public var relationFacts: RelationFactsSnapshot?
-
-    public init(
-        trace: MaterializedResolutionTrace,
-        relationFacts: RelationFactsSnapshot? = nil
-    ) {
-        self.trace = trace
-        self.relationFacts = relationFacts
-    }
+    public var relationFacts: RelationFactsSnapshot? = nil
 }
 
 public struct ResolutionExplanationSnapshot: Sendable {
     public let explanation: MaterializedResolutionExplanation
-    public let capturedAt: Date
-
-    public init(
-        explanation: MaterializedResolutionExplanation,
-        capturedAt: Date = Date()
-    ) {
-        self.explanation = explanation
-        self.capturedAt = capturedAt
-    }
+    public var capturedAt: Date = Date()
 }
 
 @MainActor
@@ -568,11 +458,6 @@ public struct NavigationPolicy: Equatable, Sendable {
     public let blockViewportFollow: Bool
     public let recordInTrail: Bool
 
-    public init(blockViewportFollow: Bool, recordInTrail: Bool) {
-        self.blockViewportFollow = blockViewportFollow
-        self.recordInTrail = recordInTrail
-    }
-
     public static let explicitSemantic = NavigationPolicy(
         blockViewportFollow: true,
         recordInTrail: true
@@ -664,11 +549,7 @@ public struct JumpRecord: Equatable, Sendable {
 }
 
 public struct TrailNodeID: Hashable, Sendable {
-    public let rawValue: UUID
-
-    public init(rawValue: UUID = UUID()) {
-        self.rawValue = rawValue
-    }
+    public var rawValue: UUID = UUID()
 }
 
 public struct NavigationRecord: Equatable, Sendable {
@@ -682,13 +563,8 @@ public struct NavigationRecord: Equatable, Sendable {
 }
 
 public struct TrailNode: Sendable {
-    public let id: TrailNodeID
+    public var id: TrailNodeID = TrailNodeID()
     public var jump: JumpRecord
-
-    public init(id: TrailNodeID = TrailNodeID(), jump: JumpRecord) {
-        self.id = id
-        self.jump = jump
-    }
 }
 
 public struct TrailEdge: Sendable {

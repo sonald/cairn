@@ -384,23 +384,7 @@ package final class BookmarkModel {
     }
 
     private func markdownEscape(_ text: String) -> String {
-        text.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "*", with: "\\*")
-            .replacingOccurrences(of: "_", with: "\\_")
-            .replacingOccurrences(of: "[", with: "\\[")
-            .replacingOccurrences(of: "]", with: "\\]")
-            .replacingOccurrences(of: "#", with: "\\#")
-            .replacingOccurrences(of: ">", with: "\\>")
-            .replacingOccurrences(of: "|", with: "\\|")
-            .replacingOccurrences(of: "{", with: "\\{")
-            .replacingOccurrences(of: "}", with: "\\}")
-            .replacingOccurrences(of: "(", with: "\\(")
-            .replacingOccurrences(of: ")", with: "\\)")
-            .replacingOccurrences(of: "+", with: "\\+")
-            .replacingOccurrences(of: "-", with: "\\-")
-            .replacingOccurrences(of: ".", with: "\\.")
-            .replacingOccurrences(of: "!", with: "\\!")
+        text.map { ##"\`*_[]#>|{}()+-.!"##.contains($0) ? "\\\($0)" : String($0) }.joined()
     }
 
     package func attemptMessage(for id: UUID) -> String? {

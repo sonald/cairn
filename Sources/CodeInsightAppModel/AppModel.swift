@@ -17,11 +17,6 @@ public struct SnapshotCoverage: Equatable, Sendable {
     public let filesIndexed: Int
     public let filesTotal: Int
 
-    public init(filesIndexed: Int, filesTotal: Int) {
-        self.filesIndexed = filesIndexed
-        self.filesTotal = filesTotal
-    }
-
     public func statusText(for phase: SnapshotPhase?) -> String? {
         guard let phase, phase != .fullReady else { return nil }
         return localizedFormat("model.app.files", filesIndexed, filesTotal)

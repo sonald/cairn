@@ -221,13 +221,6 @@ public struct GuideSymbol: Sendable, Equatable {
     let kind: String
     public let start: Int
     public let end: Int
-
-    init(name: String, kind: String, start: Int, end: Int) {
-        self.name = name
-        self.kind = kind
-        self.start = start
-        self.end = end
-    }
 }
 
 /// Lines a guide anchor points at.

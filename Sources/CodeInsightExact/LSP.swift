@@ -494,9 +494,7 @@ public final class LSPClient: @unchecked Sendable {
     public private(set) var didReap = false
 
     public var isRunning: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return transportIsOpen
+        condition.withLock { transportIsOpen }
     }
 
     public var processIdentifier: Int32? {
@@ -508,9 +506,7 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     var diagnosticText: String {
-        condition.lock()
-        defer { condition.unlock() }
-        return diagnosticTextLocked
+        condition.withLock { diagnosticTextLocked }
     }
 
     var diagnosticSummary: String {
@@ -525,9 +521,7 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     var isQuiescent: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return serverIsQuiescent
+        condition.withLock { serverIsQuiescent }
     }
 
     private var diagnosticTextLocked: String {
@@ -805,6 +799,12 @@ public final class LSPClient: @unchecked Sendable {
             }
             return response["result"] ?? NSNull()
         }
+        try throwIfDisconnected()
+        throw LSPError.timeout(method)
+    }
+
+    /// Called with `condition` held: throws when the server can no longer answer.
+    private func throwIfDisconnected() throws {
         if let readError { throw readError }
         #if os(macOS)
         if let process, !process.isRunning {
@@ -813,7 +813,6 @@ public final class LSPClient: @unchecked Sendable {
         }
         #endif
         if reachedEOF { throw LSPError.connectionClosed }
-        throw LSPError.timeout(method)
     }
 
     func waitForQuiescence(
@@ -837,23 +836,15 @@ public final class LSPClient: @unchecked Sendable {
         defer { condition.unlock() }
         if serverIsQuiescent { return }
         if !shouldContinue() { throw LSPError.cancelled(method) }
-        if let readError { throw readError }
-        #if os(macOS)
-        if let process, !process.isRunning {
-            let detail = String(decoding: stderr, as: UTF8.self)
-            throw LSPError.processExited(process.terminationStatus, detail)
-        }
-        #endif
-        if reachedEOF || closed { throw LSPError.connectionClosed }
+        try throwIfDisconnected()
+        if closed { throw LSPError.connectionClosed }
         throw LSPError.timeout(method)
     }
 
     /// Position after the newest recorded signal; pass it to
     /// `waitForSignal(after:)` to see only what arrives later.
     var signalMark: Int {
-        condition.lock()
-        defer { condition.unlock() }
-        return signalBase + signals.count
+        condition.withLock { signalBase + signals.count }
     }
 
     /// Waits for the first signal after `mark` that `matches`, and returns
@@ -878,14 +869,8 @@ public final class LSPClient: @unchecked Sendable {
                     return (next, signal.params)
                 }
             }
-            if let readError { throw readError }
-            #if os(macOS)
-            if let process, !process.isRunning {
-                let detail = String(decoding: stderr, as: UTF8.self)
-                throw LSPError.processExited(process.terminationStatus, detail)
-            }
-            #endif
-            if reachedEOF || closed { throw LSPError.connectionClosed }
+            try throwIfDisconnected()
+            if closed { throw LSPError.connectionClosed }
             if !shouldContinue() { throw LSPError.cancelled("readiness signal") }
             guard Date() < deadline else { return nil }
             _ = condition.wait(
@@ -1234,8 +1219,6 @@ public final class LSPClient: @unchecked Sendable {
             }
         case "workspace/workspaceFolders":
             result = []
-        case "client/registerCapability", "window/workDoneProgress/create":
-            result = NSNull()
         default:
             result = NSNull()
         }

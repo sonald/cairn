@@ -6,11 +6,6 @@ public struct BlameHunk: Equatable, Sendable {
     public let lines: ClosedRange<Int>
     /// nil = not committed (changed in the working tree, or the file is untracked).
     public let commit: CommitInfo?
-
-    public init(lines: ClosedRange<Int>, commit: CommitInfo?) {
-        self.lines = lines
-        self.commit = commit
-    }
 }
 
 public enum GitBlame {

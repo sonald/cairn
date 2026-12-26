@@ -487,6 +487,11 @@ public struct RustHighlighter: Sendable {
     private static let numbers: Set<String> = [
         "integer_literal", "float_literal", "boolean_literal",
     ]
+    private static let foldScopes: Set<String> = [
+        "function_item", "if_expression", "else_clause", "for_expression", "loop_expression",
+        "while_expression", "async_block", "unsafe_block", "const_block", "try_block", "gen_block",
+        "closure_expression", "match_expression", "match_arm",
+    ]
     private static let types: Set<String> = [
         "type_identifier", "primitive_type",
     ]
@@ -518,26 +523,14 @@ public struct RustHighlighter: Sendable {
         bytes: [UInt8],
         resolutionObserver: (@Sendable (Double, Int, Int) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil
-    ) throws -> (
-        spans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        folds: [FoldRegion],
-        bindings: [BindingRecord],
-        referencesByBinding: [[CodeInsightCore.ByteRange]]
-    ) {
-        guard
-            let language = tree_sitter_rust(),
-            let parser = Parser(language: language)
-        else { throw ReaderSyntaxError.parserUnavailable }
+    ) throws -> ReaderSyntax {
         #if DEBUG
         RustExtractor.parseObserver?()
         #endif
-        let tree = try parseReaderTree(parser, bytes, shouldCancel: shouldCancel)
+        let tree = try readerTree(tree_sitter_rust(), bytes, shouldCancel: shouldCancel)
 
-        var spans: [HighlightSpan] = []
+        var walk = ReaderWalk(bytes: bytes)
         var roles: [Range<UInt32>: HighlightKind] = [:]
-        var facets: [OutlineFacet] = []
-        var foldCandidates = FoldCandidateAccumulator()
         var stack: [(
             node: Node,
             depth: Int,
@@ -562,19 +555,14 @@ public struct RustHighlighter: Sendable {
                       let name = node.namedChildren.first.flatMap(callableName) {
                 roles[name.byteRange.lowerBound..<name.byteRange.upperBound] = .attribute
             }
-            foldCandidates.visit(
-                node: node,
-                foldDepth: current.foldDepth,
-                bytes: bytes
-            )
+            walk.candidates.visit(node: node, foldDepth: current.foldDepth)
             let highlight: HighlightKind?
             if let role = roles[node.byteRange.lowerBound..<node.byteRange.upperBound] {
                 highlight = role
             } else if kind == "field_identifier" {
                 highlight = .property
             } else if contentRegionKind(nodeKind: kind, language: .rust) == .comment {
-                let range = coreRange(node)
-                highlight = text(in: bytes, range: range).map {
+                highlight = text(node, in: bytes).map {
                     CommentContentKind.classify($0) == .figure
                         ? .commentFigure
                         : .comment
@@ -592,7 +580,7 @@ public struct RustHighlighter: Sendable {
             }
 
             if let highlight {
-                spans.append(HighlightSpan(range: coreRange(node), kind: highlight))
+                walk.mark(node, highlight)
                 continue
             }
 
@@ -606,13 +594,13 @@ public struct RustHighlighter: Sendable {
             if let outline {
                 let nameRange = coreRange(outline.nameNode)
                 if let highlight = declarationHighlightKind(for: outline.kind) {
-                    spans.append(HighlightSpan(range: nameRange, kind: highlight))
+                    walk.mark(outline.nameNode, highlight)
                     declarationNameRange = nameRange
                 }
                 // Outline data belongs to this existing highlighter walk. Parsing
                 // again through RustExtractor would duplicate the large-file cost.
-                if let name = text(in: bytes, range: nameRange) {
-                    facets.append(OutlineFacet(
+                if let name = text(outline.nameNode, in: bytes) {
+                    walk.facets.append(OutlineFacet(
                         kind: outline.kind,
                         name: name,
                         range: coreRange(node),
@@ -623,33 +611,10 @@ public struct RustHighlighter: Sendable {
                 }
             }
 
-            let isContainer = kind == "impl_item"
-                || kind == "trait_item"
-                || kind == "struct_item"
-                || kind == "enum_item"
-                || kind == "enum_variant"
-                || (kind == "mod_item" && node.namedChildren.contains {
-                    $0.kind == "declaration_list"
-                })
+            let isContainer = ["impl_item", "trait_item", "struct_item", "enum_item", "enum_variant"].contains(kind)
+                || (kind == "mod_item" && node.namedChildren.contains { $0.kind == "declaration_list" })
             let childDepth = current.depth + (isContainer ? 1 : 0)
-            let createsFoldScope = isContainer
-                || kind == "struct_item"
-                || kind == "enum_item"
-                || kind == "function_item"
-                || kind == "if_expression"
-                || kind == "else_clause"
-                || kind == "for_expression"
-                || kind == "loop_expression"
-                || kind == "while_expression"
-                || kind == "async_block"
-                || kind == "unsafe_block"
-                || kind == "const_block"
-                || kind == "try_block"
-                || kind == "gen_block"
-                || kind == "closure_expression"
-                || kind == "match_expression"
-                || kind == "match_arm"
-            let childFoldDepth = current.foldDepth + (createsFoldScope ? 1 : 0)
+            let childFoldDepth = current.foldDepth + (isContainer || Self.foldScopes.contains(kind) ? 1 : 0)
             let childMember: OutlineKind?
             switch kind {
             case "impl_item":
@@ -673,30 +638,9 @@ public struct RustHighlighter: Sendable {
             }
         }
         try checkReaderCancellation(shouldCancel)
-        let references = RustExtractor().localReferences(
-            tree: tree,
-            bytes: bytes
-        )
-        try checkReaderCancellation(shouldCancel)
-        appendLocalBindingHighlights(
-            bindings: references.bindings,
-            referencesByBinding: references.referencesByBinding,
-            spans: &spans
-        )
-        spans.sort {
-            ($0.range.lowerBound, $0.range.upperBound, $0.kind.rawValue)
-                < ($1.range.lowerBound, $1.range.upperBound, $1.kind.rawValue)
-        }
-        let folds = foldCandidates.resolve(
-            outlineFacets: facets,
-            observer: resolutionObserver
-        )
-        return (
-            spans,
-            facets,
-            folds,
-            references.bindings,
-            references.referencesByBinding
+        return try walk.finish(
+            RustExtractor().localReferences(tree: tree, bytes: bytes),
+            observer: resolutionObserver, shouldCancel: shouldCancel
         )
     }
 
@@ -727,52 +671,27 @@ public struct RustHighlighter: Sendable {
         parentKind: String?,
         member: OutlineKind?
     ) -> (kind: OutlineKind, nameNode: Node)? {
-        let kind: OutlineKind
-        let nameNode: Node?
-        switch nodeKind {
-        case "function_item", "function_signature_item":
-            kind = parentKind == "declaration_list"
-                && (member == .impl || member == .trait)
-                ? .method
-                : .fn
-            nameNode = node.namedChildren.first {
-                $0.kind == "identifier" || $0.kind == "metavariable"
-            }
-        case "struct_item":
-            kind = .struct
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "enum_item":
-            kind = .enum
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "trait_item":
-            kind = .trait
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "impl_item":
-            guard let nameNode = implementedTypeName(in: node) else { return nil }
-            return (.impl, nameNode)
-        case "mod_item":
-            kind = .mod
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "const_item":
-            kind = .const
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "static_item":
-            kind = .static
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "type_item":
-            kind = .typeAlias
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "field_declaration":
-            kind = .field
-            nameNode = node.child(namedField: "name")
-        case "enum_variant":
-            kind = .enumMember
-            nameNode = node.child(namedField: "name")
-        default:
-            return nil
+        func named(_ kind: OutlineKind, _ nameKinds: String...) -> (kind: OutlineKind, nameNode: Node)? {
+            node.namedChildren.first { nameKinds.contains($0.kind) }.map { (kind, $0) }
         }
-        guard let nameNode else { return nil }
-        return (kind, nameNode)
+        return switch nodeKind {
+        case "function_item", "function_signature_item":
+            named(
+                parentKind == "declaration_list" && (member == .impl || member == .trait) ? .method : .fn,
+                "identifier", "metavariable"
+            )
+        case "struct_item": named(.struct, "type_identifier")
+        case "enum_item": named(.enum, "type_identifier")
+        case "trait_item": named(.trait, "type_identifier")
+        case "type_item": named(.typeAlias, "type_identifier")
+        case "impl_item": implementedTypeName(in: node).map { (.impl, $0) }
+        case "mod_item": named(.mod, "identifier")
+        case "const_item": named(.const, "identifier")
+        case "static_item": named(.static, "identifier")
+        case "field_declaration": node.child(namedField: "name").map { (.field, $0) }
+        case "enum_variant": node.child(namedField: "name").map { (.enumMember, $0) }
+        default: nil
+        }
     }
 
     private func callableName(in node: Node) -> Node? {
@@ -789,7 +708,7 @@ public struct RustHighlighter: Sendable {
     private func outlineDetail(node: Node, kind: OutlineKind, bytes: [UInt8]) -> String {
         func source(_ child: Node?) -> String {
             guard let child else { return "" }
-            return text(in: bytes, range: coreRange(child))?
+            return text(child, in: bytes)?
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         }
         let detail: String
@@ -837,19 +756,6 @@ public struct RustHighlighter: Sendable {
         return nil
     }
 
-    private func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
-        CodeInsightCore.ByteRange(
-            lowerBound: node.byteRange.lowerBound,
-            upperBound: node.byteRange.upperBound
-        )
-    }
-
-    private func text(in bytes: [UInt8], range: CodeInsightCore.ByteRange) -> String? {
-        let lower = Int(range.lowerBound)
-        let upper = Int(range.upperBound)
-        guard upper <= bytes.count else { return nil }
-        return String(bytes: bytes[lower..<upper], encoding: .utf8)
-    }
 }
 
 public enum ViewportGating {
@@ -956,28 +862,7 @@ public struct DocumentLoader: Sendable {
             analysisPhase: .plain
         )
 
-        if tier == .regular {
-            let highlighted = try Self.highlightWithFolds(
-                bytes: bytes,
-                languageMode: languageMode,
-                resolutionObserver: foldResolutionObserver
-            )
-            return (ReaderDocument(
-                bytes: bytes,
-                languageMode: languageMode,
-                contentID: contentID,
-                lineTable: lineTable,
-                byteUTF16Map: map,
-                highlightSpans: highlighted.spans,
-                outlineFacets: highlighted.outlineFacets,
-                foldRegions: highlighted.folds,
-                localBindings: highlighted.bindings,
-                referencesByBinding: highlighted.referencesByBinding,
-                analysisPhase: .syntax
-            ), tier)
-        }
-
-        return (plain, tier)
+        return (tier == .regular ? try loadSyntax(for: plain) : plain, tier)
     }
 
     private static func requireSupported(_ languageMode: LanguageMode) throws {
@@ -1022,13 +907,7 @@ public struct DocumentLoader: Sendable {
         languageMode: LanguageMode,
         resolutionObserver: (@Sendable (Double, Int, Int) -> Void)?,
         shouldCancel: (() -> Bool)? = nil
-    ) throws -> (
-        spans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        folds: [FoldRegion],
-        bindings: [BindingRecord],
-        referencesByBinding: [[CodeInsightCore.ByteRange]]
-    ) {
+    ) throws -> ReaderSyntax {
         switch languageMode.language {
         case .rust:
             return try RustHighlighter().highlightWithFolds(

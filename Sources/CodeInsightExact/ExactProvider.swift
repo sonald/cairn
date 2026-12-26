@@ -361,13 +361,13 @@ public struct ExactProfileKey: Hashable, Sendable {
 }
 
 public struct ExactAttribution: Sendable {
-    public let provider: String
-    public let toolVersion: String
-    public let configFingerprint: String
-    public let environmentFingerprint: String
-    public let featureSelection: FeatureSelection
-    public let environment: ExactAnalysisEnvironment
-    public let generatedAt: Date
+    public internal(set) var provider: String
+    public internal(set) var toolVersion: String
+    public internal(set) var configFingerprint: String
+    public internal(set) var environmentFingerprint: String
+    public internal(set) var featureSelection: FeatureSelection
+    public internal(set) var environment: ExactAnalysisEnvironment
+    public internal(set) var generatedAt: Date
 
     public init(
         provider: String,
@@ -405,6 +405,14 @@ public protocol ExactProvider: Sendable {
 
 extension ExactProvider {
     public var dependencyRoots: [URL] { [] }
+
+    func requireLanguage(of profile: ExactProfileKey) throws {
+        guard profile.language == language else {
+            throw ExactError.unavailable(
+                "provider language \(language) does not match profile language \(profile.language)"
+            )
+        }
+    }
 }
 
 public final class ExactRequestBatch: @unchecked Sendable {
@@ -634,10 +642,7 @@ public extension ExactSession {
         byteOffset: Int,
         batch: ExactRequestBatch
     ) throws -> ExactDefinitionQueryResult {
-        guard batch.acquire() else { return .cancelled }
-        defer { batch.release() }
-        guard batch.isCurrent else { return .cancelled }
-        return try definition(file: file, byteOffset: byteOffset)
+        try inBatch(batch) { try definition(file: file, byteOffset: byteOffset) } ?? .cancelled
     }
 
     func typeDefinition(
@@ -652,10 +657,7 @@ public extension ExactSession {
         byteOffset: Int,
         batch: ExactRequestBatch
     ) throws -> ExactDefinitionQueryResult {
-        guard batch.acquire() else { return .cancelled }
-        defer { batch.release() }
-        guard batch.isCurrent else { return .cancelled }
-        return try typeDefinition(file: file, byteOffset: byteOffset)
+        try inBatch(batch) { try typeDefinition(file: file, byteOffset: byteOffset) } ?? .cancelled
     }
 
     func implementations(

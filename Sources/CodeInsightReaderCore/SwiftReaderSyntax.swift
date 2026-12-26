@@ -1,9 +1,6 @@
 import CodeInsightCore
 
-func swiftReaderSyntax(bytes: [UInt8], shouldCancel: (() -> Bool)?) throws -> (
-    spans: [HighlightSpan], outlineFacets: [OutlineFacet], folds: [FoldRegion],
-    bindings: [BindingRecord], referencesByBinding: [[CodeInsightCore.ByteRange]]
-) {
+func swiftReaderSyntax(bytes: [UInt8], shouldCancel: (() -> Bool)?) throws -> ReaderSyntax {
     if shouldCancel?() == true { throw CancellationError() }
     let extractor = SwiftExtractor()
     let names = Interner<NameID>()

@@ -42,7 +42,7 @@ package func dependencyFileLanguageMode(
 public struct ExactOverlay: Sendable {
     public struct ReuseKey: Hashable, Sendable {
         public let versionIdentity: String
-        public let sourceIdentity: String
+        public var sourceIdentity: String = ""
         public let language: LanguageID
         public let analysisProfileID: AnalysisProfileID
         public let configFingerprint: String
@@ -50,28 +50,6 @@ public struct ExactOverlay: Sendable {
         public let featureSelection: FeatureSelection
         public let trustMode: TrustMode
         public let toolVersion: String
-
-        public init(
-            versionIdentity: String,
-            sourceIdentity: String = "",
-            language: LanguageID,
-            analysisProfileID: AnalysisProfileID,
-            configFingerprint: String,
-            environmentFingerprint: String,
-            featureSelection: FeatureSelection,
-            trustMode: TrustMode,
-            toolVersion: String
-        ) {
-            self.versionIdentity = versionIdentity
-            self.sourceIdentity = sourceIdentity
-            self.language = language
-            self.analysisProfileID = analysisProfileID
-            self.configFingerprint = configFingerprint
-            self.environmentFingerprint = environmentFingerprint
-            self.featureSelection = featureSelection
-            self.trustMode = trustMode
-            self.toolVersion = toolVersion
-        }
 
         /// Decision 6: a running session may follow `next` only when nothing
         /// but the version and the configuration content differ; those the
@@ -438,84 +416,28 @@ public final class ExactCoordinator {
         LanguageID,
         DependencyContext
     ) throws -> any ExactProvider = { projectURL, language, dependencies in
-        switch language {
-        case .python:
-            guard let executable = PyrightProvider.findExecutable(
-                projectURL: projectURL
-            ) else {
-                throw ExactError.unavailable(
-                    localized("model.exact.pyrightMissing")
-                )
-            }
-            return try PyrightProvider(
-                projectURL: projectURL,
-                executableURL: executable,
-                pythonPath: dependencies.pythonPath,
-                borrowedFromWorkspace: dependencies.borrowedFromWorkspace
-            )
-        case .rust:
-            break
-        case .typescript:
-            guard let node = TypeScriptLanguageServerProvider
-                .findExecutable(
-                    named: "node",
-                    projectURL: projectURL
-                ),
-                let languageServer = TypeScriptLanguageServerProvider
-                    .findExecutable(
-                        named: "typescript-language-server",
-                        projectURL: projectURL
-                    )
-            else {
-                throw ExactError.unavailable(
-                    localized("model.exact.typescriptMissing")
-                )
-            }
-            let tsserver = TypeScriptLanguageServerProvider
-                .findExecutable(
-                    named: "tsserver.js",
-                    projectURL: projectURL
-                )
-                ?? TypeScriptLanguageServerProvider.tsserverURL(
-                    fromLanguageServer: languageServer
-                )
-                ?? [
-                    "/opt/homebrew/lib/node_modules/typescript/lib/tsserver.js",
-                    "/usr/local/lib/node_modules/typescript/lib/tsserver.js",
-                ].first { FileManager.default.isReadableFile(atPath: $0) }
-                .map(URL.init(fileURLWithPath:))
-            guard let tsserver else {
-                throw ExactError.unavailable(
-                    localized("model.exact.typescriptMissing")
-                )
-            }
-            return try TypeScriptLanguageServerProvider(
-                projectURL: projectURL,
-                nodeURL: node,
-                languageServerURL: languageServer,
-                tsserverURL: tsserver,
-                borrowedFromWorkspace: dependencies.borrowedFromWorkspace
-            )
-        case .go:
-            guard let gopls = GoplsProvider.findExecutable(named: "gopls", projectURL: projectURL),
-                  let go = GoplsProvider.findExecutable(named: "go", projectURL: projectURL)
-            else {
-                throw ExactError.unavailable(localized("model.exact.goplsMissing"))
-            }
-            return try GoplsProvider(projectURL: projectURL, executableURL: gopls, goURL: go)
-        case .javascript, .swift:
+        if language == .javascript || language == .swift {
             throw CocoaError(.featureUnsupported, userInfo: [
                 NSLocalizedFailureReasonErrorKey:
                     localizedFormat("model.exact.unsupportedLanguage", String(describing: language)),
             ])
         }
-        guard let executable = RustAnalyzerProvider.findExecutable() else {
-            throw ExactError.unavailable(localized("model.exact.rustMissing"))
+        do {
+            return try localExactProvider(
+                for: language,
+                projectURL: projectURL,
+                pythonPath: dependencies.pythonPath,
+                borrowedFromWorkspace: dependencies.borrowedFromWorkspace
+            )
+        } catch is ExactServerMissing {
+            let message = switch language {
+            case .python: localized("model.exact.pyrightMissing")
+            case .typescript: localized("model.exact.typescriptMissing")
+            case .go: localized("model.exact.goplsMissing")
+            default: localized("model.exact.rustMissing")
+            }
+            throw ExactError.unavailable(message)
         }
-        return try RustAnalyzerProvider(
-            projectURL: projectURL,
-            executableURL: executable
-        )
     }
 
     public convenience init(
@@ -1438,64 +1360,28 @@ public final class ExactCoordinator {
         }
     }
 
+    /// The session a request of `generation` may ask, once a prepare in
+    /// flight has ended; without one, what the request answers instead.
+    private func admit(
+        generation: UInt64,
+        batch: ExactRequestBatch
+    ) async -> (source: Active?, refusal: DefinitionResult?) {
+        if let prepareTask { await prepareTask.value }
+        guard batch.isCurrent else { return (nil, .cancelled) }
+        guard expectedGeneration == generation else { return (nil, nil) }
+        guard let active else { return (nil, inactiveReason.map { .unavailable($0) } ?? .cancelled) }
+        return (active.generation == generation ? active : nil, nil)
+    }
+
     public func definition(
         file: String,
         byteOffset: UInt32,
         generation: UInt64,
-        batch: ExactRequestBatch? = nil
+        batch: ExactRequestBatch = ExactRequestBatch()
     ) async -> DefinitionResult? {
-        if let prepareTask { await prepareTask.value }
-        guard batch?.isCurrent != false else { return .cancelled }
-        guard expectedGeneration == generation else { return nil }
-        guard let current = active else {
-            return inactiveReason.map { .unavailable($0) } ?? .cancelled
-        }
-        guard current.generation == generation else { return nil }
-        guard let requestFile = providerRelativeRequestPath(
-            file: file,
-            source: current
-        ) else {
-            return .completed([])
-        }
-        let offset = Int(byteOffset)
-        if let cached = overlay.definition(
-            for: current.key,
-            file: file,
-            byteOffset: offset
-        ) {
-            return .completed(cached)
-        }
-
-        do {
-            let result = try await request(
-                session: current.session,
-                file: requestFile,
-                byteOffset: offset,
-                batch: batch
-            )
-            guard batch?.isCurrent != false else { return .cancelled }
-            return publish(
-                result,
-                from: current,
-                file: file,
-                byteOffset: offset
-            )
-        } catch where isHelperCrash(error)
-            && !isUnavailable(current.session.readiness)
-        {
-            return await restartOnce(
-                current,
-                file: requestFile,
-                byteOffset: offset,
-                batch: batch
-            )
-        } catch {
-            guard isCurrent(current) else { return nil }
-            if case .unavailable(let reason) = current.session.readiness {
-                readiness = .unavailable(reason)
-            }
-            return .unavailable(exactFailureReason(error))
-        }
+        let (source, refusal) = await admit(generation: generation, batch: batch)
+        guard let source else { return refusal }
+        return await targets(ofType: false, file: file, byteOffset: Int(byteOffset), from: source, batch: batch)
     }
 
     /// P2: `textDocument/typeDefinition` with the same generation checks,
@@ -1504,54 +1390,47 @@ public final class ExactCoordinator {
         file: String,
         byteOffset: UInt32,
         generation: UInt64,
-        batch: ExactRequestBatch? = nil
+        batch: ExactRequestBatch = ExactRequestBatch()
     ) async -> TypeDefinitionResult? {
-        if let prepareTask { await prepareTask.value }
-        guard batch?.isCurrent != false else { return .cancelled }
-        guard expectedGeneration == generation else { return nil }
-        guard let current = active else {
-            return inactiveReason.map { .unavailable($0) } ?? .cancelled
+        let (source, refusal) = await admit(generation: generation, batch: batch)
+        var result = refusal
+        if let source {
+            guard source.session.negotiatedCapabilities.contains(.typeDefinition) else { return .unsupported }
+            result = await targets(ofType: true, file: file, byteOffset: Int(byteOffset), from: source, batch: batch)
         }
-        guard current.generation == generation else { return nil }
-        guard current.session.negotiatedCapabilities.contains(.typeDefinition)
-        else {
-            return .unsupported
+        return switch result {
+        case .completed(let entries): .completed(entries)
+        case .cancelled: .cancelled
+        case .unavailable(let reason): .unavailable(reason)
+        case nil: nil
         }
-        guard let requestFile = providerRelativeRequestPath(
-            file: file,
-            source: current
-        ) else {
+    }
+
+    private func targets(
+        ofType: Bool,
+        file: String,
+        byteOffset: Int,
+        from source: Active,
+        batch: ExactRequestBatch
+    ) async -> DefinitionResult? {
+        guard let requestFile = providerRelativeRequestPath(file: file, source: source) else {
             return .completed([])
         }
-        let offset = Int(byteOffset)
-        if let cached = overlay.typeDefinition(
-            for: current.key,
-            file: file,
-            byteOffset: offset
-        ) {
-            return .completed(cached)
-        }
-
-        do {
-            let result = try await requestTypeDefinition(
-                session: current.session,
-                file: requestFile,
-                byteOffset: offset,
-                batch: batch
-            )
-            guard batch?.isCurrent != false else { return .cancelled }
-            return publishTypeDefinition(
-                result,
-                from: current,
-                file: file,
-                byteOffset: offset
-            )
-        } catch {
-            guard isCurrent(current) else { return nil }
-            if case .unavailable(let reason) = current.session.readiness {
-                readiness = .unavailable(reason)
-            }
-            return .unavailable(exactFailureReason(error))
+        let cached = ofType
+            ? overlay.typeDefinition(for: source.key, file: file, byteOffset: byteOffset)
+            : overlay.definition(for: source.key, file: file, byteOffset: byteOffset)
+        if let cached { return .completed(cached) }
+        return await asking(
+            source, batch: batch, restarts: !ofType, cancelled: .cancelled, failed: { .unavailable($0) }
+        ) { source in
+            let session = source.session
+            let result = try await Task.detached(priority: .userInitiated) {
+                ofType
+                    ? try session.typeDefinition(file: requestFile, byteOffset: byteOffset, batch: batch)
+                    : try session.definition(file: requestFile, byteOffset: byteOffset, batch: batch)
+            }.value
+            guard batch.isCurrent else { return .cancelled }
+            return self.publish(result, ofType: ofType, from: source, file: file, byteOffset: byteOffset)
         }
     }
 
@@ -1561,32 +1440,24 @@ public final class ExactCoordinator {
         generation: UInt64,
         batch: ExactRequestBatch
     ) async -> HoverResult? {
-        if let prepareTask { await prepareTask.value }
-        guard batch.isCurrent else { return .cancelled }
-        guard expectedGeneration == generation else { return nil }
-        guard let current = active else {
-            return inactiveReason.map { .unavailable($0) } ?? .cancelled
+        let (source, refusal) = await admit(generation: generation, batch: batch)
+        guard let source else {
+            return switch refusal {
+            case .unavailable(let reason): .unavailable(reason)
+            case .cancelled: .cancelled
+            case .completed, nil: nil
+            }
         }
-        guard current.generation == generation else { return nil }
-        guard current.session.negotiatedCapabilities.contains(.hover) else {
-            return .unsupported
-        }
-        guard let requestFile = providerRelativeRequestPath(
-            file: file,
-            source: current
-        ) else {
+        guard source.session.negotiatedCapabilities.contains(.hover) else { return .unsupported }
+        guard let requestFile = providerRelativeRequestPath(file: file, source: source) else {
             return .completed(nil, limitations: [])
         }
-        let session = current.session
+        let session = source.session
         do {
             let result = try await Task.detached(priority: .userInitiated) {
-                try session.hover(
-                    file: requestFile,
-                    byteOffset: Int(byteOffset),
-                    batch: batch
-                )
+                try session.hover(file: requestFile, byteOffset: Int(byteOffset), batch: batch)
             }.value
-            guard batch.isCurrent, isCurrent(current) else { return .cancelled }
+            guard batch.isCurrent, isCurrent(source) else { return .cancelled }
             switch result {
             case nil:
                 return .unsupported
@@ -1598,8 +1469,7 @@ public final class ExactCoordinator {
                 return .completed(markdown, limitations: environment.limitations)
             }
         } catch {
-            guard isCurrent(current) else { return nil }
-            return .unavailable(exactFailureReason(error))
+            return isCurrent(source) ? .unavailable(exactFailureReason(error)) : nil
         }
     }
 
@@ -1609,90 +1479,63 @@ public final class ExactCoordinator {
         item: ExactCallHierarchyItem?,
         direction: RelationTreeModel.Direction,
         generation: UInt64,
-        batch: ExactRequestBatch? = nil
+        batch: ExactRequestBatch = ExactRequestBatch()
     ) async -> RelationQueryResult? {
-        if let prepareTask { await prepareTask.value }
-        guard batch?.isCurrent != false,
-              expectedGeneration == generation,
-              let current = active,
-              current.generation == generation
+        guard let source = await admit(generation: generation, batch: batch).source,
+              let requestFile = providerRelativeRequestPath(file: file, source: source)
         else { return nil }
-        guard let requestFile = providerRelativeRequestPath(
-            file: file,
-            source: current
-        ) else { return nil }
-
-        do {
-            let result = try await requestRelations(
-                session: current.session,
+        return await asking(source, batch: batch, cancelled: nil, failed: { _ in nil }) { source in
+            let result = try await self.requestRelations(
+                session: source.session,
                 file: requestFile,
                 byteOffset: Int(byteOffset),
                 item: item,
                 direction: direction,
                 batch: batch
             )
-            guard batch?.isCurrent != false else { return nil }
-            return publish(result, from: current)
-        } catch where isHelperCrash(error)
-            && !isUnavailable(current.session.readiness)
-        {
-            return await restartRelationsOnce(
-                current,
-                file: requestFile,
-                byteOffset: Int(byteOffset),
-                item: item,
-                direction: direction,
-                batch: batch
-            )
-        } catch {
-            guard isCurrent(current) else { return nil }
-            if case .unavailable(let reason) = current.session.readiness {
-                readiness = .unavailable(reason)
-            }
-            return nil
+            return batch.isCurrent ? self.publish(result, from: source) : nil
         }
     }
 
-    private func restartOnce(
-        _ previous: Active,
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch?
-    ) async -> DefinitionResult? {
-        let restarted: Active
-        do {
-            guard let session = try await restartSession(previous) else {
-                return nil
-            }
-            restarted = session
-        } catch {
-            guard isCurrent(previous) else { return nil }
-            readiness = .unavailable(restartFailureText("model.exact.restartFailed", error))
-            return .unavailable(restartFailureText("model.exact.restartFailed", error))
+    /// Asks `source`, and with `restarts` once more after replacing a server
+    /// that crashed. A failure of the current session also sets the status.
+    private func asking<Answer>(
+        _ source: Active,
+        batch: ExactRequestBatch,
+        restarts: Bool = true,
+        cancelled: Answer?,
+        failed: (String) -> Answer?,
+        _ ask: (Active) async throws -> Answer?
+    ) async -> Answer? {
+        func fail(_ reason: String) -> Answer? {
+            readiness = .unavailable(reason)
+            return failed(reason)
         }
-        guard batch?.isCurrent != false else { return .cancelled }
         do {
-            let result = try await request(
-                session: restarted.session,
-                file: file,
-                byteOffset: byteOffset,
-                batch: batch
-            )
-            guard batch?.isCurrent != false else { return .cancelled }
-            return publish(
-                result,
-                from: restarted,
-                file: file,
-                byteOffset: byteOffset
-            )
-        } catch {
-            guard batch?.isCurrent != false, isCurrent(restarted) else {
-                return batch?.isCurrent == false ? .cancelled : nil
+            return try await ask(source)
+        } catch where restarts && isHelperCrash(error) && !isUnavailable(source.session.readiness) {
+            let restarted: Active
+            do {
+                guard let replacement = try await restartSession(source) else { return nil }
+                restarted = replacement
+            } catch {
+                guard isCurrent(source) else { return nil }
+                return fail(restartFailureText("model.exact.restartFailed", error))
             }
-            readiness = .unavailable(
-                restartFailureText("model.exact.restartExhausted", error)
-            )
-            return .unavailable(restartFailureText("model.exact.restartExhausted", error))
+            guard batch.isCurrent else { return cancelled }
+            do {
+                return try await ask(restarted)
+            } catch {
+                guard batch.isCurrent else { return cancelled }
+                guard isCurrent(restarted) else { return nil }
+                return fail(restartFailureText("model.exact.restartExhausted", error))
+            }
+        } catch {
+            guard isCurrent(source) else { return nil }
+            if case .unavailable(let reason) = source.session.readiness {
+                readiness = .unavailable(reason)
+            }
+            return failed(exactFailureReason(error))
         }
     }
 
@@ -1734,187 +1577,52 @@ public final class ExactCoordinator {
         return try await restartTask.value
     }
 
-    private func request(
-        session: any ExactSession,
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch?
-    ) async throws -> ExactDefinitionQueryResult {
-        try await Task.detached(priority: .userInitiated) {
-            if let batch {
-                try session.definition(
-                    file: file,
-                    byteOffset: byteOffset,
-                    batch: batch
-                )
-            } else {
-                try session.definition(file: file, byteOffset: byteOffset)
-            }
-        }.value
-    }
-
-    private func requestTypeDefinition(
-        session: any ExactSession,
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch?
-    ) async throws -> ExactDefinitionQueryResult {
-        try await Task.detached(priority: .userInitiated) {
-            if let batch {
-                try session.typeDefinition(
-                    file: file,
-                    byteOffset: byteOffset,
-                    batch: batch
-                )
-            } else {
-                try session.typeDefinition(file: file, byteOffset: byteOffset)
-            }
-        }.value
-    }
-
     private func requestRelations(
         session: any ExactSession,
         file: String,
         byteOffset: Int,
         item: ExactCallHierarchyItem?,
         direction: RelationTreeModel.Direction,
-        batch: ExactRequestBatch?
+        batch: ExactRequestBatch
     ) async throws -> RawRelationQueryResult {
         try await Task.detached(priority: .userInitiated) {
+            let needed: ExactCapabilities = switch direction {
+            case .references: .references
+            case .implementations: .implementations
+            case .callers, .calls: .callHierarchy
+            }
+            guard session.negotiatedCapabilities.contains(needed) else { return .unsupported }
             switch direction {
             case .references:
-                guard session.negotiatedCapabilities.contains(.references)
-                else { return .unsupported }
-                let locations = if let batch {
-                    try session.references(
-                        file: file,
-                        byteOffset: byteOffset,
-                        includeDeclaration: false,
-                        batch: batch
-                    ) ?? []
-                } else {
-                    try session.references(
-                        file: file,
-                        byteOffset: byteOffset,
-                        includeDeclaration: false
-                    ) ?? []
-                }
-                return .locations(locations)
+                return .locations(try session.references(
+                    file: file, byteOffset: byteOffset, includeDeclaration: false, batch: batch
+                ) ?? [])
             case .implementations:
-                guard session.negotiatedCapabilities.contains(.implementations)
-                else { return .unsupported }
-                let locations = if let batch {
-                    try session.implementations(
-                        file: file,
-                        byteOffset: byteOffset,
-                        batch: batch
-                    ) ?? []
-                } else {
-                    try session.implementations(
-                        file: file,
-                        byteOffset: byteOffset
-                    ) ?? []
-                }
-                return .locations(locations)
+                return .locations(try session.implementations(
+                    file: file, byteOffset: byteOffset, batch: batch
+                ) ?? [])
             case .callers, .calls:
-                guard session.negotiatedCapabilities.contains(.callHierarchy)
-                else { return .unsupported }
-                let items: [ExactCallHierarchyItem]
-                if let item {
-                    items = [item]
-                } else {
-                    let prepared = if let batch {
-                        try session.prepareCallHierarchy(
-                            file: file,
-                            byteOffset: byteOffset,
-                            batch: batch
-                        )
-                    } else {
-                        try session.prepareCallHierarchy(
-                            file: file,
-                            byteOffset: byteOffset
-                        )
-                    }
-                    guard let prepared, !prepared.isEmpty
-                    else { return .notApplicable }
-                    items = prepared
-                }
-                var relations: [ExactCallRelation] = []
-                for item in items {
-                    switch direction {
-                    case .callers:
-                        if let batch {
-                            relations += try session.incomingCalls(
-                                item: item,
-                                batch: batch
-                            ) ?? []
-                        } else {
-                            relations += try session.incomingCalls(item: item) ?? []
-                        }
-                    case .calls:
-                        if let batch {
-                            relations += try session.outgoingCalls(
-                                item: item,
-                                batch: batch
-                            ) ?? []
-                        } else {
-                            relations += try session.outgoingCalls(item: item) ?? []
-                        }
-                    case .implementations:
-                        break
-                    case .references:
-                        break
-                    }
-                }
-                return .calls(relations)
+                let items = try item.map { [$0] }
+                    ?? session.prepareCallHierarchy(file: file, byteOffset: byteOffset, batch: batch)
+                guard let items, !items.isEmpty else { return .notApplicable }
+                return .calls(try items.flatMap { item in
+                    try (direction == .callers
+                        ? session.incomingCalls(item: item, batch: batch)
+                        : session.outgoingCalls(item: item, batch: batch)) ?? []
+                })
             }
         }.value
     }
 
-    private func restartRelationsOnce(
-        _ previous: Active,
-        file: String,
-        byteOffset: Int,
-        item: ExactCallHierarchyItem?,
-        direction: RelationTreeModel.Direction,
-        batch: ExactRequestBatch?
-    ) async -> RelationQueryResult? {
-        let restarted: Active
-        do {
-            guard let session = try await restartSession(previous) else {
-                return nil
-            }
-            restarted = session
-        } catch {
-            guard isCurrent(previous) else { return nil }
-            readiness = .unavailable(restartFailureText("model.exact.restartFailed", error))
-            return nil
-        }
-        guard batch?.isCurrent != false else { return nil }
-        do {
-            let result = try await requestRelations(
-                session: restarted.session,
-                file: file,
-                byteOffset: byteOffset,
-                item: item,
-                direction: direction,
-                batch: batch
-            )
-            guard batch?.isCurrent != false else { return nil }
-            return publish(result, from: restarted)
-        } catch {
-            guard batch?.isCurrent != false, isCurrent(restarted) else {
-                return nil
-            }
-            readiness = .unavailable(
-                restartFailureText("model.exact.restartExhausted", error)
-            )
-            return nil
-        }
+    private func origin(of source: Active) -> ExactOrigin {
+        source.checkoutRoot != nil
+            ? .materialized(commitOID: source.key.versionIdentity)
+            : .worktree
     }
 
     private func publish(
         _ result: ExactDefinitionQueryResult,
+        ofType: Bool,
         from source: Active,
         file: String,
         byteOffset: Int
@@ -1927,66 +1635,21 @@ public final class ExactCoordinator {
             ?? source.session.attribution.environment
         guard case .completed(let targets) = result else { return nil }
         let entries = targets.compactMap { target -> ExactOverlay.Entry? in
-            guard let workspaceLocation = providerAdmissibleLocation(
-                location: target.location,
-                source: source
-            ) else { return nil }
-            guard supportedTarget(
-                file: workspaceLocation.file,
-                language: source.profile.language
-            )
+            guard let location = providerAdmissibleLocation(location: target.location, source: source),
+                  supportedTarget(file: location.file, language: source.profile.language),
+                  // rust-analyzer answers primitive types with toolchain
+                  // primitive_docs.rs positions; they are not jump targets.
+                  !ofType || !location.file.contains("primitive_docs.rs")
             else { return nil }
             return ExactOverlay.Entry(
-                location: workspaceLocation,
-                attribution: source.session.attribution,
-                origin: source.checkoutRoot != nil
-                    ? .materialized(commitOID: source.key.versionIdentity)
-                    : .worktree
+                location: location, attribution: source.session.attribution, origin: origin(of: source)
             )
         }
-        overlay.store(entries, for: source.key, file: file, byteOffset: byteOffset)
-        return .completed(entries)
-    }
-
-    private func publishTypeDefinition(
-        _ result: ExactDefinitionQueryResult,
-        from source: Active,
-        file: String,
-        byteOffset: Int
-    ) -> TypeDefinitionResult? {
-        guard isCurrent(source) else { return nil }
-        if case .cancelled = result { return .cancelled }
-        if case .unavailable(let reason) = result { return .unavailable(reason) }
-        readiness = .ready
-        analysisEnvironment = analysisEnvironment
-            ?? source.session.attribution.environment
-        guard case .completed(let targets) = result else { return nil }
-        let entries = targets.compactMap { target -> ExactOverlay.Entry? in
-            guard let workspaceLocation = providerAdmissibleLocation(
-                location: target.location,
-                source: source
-            ) else { return nil }
-            guard supportedTarget(
-                file: workspaceLocation.file,
-                language: source.profile.language
-            )
-            else { return nil }
-            // rust-analyzer answers primitive types with toolchain
-            // primitive_docs.rs positions; they are not jump targets.
-            if workspaceLocation.file.contains("primitive_docs.rs") {
-                return nil
-            }
-            return ExactOverlay.Entry(
-                location: workspaceLocation,
-                attribution: source.session.attribution,
-                origin: source.checkoutRoot != nil
-                    ? .materialized(commitOID: source.key.versionIdentity)
-                    : .worktree
-            )
+        if ofType {
+            overlay.storeTypeDefinition(entries, for: source.key, file: file, byteOffset: byteOffset)
+        } else {
+            overlay.store(entries, for: source.key, file: file, byteOffset: byteOffset)
         }
-        overlay.storeTypeDefinition(
-            entries, for: source.key, file: file, byteOffset: byteOffset
-        )
         return .completed(entries)
     }
 
@@ -1996,80 +1659,40 @@ public final class ExactCoordinator {
     ) -> RelationQueryResult? {
         guard isCurrent(source) else { return nil }
         readiness = .ready
-        let environment = analysisEnvironment
+        analysisEnvironment = analysisEnvironment
             ?? source.session.attribution.environment
-        analysisEnvironment = environment
-        let origin: ExactOrigin = source.checkoutRoot != nil
-            ? .materialized(commitOID: source.key.versionIdentity)
-            : .worktree
-        let value: RelationQueryResult
+        var foreignDropped = false
+        func admissible(_ location: ExactLocation) -> ExactLocation? {
+            guard let location = providerAdmissibleLocation(location: location, source: source) else { return nil }
+            guard supportedTarget(file: location.file, language: source.profile.language) else {
+                foreignDropped = true
+                return nil
+            }
+            return location
+        }
+        let relations: [Relation]
         switch result {
         case .unsupported:
-            value = .unsupported
+            return .unsupported
         case .notApplicable:
-            value = .notApplicable
-        case .calls(let relations):
-            var foreignDropped = false
-            let mapped = relations.compactMap { raw -> Relation? in
-                guard let itemLocation = providerAdmissibleLocation(
-                    location: raw.item.selectionRange,
-                    source: source
-                ) else { return nil }
-                if !supportedTarget(
-                    file: itemLocation.file,
-                    language: source.profile.language
-                ) {
-                    foreignDropped = true
-                    return nil
+            return .notApplicable
+        case .calls(let calls):
+            relations = calls.compactMap { raw in
+                admissible(raw.item.selectionRange).map {
+                    Relation(
+                        name: raw.item.name, location: $0, item: raw.item,
+                        callSites: raw.callSites.compactMap(admissible)
+                    )
                 }
-                let callSites = raw.callSites.compactMap {
-                    providerAdmissibleLocation(location: $0, source: source)
-                }.filter { location in
-                    if !supportedTarget(
-                        file: location.file,
-                        language: source.profile.language
-                    ) {
-                        foreignDropped = true
-                        return false
-                    }
-                    return true
-                }
-                return Relation(
-                    name: raw.item.name,
-                    location: itemLocation,
-                    item: raw.item,
-                    callSites: callSites
-                )
             }
-            value = foreignDropped
-                ? .unsupported
-                : .relations(mapped, origin: origin, attribution: source.session.attribution)
         case .locations(let locations):
-            var foreignDropped = false
-            let mapped = locations.compactMap { location -> Relation? in
-                guard let itemLocation = providerAdmissibleLocation(
-                    location: location,
-                    source: source
-                ) else { return nil }
-                if !supportedTarget(
-                    file: itemLocation.file,
-                    language: source.profile.language
-                ) {
-                    foreignDropped = true
-                    return nil
-                }
-                return Relation(
-                    name: nil,
-                    location: itemLocation,
-                    item: nil,
-                    callSites: []
-                )
+            relations = locations.compactMap(admissible).map {
+                Relation(name: nil, location: $0, item: nil, callSites: [])
             }
-            value = foreignDropped
-                ? .unsupported
-                : .relations(mapped, origin: origin, attribution: source.session.attribution)
         }
-        return value
+        return foreignDropped
+            ? .unsupported
+            : .relations(relations, origin: origin(of: source), attribution: source.session.attribution)
     }
 
     private func observeEnvironment(from source: Active) {

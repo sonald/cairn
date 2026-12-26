@@ -107,65 +107,26 @@ package enum SessionCodec {
         package let selectionAnchor: Anchor?
         /// Preview tabs are transient single-visit tabs; at most one may
         /// exist in a snapshot. Missing in v1/v2 data (always false).
-        package let isPreview: Bool
+        package var isPreview: Bool = false
         /// Relative LRU rank (0 = least recently activated). The runtime
         /// activation clock is never persisted; nil means unknown (v1/v2),
         /// in which case the saved tab order is the rank.
-        package let activationRank: Int?
-
-        package init(
-            path: String,
-            anchorContentID: ContentID?,
-            scrollAnchor: Anchor?,
-            selectionAnchor: Anchor?,
-            isPreview: Bool = false,
-            activationRank: Int? = nil
-        ) {
-            self.path = path
-            self.anchorContentID = anchorContentID
-            self.scrollAnchor = scrollAnchor
-            self.selectionAnchor = selectionAnchor
-            self.isPreview = isPreview
-            self.activationRank = activationRank
-        }
+        package var activationRank: Int? = nil
     }
 
     package struct ReferencePane: Equatable, Sendable {
         package let path: String
         package let byteOffset: UInt32
-
-        package init(path: String, byteOffset: UInt32) {
-            self.path = path
-            self.byteOffset = byteOffset
-        }
     }
 
     package struct ReadingSetTab: Sendable {
         package let title: String
         package let excerpts: [ReadingSetExcerpt]
         package let scrollOffset: Double?
-        package let skippedReasons: [String]
-        package let collectionID: UUID?
-        package let collectionNote: String?
-        package let activationRank: Int?
-
-        package init(
-            title: String,
-            excerpts: [ReadingSetExcerpt],
-            scrollOffset: Double?,
-            skippedReasons: [String] = [],
-            collectionID: UUID? = nil,
-            collectionNote: String? = nil,
-            activationRank: Int? = nil
-        ) {
-            self.title = title
-            self.excerpts = excerpts
-            self.scrollOffset = scrollOffset
-            self.skippedReasons = skippedReasons
-            self.collectionID = collectionID
-            self.collectionNote = collectionNote
-            self.activationRank = activationRank
-        }
+        package var skippedReasons: [String] = []
+        package var collectionID: UUID? = nil
+        package var collectionNote: String? = nil
+        package var activationRank: Int? = nil
     }
 
     package struct Anchor: Sendable {
@@ -199,51 +160,18 @@ package enum SessionCodec {
         package let symbolAnchor: String?
         /// Full commit SHA, or nil for the worktree.
         package let revision: String?
-
-        package init(
-            path: String,
-            contentID: ContentID?,
-            byteOffset: UInt32,
-            line: UInt32,
-            column: UInt32,
-            symbolAnchor: String?,
-            revision: String?
-        ) {
-            self.path = path
-            self.contentID = contentID
-            self.byteOffset = byteOffset
-            self.line = line
-            self.column = column
-            self.symbolAnchor = symbolAnchor
-            self.revision = revision
-        }
     }
 
     package struct NavigationState: Sendable {
         package struct Record: Sendable {
             package let jump: Jump
             package let trailNodeID: UUID?
-
-            package init(jump: Jump, trailNodeID: UUID?) {
-                self.jump = jump
-                self.trailNodeID = trailNodeID
-            }
         }
 
         package let records: [Record]
         /// Legal range is 0...records.count.
         package let cursor: Int
         package let forwardRecord: Record?
-
-        package init(
-            records: [Record],
-            cursor: Int,
-            forwardRecord: Record?
-        ) {
-            self.records = records
-            self.cursor = cursor
-            self.forwardRecord = forwardRecord
-        }
     }
 
     package struct TrailState: Sendable {
@@ -265,35 +193,11 @@ package enum SessionCodec {
             /// no live explanation reference.
             package let frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?
             package let readingSetRole: String?
-
-            package init(
-                from: UUID,
-                to: UUID,
-                cause: String,
-                frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?,
-                readingSetRole: String?
-            ) {
-                self.from = from
-                self.to = to
-                self.cause = cause
-                self.frozenInspectorDisplay = frozenInspectorDisplay
-                self.readingSetRole = readingSetRole
-            }
         }
 
         package let nodes: [Node]
         package let edges: [Edge]
         package let activeNodeID: UUID?
-
-        package init(
-            nodes: [Node],
-            edges: [Edge],
-            activeNodeID: UUID?
-        ) {
-            self.nodes = nodes
-            self.edges = edges
-            self.activeNodeID = activeNodeID
-        }
     }
 
     package static func encode(

@@ -143,53 +143,15 @@ public final class RelationTreeModel {
         let byteOffset: UInt32
         let line: UInt32
         let evidence: [ResolutionEvidence]
-        var candidate: CandidateObservation?
-        let exactQuery: (file: String, byteOffset: UInt32, line: UInt32)?
-        let fuzzyTarget: (file: String, byteOffset: UInt32)?
-        let identityTarget: (file: String, byteOffset: UInt32)?
-        let exactItem: ExactCallHierarchyItem?
-        var callSites: [ExactLocation]
-        var exactOrigin: ExactOrigin?
-        var explanation: RelationRowExplanation?
-        var isCorrectedCandidate: Bool
-
-        init(
-            title: String,
-            certainty: Certainty,
-            dispatch: DispatchKind,
-            symbol: SymbolOccurrenceID?,
-            path: String,
-            byteOffset: UInt32,
-            line: UInt32,
-            evidence: [ResolutionEvidence],
-            candidate: CandidateObservation? = nil,
-            exactQuery: (file: String, byteOffset: UInt32, line: UInt32)? = nil,
-            fuzzyTarget: (file: String, byteOffset: UInt32)? = nil,
-            identityTarget: (file: String, byteOffset: UInt32)? = nil,
-            exactItem: ExactCallHierarchyItem? = nil,
-            callSites: [ExactLocation] = [],
-            exactOrigin: ExactOrigin? = nil,
-            explanation: RelationRowExplanation? = nil,
-            isCorrectedCandidate: Bool = false
-        ) {
-            self.title = title
-            self.certainty = certainty
-            self.dispatch = dispatch
-            self.symbol = symbol
-            self.path = path
-            self.byteOffset = byteOffset
-            self.line = line
-            self.evidence = evidence
-            self.candidate = candidate
-            self.exactQuery = exactQuery
-            self.fuzzyTarget = fuzzyTarget
-            self.identityTarget = identityTarget
-            self.exactItem = exactItem
-            self.callSites = callSites
-            self.exactOrigin = exactOrigin
-            self.explanation = explanation
-            self.isCorrectedCandidate = isCorrectedCandidate
-        }
+        var candidate: CandidateObservation? = nil
+        var exactQuery: (file: String, byteOffset: UInt32, line: UInt32)? = nil
+        var fuzzyTarget: (file: String, byteOffset: UInt32)? = nil
+        var identityTarget: (file: String, byteOffset: UInt32)? = nil
+        var exactItem: ExactCallHierarchyItem? = nil
+        var callSites: [ExactLocation] = []
+        var exactOrigin: ExactOrigin? = nil
+        var explanation: RelationRowExplanation? = nil
+        var isCorrectedCandidate: Bool = false
     }
 
     enum ExactState: Sendable {

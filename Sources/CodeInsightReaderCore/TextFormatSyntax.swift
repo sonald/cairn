@@ -5,11 +5,6 @@ import Foundation
 public struct TextFormatSpan: Equatable, Sendable {
     public let range: Range<Int>
     public let kind: HighlightKind
-
-    public init(range: Range<Int>, kind: HighlightKind) {
-        self.range = range
-        self.kind = kind
-    }
 }
 
 /// Configuration, template and script formats that are read as text previews

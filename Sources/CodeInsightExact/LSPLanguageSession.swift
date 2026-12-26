@@ -111,19 +111,11 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     let negotiatedCapabilities: ExactCapabilities
 
     var attribution: ExactAttribution {
-        stateLock.lock()
-        let environment = currentEnvironment
-        let baseAttribution = baseAttribution
-        stateLock.unlock()
-        return ExactAttribution(
-            provider: baseAttribution.provider,
-            toolVersion: baseAttribution.toolVersion,
-            configFingerprint: baseAttribution.configFingerprint,
-            environmentFingerprint: baseAttribution.environmentFingerprint,
-            featureSelection: baseAttribution.featureSelection,
-            environment: environment,
-            generatedAt: baseAttribution.generatedAt
-        )
+        stateLock.withLock {
+            var attribution = baseAttribution
+            attribution.environment = currentEnvironment
+            return attribution
+        }
     }
 
     /// A switch waits for its readiness signal no longer than this; a
@@ -173,9 +165,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     private var switchGeneration: UInt64 = 0
 
     var processIdentifier: Int32? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return client.processIdentifier
+        stateLock.withLock { client.processIdentifier }
     }
 
     var readiness: ExactReadiness {
@@ -196,9 +186,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
 
     var onEnvironmentChange: (@Sendable (ExactAnalysisEnvironment) -> Void)? {
         get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return environmentObserver
+            stateLock.withLock { environmentObserver }
         }
         set {
             stateLock.lock()
@@ -211,9 +199,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
 
     var onReady: (@Sendable () -> Void)? {
         get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return readyObserver
+            stateLock.withLock { readyObserver }
         }
         set {
             stateLock.lock()
@@ -262,6 +248,44 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         )
     }
 
+    /// Starts a session on the client `makeClient` opens, now and after a crash.
+    static func start(
+        makeClient: @escaping @Sendable () throws -> LSPClient,
+        projectURL: URL,
+        snapshot: any Snapshot,
+        language: LSPLanguageSpec,
+        requestTimeout: TimeInterval,
+        closeGrace: TimeInterval,
+        profile: ExactProfileKey,
+        toolVersion: String,
+        analysis: ExactAnalysisEnvironment
+    ) throws -> LSPLanguageSession {
+        let client = try makeClient()
+        do {
+            return try start(
+                client: client,
+                restartClient: makeClient,
+                projectURL: projectURL,
+                snapshot: snapshot,
+                language: language,
+                requestTimeout: requestTimeout,
+                closeGrace: closeGrace,
+                attribution: ExactAttribution(
+                    provider: language.serverName == "typescript" ? "typescript-language-server" : language.serverName,
+                    toolVersion: toolVersion,
+                    configFingerprint: profile.configFingerprint,
+                    environmentFingerprint: profile.environmentFingerprint,
+                    featureSelection: profile.featureSelection,
+                    environment: analysis,
+                    generatedAt: Date()
+                )
+            )
+        } catch {
+            client.close(grace: closeGrace)
+            throw error
+        }
+    }
+
     private init(
         client: LSPClient,
         restartClient: @escaping @Sendable () throws -> LSPClient,
@@ -290,231 +314,137 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         observe(client)
     }
 
-    func definition(
-        file: String,
-        byteOffset: Int
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/definition",
-            parse: parseDefinition
-        ) ?? .cancelled
+    func definition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
+        try definitionTargets("textDocument/definition", file, byteOffset, batch: nil)
     }
 
-    func definition(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/definition",
-            batch: batch,
-            parse: parseDefinition
-        ) ?? .cancelled
+    func definition(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactDefinitionQueryResult {
+        try definitionTargets("textDocument/definition", file, byteOffset, batch: batch)
     }
 
-    func typeDefinition(
-        file: String,
-        byteOffset: Int
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/typeDefinition",
-            parse: parseDefinition
-        ) ?? .cancelled
+    func typeDefinition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
+        try definitionTargets("textDocument/typeDefinition", file, byteOffset, batch: nil)
     }
 
-    func typeDefinition(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/typeDefinition",
-            batch: batch,
-            parse: parseDefinition
-        ) ?? .cancelled
+    func typeDefinition(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactDefinitionQueryResult {
+        try definitionTargets("textDocument/typeDefinition", file, byteOffset, batch: batch)
     }
 
-    func implementations(
-        file: String,
-        byteOffset: Int
+    private func definitionTargets(
+        _ method: String, _ file: String, _ byteOffset: Int, batch: ExactRequestBatch?
+    ) throws -> ExactDefinitionQueryResult {
+        try requestLocations(file: file, byteOffset: byteOffset, method: method, batch: batch) {
+            .completed(try (parseLocations($0) ?? []).map(ExactTarget.init(location:)))
+        } ?? .cancelled
+    }
+
+    func implementations(file: String, byteOffset: Int) throws -> [ExactLocation]? {
+        try implementations(file, byteOffset, batch: nil)
+    }
+
+    func implementations(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> [ExactLocation]? {
+        try implementations(file, byteOffset, batch: batch)
+    }
+
+    private func implementations(
+        _ file: String, _ byteOffset: Int, batch: ExactRequestBatch?
     ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.implementations) else {
-            return nil
-        }
+        guard negotiatedCapabilities.contains(.implementations) else { return nil }
         return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/implementation",
-            parse: parseLocations
+            file: file, byteOffset: byteOffset, method: "textDocument/implementation",
+            batch: batch, parse: parseLocations
         )
     }
 
-    func implementations(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.implementations) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/implementation",
-            batch: batch,
-            parse: parseLocations
-        )
+    func references(file: String, byteOffset: Int, includeDeclaration: Bool) throws -> [ExactLocation]? {
+        try references(file, byteOffset, includeDeclaration, batch: nil)
     }
 
     func references(
-        file: String,
-        byteOffset: Int,
-        includeDeclaration: Bool
+        file: String, byteOffset: Int, includeDeclaration: Bool, batch: ExactRequestBatch
     ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.references) else {
-            return nil
-        }
+        try references(file, byteOffset, includeDeclaration, batch: batch)
+    }
+
+    private func references(
+        _ file: String, _ byteOffset: Int, _ includeDeclaration: Bool, batch: ExactRequestBatch?
+    ) throws -> [ExactLocation]? {
+        guard negotiatedCapabilities.contains(.references) else { return nil }
         return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/references",
-            includeDeclaration: includeDeclaration,
-            parse: parseLocations
+            file: file, byteOffset: byteOffset, method: "textDocument/references",
+            includeDeclaration: includeDeclaration, batch: batch, parse: parseLocations
         )
     }
 
-    func references(
-        file: String,
-        byteOffset: Int,
-        includeDeclaration: Bool,
-        batch: ExactRequestBatch
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.references) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/references",
-            includeDeclaration: includeDeclaration,
-            batch: batch,
-            parse: parseLocations
-        )
-    }
-
-    func hover(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactHoverQueryResult? {
+    func hover(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactHoverQueryResult? {
         guard negotiatedCapabilities.contains(.hover) else { return nil }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/hover",
-            batch: batch,
-            parse: { ExactHoverQueryResult.completed(exactHoverMarkdown($0)) }
-        ) ?? .cancelled
+        return try requestLocations(file: file, byteOffset: byteOffset, method: "textDocument/hover", batch: batch) {
+            ExactHoverQueryResult.completed(exactHoverMarkdown($0))
+        } ?? .cancelled
+    }
+
+    func prepareCallHierarchy(file: String, byteOffset: Int) throws -> [ExactCallHierarchyItem]? {
+        try prepareCallHierarchy(file, byteOffset, batch: nil)
     }
 
     func prepareCallHierarchy(
-        file: String,
-        byteOffset: Int
+        file: String, byteOffset: Int, batch: ExactRequestBatch
     ) throws -> [ExactCallHierarchyItem]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/prepareCallHierarchy",
-            parse: parseCallHierarchyItems
-        )
+        try prepareCallHierarchy(file, byteOffset, batch: batch)
     }
 
-    func prepareCallHierarchy(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
+    private func prepareCallHierarchy(
+        _ file: String, _ byteOffset: Int, batch: ExactRequestBatch?
     ) throws -> [ExactCallHierarchyItem]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
+        guard negotiatedCapabilities.contains(.callHierarchy) else { return nil }
         return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/prepareCallHierarchy",
-            batch: batch,
-            parse: parseCallHierarchyItems
-        )
+            file: file, byteOffset: byteOffset, method: "textDocument/prepareCallHierarchy", batch: batch
+        ) {
+            try parseCallHierarchyItems(
+                $0, projectURL: projectURL, snapshot: snapshot, dependencyFile: language.dependencyFile
+            )
+        }
     }
 
-    func incomingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/incomingCalls",
-            itemKey: "from",
-            callSiteURI: { $0.uri }
-        )
+    func incomingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        try callRelations(item, incoming: true, batch: nil)
     }
 
-    func incomingCalls(
-        item: ExactCallHierarchyItem,
-        batch: ExactRequestBatch
+    func incomingCalls(item: ExactCallHierarchyItem, batch: ExactRequestBatch) throws -> [ExactCallRelation]? {
+        try callRelations(item, incoming: true, batch: batch)
+    }
+
+    func outgoingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        try callRelations(item, incoming: false, batch: nil)
+    }
+
+    func outgoingCalls(item: ExactCallHierarchyItem, batch: ExactRequestBatch) throws -> [ExactCallRelation]? {
+        try callRelations(item, incoming: false, batch: batch)
+    }
+
+    private func callRelations(
+        _ item: ExactCallHierarchyItem, incoming: Bool, batch: ExactRequestBatch?
     ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/incomingCalls",
-            itemKey: "from",
-            callSiteURI: { $0.uri },
+        guard negotiatedCapabilities.contains(.callHierarchy),
+              let view = currentView(batch: batch)
+        else { return nil }
+        return try request(
+            method: incoming ? "callHierarchy/incomingCalls" : "callHierarchy/outgoingCalls",
+            params: ["item": try callHierarchyItemObject(item, snapshot: view.snapshot)],
+            switchGeneration: view.generation,
+            cancelGeneration: view.cancelGeneration,
+            beforeRequest: { try self.open(item: item, client: $0) },
             batch: batch
-        )
-    }
-
-    func outgoingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
+        ) {
+            try parseCallRelations(
+                $0,
+                itemKey: incoming ? "from" : "to",
+                callSiteURI: { incoming ? $0.uri : item.uri },
+                projectURL: projectURL,
+                snapshot: snapshot,
+                dependencyFile: language.dependencyFile
+            )
         }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/outgoingCalls",
-            itemKey: "to",
-            callSiteURI: { _ in item.uri }
-        )
-    }
-
-    func outgoingCalls(
-        item: ExactCallHierarchyItem,
-        batch: ExactRequestBatch
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/outgoingCalls",
-            itemKey: "to",
-            callSiteURI: { _ in item.uri },
-            batch: batch
-        )
     }
 
     func cancel(batch: ExactRequestBatch) {
@@ -624,15 +554,9 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             try prepareFiles()
             stateLock.lock()
             snapshot = newSnapshot
-            baseAttribution = ExactAttribution(
-                provider: baseAttribution.provider,
-                toolVersion: baseAttribution.toolVersion,
-                configFingerprint: profile.configFingerprint,
-                environmentFingerprint: profile.environmentFingerprint,
-                featureSelection: baseAttribution.featureSelection,
-                environment: baseAttribution.environment,
-                generatedAt: Date()
-            )
+            baseAttribution.configFingerprint = profile.configFingerprint
+            baseAttribution.environmentFingerprint = profile.environmentFingerprint
+            baseAttribution.generatedAt = Date()
             stateLock.unlock()
             if !changes.isEmpty {
                 let mark = activeClient.signalMark
@@ -762,15 +686,11 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     }
 
     private func isSwitchGeneration(_ generation: UInt64) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return switchGeneration == generation
+        stateLock.withLock { switchGeneration == generation }
     }
 
     private func isCancelledFor(_ expectedCancel: UInt64) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return state == .closed || cancelGeneration != expectedCancel
+        stateLock.withLock { state == .closed || cancelGeneration != expectedCancel }
     }
 
     private func requestLocations<Result>(
@@ -886,7 +806,9 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                 }
             } catch LSPError.cancelled {
                 return nil
-            } catch LSPError.processExited where !retriedAfterCrash {
+            } catch LSPError.processExited where !retriedAfterCrash,
+                    LSPError.connectionClosed where !retriedAfterCrash
+            {
                 activeClient = try withOperationLock(
                     batch: batch,
                     cancelledResult: nil
@@ -895,18 +817,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                 retriedAfterCrash = true
                 attempt = 0
                 continue
-            } catch LSPError.connectionClosed where !retriedAfterCrash {
-                activeClient = try withOperationLock(
-                    batch: batch,
-                    cancelledResult: nil
-                ) { try restartAfterCrash(replacing: activeClient) }
-                guard activeClient != nil else { return nil }
-                retriedAfterCrash = true
-                attempt = 0
-                continue
-            } catch LSPError.processExited {
-                throw exhaustedError()
-            } catch LSPError.connectionClosed {
+            } catch LSPError.processExited, LSPError.connectionClosed {
                 throw exhaustedError()
             }
             markReady()
@@ -967,19 +878,14 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                     // workspace snapshot catches up.
                     markPreparing()
                     return (nil, true, true, false)
-                } catch LSPError.processExited where !retriedAfterCrash {
+                } catch LSPError.processExited where !retriedAfterCrash,
+                        LSPError.connectionClosed where !retriedAfterCrash
+                {
                     activeClient = try restartAfterCrash(replacing: currentClient)
                     retriedAfterCrash = true
                     attempt = 0
                     return (nil, false, false, true)
-                } catch LSPError.connectionClosed where !retriedAfterCrash {
-                    activeClient = try restartAfterCrash(replacing: currentClient)
-                    retriedAfterCrash = true
-                    attempt = 0
-                    return (nil, false, false, true)
-                } catch LSPError.processExited {
-                    throw self.exhaustedError()
-                } catch LSPError.connectionClosed {
+                } catch LSPError.processExited, LSPError.connectionClosed {
                     throw self.exhaustedError()
                 } catch LSPError.cancelled {
                     return (nil, false, false, false)
@@ -1240,59 +1146,6 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         try open(path: path, bytes: bytes, client: client)
     }
 
-    private func requestCallRelations(
-        item: ExactCallHierarchyItem,
-        method: String,
-        itemKey: String,
-        callSiteURI: @escaping (ExactCallHierarchyItem) -> String,
-        batch: ExactRequestBatch? = nil
-    ) throws -> [ExactCallRelation]? {
-        guard let view = currentView(batch: batch) else { return nil }
-        return try request(
-            method: method,
-            params: ["item": try callHierarchyItemObject(item, snapshot: view.snapshot)],
-            switchGeneration: view.generation,
-            cancelGeneration: view.cancelGeneration,
-            beforeRequest: { client in
-                try self.open(item: item, client: client)
-            },
-            batch: batch,
-            parse: {
-                try self.parseCallRelations(
-                    $0,
-                    itemKey: itemKey,
-                    callSiteURI: callSiteURI
-                )
-            }
-        )
-    }
-
-    private func parseCallHierarchyItems(
-        _ value: Any
-    ) throws -> [ExactCallHierarchyItem]? {
-        try CodeInsightExact.parseCallHierarchyItems(
-            value,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            dependencyFile: language.dependencyFile
-        )
-    }
-
-    private func parseCallRelations(
-        _ value: Any,
-        itemKey: String,
-        callSiteURI: (ExactCallHierarchyItem) -> String
-    ) throws -> [ExactCallRelation]? {
-        try CodeInsightExact.parseCallRelations(
-            value,
-            itemKey: itemKey,
-            callSiteURI: callSiteURI,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            dependencyFile: language.dependencyFile
-        )
-    }
-
     private func callHierarchyItemObject(
         _ item: ExactCallHierarchyItem,
         snapshot: any Snapshot
@@ -1323,10 +1176,6 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         return object
     }
 
-    private func parseDefinition(_ value: Any) throws -> ExactDefinitionQueryResult {
-        .completed(try (parseLocations(value) ?? []).map(ExactTarget.init(location:)))
-    }
-
     private func parseLocations(_ value: Any) throws -> [ExactLocation]? {
         try exactLocations(
             value, projectURL: projectURL, snapshot: snapshot, dependencyFile: language.dependencyFile
@@ -1345,9 +1194,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     }
 
     private var isCancelled: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return cancelled || state == .closed
+        stateLock.withLock { cancelled || state == .closed }
     }
 
     // A switch owns the state until it confirms readiness.
