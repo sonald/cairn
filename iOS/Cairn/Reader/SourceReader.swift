@@ -276,7 +276,7 @@ struct SourceReader: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {}
+        .alert(message ?? "", isPresented: $message.isPresent()) {}
         .onChange(of: jumpID) {
             internalLine = nil
             if skeleton != nil { level = .full; focusRestore = nil; folds = [] }

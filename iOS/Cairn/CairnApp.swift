@@ -111,9 +111,7 @@ struct Library: View {
             if projectID == "sample" { sample() }
             else if let link = projects.first(where: { $0.id == projectID }) { resume(link) }
         }
-        .alert("Cannot Open Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
+        .alert("Cannot Open Folder", problem: $error)
     }
 
     private func close(_ project: Workspace) {

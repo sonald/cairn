@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CodeInsightReaderCore
 import PDFKit
 import SwiftUI
@@ -11,7 +12,7 @@ struct DocumentPreview: View {
     let open: (String) -> Void
     var anchor: String? = nil
     var openAnchor: ((String, String) -> Void)? = nil
-    @Environment(\.locale) private var locale
+    @Environment(\.zh) private var zh
     @AppStorage("readerRevision") private var revision = 0
     @State private var page: String?
     @State private var failed = false
@@ -34,7 +35,7 @@ struct DocumentPreview: View {
         Group {
             if failed {
                 ContentUnavailableView {
-                    Label(locale.language.languageCode == "zh" ? "无法预览此文件" : "Cannot preview this file",
+                    Label(zh ? "无法预览此文件" : "Cannot preview this file",
                           systemImage: "doc.questionmark")
                 }
             } else if ext == "pdf" {
@@ -185,9 +186,7 @@ private struct OfflinePage: UIViewRepresentable {
             guard url.scheme == base.scheme, url.host == base.host,
                   url.user == nil, url.password == nil, url.port == nil else { return nil }
             let path = url.path(percentEncoded: false).dropFirst()
-            guard !path.contains("\0"), !path.contains("\\"),
-                  path.split(separator: "/", omittingEmptySubsequences: false)
-                    .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { return nil }
+            guard !path.contains("\0"), !path.contains("\\"), path.isPlainRelativePath else { return nil }
             return String(path)
         }
 

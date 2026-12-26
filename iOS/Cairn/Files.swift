@@ -7,8 +7,7 @@ struct ProjectFiles: View {
     let project: Workspace
     let select: (Location) -> Void
     var side: ((Location) -> Void)? = nil
-    @Environment(\.locale) private var locale
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
     @State private var expanded = Set<String>()
     @State private var filter = ""
     @State private var folders: [String: [String]] = [:]
@@ -191,6 +190,26 @@ struct ProjectFiles: View {
     }
 }
 
+extension EnvironmentValues {
+    /// Whether the interface is in Chinese.
+    var zh: Bool { locale.language.languageCode == "zh" }
+}
+
+extension Binding {
+    /// Whether an optional holds a value; turning it off clears the value.
+    func isPresent<Wrapped>() -> Binding<Bool> where Value == Wrapped? {
+        Binding<Bool>(get: { wrappedValue != nil }, set: { if !$0 { wrappedValue = nil } })
+    }
+}
+
+extension View {
+    func alert(_ title: LocalizedStringKey, problem: Binding<String?>) -> some View {
+        alert(title, isPresented: problem.isPresent()) {
+            Button("OK") { problem.wrappedValue = nil }
+        } message: { Text(problem.wrappedValue ?? "") }
+    }
+}
+
 struct PlaceLabel: View {
     let spot: Location
     var body: some View {
@@ -206,12 +225,11 @@ struct ReadingLibrary: View {
     @Bindable var project: Workspace
     let select: (Location) -> Void
     let visit: (Int) -> Void
-    @Environment(\.locale) private var locale
     @State private var freezing = false
     @State private var activeOnly = false
     @State private var editing: Location?
     @State private var error: String?
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
 
     var body: some View {
         List {
@@ -241,9 +259,7 @@ struct ReadingLibrary: View {
         .sheet(item: $editing) { spot in
             BookmarkEditor(project: project, spot: spot)
         }
-        .alert("Cairn", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
+        .alert("Cairn", problem: $error)
         .toolbar {
             if let current = project.current, LanguageMode.classify(path: current.path) != nil {
                 Button {
@@ -349,13 +365,12 @@ struct ReadingLibrary: View {
 private struct BookmarkEditor: View {
     let project: Workspace
     let spot: Location
-    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
     @State private var line = 1
     @State private var total = 0
     @State private var problem: String?
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
 
     var body: some View {
         NavigationStack {
@@ -431,10 +446,9 @@ private struct ReadingSetPage: View {
     let project: Workspace
     @Binding var collection: ReadingState.Collection
     let select: (Location) -> Void
-    @Environment(\.locale) private var locale
     @State private var exporting = false
     @State private var changed: Location?
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
 
     var body: some View {
         List {
@@ -451,10 +465,7 @@ private struct ReadingSetPage: View {
                         Text(zh ? "AI 回答" : "AI answer").font(.headline)
                     } else {
                         Button {
-                            if spot.revision != project.revision || project.fileIDs[spot.path] == nil ||
-                                item.contentID != project.fileIDs[spot.path]?.transferHex {
-                                changed = spot
-                            } else { select(spot) }
+                            if project.holds(spot, contentID: item.contentID) { select(spot) } else { changed = spot }
                         } label: { PlaceLabel(spot: spot) }
                     }
                     Text(item.sourceText).font(.caption.monospaced()).textSelection(.enabled)
@@ -473,7 +484,7 @@ private struct ReadingSetPage: View {
                       contentTypes: [.plainText], defaultFilename: "Cairn.md") { _ in }
             onCancellation: {}
         .confirmationDialog(zh ? "此位置尚未核实。" : "This location has not been verified.",
-                            isPresented: Binding(get: { changed != nil }, set: { if !$0 { changed = nil } }),
+                            isPresented: $changed.isPresent(),
                             titleVisibility: .visible, presenting: changed) { spot in
             Button(zh ? "尝试打开该位置" : "Try opening this location") { select(spot) }
         }
@@ -553,10 +564,8 @@ private struct ReadingExchange: View {
                 } catch { self.error = error.localizedDescription }
             }
         }
-        .alert("Cairn", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
-        .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
+        .alert("Cairn", problem: $error)
+        .sheet(isPresented: $preview.isPresent()) {
             if let preview { review(preview) }
         }
     }
@@ -580,8 +589,7 @@ private struct ReadingExchange: View {
                         VStack(alignment: .leading) {
                             Text(spot.citation)
                             Text(transfer.bookmarks[index].note).lineLimit(3)
-                            if spot.revision != project.revision || project.fileIDs[spot.path] == nil ||
-                                project.fileIDs[spot.path]?.transferHex != transfer.bookmarks[index].contentID {
+                            if !project.holds(spot, contentID: transfer.bookmarks[index].contentID) {
                                 Text(zh ? "当前位置未核实" : "Location unverified").foregroundStyle(.orange)
                             }
                         }

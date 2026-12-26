@@ -328,7 +328,7 @@ private struct SearchConditions: View {
                 }
             }
         }
-        .alert(analysisLabel("Edit condition"), isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }),
+        .alert(analysisLabel("Edit condition"), isPresented: $original.isPresent(),
                presenting: original) { token in
             TextField(analysisLabel("Condition"), text: $edit)
             Button(analysisLabel("Apply")) { update(token, with: edit) }

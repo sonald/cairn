@@ -380,6 +380,18 @@ public struct ContentIndex: Codable, Sendable {
         occurrence.localKind == .declarationFacet ? facet(occurrence.localIndex) : nil
     }
 
+    /// Whether one of `offsets` is where the declaration at `facet` names its
+    /// base `name`: the recorded base, or the `import name as Base` that the
+    /// recorded base comes through.
+    public func derives(_ facet: UInt32, from name: NameID, at offsets: some Collection<UInt32>) -> Bool {
+        supertypes.contains { base in
+            base.facetIndex == facet && (offsets.contains(base.nameRange.lowerBound) || imports.contains { binding in
+                binding.importedName == name && binding.localName == base.nameID
+                    && offsets.contains(where: binding.range.contains)
+            })
+        }
+    }
+
     /// Where the file names `occurrence`: a declaration's name, or the whole
     /// call or import.
     public func range(of occurrence: SymbolOccurrenceID) -> ByteRange? {

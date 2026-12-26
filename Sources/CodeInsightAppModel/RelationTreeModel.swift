@@ -1177,16 +1177,8 @@ public final class RelationTreeModel {
             guard edge.certainty != .exact,
                   let symbol = edge.symbol,
                   let offsets = referenced[symbol.pathID],
-                  let index = contentIndex(at: symbol.pathID, in: session),
-                  index.supertypes.contains(where: { relation in
-                      relation.facetIndex == symbol.localIndex
-                          && (offsets.contains(relation.nameRange.lowerBound)
-                              || index.imports.contains { binding in
-                                  binding.importedName == rootName
-                                      && binding.localName == relation.nameID
-                                      && offsets.contains { binding.range.contains($0) }
-                              })
-                  })
+                  contentIndex(at: symbol.pathID, in: session)?
+                      .derives(symbol.localIndex, from: rootName, at: offsets) == true
             else { return nil }
             return ExactCoordinator.Relation(
                 name: nil,

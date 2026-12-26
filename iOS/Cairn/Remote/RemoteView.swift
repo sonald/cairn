@@ -33,7 +33,7 @@ struct RemoteView: View {
     }
 
     let connect: (any Snapshot) -> Void
-    @Environment(\.locale) private var locale
+    @Environment(\.zh) private var zh
     @State private var host = ""
     @State private var port = "22"
     @State private var user = ""
@@ -48,7 +48,7 @@ struct RemoteView: View {
     @State private var work: Task<Void, Never>?
 
     private func t(_ en: String, _ zh: String) -> String {
-        locale.language.languageCode == "zh" ? zh : en
+        self.zh ? zh : en
     }
 
     private var trustID: String { "ssh.host.\(host.lowercased()):\(UInt16(port) ?? 0)" }
@@ -166,7 +166,7 @@ struct RemoteView: View {
             }
         }
         .alert(t("Verify host key", "验证主机密钥"),
-               isPresented: Binding(get: { key != nil }, set: { if !$0 { key = nil } }),
+               isPresented: $key.isPresent(),
                presenting: key) { fingerprint in
             Button(t("Trust and Connect", "信任并连接")) {
                 UserDefaults.standard.set(fingerprint, forKey: trustID)
