@@ -68,12 +68,8 @@ extension AppModel {
                 let merged = notes.joined(separator: divider)
                 guard merged != old.note, !mark.note.isEmpty else { continue }
                 guard merged.utf8.count <= BookmarkStore.maximumNoteBytes else { throw CocoaError(.fileReadTooLarge) }
-                known[index] = BookmarkRecord(
-                    id: old.id, projectPath: old.projectPath, snapshot: old.snapshot, path: old.path,
-                    contentID: old.contentID, byteOffset: old.byteOffset, line: old.line,
-                    symbolName: old.symbolName, symbolKind: old.symbolKind, context: old.context,
-                    note: merged, updatedAt: .now
-                )
+                known[index].note = merged
+                known[index].updatedAt = .now
             } else if !known.contains(where: { $0.id == record.id }) {
                 known.append(record)
             }

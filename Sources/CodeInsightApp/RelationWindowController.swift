@@ -794,25 +794,26 @@ final class RelationWindowController: NSViewController,
 
     /// The excerpt of `node`, or why it has none.
     private func freeze(_ node: Node) -> (ReadingSetExcerpt?, String) {
-        guard let explanation = node.explanation,
-              let context = model.relationQueryContexts[explanation.contextID]
+        guard let explanation = node.explanation, model.relationQueryContexts[explanation.contextID] != nil
         else { return (nil, "relation evidence is unavailable") }
         guard let target = node.target, let source = capturedSource(target.path)
         else { return (nil, "recorded source is unreadable") }
         guard let languageMode = languageMode(target.path)
         else { return (nil, "recorded source language is unsupported") }
-        return (makeReadingSetExcerpt(
-            role: readingSetRole(for: node),
-            node: node,
-            context: context,
-            correctedTitles: correctedTitles(for: node),
-            readiness: verificationReadiness(),
-            languageMode: languageMode,
-            bytes: source.bytes,
-            contentID: source.contentID,
-            revision: source.revision,
-            sourceKind: source.sourceKind
-        ), "recorded excerpt could not be frozen")
+        return (frozenInspectorDisplay(for: node).flatMap {
+            makeReadingSetExcerpt(
+                role: readingSetRole(for: node),
+                symbol: node.title,
+                path: target.path,
+                targetByte: target.byteOffset,
+                languageMode: languageMode,
+                bytes: source.bytes,
+                contentID: source.contentID,
+                revision: source.revision,
+                sourceKind: source.sourceKind,
+                inspector: $0
+            )
+        }, "recorded excerpt could not be frozen")
     }
 
     private func readingSetNodes() -> [Node] {
