@@ -1709,19 +1709,10 @@ private func target(
     in session: EngineSession
 ) throws -> (index: ContentIndex, range: CodeInsightCore.ByteRange) {
     let index = try content(at: candidate.target.pathID, in: session)
-    let localIndex = Int(candidate.target.localIndex)
-    switch candidate.target.localKind {
-    case .binding where index.bindings.indices.contains(localIndex):
-        return (index, index.bindings[localIndex].declarationRange)
-    case .declarationFacet where index.symbols.indices.contains(localIndex):
-        return (index, index.symbols[localIndex].nameRange)
-    case .callSite where index.calls.indices.contains(localIndex):
-        return (index, index.calls[localIndex].range)
-    case .importBinding where index.imports.indices.contains(localIndex):
-        return (index, index.imports[localIndex].range)
-    default:
+    guard let range = index.range(of: candidate.target) else {
         throw ValidationError("Resolution target is unavailable.")
     }
+    return (index, range)
 }
 
 private func evidenceSummary(_ evidence: ResolutionEvidence) -> String {

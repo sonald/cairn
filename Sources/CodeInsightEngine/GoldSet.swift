@@ -339,21 +339,7 @@ private func targetPosition(
     guard let index = session.content(at: candidate.target.pathID)?.1 else {
         throw GoldSetError("target content is unavailable")
     }
-    let localIndex = Int(candidate.target.localIndex)
-    let range: ByteRange?
-    switch candidate.target.localKind {
-    case .binding where index.bindings.indices.contains(localIndex):
-        range = index.bindings[localIndex].declarationRange
-    case .declarationFacet where index.symbols.indices.contains(localIndex):
-        range = index.symbols[localIndex].nameRange
-    case .callSite where index.calls.indices.contains(localIndex):
-        range = index.calls[localIndex].range
-    case .importBinding where index.imports.indices.contains(localIndex):
-        range = index.imports[localIndex].range
-    default:
-        range = nil
-    }
-    guard let range else { throw GoldSetError("target range is unavailable") }
+    guard let range = index.range(of: candidate.target) else { throw GoldSetError("target range is unavailable") }
     return try position(
         pathID: candidate.target.pathID,
         offset: range.lowerBound,

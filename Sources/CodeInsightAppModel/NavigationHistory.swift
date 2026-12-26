@@ -98,6 +98,10 @@ public struct RelationRowExplanation: Sendable {
     public let primaryTrace: ResolutionTrace
     public let contextID: RelationQueryContextID
     public var reconciliationRefs: [ReconciliationRef] = []
+
+    var correctedCandidateCount: Int {
+        reconciliationRefs.count { if case .correctedCandidate = $0.role { true } else { false } }
+    }
 }
 
 public enum NarrativeClause: Sendable {
@@ -258,25 +262,6 @@ private func originLabel(_ origin: ExactOrigin, language: String?) -> String {
     }
 }
 
-public struct RelationFactsSnapshot: Sendable {
-    public let candidateRelationSet: RelationSetObservation?
-    public let relationQuery: RelationQueryObservation?
-}
-
-public struct ReconciliationSnapshot: Sendable {
-    public let querySite: SourceLocation
-    public let candidates: [CandidateObservation]
-    public let providerTargets: [VerificationObservation]
-    public let roles: [ReconciliationRole]
-
-    public init(_ reconciliation: CallSiteReconciliation) {
-        querySite = reconciliation.querySite
-        candidates = reconciliation.candidates
-        providerTargets = reconciliation.providerTargets
-        roles = reconciliation.roles
-    }
-}
-
 public enum MaterializedResolutionTrace: Sendable {
     case candidateOnly(CandidateObservation)
     case verificationOnly(VerificationObservation)
@@ -286,13 +271,12 @@ public enum MaterializedResolutionTrace: Sendable {
     )
     case conflict(
         candidate: CandidateObservation,
-        reconciliation: ReconciliationSnapshot
+        reconciliation: CallSiteReconciliation
     )
 }
 
 public struct MaterializedResolutionExplanation: Sendable {
     public var trace: MaterializedResolutionTrace
-    public var relationFacts: RelationFactsSnapshot? = nil
 }
 
 public struct ResolutionExplanationSnapshot: Sendable {
@@ -397,7 +381,9 @@ public struct SourceDestination: Sendable {
     }
 }
 
-public enum NavigationCause: Equatable, Sendable {
+/// The raw value is what a persisted trail edge stores; SessionCodec's
+/// accepted-cause set must stay in sync with these names.
+public enum NavigationCause: String, Sendable {
     case fileSelection
     case outline
     case relation
@@ -405,35 +391,6 @@ public enum NavigationCause: Equatable, Sendable {
     case historyReplay
     case tabActivation
     case typeDefinition
-}
-
-public extension NavigationCause {
-    /// Stable key used when a trail edge is persisted; SessionCodec's
-    /// accepted-cause set must stay in sync with these strings.
-    var persistenceKey: String {
-        switch self {
-        case .fileSelection: "fileSelection"
-        case .outline: "outline"
-        case .relation: "relation"
-        case .search: "search"
-        case .historyReplay: "historyReplay"
-        case .tabActivation: "tabActivation"
-        case .typeDefinition: "typeDefinition"
-        }
-    }
-
-    init?(persistenceKey: String) {
-        switch persistenceKey {
-        case "fileSelection": self = .fileSelection
-        case "outline": self = .outline
-        case "relation": self = .relation
-        case "search": self = .search
-        case "historyReplay": self = .historyReplay
-        case "tabActivation": self = .tabActivation
-        case "typeDefinition": self = .typeDefinition
-        default: return nil
-        }
-    }
 }
 
 public struct NavigationPolicy: Equatable, Sendable {

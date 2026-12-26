@@ -372,7 +372,7 @@ func projectSearchQueriesAllWorkspaceSessions() async throws {
     controller.searchPanel?.selfTestSetQuery("needle")
 
     try #require(await mainWindowWaitUntil(
-        controller.searchPanel?.selfTestOutlineState.map {
+        (controller.searchPanel?.selfTestOutlineState).map {
             // All matches can be listed a moment before the search reports done.
             $0.matchRows == 3 && $0.status.contains("3 matches in 3 files") && !$0.searching
         } ?? false

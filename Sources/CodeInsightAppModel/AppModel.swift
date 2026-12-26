@@ -887,7 +887,7 @@ public final class AppModel {
                 SessionCodec.TrailState.Edge(
                     from: edge.from.rawValue,
                     to: edge.to.rawValue,
-                    cause: edge.cause.persistenceKey,
+                    cause: edge.cause.rawValue,
                     frozenInspectorDisplay: edge.frozenInspectorDisplay,
                     readingSetRole: edge.readingSetRole
                 )
@@ -911,7 +911,7 @@ public final class AppModel {
                 )
             }
             let edges: [TrailEdge] = trailState.edges.compactMap { edge in
-                guard let cause = NavigationCause(persistenceKey: edge.cause)
+                guard let cause = NavigationCause(rawValue: edge.cause)
                 else { return nil }
                 return TrailEdge(
                     from: TrailNodeID(rawValue: edge.from),

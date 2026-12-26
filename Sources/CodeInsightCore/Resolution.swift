@@ -146,3 +146,16 @@ public struct CandidateObservation: Sendable {
         self.evidence = evidence
     }
 }
+
+extension CandidateObservation {
+    public init(_ candidate: ResolutionCandidate) {
+        self.init(
+            target: .occurrence(candidate.target),
+            certainty: candidate.certainty,
+            dispatch: candidate.dispatch,
+            provenance: candidate.provenance,
+            completeness: candidate.completeness,
+            evidence: candidate.evidence
+        )
+    }
+}

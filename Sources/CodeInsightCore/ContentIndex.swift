@@ -360,6 +360,29 @@ public struct ContentIndex: Codable, Sendable {
         self.lineTable = lineTable
         self.regions = regions
     }
+
+    /// The declaration at `index`; nil when the file has none there.
+    public func facet(_ index: UInt32?) -> DeclarationFacet? {
+        guard let index, symbols.indices.contains(Int(index)) else { return nil }
+        return symbols[Int(index)]
+    }
+
+    /// The declaration `occurrence` names; nil for bindings, calls and imports.
+    public func facet(for occurrence: SymbolOccurrenceID) -> DeclarationFacet? {
+        occurrence.localKind == .declarationFacet ? facet(occurrence.localIndex) : nil
+    }
+
+    /// Where the file names `occurrence`: a declaration's name, or the whole
+    /// call or import.
+    public func range(of occurrence: SymbolOccurrenceID) -> ByteRange? {
+        let index = Int(occurrence.localIndex)
+        return switch occurrence.localKind {
+        case .declarationFacet: facet(for: occurrence)?.nameRange
+        case .binding: bindings.indices.contains(index) ? bindings[index].declarationRange : nil
+        case .callSite: calls.indices.contains(index) ? calls[index].range : nil
+        case .importBinding: imports.indices.contains(index) ? imports[index].range : nil
+        }
+    }
 }
 
 public struct ExtractionInterners: Sendable {

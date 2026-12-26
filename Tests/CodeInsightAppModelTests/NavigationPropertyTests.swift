@@ -123,11 +123,11 @@ func everyNavigationCauseIsAcceptedByTheSessionCodec() throws {
     }
     let nodes = [trailNode(), trailNode()]
     for cause in sequence(first: NavigationCause.fileSelection, next: next) {
-        #expect(NavigationCause(persistenceKey: cause.persistenceKey) == cause)
+        #expect(NavigationCause(rawValue: cause.rawValue) == cause)
         let restored = try roundTrip(SessionCodec.TrailState(
-            nodes: nodes, edges: [trailEdge(nodes[0], nodes[1], cause.persistenceKey)], activeNodeID: nil
+            nodes: nodes, edges: [trailEdge(nodes[0], nodes[1], cause.rawValue)], activeNodeID: nil
         ))
-        #expect(restored.edges.map(\.cause) == [cause.persistenceKey])
+        #expect(restored.edges.map(\.cause) == [cause.rawValue])
     }
 }
 
