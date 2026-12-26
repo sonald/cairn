@@ -223,6 +223,8 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             _ = conversation.pendingSearch
             _ = appModel.projectRoot
             _ = appModel.fileTree
+            _ = appModel.snapshotPhase
+            _ = appModel.currentSnapshotID
         } onChange: { [weak self] in
             Task { @MainActor in
                 self?.scheduleUpdate()
@@ -249,6 +251,9 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
             conversation.reset()
         }
         let turns = conversation.turns
+        // Without its index a version cannot say where code went.
+        let shown = appModel.snapshotPhase == .fullReady ? appModel.currentSnapshotID : nil
+        if let shown { conversation.compareAnswers(with: shown, AISnapshot(model: appModel)) }
         let pinnedToBottom = isScrolledToBottom
         while turnViews.count > turns.count { turnViews.removeLast().removeFromSuperview() }
         for (index, turn) in turns.enumerated() {
@@ -263,12 +268,15 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
                     onCollect?(turn)
                 }
                 view.onLink = { [weak self] url in self?.openLink(url, turn: index) }
+                view.onAskAgain = { [weak self] in self?.askAgain(turn: index) }
                 turnsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: turnsStack.widthAnchor, constant: -24).isActive = true
                 turnViews.append(view)
             }
             turnViews[index].show(turn, divided: index > 0 && turn.startsConversation,
                                   pendingSearch: index == turns.count - 1 ? conversation.pendingSearch : nil)
+            turnViews[index].show(turn.difference?.snapshot == shown ? turn.difference : nil,
+                                  in: AITurnView.name(of: appModel.currentRevision), canAskAgain: turn.startsConversation)
         }
         // Only an empty panel explains what is missing; checking is not free.
         if turns.isEmpty || placeholder.superview != nil { updatePlaceholder(isEmpty: turns.isEmpty) }
@@ -282,7 +290,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         let settings = AIProviderSettings.load()
         var parts: [String] = []
         if let snapshot = conversation.snapshot {
-            parts.append(AITurnView.name(of: snapshot))
+            parts.append(AITurnView.name(of: snapshot.revision))
         }
         if !settings.model.isEmpty { parts.append(settings.model) }
         // Requests count against the plan; say so where the model is named.
@@ -361,6 +369,17 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         conversation.ask(text, about: selection, newConversation: newConversation || selection != nil,
                          reader: selection == nil ? readerContext?() : nil,
                          snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
+        update()
+        scrollToBottom()
+    }
+
+    /// Asks a question again about the version showing now.
+    private func askAgain(turn index: Int) {
+        guard conversation.turns.indices.contains(index) else { return }
+        if conversation.blocker(project: appModel.projectRoot) == nil {
+            conversation.askAgain(conversation.turns[index],
+                                  snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
+        }
         update()
         scrollToBottom()
     }
@@ -461,6 +480,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     var onOpenEvidence: ((AIEvidence) -> Void)?
     var onLink: ((URL) -> Void)?
     var onCollect: ((AIConversationModel.Turn) -> Void)?
+    var onAskAgain: (() -> Void)?
     private var completedTurn: AIConversationModel.Turn?
     private let collect = NSButton()
 
@@ -488,6 +508,10 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private var pendingSearch: AIWebRequest?
     private var expanded = false
     private let answer = AIAnswerTextView(usingTextLayoutManager: false)
+    /// What of the code the answer cites is different in the version showing now.
+    private let differenceBox = NSStackView()
+    private let differenceText = NSTextField(wrappingLabelWithString: "")
+    private let askAgain = NSButton()
     private let status = NSTextField(wrappingLabelWithString: "")
     private var lastAnswer: String?
     private var shownSteps: [AIToolStep] = []
@@ -542,6 +566,18 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         for label in [searchTitle, searchWords] {
             label.widthAnchor.constraint(equalTo: searchBox.widthAnchor).isActive = true
         }
+        differenceText.font = .systemFont(ofSize: 11)
+        differenceText.isSelectable = true
+        askAgain.bezelStyle = .rounded
+        askAgain.controlSize = .small
+        askAgain.target = self
+        askAgain.action = #selector(askAgainNow)
+        differenceBox.orientation = .vertical
+        differenceBox.alignment = .leading
+        differenceBox.spacing = 6
+        differenceBox.setViews([differenceText, askAgain], in: .top)
+        differenceText.widthAnchor.constraint(equalTo: differenceBox.widthAnchor).isActive = true
+        differenceBox.isHidden = true
         status.font = .systemFont(ofSize: 11)
         answer.isEditable = false
         answer.isSelectable = true
@@ -573,7 +609,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         divider.distribution = .fill
         divider.addArrangedSubview(dividerLabel)
         divider.addArrangedSubview(line)
-        for view in [divider, selection, question, activityRow, steps, searchBox, answer, status, collect] as [NSView] {
+        for view in [divider, selection, question, activityRow, steps, searchBox, answer, differenceBox, status, collect] as [NSView] {
             addArrangedSubview(view)
             view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
         }
@@ -586,6 +622,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     @objc private func searchOnce() { pendingSearch?.decide(.search) }
     @objc private func searchAll() { pendingSearch?.decide(.searchAll) }
     @objc private func declineSearch() { pendingSearch?.decide(.decline) }
+
+    @objc private func askAgainNow() { onAskAgain?() }
 
     @objc private func toggleSteps() {
         expanded.toggle()
@@ -606,8 +644,29 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         onOpen?(shownSelection.path, shownSelection.startLine)
     }
 
-    static func name(of snapshot: AISnapshot) -> String {
-        snapshot.revision.map { String($0.prefix(7)) } ?? localized("ai.snapshot.worktree")
+    static func name(of revision: String?) -> String {
+        revision.map { String($0.prefix(7)) } ?? localized("ai.snapshot.worktree")
+    }
+
+    /// Says what of the code the answer cites is not the same in `version`; nothing while all of
+    /// it is. A question that follows another means little without it, so only the first of a
+    /// conversation is offered again.
+    func show(_ difference: AICitedCode.Difference?, in version: String, canAskAgain: Bool) {
+        let text = difference.flatMap { Self.describe($0, in: version) }
+        differenceBox.isHidden = text == nil
+        differenceText.stringValue = text ?? ""
+        differenceText.textColor = theme.chromeSecondaryColor
+        askAgain.title = localizedFormat("ai.difference.askAgain", version)
+        askAgain.isHidden = !canAskAgain
+    }
+
+    static func describe(_ difference: AICitedCode.Difference, in version: String) -> String? {
+        let parts = [("ai.difference.changed", difference.changed), ("ai.difference.missing", difference.missing)].compactMap { (key, names) -> String? in
+            guard !names.isEmpty else { return nil }
+            let first = names.prefix(4).joined(separator: localized("panel.symbols.listSeparator"))
+            return localizedFormat(key, names.count > 4 ? localizedFormat("ai.difference.more", first, names.count - 4) : first)
+        }
+        return parts.isEmpty ? nil : localizedFormat("ai.difference", version, parts.joined(separator: localized("ai.difference.separator")))
     }
 
     func show(_ turn: AIConversationModel.Turn, divided: Bool, pendingSearch: AIWebRequest? = nil) {
@@ -617,7 +676,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         searchTitle.textColor = theme.chromeSecondaryColor
         searchWords.textColor = theme.foregroundColor
         divider.isHidden = !divided
-        dividerLabel.stringValue = localized("ai.new") + " · " + Self.name(of: turn.snapshot)
+        dividerLabel.stringValue = localized("ai.new") + " · " + Self.name(of: turn.snapshot.revision)
         dividerLabel.textColor = theme.chromeSecondaryColor
         completedTurn = turn.state == .done && !turn.answer.isEmpty ? turn : nil
         collect.isHidden = completedTurn == nil
@@ -625,13 +684,14 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         if let picked = turn.selection {
             let lines = picked.startLine == picked.endLine ? "\(picked.startLine)" : "\(picked.startLine)–\(picked.endLine)"
             // Another commit's lines are not the reader's: name it, and do not link.
-            let version = picked.revision.map { " @ \($0)" } ?? ""
+            let isElsewhere = picked.revision != nil || picked.isFromEarlierTree
+            let version = isElsewhere ? " @ " + (picked.revision ?? Self.name(of: nil)) : ""
             selection.attributedTitle = NSAttributedString(string: "\(picked.path):\(lines)\(version)", attributes: [
                 .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular),
-                .foregroundColor: picked.revision == nil ? theme.accentColor : theme.chromeSecondaryColor,
+                .foregroundColor: isElsewhere ? theme.chromeSecondaryColor : theme.accentColor,
             ])
-            selection.isEnabled = picked.revision == nil
-            selection.toolTip = picked.revision == nil ? localized("ai.card.open") : nil
+            selection.isEnabled = !isElsewhere
+            selection.toolTip = isElsewhere ? nil : localized("ai.card.open")
         }
         selection.isHidden = turn.selection == nil
         question.stringValue = turn.question
