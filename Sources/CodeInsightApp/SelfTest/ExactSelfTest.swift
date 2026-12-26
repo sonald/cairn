@@ -844,7 +844,7 @@ extension AppDelegate {
         let cache = selfTestTemporaryURL("CodeInsightExactZeroCoverageSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
         let coordinator = ExactCoordinator(
-            providerFactory: { _ in
+            providerFactory: { _, _ in
                 InProcessExactProvider(
                     location: nil,
                     capabilities: [.references],
@@ -893,7 +893,7 @@ extension AppDelegate {
         let provider = ExactSelfTestProviderState()
         let trustFile = cache.appendingPathComponent("trust.json")
         let coordinator = ExactCoordinator(
-            providerFactory: { _ in InProcessExactProvider(location: nil, state: provider) },
+            providerFactory: { _, _ in InProcessExactProvider(location: nil, state: provider) },
             snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
             sandboxAvailable: { true },
             trustRegistry: TrustRegistry(fileURL: trustFile)
@@ -1015,7 +1015,7 @@ extension AppDelegate {
         let checkoutStore = CheckoutStore(parentURL: cache.appendingPathComponent("checkouts"))
         let provider = ExactSelfTestProviderState()
         let coordinator = ExactCoordinator(
-            providerFactory: { root in
+            providerFactory: { root, _ in
                 provider.root = root
                 return InProcessExactProvider(location: ExactLocation(
                     file: root.appendingPathComponent("src/lib.rs").path,
@@ -1091,7 +1091,7 @@ extension AppDelegate {
         let cache = selfTestTemporaryURL("CodeInsightExactRealSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
         let coordinator = ExactCoordinator(
-            providerFactory: { projectURL in
+            providerFactory: { projectURL, _ in
                 try RustAnalyzerProvider(
                     projectURL: projectURL,
                     executableURL: executable,
@@ -1268,7 +1268,7 @@ extension AppDelegate {
         defer { try? FileManager.default.removeItem(at: cache) }
         let observedDiagnostic = OSAllocatedUnfairLock(initialState: "")
         let coordinator = ExactCoordinator(
-            providerFactory: { projectURL in
+            providerFactory: { projectURL, _ in
                 try RustAnalyzerProvider(
                     projectURL: projectURL,
                     executableURL: executable,

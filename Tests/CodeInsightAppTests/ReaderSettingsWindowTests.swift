@@ -12,7 +12,7 @@ func existingSettingsWindowAcceptsFreshSettingsWithoutObservableState() async th
     _ = NSApplication.shared
     ReaderSettingsWindowController.selfTestEnableAccessibility()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false }
     )
     defer { coordinator.shutdown() }
@@ -84,7 +84,7 @@ func settingsPreviewRecolorsWhenQuietSyntaxToggles() async throws {
     _ = NSApplication.shared
     ReaderSettingsWindowController.selfTestEnableAccessibility()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false }
     )
     defer { coordinator.shutdown() }

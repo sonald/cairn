@@ -147,10 +147,15 @@ struct ProjectSymbolsTree: Sendable {
     }
 
     private mutating func add(_ content: ProjectSymbolNode.Content, under parent: Int, key: String) -> Int {
-        let index = nodes.count
-        nodes.append(ProjectSymbolNode(content: content, parent: parent, keyComponent: key))
+        let index = make(content, parent: parent, key: key)
         nodes[parent].children.append(index)
         return index
+    }
+
+    /// A node its parent does not list yet.
+    private mutating func make(_ content: ProjectSymbolNode.Content, parent: Int, key: String) -> Int {
+        nodes.append(ProjectSymbolNode(content: content, parent: parent, keyComponent: key))
+        return nodes.count - 1
     }
 
     /// `listing`: the row's own entry (its group or module), which locate
@@ -225,12 +230,7 @@ struct ProjectSymbolsTree: Sendable {
                 for (offset, component) in components.enumerated() {
                     if let next = trie[current]?[component] { current = next; continue }
                     let isFile = finalFile != nil && offset == components.count - 1
-                    let next = nodes.count
-                    nodes.append(ProjectSymbolNode(
-                        content: isFile ? .file(finalFile!) : .module(component),
-                        parent: current,
-                        keyComponent: "mod:\(component)"
-                    ))
+                    let next = make(isFile ? .file(finalFile!) : .module(component), parent: current, key: "mod:\(component)")
                     trie[current, default: [:]][component] = next
                     current = next
                 }
@@ -248,24 +248,14 @@ struct ProjectSymbolsTree: Sendable {
                 let target: Int
                 if listing.language == .rust {
                     if let root = file.crateRoot, let path = file.modulePath {
-                        let crate = crates[root] ?? {
-                            let index = nodes.count
-                            nodes.append(ProjectSymbolNode(content: .crate(relative(root)), parent: unitNode, keyComponent: "crate:\(root)"))
-                            crates[root] = index
-                            return index
-                        }()
+                        let crate = crates[root] ?? make(.crate(relative(root)), parent: unitNode, key: "crate:\(root)")
+                        crates[root] = crate
                         target = node(for: path, from: crate, finalFile: nil)
                     } else {
-                        let holder = unmounted ?? {
-                            let index = nodes.count
-                            nodes.append(ProjectSymbolNode(content: .unmounted, parent: unitNode, keyComponent: "unmounted"))
-                            unmounted = index
-                            return index
-                        }()
-                        let index = nodes.count
-                        nodes.append(ProjectSymbolNode(content: .file(relative(file.path)), parent: holder, keyComponent: "file:\(file.path)"))
-                        unmountedFiles.append((relative(file.path), index))
-                        target = index
+                        let holder = unmounted ?? make(.unmounted, parent: unitNode, key: "unmounted")
+                        unmounted = holder
+                        target = make(.file(relative(file.path)), parent: holder, key: "file:\(file.path)")
+                        unmountedFiles.append((relative(file.path), target))
                     }
                 } else {
                     let components = file.modulePath ?? relative(file.path).split(separator: "/").map(String.init)
@@ -289,15 +279,7 @@ struct ProjectSymbolsTree: Sendable {
                 nodes[unitNode].children.append(crate)
                 finish(crate)
             }
-            if listing.language != .rust {
-                let ownRows = pendingSymbols[unitNode] ?? []
-                pendingSymbols[unitNode] = nil
-                for row in ownRows { addSymbol(row, under: unitNode, data: data) }
-                for (_, child) in (trie[unitNode] ?? [:]).sorted(by: { $0.key < $1.key }) {
-                    nodes[unitNode].children.append(child)
-                    finish(child)
-                }
-            }
+            finish(unitNode)
             if let unmounted {
                 nodes[unitNode].children.append(unmounted)
                 for (_, file) in unmountedFiles.sorted(by: { $0.0 < $1.0 }) {
@@ -355,7 +337,6 @@ public final class ProjectSymbolsPanelModel {
     @ObservationIgnored private let defaults: UserDefaults
     /// The running load, for tests that await it.
     @ObservationIgnored package private(set) var pendingLoad: Task<Void, Never>?
-    @ObservationIgnored package private(set) var lastLoadMilliseconds: Double?
 
     private struct SessionKey: Equatable {
         let session: ObjectIdentifier
@@ -409,8 +390,7 @@ public final class ProjectSymbolsPanelModel {
         sessionKeys = keys
         if !sameSnapshots, data != nil { markStale() }
         if data == nil { status = .indexing }
-        let captured = sessions
-        load { try captured.map { session, context in try session.projectSymbols(context: context) } }
+        load { try sessions.map { session, context in try session.projectSymbols(context: context) } }
     }
 
     #if os(macOS)
@@ -444,7 +424,6 @@ public final class ProjectSymbolsPanelModel {
         let organization = organization
         pendingLoad?.cancel()
         pendingLoad = Task { [weak self] in
-            let started = ContinuousClock.now
             let built = await Task.detached(priority: .userInitiated) { () -> (ProjectSymbolsData, ProjectSymbolsTree)? in
                 // B5.3: one stale session voids the whole result.
                 guard let listings = try? listings() else { return nil }
@@ -452,8 +431,6 @@ public final class ProjectSymbolsPanelModel {
                 return (data, ProjectSymbolsTree(data: data, organization: organization))
             }.value
             guard let self, self.loadID == id, let built else { return }
-            let parts = started.duration(to: .now).components
-            self.lastLoadMilliseconds = Double(parts.seconds) * 1_000 + Double(parts.attoseconds) / 1e15
             // The organisation may have changed while the tree was built.
             let tree = self.organization == organization
                 ? built.1 : ProjectSymbolsTree(data: built.0, organization: self.organization)
@@ -462,10 +439,7 @@ public final class ProjectSymbolsPanelModel {
     }
 
     private func install(data: ProjectSymbolsData, tree: ProjectSymbolsTree) {
-        if let selectedRow, let old = self.data, old.rows.indices.contains(selectedRow), selectionToRestore == nil {
-            let row = old.rows[selectedRow]
-            selectionToRestore = (row.path, row.contentID, row.symbol.nameRange)
-        }
+        if selectionToRestore == nil { rememberSelection() }
         self.data = data
         self.tree = tree
         status = .ready
@@ -483,11 +457,13 @@ public final class ProjectSymbolsPanelModel {
 
     private func markStale() {
         guard !isStale else { return }
-        if let selectedRow, let data, data.rows.indices.contains(selectedRow) {
-            let row = data.rows[selectedRow]
-            selectionToRestore = (row.path, row.contentID, row.symbol.nameRange)
-        }
+        rememberSelection()
         isStale = true
+    }
+
+    private func rememberSelection() {
+        guard let row = selectedRow.flatMap(row(_:)) else { return }
+        selectionToRestore = (row.path, row.contentID, row.symbol.nameRange)
     }
 
     private func clear() {
@@ -671,11 +647,7 @@ public final class ProjectSymbolsPanelModel {
     // MARK: Selection and navigation
 
     public func select(node index: Int?) {
-        guard let index, let node = node(index), case let .symbol(row, _) = node.content else {
-            selectedRow = nil
-            return
-        }
-        selectedRow = row
+        selectedRow = if case let .symbol(row, _) = index.flatMap(node(_:))?.content { row } else { nil }
     }
 
     /// Where the selected row lives; `nil` while the list is stale.

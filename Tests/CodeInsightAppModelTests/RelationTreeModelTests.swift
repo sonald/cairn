@@ -364,7 +364,7 @@ func exactCoordinatorRequestsReferencesWithoutTheDeclaration() async throws {
         referenceLocations: [location]
     )
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in RelationHierarchyExactProvider(session: session) },
+        providerFactory: { _, _ in RelationHierarchyExactProvider(session: session) },
         snapshotFactory: { _, _ in
             RelationExactSnapshot(files: [
                 "Cargo.toml": "[package]\nname='relation-test'\nversion='0.1.0'\n",
@@ -438,7 +438,7 @@ func exactCoordinatorDiscardsAStaleCallHierarchyResult() async throws {
     )
     let session = RelationHierarchyExactSession(blockIncoming: true)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in RelationHierarchyExactProvider(session: session) },
+        providerFactory: { _, _ in RelationHierarchyExactProvider(session: session) },
         snapshotFactory: { _, _ in
             RelationExactSnapshot(files: [
                 "Cargo.toml": "[package]\nname='relation-test'\nversion='0.1.0'\n",
@@ -488,7 +488,7 @@ func exactCoordinatorDiscardsCallHierarchyAfterSameGenerationTrustReprepare()
         sessions: [blocked, replacement]
     )
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in provider },
+        providerFactory: { _, _ in provider },
         snapshotFactory: { _, _ in
             RelationExactSnapshot(files: [
                 "Cargo.toml": "[package]\nname='relation-test'\nversion='0.1.0'\n",
@@ -3316,7 +3316,7 @@ private func relationExactCoordinator(
         encoding: .utf8
     )
     return ExactCoordinator(
-        providerFactory: { _ in provider },
+        providerFactory: { _, _ in provider },
         snapshotFactory: { _, _ in
             RelationExactSnapshot(files: [
                 "Cargo.toml": cargo,

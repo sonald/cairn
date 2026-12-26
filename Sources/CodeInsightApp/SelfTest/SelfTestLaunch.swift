@@ -110,7 +110,7 @@ func launchSelfTestIfRequested(
             model: AppModel(
                 indexService: ExactSelfTestIndexService(),
                 exactCoordinator: ExactCoordinator(
-                    providerFactory: { _ in provider },
+                    providerFactory: { _, _ in provider },
                     snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
                     sandboxAvailable: { true },
                     trustRegistry: TrustRegistry(

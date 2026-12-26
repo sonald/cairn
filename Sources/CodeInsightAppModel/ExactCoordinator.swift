@@ -79,11 +79,7 @@ public struct ExactOverlay: Sendable {
         public let attribution: ExactAttribution
         public let origin: ExactOrigin
 
-        public init(
-            location: ExactLocation,
-            attribution: ExactAttribution,
-            origin: ExactOrigin
-        ) {
+        public init(location: ExactLocation, attribution: ExactAttribution, origin: ExactOrigin) {
             self.location = location
             self.attribution = attribution
             self.origin = origin
@@ -93,65 +89,30 @@ public struct ExactOverlay: Sendable {
     private struct Position: Hashable, Sendable {
         let file: String
         let byteOffset: Int
+        /// typeDefinition replies never shadow a definition at the same
+        /// position (P2).
+        let ofType: Bool
     }
 
-    private var definitions: [ReuseKey: [Position: [Entry]]] = [:]
-    /// typeDefinition replies live in their own mapping so they can never
-    /// evict or shadow a definition entry for the same position (P2).
-    private var typeDefinitions: [ReuseKey: [Position: [Entry]]] = [:]
+    private var replies: [ReuseKey: [Position: [Entry]]] = [:]
 
     public init() {}
 
-    public func typeDefinition(
-        for key: ReuseKey,
-        file: String,
-        byteOffset: Int
-    ) -> [Entry]? {
-        typeDefinitions[key]?[Position(file: file, byteOffset: byteOffset)]
-    }
-
-    public mutating func storeTypeDefinition(
-        _ entries: [Entry],
-        for key: ReuseKey,
-        file: String,
-        byteOffset: Int
-    ) {
-        typeDefinitions[key, default: [:]][Position(
-            file: file,
-            byteOffset: byteOffset
-        )] = entries
-    }
-
-    public func definition(
-        for key: ReuseKey,
-        file: String,
-        byteOffset: Int
-    ) -> [Entry]? {
-        definitions[key]?[Position(file: file, byteOffset: byteOffset)]
+    public func definition(for key: ReuseKey, file: String, byteOffset: Int, ofType: Bool = false) -> [Entry]? {
+        replies[key]?[Position(file: file, byteOffset: byteOffset, ofType: ofType)]
     }
 
     public mutating func store(
-        _ entries: [Entry],
-        for key: ReuseKey,
-        file: String,
-        byteOffset: Int
+        _ entries: [Entry], for key: ReuseKey, file: String, byteOffset: Int, ofType: Bool = false
     ) {
-        definitions[key, default: [:]][Position(
-            file: file,
-            byteOffset: byteOffset
-        )] = entries
+        replies[key, default: [:]][Position(file: file, byteOffset: byteOffset, ofType: ofType)] = entries
     }
 
     mutating func discardReplacedContents(for current: ReuseKey) {
-        func isReplaced(_ key: ReuseKey) -> Bool {
-            key.versionIdentity == current.versionIdentity
-                && key.sourceIdentity != current.sourceIdentity
-        }
-        for key in definitions.keys.filter(isReplaced) {
-            definitions.removeValue(forKey: key)
-        }
-        for key in typeDefinitions.keys.filter(isReplaced) {
-            typeDefinitions.removeValue(forKey: key)
+        for key in replies.keys where key.versionIdentity == current.versionIdentity
+            && key.sourceIdentity != current.sourceIdentity
+        {
+            replies[key] = nil
         }
     }
 }
@@ -188,15 +149,12 @@ public final class ExactCoordinator {
     public enum DefinitionResult: Sendable {
         case completed([ExactOverlay.Entry])
         case cancelled
-        case unavailable(String)
-    }
-
-    public enum TypeDefinitionResult: Sendable {
-        case completed([ExactOverlay.Entry])
-        case cancelled
+        /// Only type definitions: the server never answers them.
         case unsupported
         case unavailable(String)
     }
+
+    public typealias TypeDefinitionResult = DefinitionResult
 
     public enum HoverResult: Equatable, Sendable {
         case completed(String?, limitations: Set<ExactAnalysisLimitation>)
@@ -210,13 +168,6 @@ public final class ExactCoordinator {
         public let location: ExactLocation
         public let item: ExactCallHierarchyItem?
         public let callSites: [ExactLocation]
-    }
-
-    private enum RawRelationQueryResult: Sendable {
-        case unsupported
-        case notApplicable
-        case calls([ExactCallRelation])
-        case locations([ExactLocation])
     }
 
     /// Decision 7: one session per root the window reads — its workspace
@@ -242,14 +193,13 @@ public final class ExactCoordinator {
         let snapshot: any Snapshot
         let unitName: String
         let dependencies: DependencyContext
+        /// Workspace directories the analysis reads dependencies from
+        /// (borrowed `node_modules`, the virtual environment). Files under
+        /// them are dependency files even though they sit under the project.
+        let dependencyRoots: [URL]
 
         /// The directory the server reads, whose files a switch rewrites.
         var serverDirectory: URL { checkoutRoot ?? workspaceRoot }
-    }
-
-    private struct Prepared: Sendable {
-        let dependencyRoots: [URL]
-        let active: Active
     }
 
     /// A parked slot closes after this long without use, or once its server
@@ -292,13 +242,8 @@ public final class ExactCoordinator {
         {
             // Judged by the capture; the command is for the user's terminal.
             let paths = Set(active.snapshot.listFiles().map(\.path))
-            let rootComponents = active.workspaceRoot.pathComponents
             let unit = profileRootURL(workspaceRoot: active.workspaceRoot, prefix: active.profilePrefix)
-            func relative(_ url: URL) -> String? {
-                let components = url.standardizedFileURL.pathComponents
-                guard components.starts(with: rootComponents) else { return nil }
-                return components.dropFirst(rootComponents.count).joined(separator: "/")
-            }
+            func relative(_ url: URL) -> String? { snapshotPath(for: url, under: active.workspaceRoot) }
             let setup = DependencySetup.suggestion(language: language, unitRoot: unit) { url, directory in
                 guard let path = relative(url) else { return false }
                 return directory ? paths.contains { $0.hasPrefix(path + "/") } : paths.contains(path)
@@ -329,7 +274,7 @@ public final class ExactCoordinator {
     public func dependencyReader(for coverage: Coverage) -> DependencyReader? {
         guard coverage == self.coverage, let provider = active?.provider else { return nil }
         if let remote = provider as? RemoteExactProvider { return remote.dependencyReader }
-        return .local(installed: provider.dependencyRoots, borrowed: dependencyRoots)
+        return .local(installed: provider.dependencyRoots, borrowed: active?.dependencyRoots ?? [])
     }
 
     /// Where the provider finds dependencies: the interpreter Pyright is
@@ -344,10 +289,6 @@ public final class ExactCoordinator {
         LanguageID,
         DependencyContext
     ) throws -> any ExactProvider
-    /// Workspace directories the active analysis reads dependencies from
-    /// (borrowed `node_modules`, the virtual environment). Files under
-    /// them are dependency files even though they sit under the project.
-    @ObservationIgnored private var dependencyRoots: [URL] = []
     @ObservationIgnored private let snapshotFactory: SnapshotFactory?
     /// The open remote project's latest worktree capture, set by the
     /// window; its transport is the analysis' link to the remote host.
@@ -421,12 +362,7 @@ public final class ExactCoordinator {
         LanguageID,
         DependencyContext
     ) throws -> any ExactProvider = { projectURL, language, dependencies in
-        if language == .javascript || language == .swift {
-            throw CocoaError(.featureUnsupported, userInfo: [
-                NSLocalizedFailureReasonErrorKey:
-                    localizedFormat("model.exact.unsupportedLanguage", String(describing: language)),
-            ])
-        }
+        try validateExactLanguage(language)
         do {
             return try localExactProvider(
                 for: language,
@@ -445,58 +381,23 @@ public final class ExactCoordinator {
         }
     }
 
-    public convenience init(
-        providerFactory legacyProviderFactory: @escaping @Sendable (
-            URL
-        ) throws -> any ExactProvider,
-        snapshotFactory: SnapshotFactory? = nil,
-        sandboxAvailable: @escaping @Sendable () -> Bool = {
-            FileManager.default.isExecutableFile(
-                atPath: "/usr/bin/sandbox-exec"
-            )
-        },
-        trustRegistry: TrustRegistry = TrustRegistry(),
-        checkoutStore: CheckoutStore = CheckoutStore()
-    ) {
-        let providerFactory: ProviderFactory
-        providerFactory = { projectURL, language in
-            try validateExactLanguage(language)
-            return try legacyProviderFactory(projectURL)
-        }
-        self.init(
-            providerFactory: providerFactory,
-            snapshotFactory: snapshotFactory,
-            sandboxAvailable: sandboxAvailable,
-            trustRegistry: trustRegistry,
-            checkoutStore: checkoutStore
-        )
-    }
-
     /// Retires the current generation. The active session is parked in its
     /// slot, not closed: in-flight requests are cancelled, and a later
     /// `prepare` either switches it warm or closes it.
     public func invalidate(generation: UInt64) {
         epoch &+= 1
         expectedGeneration = generation
-        let previousClose = closeTask
-        let previousPrepare = prepareTask
         if let parked = active {
             parked.session.cancel()
             park(parked.slot)
         }
-        prepareTask?.cancel()
+        if let prepareTask {
+            prepareTask.cancel()
+            closeLater { await prepareTask.value }
+        }
         prepareTask = nil
         prepareRoot = nil
-        if previousClose != nil || previousPrepare != nil {
-            closeTask = Task.detached(priority: .utility) {
-                await previousClose?.value
-                await previousPrepare?.value
-            }
-        } else {
-            closeTask = nil
-        }
         active = nil
-        dependencyRoots = []
         readiness = .preparing
         analysisEnvironment = nil
         trustMode = nil
@@ -509,36 +410,45 @@ public final class ExactCoordinator {
     }
 
     public func shutdown() {
-        epoch &+= 1
-        let previousClose = closeTask
-        let previousPrepare = prepareTask
-        let pendingRestarts = Array(restartTasks.values)
-        prepareTask?.cancel()
-        prepareTask = nil
-        prepareRoot = nil
-        for task in pendingRestarts { task.cancel() }
-        closeTask = nil
-        let oldSession = active?.session
-        let parkedSessions = takeAllSessions()
-        let checkoutStore = checkoutStore
-        let checkoutOwner = checkoutOwner
-        active = nil
+        let session = active?.session
+        let close = stopEverything()
         // The active session closes synchronously (existing contract); the
         // cancelled prepare, the parked slot and the prior close chain
         // finish in the background with a completion handle nobody loses
         // (§7.1). The checkout directory is deleted only after all of them,
         // so no language server still reads it.
-        oldSession?.close()
+        session?.close()
         readiness = .off(localized("model.exact.terminating"))
-        analysisEnvironment = nil
-        trustMode = nil
-        closeTask = Task.detached(priority: .utility) {
-            await previousClose?.value
-            await previousPrepare?.value
-            for task in pendingRestarts { await task.value }
-            for session in parkedSessions { session.close() }
+        closeLater { [checkoutStore, checkoutOwner] in
+            await close()
             try? checkoutStore.release(owner: checkoutOwner)
         }
+    }
+
+    /// Adds `work` to the close chain.
+    private func closeLater(_ work: @escaping @Sendable () async -> Void) {
+        closeTask = Task.detached(priority: .utility) { [closeTask] in
+            await closeTask?.value
+            await work()
+        }
+    }
+
+    /// Cancels the prepare and the restarts in flight and empties both
+    /// slots. The caller adds the returned work to the close chain.
+    private func stopEverything() -> @Sendable () async -> Void {
+        invalidate(generation: expectedGeneration)
+        let restarts = cancelRestarts()
+        let sessions = takeAllSessions()
+        return {
+            for session in sessions { session.close() }
+            for task in restarts { await task.value }
+        }
+    }
+
+    private func cancelRestarts() -> [Task<Void, Never>] {
+        let pending = Array(restartTasks.values)
+        for task in pending { task.cancel() }
+        return pending
     }
 
     /// Empties both slots and stops any switch in progress (decision 7:
@@ -588,12 +498,7 @@ public final class ExactCoordinator {
             else { continue }
             slots[slot] = nil
             standbySince[slot] = nil
-            let session = parked.session
-            let previousClose = closeTask
-            closeTask = Task.detached(priority: .utility) {
-                await previousClose?.value
-                session.close()
-            }
+            closeLater { parked.session.close() }
         }
     }
 
@@ -606,8 +511,7 @@ public final class ExactCoordinator {
     /// caller may safely release or delete cache directories afterwards.
     public func shutdownAndWait() async {
         shutdown()
-        let chain = closeTask
-        await chain?.value
+        await closeTask?.value
     }
 
     func cancel(batch: ExactRequestBatch) {
@@ -618,117 +522,44 @@ public final class ExactCoordinator {
     public func prepare(
         projectURL: URL,
         revision: String?,
-        featureSelection: FeatureSelection = .defaultFeatures,
-        generation: UInt64
-    ) {
-        prepareSupported(
-            projectURL: projectURL,
-            revision: revision,
-            analysisProfile: AnalysisProfile(
-                language: .rust,
-                projectRoot: PathID(rawValue: 0),
-                projectUnitName: ".",
-                configFingerprint: "",
-                environmentFingerprint: "",
-                featureSelection: featureSelection,
-                featureNames: [],
-                edition: nil,
-                trustMode: .safe
-            ),
-            profileRoot: "",
-            verifyProfileMatches: false,
-            generation: generation
-        )
-    }
-
-    public func prepare(
-        projectURL: URL,
-        revision: String?,
         analysisProfile: AnalysisProfile,
+        profileRoot: String = ".",
         generation: UInt64
     ) throws {
-        try prepare(
-            projectURL: projectURL,
-            revision: revision,
-            analysisProfile: analysisProfile,
-            profileRoot: ".",
-            generation: generation
-        )
-    }
-
-    public func prepare(
-        projectURL: URL,
-        revision: String?,
-        analysisProfile: AnalysisProfile,
-        profileRoot: String,
-        generation: UInt64
-    ) throws {
-        try validateExactLanguage(analysisProfile.language)
-        let profilePrefix = try exactProfilePrefix(profileRoot)
-        prepareSupported(
-            projectURL: projectURL,
-            revision: revision,
-            analysisProfile: analysisProfile,
-            profileRoot: profilePrefix,
-            verifyProfileMatches: true,
-            generation: generation
-        )
-    }
-
-    private func prepareSupported(
-        projectURL: URL,
-        revision: String?,
-        analysisProfile: AnalysisProfile,
-        profileRoot: String,
-        verifyProfileMatches: Bool,
-        generation: UInt64
-    ) {
+        let language = analysisProfile.language
+        try validateExactLanguage(language)
+        let profilePrefix = profileRoot == "." ? "" : profileRoot
+        guard profilePrefix.isEmpty || safeRelativeComponents(profilePrefix) else {
+            throw ExactError.invalidPath(profileRoot)
+        }
         let root = projectURL.standardizedFileURL
+        // A remote project's server runs on its host against the live
+        // capture; its commits have no checkout there.
+        let remoteOrigin = RemoteOrigin(placeholder: root)
+        let remoteCapture = remoteOrigin.flatMap { origin in
+            remoteWorktree.flatMap { $0.transport.remotePath == origin.path ? $0 : nil }
+        }
         // A suspended project rejects the prepare outright: its trust or
         // its cache is being revoked, and a session that slipped through
         // now could keep running on stale permissions (§8.2).
-        guard !suspendedPrepares.contains(Self.canonicalRepositoryPath(root))
-        else {
-            invalidate(generation: generation)
-            readiness = .off(localized("model.exact.revoking"))
-            return
-        }
-        guard !checkoutStore.isUnderMaintenance else {
-            invalidate(generation: generation)
-            readiness = .off(localized("model.exact.maintenance"))
-            return
-        }
-        // A remote project's server runs on its host against the live
-        // capture; its commits have no checkout there.
-        let remote: (origin: RemoteOrigin, worktree: RemoteSnapshot)?
-        if let origin = RemoteOrigin(placeholder: root) {
-            guard revision == nil else {
-                invalidate(generation: generation)
-                markUnavailable(localized("model.exact.remote"))
-                return
-            }
-            guard let worktree = remoteWorktree,
-                  worktree.transport.remotePath == origin.path
-            else {
-                invalidate(generation: generation)
-                markUnavailable(localized("model.remote.disconnected"))
-                return
-            }
-            remote = (origin, worktree)
+        let refusal: Readiness? = if suspendedPrepares.contains(Self.canonicalRepositoryPath(root)) {
+            .off(localized("model.exact.revoking"))
+        } else if checkoutStore.isUnderMaintenance {
+            .off(localized("model.exact.maintenance"))
+        } else if remoteOrigin != nil, revision != nil {
+            .unavailable(localized("model.exact.remote"))
+        } else if remoteOrigin != nil, remoteCapture == nil {
+            .unavailable(localized("model.remote.disconnected"))
         } else {
-            remote = nil
+            nil
         }
-        let language = analysisProfile.language
-        let featureSelection = analysisProfile.featureSelection
-        let profilePrefix = profileRoot
         invalidate(generation: generation)
+        if let refusal {
+            readiness = refusal
+            return
+        }
+        let featureSelection = analysisProfile.featureSelection
         let currentEpoch = epoch
-        let verifyProfileMatches = verifyProfileMatches
-        let providerFactory = providerFactory
-        let snapshotFactory = snapshotFactory
-        let sandboxAvailable = sandboxAvailable
-        let checkoutStore = checkoutStore
-        let checkoutOwner = checkoutOwner
         prepareRoot = root
 
         let priorClose = closeTask
@@ -736,12 +567,9 @@ public final class ExactCoordinator {
         let unitName = analysisProfile.projectUnitName
         let coldStart = coldStartNextPrepare
         coldStartNextPrepare = false
-        prepareTask = Task { [weak self] in
+        prepareTask = Task { [weak self, providerFactory, snapshotFactory, sandboxAvailable, checkoutStore, checkoutOwner] in
             await priorClose?.value
-            guard let self else { return }
-            let currentEpoch = currentEpoch
-            let generation = generation
-            guard self.epoch == currentEpoch else { return }
+            guard let self, self.epoch == currentEpoch else { return }
             let (trustMode, trustedRepositories) = await self.queryTrust(root)
             guard self.epoch == currentEpoch,
                   self.expectedGeneration == generation,
@@ -754,7 +582,7 @@ public final class ExactCoordinator {
                 self.trustedPrepares[trustedPrepare] = Self.canonicalRepositoryPath(root)
             }
             defer { self.trustedPrepares[trustedPrepare] = nil }
-            guard trustMode != .safe || remote != nil || sandboxAvailable() else {
+            guard trustMode != .safe || remoteCapture != nil || sandboxAvailable() else {
                 self.readiness = .off(localized("model.exact.sandboxMissing"))
                 self.prepareTask = nil
                 return
@@ -763,12 +591,13 @@ public final class ExactCoordinator {
             // Decision 7: this prepare owns its root's slot; the other one
             // stays parked unless it serves another project, language,
             // unit, feature selection or trust mode.
+            func isSameUnit(_ parked: Active) -> Bool {
+                parked.workspaceRoot == root && parked.profilePrefix == profilePrefix && parked.unitName == unitName
+            }
             var retired: [any ExactSession] = []
             for (other, parked) in self.slots where other != slot
-                && !(parked.workspaceRoot == root
+                && !(isSameUnit(parked)
                     && parked.key.language == language
-                    && parked.profilePrefix == profilePrefix
-                    && parked.unitName == unitName
                     && parked.key.featureSelection == featureSelection
                     && parked.key.trustMode == trustMode)
             {
@@ -777,27 +606,23 @@ public final class ExactCoordinator {
                 retired.append(parked.session)
             }
             let candidate = self.slots.removeValue(forKey: slot)
+            let candidateFits = !coldStart && candidate.map(isSameUnit) == true
             self.standbySince[slot] = nil
             let takenEpoch = self.slotEpoch
             self.takenSessions = candidate.map { [$0.session] } ?? []
 
             do {
-                let prepared = try await Task.detached(priority: .utility) {
+                let next = try await Task.detached(priority: .utility) { [retired] in
                     for session in retired { session.close() }
-                    let snapshot: any Snapshot = if let remote {
-                        remote.worktree
-                    } else if let snapshotFactory {
-                        try snapshotFactory(root, revision)
-                    } else {
-                        try makeSnapshot(root: root, revision: revision)
-                    }
+                    let snapshot: any Snapshot = try remoteCapture
+                        ?? snapshotFactory?(root, revision)
+                        ?? makeSnapshot(root: root, revision: revision)
                     let commit = snapshot as? CommitSnapshot
                     // Both modes answer Pyright the workspace unit's
                     // interpreter; links exist only in a commit checkout.
+                    let workspaceUnit = profileRootURL(workspaceRoot: root, prefix: profilePrefix)
                     let pythonPath = language == .python
-                        ? DependencyBorrowing.pythonInterpreter(
-                            unitRoot: profileRootURL(workspaceRoot: root, prefix: profilePrefix)
-                        )
+                        ? DependencyBorrowing.pythonInterpreter(unitRoot: workspaceUnit)
                         : nil
                     let links = DependencyBorrowing.links(
                         language: language,
@@ -805,49 +630,29 @@ public final class ExactCoordinator {
                         workspaceRoot: root,
                         unitPrefix: profilePrefix
                     )
-                    var dependencyRoots = Array(links.values)
-                    if let pythonPath {
-                        dependencyRoots.append(
-                            pythonPath.deletingLastPathComponent().deletingLastPathComponent()
-                        )
-                    }
                     let profile = try ExactProfileKey(
                         snapshot: snapshot,
                         language: language,
                         featureSelection: featureSelection,
                         pathPrefix: profilePrefix
                     )
-                    if verifyProfileMatches {
-                        try validateProfile(
-                            profile,
-                            matches: analysisProfile,
-                            language: language
-                        )
-                    }
-                    let providerSnapshot = ProfileSnapshot(
-                        snapshot,
-                        prefix: profilePrefix
-                    ) ?? snapshot
-                    var worktreeSourceIdentity = ""
-                    if commit == nil {
-                        var sourceBytes: [UInt8] = []
-                        for file in snapshot.listFiles().sorted(by: { $0.path < $1.path }) {
-                            sourceBytes += file.path.utf8
-                            sourceBytes.append(0)
-                            sourceBytes.append(file.contentID.algorithm)
-                            sourceBytes += file.contentID.bytes
+                    // rust-analyzer takes in Cargo.toml changes itself.
+                    guard profile.featureSelection == analysisProfile.featureSelection,
+                          language == .rust
+                              || profile.configFingerprint == analysisProfile.configFingerprint
+                              && profile.environmentFingerprint == analysisProfile.environmentFingerprint
+                    else { throw ExactProfileOutdated() }
+                    let providerSnapshot = ProfileSnapshot(snapshot, prefix: profilePrefix) ?? snapshot
+                    let worktreeSourceIdentity = commit != nil ? "" : ContentID.sha256(
+                        of: snapshot.listFiles().sorted { $0.path < $1.path }.flatMap { file in
+                            file.path.utf8 + [0, file.contentID.algorithm] + file.contentID.bytes
                         }
-                        worktreeSourceIdentity = ContentID.sha256(of: sourceBytes)
-                            .bytes.map { String(format: "%02x", $0) }.joined()
-                    }
+                    ).bytes.map { String(format: "%02x", $0) }.joined()
                     let prepareIdentity = UUID().uuidString
-                    func reuseKey(
-                        versionIdentity: String,
-                        toolVersion: String,
-                        borrowedFromWorkspace: Bool = false
-                    ) -> ExactOverlay.ReuseKey {
+                    func reuseKey(toolVersion: String, borrowedFromWorkspace: Bool = false) -> ExactOverlay.ReuseKey {
                         ExactOverlay.ReuseKey(
-                            versionIdentity: versionIdentity,
+                            versionIdentity: commit?.commitOID.hex
+                                ?? "worktree:" + workspaceUnit.resolvingSymlinksInPath().path,
                             sourceIdentity: commit == nil
                                 ? worktreeSourceIdentity
                                 : (borrowedFromWorkspace ? prepareIdentity : ""),
@@ -860,33 +665,19 @@ public final class ExactCoordinator {
                             toolVersion: toolVersion
                         )
                     }
-                    let worktreeIdentity = "worktree:" + profileRootURL(
-                        workspaceRoot: root,
-                        prefix: profilePrefix
-                    ).resolvingSymlinksInPath().path
-                    let versionIdentity = commit?.commitOID.hex
-                        ?? worktreeIdentity
 
                     // Decision 6. The slot's provider is reused, so its tool
                     // version is the one the key compares.
-                    var warm: Active?
-                    if let candidate {
-                        let key = reuseKey(
-                            versionIdentity: versionIdentity,
-                            toolVersion: candidate.provider.toolVersion
+                    var warm = candidate
+                    if let candidate, !candidateFits
+                        || (candidate.checkoutRoot != nil) != (commit != nil)
+                        || candidate.dependencies.pythonPath != pythonPath
+                        || !candidate.key.allowsWarmSwitch(
+                            to: reuseKey(toolVersion: candidate.provider.toolVersion)
                         )
-                        if !coldStart,
-                           candidate.workspaceRoot == root,
-                           candidate.profilePrefix == profilePrefix,
-                           candidate.unitName == unitName,
-                           (candidate.checkoutRoot != nil) == (commit != nil),
-                           candidate.dependencies.pythonPath == pythonPath,
-                           candidate.key.allowsWarmSwitch(to: key)
-                        {
-                            warm = candidate
-                        } else {
-                            candidate.session.close()
-                        }
+                    {
+                        candidate.session.close()
+                        warm = nil
                     }
 
                     // The window's own checkout follows the commit; only a
@@ -894,7 +685,7 @@ public final class ExactCoordinator {
                     let checkout = try commit.map { _ in
                         try checkoutStore.root(owner: checkoutOwner, source: root)
                     }
-                    let checkOut: () throws -> Void = {
+                    func checkOut() throws {
                         if let checkout, let commit {
                             try checkout.checkout(commit: commit.commitOID, links: links)
                         }
@@ -909,19 +700,17 @@ public final class ExactCoordinator {
                             } ?? false
                         )
                     }
-                    let providerRoot = profileRootURL(
-                        workspaceRoot: checkout?.url ?? root,
-                        prefix: profilePrefix
-                    )
                     func active(
                         provider: any ExactProvider,
                         session: any ExactSession,
-                        key: ExactOverlay.ReuseKey,
                         dependencies: DependencyContext
-                    ) -> Prepared {
-                        Prepared(dependencyRoots: dependencyRoots, active: Active(
+                    ) -> Active {
+                        Active(
                             generation: generation,
-                            key: key,
+                            key: reuseKey(
+                                toolVersion: provider.toolVersion,
+                                borrowedFromWorkspace: dependencies.borrowedFromWorkspace
+                            ),
                             provider: provider,
                             session: session,
                             providerSnapshot: providerSnapshot,
@@ -933,57 +722,52 @@ public final class ExactCoordinator {
                             slot: slot,
                             snapshot: snapshot,
                             unitName: unitName,
-                            dependencies: dependencies
-                        ))
+                            dependencies: dependencies,
+                            dependencyRoots: links.values + (pythonPath.map {
+                                [$0.deletingLastPathComponent().deletingLastPathComponent()]
+                            } ?? [])
+                        )
                     }
 
                     if let warm {
-                        do {
-                            try warm.session.switchSnapshot(
-                                to: providerSnapshot,
-                                profile: profile,
-                                changes: ExactFileChange.changes(
-                                    from: warm.snapshot,
-                                    to: snapshot,
-                                    under: warm.serverDirectory
-                                ),
-                                configChanged: warm.profile.configFingerprint
-                                    != profile.configFingerprint,
-                                prepareFiles: checkOut
+                        // A failed checkout or confirmation leaves the
+                        // session unavailable; a fresh one replaces it. The
+                        // provider labels borrowed dependencies at start; a
+                        // commit that starts or stops borrowing needs a new
+                        // one too.
+                        let switched: Void? = try? warm.session.switchSnapshot(
+                            to: providerSnapshot,
+                            profile: profile,
+                            changes: ExactFileChange.changes(
+                                from: warm.snapshot,
+                                to: snapshot,
+                                under: warm.serverDirectory
+                            ),
+                            configChanged: warm.profile.configFingerprint != profile.configFingerprint,
+                            prepareFiles: checkOut
+                        )
+                        if switched != nil, dependencies() == warm.dependencies {
+                            return active(
+                                provider: warm.provider, session: warm.session, dependencies: warm.dependencies
                             )
-                            // The provider labels borrowed dependencies at
-                            // start; a commit that starts or stops
-                            // borrowing needs a new one.
-                            if dependencies() == warm.dependencies {
-                                return active(
-                                    provider: warm.provider,
-                                    session: warm.session,
-                                    key: reuseKey(
-                                        versionIdentity: versionIdentity,
-                                        toolVersion: warm.provider.toolVersion,
-                                        borrowedFromWorkspace: warm.dependencies.borrowedFromWorkspace
-                                    ),
-                                    dependencies: warm.dependencies
-                                )
-                            }
-                            warm.session.close()
-                        } catch {
-                            // Checkout or confirmation failed: the session
-                            // is unavailable; a fresh one replaces it.
-                            warm.session.close()
                         }
+                        warm.session.close()
                     }
 
                     try checkOut()
-                    let provider: any ExactProvider = if let remote {
+                    let provider: any ExactProvider = if let remoteCapture {
                         try RemoteExactProvider(
                             language: language,
-                            connection: RemoteExactConnection(remote.worktree.transport),
+                            connection: RemoteExactConnection(remoteCapture.transport),
                             projectRoot: root,
                             unitPrefix: profilePrefix
                         )
                     } else {
-                        try providerFactory(providerRoot, language, dependencies())
+                        try providerFactory(
+                            profileRootURL(workspaceRoot: checkout?.url ?? root, prefix: profilePrefix),
+                            language,
+                            dependencies()
+                        )
                     }
                     guard provider.language == language else {
                         throw ExactError.unavailable(
@@ -997,26 +781,15 @@ public final class ExactCoordinator {
                         profile: profile,
                         trustMode: trustMode
                     )
-                    return active(
-                        provider: provider,
-                        session: session,
-                        key: reuseKey(
-                            versionIdentity: versionIdentity,
-                            toolVersion: provider.toolVersion,
-                            borrowedFromWorkspace: dependencies().borrowedFromWorkspace
-                        ),
-                        dependencies: dependencies()
-                    )
+                    return active(provider: provider, session: session, dependencies: dependencies())
                 }.value
                 self.takenSessions = []
                 guard self.slotEpoch == takenEpoch else {
                     // Every slot closed meanwhile (trust, close, clearing).
-                    await Task.detached {
-                        prepared.active.session.close()
-                    }.value
+                    await Task.detached { next.session.close() }.value
                     return
                 }
-                self.slots[slot] = prepared.active
+                self.slots[slot] = next
                 guard self.epoch == currentEpoch,
                       self.expectedGeneration == generation,
                       !Task.isCancelled
@@ -1026,13 +799,11 @@ public final class ExactCoordinator {
                     self.park(slot)
                     return
                 }
-                self.activate(prepared.active)
-                self.dependencyRoots = prepared.dependencyRoots
+                self.activate(next)
                 self.profileOutdatedNotified = false
             } catch {
                 self.takenSessions = []
-                if let candidate {
-                    let session = candidate.session
+                if let session = candidate?.session {
                     await Task.detached(priority: .utility) { session.close() }.value
                 }
                 if error is CancellationError { return }
@@ -1047,8 +818,8 @@ public final class ExactCoordinator {
                     }
                     return
                 }
-                self.readiness = if let remote {
-                    .unavailable(remoteExactFailureReason(error, host: remote.origin.host))
+                self.readiness = if let remoteOrigin {
+                    .unavailable(remoteExactFailureReason(error, host: remoteOrigin.host))
                 } else if trustMode == .safe && isSandboxUnavailable(error) {
                     .off(localizedFormat("model.exact.safeDisabled", exactFailureReason(error)))
                 } else {
@@ -1068,32 +839,40 @@ public final class ExactCoordinator {
         slots[next.slot] = next
         standbySince[next.slot] = nil
         for other in slots.keys where other != next.slot { park(other) }
-        observeEnvironment(from: next)
+        observe(next)
         analysisEnvironment = next.session.attribution.environment
-        switch next.session.readiness {
-        case .unavailable(let reason):
-            readiness = .unavailable(reason)
-        case .closed:
-            readiness = .unavailable(localized("model.exact.closed"))
-        case .preparing:
-            // A cold-started server still loading; `onReady` ends it.
-            readiness = .preparing
-        case .ready:
-            readiness = .ready
+        readiness = switch next.session.readiness {
+        case .unavailable(let reason): .unavailable(reason)
+        case .closed: .unavailable(localized("model.exact.closed"))
+        // A cold-started server still loading; `onReady` ends it.
+        case .preparing: .preparing
+        case .ready: .ready
         }
-        observeReady(from: next)
     }
 
-    private func observeReady(from source: Active) {
-        let sessionID = ObjectIdentifier(source.session)
+    private func observe(_ source: Active) {
+        let session = ObjectIdentifier(source.session)
+        let generation = source.generation
+        source.session.onEnvironmentChange = { [weak self] environment in
+            self?.whileActive(session, generation) { $0.analysisEnvironment = environment }
+        }
         source.session.onReady = { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.readiness == .preparing,
-                      let active = self.active,
-                      ObjectIdentifier(active.session) == sessionID
-                else { return }
-                self.readiness = .ready
-            }
+            self?.whileActive(session, generation) { if $0.readiness == .preparing { $0.readiness = .ready } }
+        }
+    }
+
+    /// Takes in what a session reports, unless another answers by then.
+    nonisolated private func whileActive(
+        _ session: ObjectIdentifier,
+        _ generation: UInt64,
+        _ change: @escaping @MainActor (ExactCoordinator) -> Void
+    ) {
+        Task { @MainActor [weak self] in
+            guard let self, expectedGeneration == generation,
+                  let active, active.generation == generation,
+                  ObjectIdentifier(active.session) == session
+            else { return }
+            change(self)
         }
     }
 
@@ -1210,53 +989,21 @@ public final class ExactCoordinator {
     /// runs for `repositoryURL`. Safe to call for unrelated roots.
     public func stopWorkspaces(rootedAt repositoryURL: URL) async {
         let target = Self.canonicalRepositoryPath(repositoryURL)
-        let affectsSession = slots.values.contains {
-            Self.canonicalRepositoryPath($0.workspaceRoot) == target
+        func runsTarget() -> Bool {
+            slots.values.contains { Self.canonicalRepositoryPath($0.workspaceRoot) == target }
         }
-        let affectsPrepare = prepareRoot.map {
-            Self.canonicalRepositoryPath($0) == target
-        } ?? false
-        let hasPendingClose = !takenSessions.isEmpty
-            || closeTask != nil
-            || !restartTasks.isEmpty
-        guard affectsSession || affectsPrepare || hasPendingClose else { return }
-        if affectsSession || affectsPrepare || !takenSessions.isEmpty {
-            let stoppedGeneration = expectedGeneration
-            invalidate(generation: stoppedGeneration)
-            let pendingRestarts = Array(restartTasks.values)
-            for task in pendingRestarts { task.cancel() }
-            closeAllSessions()
-            await closeTask?.value
-            for task in pendingRestarts { await task.value }
-            readiness = .off(localized("model.exact.revoked"))
-        } else {
+        if !runsTarget(), takenSessions.isEmpty, prepareRoot.map(Self.canonicalRepositoryPath) != target {
+            // Whatever is still closing or restarting may be the target's.
+            guard closeTask != nil || !restartTasks.isEmpty else { return }
             slotEpoch &+= 1
-            let pendingClose = closeTask
-            let pendingRestarts = Array(restartTasks.values)
-            for task in pendingRestarts { task.cancel() }
-            await pendingClose?.value
-            for task in pendingRestarts { await task.value }
-            if slots.values.contains(where: {
-                Self.canonicalRepositoryPath($0.workspaceRoot) == target
-            }) {
-                let stoppedGeneration = expectedGeneration
-                invalidate(generation: stoppedGeneration)
-                closeAllSessions()
-                await closeTask?.value
-                readiness = .off(localized("model.exact.revoked"))
-            }
+            let restarts = cancelRestarts()
+            await closeTask?.value
+            for task in restarts { await task.value }
+            guard runsTarget() else { return }
         }
-    }
-
-    /// Adds closing both slots to the close chain.
-    private func closeAllSessions() {
-        let sessions = takeAllSessions()
-        guard !sessions.isEmpty else { return }
-        let previousClose = closeTask
-        closeTask = Task.detached(priority: .utility) {
-            await previousClose?.value
-            for session in sessions { session.close() }
-        }
+        closeLater(stopEverything())
+        await closeTask?.value
+        readiness = .off(localized("model.exact.revoked"))
     }
 
     nonisolated private static func canonicalRepositoryPath(
@@ -1265,9 +1012,6 @@ public final class ExactCoordinator {
         url.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    /// Stops and awaits every prepare/session this coordinator runs,
-    /// regardless of project, and deletes its checkout directory — used by
-    /// the app-level clear (§8.4).
     /// Deletes the open remote project's cache directory on its host
     /// (stopping any server still there); nothing for a local project.
     public func removeRemoteCache() async throws {
@@ -1277,19 +1021,16 @@ public final class ExactCoordinator {
         }.value
     }
 
+    /// Stops and awaits every prepare/session this coordinator runs,
+    /// regardless of project, and deletes its checkout directory — used by
+    /// the app-level clear (§8.4).
     public func stopAllWorkForCacheClear() async {
-        let stoppedGeneration = expectedGeneration
-        invalidate(generation: stoppedGeneration)
-        let pendingRestarts = Array(restartTasks.values)
-        for task in pendingRestarts { task.cancel() }
-        closeAllSessions()
-        await closeTask?.value
-        for task in pendingRestarts { await task.value }
-        let checkoutStore = checkoutStore
-        let checkoutOwner = checkoutOwner
-        await Task.detached(priority: .utility) {
+        let close = stopEverything()
+        closeLater { [checkoutStore, checkoutOwner] in
+            await close()
             try? checkoutStore.release(owner: checkoutOwner)
-        }.value
+        }
+        await closeTask?.value
         readiness = .off(localized("model.exact.cacheCleared"))
     }
 
@@ -1302,26 +1043,11 @@ public final class ExactCoordinator {
     public func clearCheckouts() async throws {
         checkoutStore.beginMaintenance()
         defer { checkoutStore.endMaintenance() }
-        epoch &+= 1
-        let previousClose = closeTask
-        let previousPrepare = prepareTask
-        let pendingRestarts = Array(restartTasks.values)
-        prepareTask?.cancel()
-        prepareTask = nil
-        prepareRoot = nil
-        for task in pendingRestarts { task.cancel() }
-        let sessions = takeAllSessions()
-        active = nil
+        let close = stopEverything()
         readiness = .off(localized("model.exact.cacheCleared"))
-        analysisEnvironment = nil
-        trustMode = nil
-        let checkoutStore = checkoutStore
-        let checkoutOwner = checkoutOwner
-        let clearOp = Task.detached(priority: .utility) {
-            await previousClose?.value
-            await previousPrepare?.value
-            for task in pendingRestarts { await task.value }
-            for session in sessions { session.close() }
+        let clearOp = Task.detached(priority: .utility) { [closeTask, checkoutStore, checkoutOwner] in
+            await closeTask?.value
+            await close()
             try checkoutStore.release(owner: checkoutOwner)
             try checkoutStore.removeAll()
         }
@@ -1331,9 +1057,6 @@ public final class ExactCoordinator {
         try await clearOp.value
     }
 
-    /// True for a file under a workspace directory the active analysis
-    /// borrows dependencies from: it is read from disk, never from the
-    /// project snapshot, although it lies under the project root.
     /// A remote server that could not come back after its link was lost
     /// says so, not what the dead pipe reported.
     private func restartFailureText(_ key: String, _ error: Error) -> String {
@@ -1343,16 +1066,19 @@ public final class ExactCoordinator {
         return localizedFormat(key, exactFailureReason(error))
     }
 
+    /// True for a file under a workspace directory the active analysis
+    /// borrows dependencies from: it is read from disk, never from the
+    /// project snapshot, although it lies under the project root.
     public func isDependencyFile(_ file: URL) -> Bool {
         let components = file.standardizedFileURL.pathComponents
         let remote = (active?.provider as? RemoteExactProvider)?.projectDependencyDirectories ?? []
-        return (dependencyRoots + remote).contains {
+        return ((active?.dependencyRoots ?? []) + remote).contains {
             components.starts(with: $0.standardizedFileURL.pathComponents)
         }
     }
 
     func isTrusted(_ repositoryURL: URL) -> Bool {
-        let path = repositoryURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let path = Self.canonicalRepositoryPath(repositoryURL)
         return trustedRepositories.contains { $0.path == path }
     }
 
@@ -1398,17 +1124,9 @@ public final class ExactCoordinator {
         batch: ExactRequestBatch = ExactRequestBatch()
     ) async -> TypeDefinitionResult? {
         let (source, refusal) = await admit(generation: generation, batch: batch)
-        var result = refusal
-        if let source {
-            guard source.session.negotiatedCapabilities.contains(.typeDefinition) else { return .unsupported }
-            result = await targets(ofType: true, file: file, byteOffset: Int(byteOffset), from: source, batch: batch)
-        }
-        return switch result {
-        case .completed(let entries): .completed(entries)
-        case .cancelled: .cancelled
-        case .unavailable(let reason): .unavailable(reason)
-        case nil: nil
-        }
+        guard let source else { return refusal }
+        guard source.session.negotiatedCapabilities.contains(.typeDefinition) else { return .unsupported }
+        return await targets(ofType: true, file: file, byteOffset: Int(byteOffset), from: source, batch: batch)
     }
 
     private func targets(
@@ -1421,10 +1139,9 @@ public final class ExactCoordinator {
         guard let requestFile = providerRelativeRequestPath(file: file, source: source) else {
             return .completed([])
         }
-        let cached = ofType
-            ? overlay.typeDefinition(for: source.key, file: file, byteOffset: byteOffset)
-            : overlay.definition(for: source.key, file: file, byteOffset: byteOffset)
-        if let cached { return .completed(cached) }
+        if let cached = overlay.definition(for: source.key, file: file, byteOffset: byteOffset, ofType: ofType) {
+            return .completed(cached)
+        }
         return await asking(
             source, batch: batch, restarts: !ofType, cancelled: .cancelled, failed: { .unavailable($0) }
         ) { source in
@@ -1450,7 +1167,7 @@ public final class ExactCoordinator {
             return switch refusal {
             case .unavailable(let reason): .unavailable(reason)
             case .cancelled: .cancelled
-            case .completed, nil: nil
+            case .completed, .unsupported, nil: nil
             }
         }
         guard source.session.negotiatedCapabilities.contains(.hover) else { return .unsupported }
@@ -1491,7 +1208,7 @@ public final class ExactCoordinator {
         else { return nil }
         return await asking(source, batch: batch, cancelled: nil, failed: { _ in nil }) { source in
             let result = try await self.requestRelations(
-                session: source.session,
+                source,
                 file: requestFile,
                 byteOffset: Int(byteOffset),
                 item: item,
@@ -1570,11 +1287,7 @@ public final class ExactCoordinator {
             var restarted = previous
             restarted.session = newSession
             self.activate(restarted)
-            let previousClose = self.closeTask
-            self.closeTask = Task.detached(priority: .utility) {
-                await previousClose?.value
-                previous.session.close()
-            }
+            self.closeLater { previous.session.close() }
             return restarted
         }
         restartTasks[restartID] = Task { _ = try? await restartTask.value }
@@ -1583,14 +1296,22 @@ public final class ExactCoordinator {
     }
 
     private func requestRelations(
-        session: any ExactSession,
+        _ source: Active,
         file: String,
         byteOffset: Int,
         item: ExactCallHierarchyItem?,
         direction: RelationTreeModel.Direction,
         batch: ExactRequestBatch
-    ) async throws -> RawRelationQueryResult {
-        try await Task.detached(priority: .userInitiated) {
+    ) async throws -> RelationQueryResult {
+        let session = source.session
+        let origin = origin(of: source)
+        return try await Task.detached(priority: .userInitiated) {
+            func answer(_ relations: [Relation]) -> RelationQueryResult {
+                .relations(relations, origin: origin, attribution: session.attribution)
+            }
+            func located(_ locations: [ExactLocation]?) -> RelationQueryResult {
+                answer((locations ?? []).map { Relation(name: nil, location: $0, item: nil, callSites: []) })
+            }
             let needed: ExactCapabilities = switch direction {
             case .references: .references
             case .implementations: .implementations
@@ -1599,21 +1320,23 @@ public final class ExactCoordinator {
             guard session.negotiatedCapabilities.contains(needed) else { return .unsupported }
             switch direction {
             case .references:
-                return .locations(try session.references(
+                return located(try session.references(
                     file: file, byteOffset: byteOffset, includeDeclaration: false, batch: batch
-                ) ?? [])
+                ))
             case .implementations:
-                return .locations(try session.implementations(
-                    file: file, byteOffset: byteOffset, batch: batch
-                ) ?? [])
+                return located(try session.implementations(file: file, byteOffset: byteOffset, batch: batch))
             case .callers, .calls:
                 let items = try item.map { [$0] }
                     ?? session.prepareCallHierarchy(file: file, byteOffset: byteOffset, batch: batch)
                 guard let items, !items.isEmpty else { return .notApplicable }
-                return .calls(try items.flatMap { item in
+                return answer(try items.flatMap { item in
                     try (direction == .callers
                         ? session.incomingCalls(item: item, batch: batch)
                         : session.outgoingCalls(item: item, batch: batch)) ?? []
+                }.map {
+                    Relation(
+                        name: $0.item.name, location: $0.item.selectionRange, item: $0.item, callSites: $0.callSites
+                    )
                 })
             }
         }.value
@@ -1650,22 +1373,19 @@ public final class ExactCoordinator {
                 location: location, attribution: source.session.attribution, origin: origin(of: source)
             )
         }
-        if ofType {
-            overlay.storeTypeDefinition(entries, for: source.key, file: file, byteOffset: byteOffset)
-        } else {
-            overlay.store(entries, for: source.key, file: file, byteOffset: byteOffset)
-        }
+        overlay.store(entries, for: source.key, file: file, byteOffset: byteOffset, ofType: ofType)
         return .completed(entries)
     }
 
     private func publish(
-        _ result: RawRelationQueryResult,
+        _ result: RelationQueryResult,
         from source: Active
     ) -> RelationQueryResult? {
         guard isCurrent(source) else { return nil }
         readiness = .ready
         analysisEnvironment = analysisEnvironment
             ?? source.session.attribution.environment
+        guard case let .relations(found, origin, attribution) = result else { return result }
         var foreignDropped = false
         func admissible(_ location: ExactLocation) -> ExactLocation? {
             guard let location = providerAdmissibleLocation(location: location, source: source) else { return nil }
@@ -1675,52 +1395,21 @@ public final class ExactCoordinator {
             }
             return location
         }
-        let relations: [Relation]
-        switch result {
-        case .unsupported:
-            return .unsupported
-        case .notApplicable:
-            return .notApplicable
-        case .calls(let calls):
-            relations = calls.compactMap { raw in
-                admissible(raw.item.selectionRange).map {
-                    Relation(
-                        name: raw.item.name, location: $0, item: raw.item,
-                        callSites: raw.callSites.compactMap(admissible)
-                    )
-                }
-            }
-        case .locations(let locations):
-            relations = locations.compactMap(admissible).map {
-                Relation(name: nil, location: $0, item: nil, callSites: [])
+        let relations = found.compactMap { relation in
+            admissible(relation.location).map {
+                Relation(
+                    name: relation.name, location: $0, item: relation.item,
+                    callSites: relation.callSites.compactMap(admissible)
+                )
             }
         }
-        return foreignDropped
-            ? .unsupported
-            : .relations(relations, origin: origin(of: source), attribution: source.session.attribution)
-    }
-
-    private func observeEnvironment(from source: Active) {
-        let generation = source.generation
-        let sessionID = ObjectIdentifier(source.session)
-        source.session.onEnvironmentChange = { [weak self] environment in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.expectedGeneration == generation,
-                      let active = self.active,
-                      active.generation == generation,
-                      ObjectIdentifier(active.session) == sessionID
-                else { return }
-                self.analysisEnvironment = environment
-            }
-        }
+        return foreignDropped ? .unsupported : .relations(relations, origin: origin, attribution: attribution)
     }
 
     private func providerRelativeRequestPath(
         file: String,
         source: Active
     ) -> String? {
-        guard !file.hasPrefix("/") else { return nil }
         guard safeRelativeComponents(file) else { return nil }
         guard !source.profilePrefix.isEmpty else { return file }
         return file.hasPrefix("\(source.profilePrefix)/")
@@ -1732,44 +1421,23 @@ public final class ExactCoordinator {
         location: ExactLocation,
         source: Active
     ) -> ExactLocation? {
-        let file: String
-        if location.file.hasPrefix("/") {
+        let prefix = source.profilePrefix
+        func isInUnit(_ path: String) -> Bool { prefix.isEmpty || path.hasPrefix("\(prefix)/") }
+        var file = location.file
+        if exactLocationIsInDependency(file) {
             // A path under the checkout or workspace is a project file only
             // when the snapshot holds it; anything else there (a borrowed
             // `node_modules`, the venv) stays an absolute dependency path.
-            let snapshot = (source.providerSnapshot as? ProfileSnapshot)?.wrapped
-                ?? source.providerSnapshot
-            var mappedUnderWorkspace: String?
-            let roots = [
-                source.checkoutRoot,
-                source.workspaceRoot,
-            ].compactMap { $0 }
-            for root in roots {
-                if let path = snapshotPath(
-                    for: URL(fileURLWithPath: location.file),
-                    under: root
-                ), (try? snapshot.readBytes(path: path)) != nil {
-                    mappedUnderWorkspace = path
-                    break
-                }
-            }
-            if let path = mappedUnderWorkspace {
-                guard source.profilePrefix.isEmpty
-                    || path.hasPrefix("\(source.profilePrefix)/")
-                else {
-                    return nil
-                }
+            let path = [source.checkoutRoot, source.workspaceRoot].lazy
+                .compactMap { $0.flatMap { snapshotPath(for: URL(fileURLWithPath: location.file), under: $0) } }
+                .first { (try? source.snapshot.readBytes(path: $0)) != nil }
+            if let path {
+                guard isInUnit(path) else { return nil }
                 file = path
-            } else {
-                file = location.file
             }
         } else {
-            guard safeRelativeComponents(location.file) else { return nil }
-            let prefix = source.profilePrefix
-            file = !prefix.isEmpty
-                && location.file.hasPrefix("\(prefix)/")
-                ? location.file
-                : prefix.isEmpty ? location.file : "\(prefix)/\(location.file)"
+            guard safeRelativeComponents(file) else { return nil }
+            if !isInUnit(file) { file = "\(prefix)/\(file)" }
         }
         return ExactLocation(
             file: file,
@@ -1777,15 +1445,6 @@ public final class ExactCoordinator {
             line: location.line,
             column: location.column
         )
-    }
-
-    private func safeRelativeComponents(
-        _ file: String
-    ) -> Bool {
-        !file.split(
-            separator: "/",
-            omittingEmptySubsequences: false
-        ).contains { $0 == "." || $0 == ".." || $0.isEmpty }
     }
 
     private func isCurrent(_ candidate: Active) -> Bool {
@@ -1828,39 +1487,25 @@ private func validateExactLanguage(_ language: LanguageID) throws {
     }
 }
 
-private func exactProfilePrefix(_ profileRoot: String) throws -> String {
-    guard !profileRoot.isEmpty, profileRoot != "." else { return "" }
-    let components = profileRoot.split(
-        separator: "/",
-        omittingEmptySubsequences: false
-    )
-    guard !profileRoot.hasPrefix("/"),
-          !components.isEmpty,
-          components.allSatisfy({
-              $0 != "." && $0 != ".." && !$0.isEmpty
-          })
-    else { throw ExactError.invalidPath(profileRoot) }
-    return components.joined(separator: "/")
+/// A project-relative path without empty, `.` or `..` components.
+private func safeRelativeComponents(_ file: String) -> Bool {
+    !file.split(separator: "/", omittingEmptySubsequences: false)
+        .contains { $0 == "." || $0 == ".." || $0.isEmpty }
 }
 
 private func profileRootURL(
     workspaceRoot: URL,
     prefix: String
 ) -> URL {
-    guard !prefix.isEmpty else { return workspaceRoot }
-    return prefix.split(separator: "/").reduce(workspaceRoot) {
-        $0.appendingPathComponent(String($1))
-    }
+    prefix.isEmpty ? workspaceRoot : workspaceRoot.appendingPathComponent(prefix)
 }
 
 /// The snapshot-relative path of a file under `root`, or nil when the file
-/// lies outside it.
+/// lies outside it; empty for `root` itself.
 private func snapshotPath(for file: URL, under root: URL) -> String? {
     let rootComponents = root.standardizedFileURL.pathComponents
     let components = file.standardizedFileURL.pathComponents
-    guard components.starts(with: rootComponents),
-          components.count > rootComponents.count
-    else { return nil }
+    guard components.starts(with: rootComponents) else { return nil }
     return components.dropFirst(rootComponents.count).joined(separator: "/")
 }
 
@@ -1891,36 +1536,6 @@ private func supportedTarget(
     exactLocationIsInDependency(file)
         ? dependencyFileLanguageMode(path: file, languages: [language]) != nil
         : LanguageMode.classify(path: file, language: language) != nil
-}
-
-private func validateProfile(
-    _ profile: ExactProfileKey,
-    matches analysisProfile: AnalysisProfile,
-    language: LanguageID
-) throws {
-    guard profile.language == language else {
-        throw ExactError.unavailable(
-            "exact profile language does not match analysis profile"
-        )
-    }
-    let matches: Bool
-    switch language {
-    case .python:
-        matches = profile.configFingerprint == analysisProfile.configFingerprint
-            && profile.environmentFingerprint
-                == analysisProfile.environmentFingerprint
-            && profile.featureSelection == analysisProfile.featureSelection
-    case .rust:
-        matches = profile.featureSelection == analysisProfile.featureSelection
-    case .typescript, .go:
-        matches = profile.configFingerprint == analysisProfile.configFingerprint
-            && profile.environmentFingerprint
-                == analysisProfile.environmentFingerprint
-            && profile.featureSelection == analysisProfile.featureSelection
-    case .javascript, .swift:
-        matches = false
-    }
-    guard matches else { throw ExactProfileOutdated() }
 }
 
 /// The build configuration (Cargo.toml, pyproject.toml, tsconfig.json,

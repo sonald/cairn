@@ -28,13 +28,8 @@ public final class ContextWindowModel {
                 dispatch: DispatchKind,
                 provenance: ResolutionProvenance
             )
-            case exact(ExactAttribution, origin: ExactOrigin, language: LanguageID)
-            case dependencyExact(
-                crate: String,
-                ExactAttribution,
-                origin: ExactOrigin,
-                language: LanguageID
-            )
+            /// `dependency` names the package an external answer lies in.
+            case exact(ExactAttribution, origin: ExactOrigin, language: LanguageID, dependency: String? = nil)
         }
 
         public let symbol: SymbolOccurrenceID?
@@ -42,56 +37,17 @@ public final class ContextWindowModel {
         public let line: UInt32
         public let column: UInt32
         public let excerpt: String
-        public let bindingKind: String?
+        public var bindingKind: String?
         public let targetByteOffset: UInt32
-        public let basis: Basis
+        public fileprivate(set) var basis: Basis
         /// The local answer is an import binding: the index did not resolve
         /// past the import to a declaration.
-        public let isImportBinding: Bool
+        public var isImportBinding = false
 
-        public init(
-            symbol: SymbolOccurrenceID?,
-            path: String,
-            line: UInt32,
-            column: UInt32,
-            excerpt: String,
-            bindingKind: String?,
-            targetByteOffset: UInt32,
-            basis: Basis,
-            isImportBinding: Bool = false
-        ) {
-            self.symbol = symbol
-            self.path = path
-            self.line = line
-            self.column = column
-            self.excerpt = excerpt
-            self.bindingKind = bindingKind
-            self.targetByteOffset = targetByteOffset
-            self.basis = basis
-            self.isImportBinding = isImportBinding
-        }
-
-        func withCertainty(_ certainty: Certainty) -> Candidate {
-            Candidate(
-                symbol: symbol,
-                path: path,
-                line: line,
-                column: column,
-                excerpt: excerpt,
-                bindingKind: bindingKind,
-                targetByteOffset: targetByteOffset,
-                basis: .resolved(
-                    certainty: certainty,
-                    dispatch: resolutionDispatch ?? .direct,
-                    provenance: provenance
-                ),
-                isImportBinding: isImportBinding
-            )
-        }
-
-        var resolutionDispatch: DispatchKind? {
-            if case let .resolved(_, dispatch, _) = basis { return dispatch }
-            return nil
+        func with(_ basis: Basis) -> Candidate {
+            var copy = self
+            copy.basis = basis
+            return copy
         }
 
         public var certainty: Certainty {
@@ -105,44 +61,30 @@ public final class ContextWindowModel {
         }
 
         public var exactAttribution: ExactAttribution? {
-            switch basis {
-            case .resolved: nil
-            case let .exact(attribution, _, _), let .dependencyExact(_, attribution, _, _): attribution
-            }
+            if case let .exact(attribution, _, _, _) = basis { return attribution }
+            return nil
         }
 
         public var exactOrigin: ExactOrigin? {
-            switch basis {
-            case .resolved: nil
-            case let .exact(_, origin, _), let .dependencyExact(_, _, origin, _): origin
-            }
+            if case let .exact(_, origin, _, _) = basis { return origin }
+            return nil
         }
 
         public var label: String {
             switch basis {
             case let .resolved(certainty, dispatch, _):
                 "\(resolutionCertaintyLabel(certainty))·\(resolutionDispatchLabel(dispatch))"
-            case .exact:
+            case .exact(_, _, _, nil):
                 localized("model.context.exactDirect")
-            case .dependencyExact:
+            case .exact:
                 localized("model.context.external")
             }
         }
 
         public var provenanceBadge: String {
-            switch basis {
-            case .resolved:
-                label
-            case let .exact(attribution, origin, language):
-                exactProvenanceBadge(label, attribution: attribution, origin: origin, language: language)
-            case let .dependencyExact(crate, attribution, origin, language):
-                "\(label) · \(crate) · " + exactProvenanceBadge(
-                    localized("model.context.exactDirect"),
-                    attribution: attribution,
-                    origin: origin,
-                    language: language
-                )
-            }
+            guard case let .exact(attribution, origin, language, dependency) = basis else { return label }
+            let badge = exactProvenanceBadge(attribution: attribution, origin: origin, language: language)
+            return dependency.map { "\(label) · \($0) · \(badge)" } ?? badge
         }
     }
 
@@ -190,11 +132,10 @@ public final class ContextWindowModel {
         public let viaText: String
         public let viaKind: String
         public var targets: [Candidate]
-        public var showing: Showing
-        public var userChoseShowing: Bool
+        public var showing: Showing = .type
         public var boundNote: String?
         /// Set while a `typeDefinition` request is in flight (P2).
-        public var pendingExact: Bool
+        public var pendingExact = false
         /// Exact answered the type query but nothing was presentable (P2).
         public var exactFoundNoType = false
 
@@ -207,26 +148,6 @@ public final class ContextWindowModel {
                     : "model.typehop.pendingExact"
             )
         }
-
-        public init(
-            via: Candidate,
-            viaText: String,
-            viaKind: String,
-            targets: [Candidate],
-            showing: Showing,
-            userChoseShowing: Bool = false,
-            boundNote: String? = nil,
-            pendingExact: Bool = false
-        ) {
-            self.via = via
-            self.viaText = viaText
-            self.viaKind = viaKind
-            self.targets = targets
-            self.showing = showing
-            self.userChoseShowing = userChoseShowing
-            self.boundNote = boundNote
-            self.pendingExact = pendingExact
-        }
     }
 
     private struct Token: Sendable {
@@ -234,15 +155,27 @@ public final class ContextWindowModel {
         let offset: UInt32
     }
 
-    private struct LocatedToken: Sendable {
+    private struct LocatedToken: Equatable, Sendable {
         let file: String
         let range: ByteRange
+
+        func covers(_ token: Token) -> Bool {
+            file == token.file && range.contains(token.offset)
+        }
     }
 
-    private struct DocumentKey: Hashable {
-        let path: String
-        let contentID: ContentID
-        let languageMode: LanguageMode
+    /// One question, and what an answer to it must still match.
+    private struct Query: Sendable {
+        let token: Token
+        var session: EngineSession
+        var context: QueryContext
+        /// The lens request it belongs to; nil for a jump, which never
+        /// touches what the lens shows.
+        var request: UInt64?
+        /// Ask for the type definition along with the definition.
+        var typeDefinition = false
+        /// The user's choice when the question was sent.
+        var selectionEpoch: UInt64?
     }
 
     typealias Resolver = @MainActor (
@@ -258,24 +191,15 @@ public final class ContextWindowModel {
         UInt32,
         QueryContext
     ) async throws -> TypeHopAnswer
-    typealias TypeDefinitionResolver = @MainActor (
-        String,
-        UInt32,
-        UInt64,
-        ExactRequestBatch
-    ) async -> ExactCoordinator.TypeDefinitionResult?
+    typealias ExactQuery<Reply> = @MainActor (String, UInt32, UInt64, ExactRequestBatch) async -> Reply?
+    typealias TypeDefinitionResolver = ExactQuery<ExactCoordinator.TypeDefinitionResult>
+    typealias ExactResolver = ExactQuery<ExactCoordinator.DefinitionResult>
     typealias Loader = @Sendable (URL, LanguageMode) async -> ReaderDocument?
-    typealias ExactResolver = @MainActor (
-        String,
-        UInt32,
-        UInt64,
-        ExactRequestBatch
-    ) async -> ExactCoordinator.DefinitionResult?
     /// Reads the current content identity of a project file for Exact
     /// verification; nil when the file cannot be read.
     typealias ContentIdentityReader = @Sendable (URL) async -> ContentID?
 
-    public private(set) var mode: Mode = .follow
+    public var mode: Mode { isPinned ? .pinned : .follow }
     public private(set) var tracking: Tracking = .symbol
     public private(set) var isPinned = false
     /// R4.3: the caret sits on no symbol; the lens keeps the last content.
@@ -294,14 +218,9 @@ public final class ContextWindowModel {
     private var typeHopResolver: TypeHopResolver?
     private var typeDefinitionResolver: TypeDefinitionResolver?
     private var typeDefinitionReadiness: (() -> String?)?
-    private let loader: Loader
+    private let loader: Loader?
     private var exactResolver: ExactResolver?
-    private var hoverResolver: (@MainActor (
-        String,
-        UInt32,
-        UInt64,
-        ExactRequestBatch
-    ) async -> ExactCoordinator.HoverResult?)?
+    private var hoverResolver: ExactQuery<ExactCoordinator.HoverResult>?
     private var projectState: ProjectState = .empty
     /// Shown instead of the click hint when nothing can be looked up.
     public var unavailableReason: String? {
@@ -316,40 +235,37 @@ public final class ContextWindowModel {
     private var unansweredToken: (token: Token, trigger: Trigger)?
     private var locatedToken: LocatedToken?
     private var displayedToken: Token?
-    private var documents: [DocumentKey: ReaderDocument] = [:]
+    /// The last eight documents read for excerpts, the latest used last.
+    private var recentDocuments: [(path: String, document: ReaderDocument)] = []
     private var exactBatch: ExactRequestBatch?
     private var cancelExactBatch: (@MainActor (ExactRequestBatch) -> Void)?
-    private var documentRecency: [DocumentKey] = []
     private let contentIdentityOverride: ContentIdentityReader?
     /// Advances on every explicit user selection change. An Exact reply
     /// arriving after the user chose a candidate upgrades in place and never
     /// moves that choice.
     private var selectionEpoch: UInt64 = 0
 
-    public init() {
-        resolver = { session, file, offset, context in
-            try session.resolve(file: file, offset: offset, context: context)
-        }
-        typeHopResolver = { session, file, offset, context in
-            let result = try session.typeHop(file: file, offset: offset, context: context)
-            let spelling = try? session.bindingSpelling(
-                file: file, offset: offset, context: context
-            )
-            return TypeHopAnswer(
-                result: result,
-                viaText: spelling?.text,
-                viaKind: spelling?.kind,
-                boundNote: spelling?.boundNote
-            )
-        }
-        loader = loadReaderDocument
-        exactResolver = nil
-        contentIdentityOverride = nil
+    public convenience init() {
+        self.init(
+            { session, file, offset, context in
+                try session.resolve(file: file, offset: offset, context: context)
+            },
+            typeHopResolver: { session, file, offset, context in
+                let result = try session.typeHop(file: file, offset: offset, context: context)
+                let spelling = try? session.bindingSpelling(file: file, offset: offset, context: context)
+                return TypeHopAnswer(
+                    result: result,
+                    viaText: spelling?.text,
+                    viaKind: spelling?.kind,
+                    boundNote: spelling?.boundNote
+                )
+            }
+        )
     }
 
     init(
         _ resolver: @escaping Resolver,
-        loader: @escaping Loader = loadReaderDocument,
+        loader: Loader? = nil,
         exactResolver: ExactResolver? = nil,
         contentIdentity: ContentIdentityReader? = nil,
         typeHopResolver: TypeHopResolver? = nil,
@@ -366,32 +282,17 @@ public final class ContextWindowModel {
     }
 
     func attachExactCoordinator(_ coordinator: ExactCoordinator) {
-        exactResolver = { [weak coordinator] file, offset, generation, batch in
-            await coordinator?.definition(
-                file: file,
-                byteOffset: offset,
-                generation: generation,
-                batch: batch
-            )
+        exactResolver = { [weak coordinator] in
+            await coordinator?.definition(file: $0, byteOffset: $1, generation: $2, batch: $3)
+        }
+        hoverResolver = { [weak coordinator] in
+            await coordinator?.hover(file: $0, byteOffset: $1, generation: $2, batch: $3)
+        }
+        typeDefinitionResolver = { [weak coordinator] in
+            await coordinator?.typeDefinition(file: $0, byteOffset: $1, generation: $2, batch: $3)
         }
         cancelExactBatch = { [weak coordinator] batch in
             coordinator?.cancel(batch: batch)
-        }
-        hoverResolver = { [weak coordinator] file, offset, generation, batch in
-            await coordinator?.hover(
-                file: file,
-                byteOffset: offset,
-                generation: generation,
-                batch: batch
-            )
-        }
-        typeDefinitionResolver = { [weak coordinator] file, offset, generation, batch in
-            await coordinator?.typeDefinition(
-                file: file,
-                byteOffset: offset,
-                generation: generation,
-                batch: batch
-            )
         }
         typeDefinitionReadiness = { [weak coordinator] in
             guard let coordinator, !coordinator.acceptsRequests else { return nil }
@@ -427,26 +328,17 @@ public final class ContextWindowModel {
             )
         }
         guard case let .ready(session, context) = projectState,
-              let pathID = pathID(file, in: session),
-              self.contentID(at: pathID, in: session) == contentID,
-              let resolved = try? await resolver(session, pathID, offset, context),
+              let indexed = indexedFile(file, in: session),
+              indexed.contentID == contentID,
+              let resolved = try? await resolver(session, indexed.pathID, offset, context),
               sessionIsCurrent(session, context)
         else { return nil }
-        for resolution in resolved
-            where resolution.target.localKind == .declarationFacet
-                && resolution.certainty != .unresolved
-        {
+        for resolution in resolved where resolution.certainty != .unresolved {
             guard let (key, index) = session.content(at: resolution.target.pathID),
-                  index.symbols.indices.contains(Int(resolution.target.localIndex)),
-                  let targetContentID = self.contentID(at: resolution.target.pathID, in: session)
+                  let facet = index.facet(for: resolution.target)
             else { continue }
-            let facet = index.symbols[Int(resolution.target.localIndex)]
             let path = session.paths.resolve(resolution.target.pathID)
-            guard let targetDocument = await self.document(
-                path: path,
-                contentID: targetContentID,
-                languageMode: key.languageMode
-            ) else { continue }
+            guard let targetDocument = await self.document(path: path, key: key) else { continue }
             let location = index.lineTable.lineColumn(at: facet.nameRange.lowerBound)
                 .map { "\(path):\($0.line)" } ?? path
             return syntacticSymbolDoc(
@@ -484,50 +376,38 @@ public final class ContextWindowModel {
         guard let hoverResolver,
               case let .ready(session, context) = projectState
         else { return nil }
-        if let pathID = pathID(file, in: session) {
-            guard self.contentID(at: pathID, in: session) == contentID else {
-                return .unavailable(localized("model.hover.revisionNotIndexed"))
-            }
-        } else if !exactLocationIsInDependency(file) {
-            return .unavailable(localized("model.hover.revisionNotIndexed"))
-        }
+        let indexed = indexedFile(file, in: session)
+        guard indexed?.contentID == contentID
+            || indexed == nil && exactLocationIsInDependency(file)
+        else { return .unavailable(localized("model.hover.revisionNotIndexed")) }
         return await hoverResolver(file, offset, context.generation, batch)
     }
 
     /// 用户指向的符号（R2.2）：⌘+单击、查看引用/调用方/实现、悬停文档等
     /// "对符号做事"的入口只读它；类型直达（P1）下它仍是那个绑定。
     public var symbolCandidate: Candidate? {
-        switch stage {
-        case .enclosing:
-            // R5.4: the enclosing mode points at no symbol.
-            return nil
-        case let .typeHop(hop, _):
-            return hop.via
-        case let .candidates(candidates, selected):
-            return candidates.indices.contains(selected) ? candidates[selected] : nil
-        case .idle, .indexBuilding:
-            return nil
-        }
+        activeTypeHop?.via ?? chosenCandidate
     }
 
     /// 窗口显示的内容（R2.3）：正文、路径、徽章、双击打开读它。
     /// 类型直达下按 `showing` 返回类型目标或绑定本身（R7）。
     public var displayedCandidate: Candidate? {
+        if let hop = activeTypeHop, hop.showing == .declaration { return hop.via }
+        return chosenCandidate ?? activeTypeHop?.via
+    }
+
+    /// What the user may cycle through. The enclosing scope renders through
+    /// its own header and mini reader and points at no symbol (R5.4).
+    private var choices: (candidates: [Candidate], selected: Int) {
         switch stage {
-        case .enclosing:
-            // R5.4: the enclosing scope renders through its own header and
-            // mini reader; there is no candidate to open as a symbol.
-            return nil
-        case let .typeHop(hop, selected):
-            if hop.showing == .type, hop.targets.indices.contains(selected) {
-                return hop.targets[selected]
-            }
-            return hop.via
-        case let .candidates(candidates, selected):
-            return candidates.indices.contains(selected) ? candidates[selected] : nil
-        case .idle, .indexBuilding:
-            return nil
+        case let .candidates(candidates, selected): (candidates, selected)
+        case let .typeHop(hop, selected): (hop.targets, selected)
+        case .idle, .indexBuilding, .enclosing: ([], 0)
         }
+    }
+
+    private var chosenCandidate: Candidate? {
+        selectedIndex.map { choices.candidates[$0] }
     }
 
     /// The active type-hop presentation, for the one-hop label (P1.5).
@@ -542,14 +422,11 @@ public final class ContextWindowModel {
         return nil
     }
 
-    /// R7.2: switch what the window displays for this hop; the user's choice
-    /// blocks later auto-switching.
+    /// R7.2: switch what the window displays for this hop.
     public func showTypeHop(_ showing: TypeHop.Showing) {
-        guard case let .typeHop(hop, selected) = stage else { return }
-        var updated = hop
-        updated.showing = showing
-        updated.userChoseShowing = true
-        stage = .typeHop(updated, selected: selected)
+        guard case .typeHop(var hop, let selected) = stage else { return }
+        hop.showing = showing
+        stage = .typeHop(hop, selected: selected)
     }
 
     package var selectedLanguageMode: LanguageMode? {
@@ -559,32 +436,14 @@ public final class ContextWindowModel {
         if exactLocationIsInDependency(candidate.path) {
             return dependencyLanguageMode(path: candidate.path)
         }
-        guard let pathID = pathID(candidate.path, in: session) else {
-            return nil
-        }
-        return session.content(at: pathID)?.0.languageMode
+        return indexedFile(candidate.path, in: session)
+            .flatMap { session.content(at: $0.pathID) }?.0.languageMode
     }
 
-    public var candidateCount: Int {
-        switch stage {
-        case let .candidates(candidates, _):
-            return candidates.count
-        case let .typeHop(hop, _):
-            return hop.targets.count
-        case .idle, .indexBuilding, .enclosing:
-            return 0
-        }
-    }
+    public var candidateCount: Int { choices.candidates.count }
 
     public var selectedIndex: Int? {
-        switch stage {
-        case let .candidates(candidates, selected):
-            return candidates.indices.contains(selected) ? selected : nil
-        case let .typeHop(hop, selected):
-            return hop.targets.indices.contains(selected) ? selected : nil
-        case .idle, .indexBuilding, .enclosing:
-            return nil
-        }
+        choices.candidates.indices.contains(choices.selected) ? choices.selected : nil
     }
 
     public var isIndexBuilding: Bool {
@@ -593,10 +452,7 @@ public final class ContextWindowModel {
     }
 
     public func setMode(_ mode: Mode) {
-        switch mode {
-        case .follow: setPinned(false)
-        case .pinned: setPinned(true)
-        }
+        setPinned(mode == .pinned)
     }
 
     /// R6.1: switch what the lens tracks. Switching away from the enclosing
@@ -617,11 +473,8 @@ public final class ContextWindowModel {
         // Drop in-flight symbol lookups and Exact work: their results belong
         // to the other mode. Forget the located token so the replay below
         // is not swallowed by the same-token dedup.
-        requestID &+= 1
-        cancelExactUpgrade()
-        pendingDwellTask?.cancel()
-        pendingDwellTask = nil
-        dwellArmedToken = nil
+        interrupt()
+        cancelDwell()
         locatedToken = nil
         isShowingPreviousToken = false
         guard tracking == .symbol else { return }
@@ -635,16 +488,10 @@ public final class ContextWindowModel {
         if let saved, displayedToken != nil {
             stage = saved.stage
             locatedToken = saved.located
-            guard let upgrade = saved.upgrade else { return }
+            guard var upgrade = saved.upgrade else { return }
             if saved.located != nil, case let .ready(session, context) = projectState {
-                startExactUpgrade(
-                    upgrade.token,
-                    session: session,
-                    context: context,
-                    request: requestID,
-                    requestTypeDefinition: upgrade.typeDefinition,
-                    selectionEpoch: upgrade.selectionEpoch
-                )
+                (upgrade.session, upgrade.context, upgrade.request) = (session, context, requestID)
+                startExactUpgrade(upgrade)
                 return
             }
             // The generation moved on while away: look the token up afresh.
@@ -659,48 +506,58 @@ public final class ContextWindowModel {
 
     /// What the symbol mode showed when the enclosing mode took over.
     private var symbolStageBeforeEnclosing: (
-        stage: Stage, located: LocatedToken?, upgrade: ExactUpgrade?
+        stage: Stage, located: LocatedToken?, upgrade: Query?
     )?
 
-    /// What the running Exact upgrade needs to restart where it left off.
-    private typealias ExactUpgrade = (
-        token: Token, typeDefinition: Bool, selectionEpoch: UInt64
-    )
-    /// Valid while `exactBatch` is non-nil.
-    private var exactUpgrade: ExactUpgrade?
+    /// The running Exact upgrade, to restart where it left off. Valid while
+    /// `exactBatch` is non-nil.
+    private var exactUpgrade: Query?
+
+    /// Drops the lookup and the Exact work in flight.
+    private func interrupt() {
+        requestID &+= 1
+        cancelExactUpgrade()
+    }
+
+    private func cancelDwell() {
+        pendingDwellTask?.cancel()
+        pendingDwellTask = nil
+        dwellArmedToken = nil
+    }
+
+    /// Drops everything known about the current token.
+    private func forgetToken() {
+        interrupt()
+        locatedToken = nil
+        displayedToken = nil
+        unansweredToken = nil
+    }
 
     /// R6.1/R6.2: the pin is orthogonal to tracking. Entering the pin keeps
     /// the exact-upgrade semantics of the old `setMode(.pinned)`.
     public func setPinned(_ pinned: Bool) {
         let enteringPin = pinned && !isPinned
         if enteringPin {
-            requestID &+= 1
-            cancelExactUpgrade()
+            interrupt()
             pendingToken = nil
             if !displaysLocatedToken { locatedToken = nil }
         }
-        mode = pinned ? .pinned : .follow
         isPinned = pinned
         if enteringPin,
            let displayedToken,
            case let .ready(session, context) = projectState,
            symbolCandidate != nil
         {
-            startExactUpgrade(
-                displayedToken,
-                session: session,
-                context: context,
-                request: requestID
-            )
+            startExactUpgrade(Query(
+                token: displayedToken, session: session, context: context, request: requestID
+            ))
         }
     }
 
     /// The stage shows the located token's answer. While its lookup is in
     /// flight (or found nothing) the stage still holds the previous token's.
     private var displaysLocatedToken: Bool {
-        guard let displayedToken, let locatedToken else { return false }
-        return locatedToken.file == displayedToken.file
-            && locatedToken.range.contains(displayedToken.offset)
+        displayedToken.map { locatedToken?.covers($0) == true } ?? false
     }
 
     public func updateProjectState(
@@ -708,24 +565,14 @@ public final class ContextWindowModel {
         root: URL?,
         contentSource: DocumentLoader.ContentSource? = nil
     ) {
-        let previousIdentity = if case let .ready(_, context) = projectState {
-            (context.snapshotID, context.analysisProfileID, context.generation)
+        let previous = if case let .ready(session, context) = projectState {
+            (session, context)
         } else {
-            nil as (
-                snapshotID: SnapshotID,
-                analysisProfileID: AnalysisProfileID,
-                generation: UInt64
-            )?
-        }
-        let previousSession = if case let .ready(session, _) = projectState {
-            session
-        } else {
-            nil as EngineSession?
+            nil as (session: EngineSession, context: QueryContext)?
         }
         let normalizedRoot = root?.standardizedFileURL
         if self.root != normalizedRoot {
-            requestID &+= 1
-            cancelExactUpgrade()
+            interrupt()
             pendingToken = nil
             displayedToken = nil
             locatedToken = nil
@@ -736,58 +583,40 @@ public final class ContextWindowModel {
 
         switch state {
         case .indexing:
-            requestID &+= 1
-            cancelExactUpgrade()
-            locatedToken = nil
-            displayedToken = nil
-            unansweredToken = nil
+            forgetToken()
             stage = .indexBuilding
         case let .ready(session, context):
-            if let previousIdentity,
-               previousIdentity.snapshotID != context.snapshotID
-                || previousIdentity.analysisProfileID != context.analysisProfileID
-            {
-                requestID &+= 1
-                cancelExactUpgrade()
-                locatedToken = nil
-                displayedToken = nil
-                unansweredToken = nil
-                stage = .idle
-            } else if let previousIdentity,
-                      previousIdentity.generation != context.generation
-            {
-                requestID &+= 1
-                cancelExactUpgrade()
-                locatedToken = nil
-                symbolStageBeforeEnclosing?.located = nil
-                unansweredToken = nil
-            } else if let previousSession, previousSession !== session,
-                      let unanswered = unansweredToken,
-                      mode == .follow, tracking == .symbol
-            {
-                // Same snapshot and profile, more of the index (cached →
-                // full): ask again instead of keeping the empty answer.
-                unansweredToken = nil
-                locatedToken = nil
-                Task { [weak self] in
-                    _ = await self?.lookup(unanswered.token, trigger: unanswered.trigger)
+            if let previous {
+                if previous.context.snapshotID != context.snapshotID
+                    || previous.context.analysisProfileID != context.analysisProfileID
+                {
+                    forgetToken()
+                    stage = .idle
+                } else if previous.context.generation != context.generation {
+                    interrupt()
+                    locatedToken = nil
+                    symbolStageBeforeEnclosing?.located = nil
+                    unansweredToken = nil
+                } else if previous.session !== session,
+                          let unanswered = unansweredToken,
+                          mode == .follow, tracking == .symbol
+                {
+                    // Same snapshot and profile, more of the index (cached →
+                    // full): ask again instead of keeping the empty answer.
+                    unansweredToken = nil
+                    locatedToken = nil
+                    look(up: unanswered.token, trigger: unanswered.trigger)
                 }
             }
             if let pendingToken {
                 self.pendingToken = nil
-                Task { [weak self] in
-                    _ = await self?.lookup(pendingToken)
-                }
+                look(up: pendingToken)
             } else if case .indexBuilding = stage {
                 stage = .idle
             }
         case .empty, .failed, .browsing:
-            requestID &+= 1
-            cancelExactUpgrade()
+            forgetToken()
             pendingToken = nil
-            unansweredToken = nil
-            locatedToken = nil
-            displayedToken = nil
             stage = .idle
         }
     }
@@ -802,7 +631,7 @@ public final class ContextWindowModel {
     /// Test seam for the caret dwell (R4.2); production uses 400 ms.
     public var exactDwell: Duration = .milliseconds(400)
     private var pendingDwellTask: Task<Void, Never>?
-    private var dwellArmedToken: (file: String, range: ByteRange)?
+    private var dwellArmedToken: LocatedToken?
 
     public func tokenClicked(
         file: String,
@@ -811,7 +640,10 @@ public final class ContextWindowModel {
     ) {
         // R5.3: the enclosing mode follows the caret's scope, not symbols.
         guard mode == .follow, tracking == .symbol else { return }
-        let token = Token(file: file, offset: offset)
+        look(up: Token(file: file, offset: offset), trigger: trigger)
+    }
+
+    private func look(up token: Token, trigger: Trigger = .click) {
         Task { [weak self] in
             _ = await self?.lookup(token, trigger: trigger)
         }
@@ -832,20 +664,14 @@ public final class ContextWindowModel {
             ?? facets.last { types.contains($0.kind) }
         // R5.1: no function and no type — the placeholder (idle) state.
         guard let facet = chosen,
-              let scope = enclosingScope(facet, in: document, path: file)
+              let scope = Self.enclosingScope(facet, in: document, path: file)
         else {
             stage = .idle
             isShowingPreviousToken = false
             return
         }
-        if let current = activeEnclosingScope,
-           current.path == file,
-           current.name == facet.name,
-           current.kind == facet.kind,
-           current.displayRange == scope.displayRange
-        {
-            return // same outline facet — no refresh (R5.3)
-        }
+        // The same outline facet does not refresh (R5.3).
+        guard activeEnclosingScope != scope else { return }
         enclosingRefreshCount += 1
         stage = .enclosing(scope)
         isShowingPreviousToken = false
@@ -856,56 +682,24 @@ public final class ContextWindowModel {
     package private(set) var enclosingRefreshCount = 0
 
     /// Builds the display facts for an enclosing facet (R5.2).
-    private func enclosingScope(
+    private static func enclosingScope(
         _ facet: OutlineFacet,
         in document: ReaderDocument,
         path: String
     ) -> EnclosingScope? {
         let table = document.lineTable
-        guard let nameLine = table.lineColumn(at: facet.nameRange.lowerBound)?.line
-        else { return nil }
-
-        // Signature end: the first fold region inside the facet that starts
-        // after the name; its opening line is the signature's last line.
-        var signatureEndLine = nameLine
-        var bodyFirstLine = nameLine
-        for region in document.foldRegions {
-            // The first fold region inside the facet that starts after the
-            // name: its body start (`{` line) is the signature's last line.
-            guard region.bodyRange.lowerBound >= facet.nameRange.upperBound,
-                  region.bodyRange.lowerBound < facet.range.upperBound
-            else { continue }
-            if let line = table.lineColumn(at: region.bodyRange.lowerBound)?.line {
-                signatureEndLine = max(signatureEndLine, line)
-                bodyFirstLine = line + 1
-                break
-            }
-        }
-
-        let docStart: UInt32
-        if let docRange = docCommentRange(above: facet.range, in: document),
-           let line = table.lineColumn(at: docRange.lowerBound)?.line
-        {
-            docStart = line
-        } else {
-            docStart = nameLine
-        }
-
-        let facetStartLine = table.lineColumn(at: facet.range.lowerBound)?.line ?? docStart
-        let displayStart = min(docStart, facetStartLine, nameLine)
-        guard let lower = table.byteOffset(line: displayStart, column: 1) else {
-            return nil
-        }
-        let bodyLineCount = max(
-            0,
-            Int((table.lineColumn(at: facet.range.upperBound)?.line ?? bodyFirstLine)) - Int(bodyFirstLine)
-        )
-        var methodCount: Int?
-        if facet.kind == .impl {
-            methodCount = document.outlineFacets.filter {
-                $0.kind == .method && facet.range.contains($0.range.lowerBound)
-            }.count
-        }
+        func line(at offset: UInt32) -> UInt32? { table.lineColumn(at: offset)?.line }
+        guard let nameLine = line(at: facet.nameRange.lowerBound) else { return nil }
+        // The first fold region inside the facet that starts after the name:
+        // its body start (`{` line) is the signature's last line.
+        let braceLine = document.foldRegions.lazy.map(\.bodyRange.lowerBound)
+            .filter { $0 >= facet.nameRange.upperBound && $0 < facet.range.upperBound }
+            .compactMap(line(at:)).first
+        let bodyFirstLine = braceLine.map { $0 + 1 } ?? nameLine
+        let docStart = docCommentRange(above: facet.range, in: document)
+            .flatMap { line(at: $0.lowerBound) } ?? nameLine
+        let displayStart = min(docStart, line(at: facet.range.lowerBound) ?? docStart, nameLine)
+        guard let lower = table.byteOffset(line: displayStart, column: 1) else { return nil }
         return EnclosingScope(
             path: path,
             kind: facet.kind,
@@ -913,10 +707,12 @@ public final class ContextWindowModel {
             nameLine: nameLine,
             nameOffset: facet.nameRange.lowerBound,
             displayRange: ByteRange(lowerBound: lower, upperBound: facet.range.upperBound),
-            signatureEndLine: signatureEndLine,
+            signatureEndLine: max(nameLine, braceLine ?? nameLine),
             bodyFirstLine: bodyFirstLine,
-            bodyLineCount: bodyLineCount,
-            methodCount: methodCount
+            bodyLineCount: max(0, Int(line(at: facet.range.upperBound) ?? bodyFirstLine) - Int(bodyFirstLine)),
+            methodCount: facet.kind != .impl ? nil : document.outlineFacets.count {
+                $0.kind == .method && facet.range.contains($0.range.lowerBound)
+            }
         )
     }
 
@@ -934,7 +730,7 @@ public final class ContextWindowModel {
         // the language server's definition (often a dependency) is the jump.
         // A not-ready Exact layer is not waited for.
         guard case let .ready(session, context) = projectState,
-              let pathID = pathID(file, in: session)
+              let pathID = indexedFile(file, in: session)?.pathID
         else { return local }
         if let range = try? session.tokenRange(file: pathID, offset: offset, context: context) {
             guard local.map({ stopsShortOfADeclaration($0, at: token, range: range) }) ?? true
@@ -949,7 +745,15 @@ public final class ContextWindowModel {
                   isIdentifierByte(bytes[Int(offset)])
             else { return local }
         }
-        return await exactDefinitionTarget(token, session: session, context: context) ?? local
+        // Held to the lens's readiness, generation and content-drift checks,
+        // in its own batch: it never cancels the lens's in-flight upgrade.
+        guard let exactResolver, typeDefinitionReadiness?() == nil,
+              case let .completed(entries) = await exactResolver(
+                  file, offset, context.generation, ExactRequestBatch()
+              )
+        else { return local }
+        let query = Query(token: token, session: session, context: context)
+        return await exactCandidate(from: entries, for: query) ?? local
     }
 
     /// Whether the local answer for the clicked token (whose name spans
@@ -969,16 +773,14 @@ public final class ContextWindowModel {
 
     public func resolvedCandidate(file: String, offset: UInt32) async -> Candidate? {
         guard case let .ready(session, context) = projectState else { return nil }
-        if let locatedToken,
-           locatedToken.file == file,
-           locatedToken.range.contains(offset),
+        if locatedToken?.covers(Token(file: file, offset: offset)) == true,
            displaysLocatedToken,
            let current = symbolCandidate
         {
             return current
         }
-        guard let pathID = pathID(file, in: session) else { return nil }
-        guard let candidates = try? await resolveCandidates(
+        guard let pathID = indexedFile(file, in: session)?.pathID,
+              let candidates = try? await resolveCandidates(
                   session: session,
                   pathID: pathID,
                   offset: offset,
@@ -989,54 +791,26 @@ public final class ContextWindowModel {
         return candidates.first
     }
 
-    public func selectNext() {
-        switch stage {
-        case let .candidates(candidates, selected):
-            guard !candidates.isEmpty else { return }
-            selectionEpoch &+= 1
-            stage = .candidates(candidates, selected: (selected + 1) % candidates.count)
-        case let .typeHop(hop, selected):
-            guard !hop.targets.isEmpty else { return }
-            selectionEpoch &+= 1
-            stage = .typeHop(hop, selected: (selected + 1) % hop.targets.count)
-        case .idle, .indexBuilding, .enclosing:
-            break
-        }
+    public func selectNext() { step(by: 1) }
+    public func selectPrevious() { step(by: -1) }
+
+    private func step(by offset: Int) {
+        let (candidates, selected) = choices
+        guard !candidates.isEmpty else { return }
+        choose((selected + offset + candidates.count) % candidates.count)
     }
 
     public func select(at index: Int) {
-        switch stage {
-        case let .candidates(candidates, selected):
-            guard candidates.indices.contains(index), index != selected else { return }
-            selectionEpoch &+= 1
-            stage = .candidates(candidates, selected: index)
-        case let .typeHop(hop, selected):
-            guard hop.targets.indices.contains(index), index != selected else { return }
-            selectionEpoch &+= 1
-            stage = .typeHop(hop, selected: index)
-        case .idle, .indexBuilding, .enclosing:
-            break
-        }
+        guard choices.candidates.indices.contains(index), index != choices.selected else { return }
+        choose(index)
     }
 
-    public func selectPrevious() {
+    private func choose(_ index: Int) {
+        selectionEpoch &+= 1
         switch stage {
-        case let .candidates(candidates, selected):
-            guard !candidates.isEmpty else { return }
-            selectionEpoch &+= 1
-            stage = .candidates(
-                candidates,
-                selected: (selected - 1 + candidates.count) % candidates.count
-            )
-        case let .typeHop(hop, selected):
-            guard !hop.targets.isEmpty else { return }
-            selectionEpoch &+= 1
-            stage = .typeHop(
-                hop,
-                selected: (selected - 1 + hop.targets.count) % hop.targets.count
-            )
-        case .idle, .indexBuilding, .enclosing:
-            break
+        case let .candidates(candidates, _): stage = .candidates(candidates, selected: index)
+        case let .typeHop(hop, _): stage = .typeHop(hop, selected: index)
+        case .idle, .indexBuilding, .enclosing: break
         }
     }
 
@@ -1046,137 +820,88 @@ public final class ContextWindowModel {
             if case .indexing = projectState { stage = .indexBuilding }
             return nil
         }
-        if let locatedToken,
-           locatedToken.file == token.file,
-           locatedToken.range.contains(token.offset)
-        {
-            // Back on the located symbol: the "kept previous" note is stale.
-            // An echo never restarts the in-flight lookup; its answer, until
-            // the stage shows it, is resolved without touching the stage.
+        // Back on the located symbol: the "kept previous" note is stale.
+        // An echo never restarts the in-flight lookup; its answer, until
+        // the stage shows it, is resolved without touching the stage.
+        func echo() async -> Candidate? {
             isShowingPreviousToken = false
             return displaysLocatedToken
                 ? symbolCandidate
                 : await resolvedCandidate(file: token.file, offset: token.offset)
         }
+        if locatedToken?.covers(token) == true { return await echo() }
         // Only a new token supersedes the displayed one. A miss (blank,
         // keyword) or a caret echo inside the same token keeps the displayed
         // content — and its in-flight Exact work, which it still needs.
-        guard let pathID = pathID(token.file, in: session) else {
-            requestID &+= 1
-            cancelExactUpgrade()
-            pendingDwellTask?.cancel()
-            pendingDwellTask = nil
-            dwellArmedToken = nil
+        guard let pathID = indexedFile(token.file, in: session)?.pathID else {
+            interrupt()
+            cancelDwell()
             unansweredToken = nil
             locatedToken = nil
             stage = .idle
             isShowingPreviousToken = false
             return nil
         }
-        guard let range = try? session.tokenRange(
-            file: pathID,
-            offset: token.offset,
-            context: context
-        ) else {
+        guard let range = try? session.tokenRange(file: pathID, offset: token.offset, context: context) else {
             // R4.3: the caret/click sits on no symbol — keep the previous
             // content and flag it (T4). Only a not-yet-sent dwell request
             // is dropped (R4.2).
-            pendingDwellTask?.cancel()
-            pendingDwellTask = nil
-            dwellArmedToken = nil
+            cancelDwell()
             isShowingPreviousToken = true
             unansweredToken = (token, trigger)
             return nil
         }
-        if let locatedToken,
-           locatedToken.file == token.file,
-           locatedToken.range == range
-        {
-            isShowingPreviousToken = false
-            return displaysLocatedToken
-                ? symbolCandidate
-                : await resolvedCandidate(file: token.file, offset: token.offset)
-        }
-        requestID &+= 1
-        cancelExactUpgrade()
-        pendingDwellTask?.cancel()
-        pendingDwellTask = nil
-        dwellArmedToken = nil
-        let currentRequest = requestID
-
-        locatedToken = LocatedToken(file: token.file, range: range)
-        do {
-            let candidates = try await resolveCandidates(
-                session: session,
-                pathID: pathID,
-                offset: token.offset,
-                context: context
-            )
-            guard requestID == currentRequest else { return nil }
-            isShowingPreviousToken = false
-            var wantsTypeDefinition = false
-            if candidates.isEmpty {
-                // No local candidate: the Exact layer may still name one (a
-                // dependency); `applyExact` shows it as the only candidate.
-                stage = .idle
-                unansweredToken = (token, trigger)
-            } else {
-                stage = .candidates(candidates, selected: 0)
-                displayedToken = token
-                unansweredToken = nil
-                wantsTypeDefinition = await applyTypeHop(
-                    firstCandidate: candidates[0],
-                    file: pathID,
-                    offset: token.offset,
-                    session: session,
-                    context: context,
-                    request: currentRequest
-                )
-                // A newer lookup took over during the type hop: its dwell
-                // and Exact batch must not be replaced by this stale one.
-                guard requestID == currentRequest else { return nil }
-            }
-            if trigger == .caret {
-                // R4.2: delay exact requests until the caret dwells on this
-                // token; leaving the token cancels the pending request.
-                dwellArmedToken = (token.file, range)
-                let dwell = exactDwell
-                pendingDwellTask = Task { [weak self] in
-                    try? await Task.sleep(for: dwell)
-                    guard !Task.isCancelled else { return }
-                    await MainActor.run {
-                        guard let self, self.mode == .follow else { return }
-                        guard self.dwellArmedToken?.file == token.file,
-                              self.dwellArmedToken?.range == range
-                        else { return }
-                        self.dwellArmedToken = nil
-                        self.startExactUpgrade(
-                            token,
-                            session: session,
-                            context: context,
-                            request: self.requestID,
-                            requestTypeDefinition: wantsTypeDefinition
-                        )
-                    }
-                }
-            } else {
-                startExactUpgrade(
-                    token,
-                    session: session,
-                    context: context,
-                    request: currentRequest,
-                    requestTypeDefinition: wantsTypeDefinition
-                )
-            }
-            return candidates.isEmpty ? nil : symbolCandidate ?? candidates[0]
-        } catch {
-            guard requestID == currentRequest else { return nil }
+        let located = LocatedToken(file: token.file, range: range)
+        if locatedToken == located { return await echo() }
+        interrupt()
+        cancelDwell()
+        locatedToken = located
+        var query = Query(token: token, session: session, context: context, request: requestID)
+        let resolved = try? await resolveCandidates(
+            session: session,
+            pathID: pathID,
+            offset: token.offset,
+            context: context
+        )
+        guard requestID == query.request else { return nil }
+        isShowingPreviousToken = false
+        guard let candidates = resolved else {
             locatedToken = nil
             stage = .idle
-            isShowingPreviousToken = false
             unansweredToken = (token, trigger)
             return nil
         }
+        if let first = candidates.first {
+            stage = .candidates(candidates, selected: 0)
+            displayedToken = token
+            unansweredToken = nil
+            query.typeDefinition = await applyTypeHop(firstCandidate: first, file: pathID, query)
+            // A newer lookup took over during the type hop: its dwell
+            // and Exact batch must not be replaced by this stale one.
+            guard requestID == query.request else { return nil }
+        } else {
+            // No local candidate: the Exact layer may still name one (a
+            // dependency); `applyExact` shows it as the only candidate.
+            stage = .idle
+            unansweredToken = (token, trigger)
+        }
+        switch trigger {
+        case .click:
+            startExactUpgrade(query)
+        case .caret:
+            // R4.2: delay exact requests until the caret dwells on this
+            // token; leaving the token cancels the pending request.
+            dwellArmedToken = located
+            pendingDwellTask = Task { [weak self, query, exactDwell] in
+                try? await Task.sleep(for: exactDwell)
+                guard !Task.isCancelled, let self, !isPinned, dwellArmedToken == located else { return }
+                dwellArmedToken = nil
+                var query = query
+                query.request = requestID
+                startExactUpgrade(query)
+            }
+        }
+        return candidates.first.map { symbolCandidate ?? $0 }
     }
 
     private func resolveCandidates(
@@ -1193,93 +918,61 @@ public final class ContextWindowModel {
 
     private func present(
         _ resolved: [ResolutionCandidate],
+        certainty: Certainty? = nil,
         session: EngineSession
     ) async -> [Candidate] {
         var candidates: [Candidate] = []
         for resolution in resolved {
-            guard let (key, index) = session.content(at: resolution.target.pathID)
-            else { continue }
-
+            let target = resolution.target
+            guard let (key, index) = session.content(at: target.pathID) else { continue }
+            let ordinal = Int(target.localIndex)
             let targetRange: ByteRange
             let targetOffset: UInt32
-            let bindingKind: String?
-            let usesBindingContext: Bool
+            var bindingKind: String?
+            var usesBindingContext = false
             // TypeScript binds an imported name lexically; Rust and Python
             // resolve to the import binding itself.
-            var isImportBinding = resolution.target.localKind == .importBinding
+            var isImportBinding = target.localKind == .importBinding
             // A class attribute reached through its receiver (Python): a
             // field, with no engine facet behind it.
             let isMember = resolution.evidence.contains {
                 if case .memberBinding = $0 { return true }
                 return false
             }
-            if resolution.target.localKind == .binding,
-               index.bindings.indices.contains(Int(resolution.target.localIndex))
-            {
-                let binding = index.bindings[Int(resolution.target.localIndex)]
-                let declaration = binding.kind == .assignment
-                    ? index.symbols.first(where: {
-                        $0.kind == .pythonVariable && $0.nameRange == binding.declarationRange
-                    })
-                    : nil
+            switch target.localKind {
+            case .binding:
+                guard index.bindings.indices.contains(ordinal) else { continue }
+                let binding = index.bindings[ordinal]
+                let declaration = binding.kind != .assignment ? nil : index.symbols.first {
+                    $0.kind == .pythonVariable && $0.nameRange == binding.declarationRange
+                }
                 targetRange = declaration?.range ?? binding.declarationRange
                 targetOffset = binding.declarationRange.lowerBound
                 usesBindingContext = declaration == nil
                 isImportBinding = !isMember && binding.kind == .importBinding
-                bindingKind = isMember
-                    ? localized("model.typehop.field")
-                    : bindingLabel(binding.kind)
-            } else {
-                bindingKind = nil
-                usesBindingContext = false
-                switch resolution.target.localKind {
-                case .binding:
-                    continue
-                case .declarationFacet:
-                    guard index.symbols.indices.contains(Int(resolution.target.localIndex))
-                    else { continue }
-                    let facet = index.symbols[Int(resolution.target.localIndex)]
-                    targetRange = facet.range
-                    targetOffset = facet.nameRange.lowerBound
-                case .importBinding:
-                    guard index.imports.indices.contains(Int(resolution.target.localIndex))
-                    else { continue }
-                    let binding = index.imports[Int(resolution.target.localIndex)]
-                    targetRange = binding.range
-                    targetOffset = binding.range.lowerBound
-                case .callSite:
-                    guard index.calls.indices.contains(Int(resolution.target.localIndex))
-                    else { continue }
-                    let call = index.calls[Int(resolution.target.localIndex)]
-                    targetRange = call.nameRange
-                    targetOffset = call.nameRange.lowerBound
-                }
+                bindingKind = isMember ? localized("model.typehop.field") : bindingLabel(binding.kind)
+            case .declarationFacet:
+                guard let facet = index.facet(for: target) else { continue }
+                targetRange = facet.range
+                targetOffset = facet.nameRange.lowerBound
+            case .importBinding:
+                guard let range = index.range(of: target) else { continue }
+                targetRange = range
+                targetOffset = range.lowerBound
+            case .callSite:
+                guard index.calls.indices.contains(ordinal) else { continue }
+                targetRange = index.calls[ordinal].nameRange
+                targetOffset = targetRange.lowerBound
             }
 
-            guard let coordinate = index.lineTable.lineColumn(at: targetOffset) else {
-                continue
-            }
-            let path = session.paths.resolve(resolution.target.pathID)
-            let text: String
-            if resolution.certainty == .unresolved,
-               resolution.target.localKind == .importBinding
-            {
-                text = localized("model.context.importError")
-            } else if let contentID = contentID(
-                at: resolution.target.pathID,
-                in: session
-            ), let document = await document(
-                path: path,
-                contentID: contentID,
-                languageMode: key.languageMode
-            ) {
-                text = excerpt(
-                    for: targetRange,
-                    in: document,
-                    binding: usesBindingContext
-                )
+            guard let coordinate = index.lineTable.lineColumn(at: targetOffset) else { continue }
+            let path = session.paths.resolve(target.pathID)
+            let text = if resolution.certainty == .unresolved, target.localKind == .importBinding {
+                localized("model.context.importError")
+            } else if let document = await document(path: path, key: key) {
+                excerpt(for: targetRange, in: document, binding: usesBindingContext)
             } else {
-                text = ""
+                ""
             }
             candidates.append(Candidate(
                 // The member's localIndex is a binding index, not a facet:
@@ -1292,7 +985,7 @@ public final class ContextWindowModel {
                 bindingKind: bindingKind,
                 targetByteOffset: targetOffset,
                 basis: .resolved(
-                    certainty: resolution.certainty,
+                    certainty: certainty ?? resolution.certainty,
                     dispatch: resolution.dispatch,
                     provenance: resolution.provenance
                 ),
@@ -1310,47 +1003,19 @@ public final class ContextWindowModel {
     /// Returns true when the Exact `typeDefinition` should ride the same
     /// batch as the definition upgrade (value bindings and fields whose type
     /// is not a primitive or an unconstrained generic).
-    private func applyTypeHop(
-        firstCandidate: Candidate,
-        file: PathID,
-        offset: UInt32,
-        session: EngineSession,
-        context: QueryContext,
-        request: UInt64
-    ) async -> Bool {
-        guard let typeHopResolver else { return false }
-        guard let answer = try? await typeHopResolver(
-            session, file, offset, context
-        ) else { return false }
-        guard requestID == request else { return false }
+    private func applyTypeHop(firstCandidate: Candidate, file: PathID, _ query: Query) async -> Bool {
+        guard let answer = try? await typeHopResolver?(
+                  query.session, file, query.token.offset, query.context
+              ),
+              requestID == query.request
+        else { return false }
+        var targets: [Candidate] = []
         switch answer.result {
         case let .targets(resolutions, certainty) where !resolutions.isEmpty:
-            var targets = await present(resolutions, session: session)
-            guard requestID == request, !targets.isEmpty else { return false }
-            targets = targets.map { candidate in
-                candidate.withCertainty(certainty)
-            }
-            let kind = answer.viaKind.map { viaKindLabel($0) }
-            stage = .typeHop(TypeHop(
-                via: firstCandidate,
-                viaText: answer.viaText ?? firstCandidate.excerpt,
-                viaKind: kind ?? viaKindLabel(.parameter),
-                targets: targets,
-                showing: .type,
-                boundNote: answer.boundNote
-            ), selected: 0)
-            return true
-        case .primitive:
-            stage = .candidates(
-                [firstCandidate],
-                selected: 0
-            )
-            return false
-        case .genericUnbounded:
-            stage = .candidates(
-                [firstCandidate],
-                selected: 0
-            )
+            targets = await present(resolutions, certainty: certainty, session: query.session)
+            guard requestID == query.request, !targets.isEmpty else { return false }
+        case .primitive, .genericUnbounded:
+            stage = .candidates([firstCandidate], selected: 0)
             return false
         case .targets, .none:
             // R1.2 item 4 / R1.5: only value bindings and fields park in a
@@ -1360,17 +1025,16 @@ public final class ContextWindowModel {
                   typeDefinitionResolver != nil,
                   exactResolver != nil
             else { return false }
-            stage = .typeHop(TypeHop(
-                via: firstCandidate,
-                viaText: answer.viaText ?? firstCandidate.excerpt,
-                viaKind: answer.viaKind.map(viaKindLabel)
-                    ?? viaKindLabel(.parameter),
-                targets: [],
-                showing: .type,
-                pendingExact: true
-            ), selected: 0)
-            return true
         }
+        stage = .typeHop(TypeHop(
+            via: firstCandidate,
+            viaText: answer.viaText ?? firstCandidate.excerpt,
+            viaKind: viaKindLabel(answer.viaKind ?? .parameter),
+            targets: targets,
+            boundNote: targets.isEmpty ? nil : answer.boundNote,
+            pendingExact: targets.isEmpty
+        ), selected: 0)
+        return true
     }
 
     private func viaKindLabel(_ kind: TypeHopViaKind) -> String {
@@ -1386,23 +1050,17 @@ public final class ContextWindowModel {
     /// touching the stage. Fails with a localized reason when there is
     /// nothing to jump to.
     public func typeDefinitionTarget(file: String, offset: UInt32) async -> TypeTargetResult {
+        let noType = TypeTargetResult.failed(localized("model.typehop.noType"))
+        let needsExact = TypeTargetResult.failed(localized("model.typehop.needsExact"))
         guard case let .ready(session, context) = projectState,
-              let pathID = pathID(file, in: session)
-        else { return .failed(localized("model.typehop.noType")) }
-        guard let typeHopResolver else {
-            return .failed(localized("model.typehop.needsExact"))
-        }
-        guard let answer = try? await typeHopResolver(
-            session, pathID, offset, context
-        ) else { return .failed(localized("model.typehop.noType")) }
+              let pathID = indexedFile(file, in: session)?.pathID
+        else { return noType }
+        guard let typeHopResolver else { return needsExact }
+        guard let answer = try? await typeHopResolver(session, pathID, offset, context) else { return noType }
         switch answer.result {
         case let .targets(resolutions, certainty) where !resolutions.isEmpty:
-            let targets = await present(resolutions, session: session)
-                .map { $0.withCertainty(certainty) }
-            guard let target = targets.first else {
-                return .failed(localized("model.typehop.noType"))
-            }
-            return .target(target)
+            return await present(resolutions, certainty: certainty, session: session)
+                .first.map { .target($0) } ?? noType
         case let .primitive(name):
             return .failed(localizedFormat("model.typehop.primitiveNote", name))
         case let .genericUnbounded(name):
@@ -1410,234 +1068,86 @@ public final class ContextWindowModel {
         case .targets, .none:
             // R3.1 / R1.6: the syntax spells no type here (an inferred
             // binding, a dependency type); the Exact layer may still know.
-            return await exactTypeDefinitionTarget(
-                file: file, offset: offset, session: session, context: context
-            )
+            // Its own batch never cancels the lens's in-flight requests.
+            guard let typeDefinitionResolver else { return needsExact }
+            if let notReady = typeDefinitionReadiness?() { return .failed(notReady) }
+            let reply = await typeDefinitionResolver(file, offset, context.generation, ExactRequestBatch())
+            let query = Query(token: Token(file: file, offset: offset), session: session, context: context)
+            guard isCurrent(query) else { return noType }
+            guard case let .completed(entries) = reply else { return needsExact }
+            return await exactCandidate(from: entries, for: query).map { .target($0) } ?? noType
         }
     }
 
-    /// The Exact `typeDefinition` answer for the jump command, held to the
-    /// same generation and content-drift checks as the lens upgrade. It uses
-    /// its own batch so it never cancels the lens's in-flight requests.
-    private func exactTypeDefinitionTarget(
-        file: String,
-        offset: UInt32,
-        session: EngineSession,
-        context: QueryContext
-    ) async -> TypeTargetResult {
-        guard let typeDefinitionResolver else {
-            return .failed(localized("model.typehop.needsExact"))
-        }
-        if let notReady = typeDefinitionReadiness?() {
-            return .failed(notReady)
-        }
-        let batch = ExactRequestBatch()
-        let result = await typeDefinitionResolver(file, offset, context.generation, batch)
-        guard sessionIsCurrent(session, context) else {
-            return .failed(localized("model.typehop.noType"))
-        }
-        switch result {
-        case let .completed(entries):
-            guard let exact = entries.first,
-                  let targetOffset = UInt32(exactly: exact.location.byteOffset)
-            else { return .failed(localized("model.typehop.noType")) }
-            let targetPath = projectPath(exact.location.file, in: session)
-            let sourceIsCurrent = await indexContentIsCurrent(file, session: session)
-            let targetIsCurrent = await indexContentIsCurrent(targetPath, session: session)
-            guard sourceIsCurrent && targetIsCurrent else {
-                onStaleIndexContent?(sourceIsCurrent ? targetPath : file)
-                return .failed(localized("model.typehop.noType"))
-            }
-            guard sessionIsCurrent(session, context),
-                  let candidate = await exactCandidate(
-                      at: targetPath,
-                      offset: targetOffset,
-                      attribution: exact.attribution,
-                      origin: exact.origin,
-                      session: session
-                  )
-            else { return .failed(localized("model.typehop.noType")) }
-            return .target(candidate)
-        case .cancelled, .unsupported, .unavailable, nil:
-            return .failed(localized("model.typehop.needsExact"))
-        }
-    }
-
-    /// The Exact `definition` answer for ⌘-click, held to the lens's
-    /// generation and content-drift checks. Like the type jump it uses its
-    /// own batch, so it never cancels the lens's in-flight upgrade.
-    private func exactDefinitionTarget(
-        _ token: Token,
-        session: EngineSession,
-        context: QueryContext
-    ) async -> Candidate? {
-        // `typeDefinitionReadiness` reports the coordinator's readiness.
-        guard let exactResolver, typeDefinitionReadiness?() == nil else { return nil }
-        let batch = ExactRequestBatch()
-        guard case let .completed(entries) = await exactResolver(
-                  token.file,
-                  token.offset,
-                  context.generation,
-                  batch
-              ),
-              sessionIsCurrent(session, context),
+    /// The first Exact answer to a question asked outside the lens.
+    private func exactCandidate(from entries: [ExactOverlay.Entry], for query: Query) async -> Candidate? {
+        guard isCurrent(query),
               let exact = entries.first,
-              let targetOffset = UInt32(exactly: exact.location.byteOffset)
+              let target = await verifiedTarget(of: exact, for: query)
         else { return nil }
-        let targetPath = projectPath(exact.location.file, in: session)
-        let sourceIsCurrent = await indexContentIsCurrent(token.file, session: session)
-        let targetIsCurrent = await indexContentIsCurrent(targetPath, session: session)
-        guard sourceIsCurrent && targetIsCurrent else {
-            onStaleIndexContent?(sourceIsCurrent ? targetPath : token.file)
-            return nil
-        }
-        guard sessionIsCurrent(session, context) else { return nil }
-        return await exactCandidate(
-            at: targetPath,
-            offset: targetOffset,
-            attribution: exact.attribution,
-            origin: exact.origin,
-            session: session
-        )
+        return await exactCandidate(exact, at: target, session: query.session)
     }
 
-    private func startExactUpgrade(
-        _ token: Token,
-        session: EngineSession,
-        context: QueryContext,
-        request: UInt64,
-        requestTypeDefinition: Bool = false,
-        selectionEpoch: UInt64? = nil
-    ) {
-        guard exactResolver != nil else { return }
+    private func startExactUpgrade(_ query: Query) {
         Task { [weak self] in
-            await self?.upgradeExact(
-                token,
-                session: session,
-                context: context,
-                request: request,
-                requestTypeDefinition: requestTypeDefinition,
-                selectionEpoch: selectionEpoch
-            )
+            await self?.upgradeExact(query)
         }
     }
 
-    private func upgradeExact(
-        _ token: Token,
-        session: EngineSession,
-        context: QueryContext,
-        request: UInt64,
-        requestTypeDefinition: Bool = false,
-        selectionEpoch resumedSelectionEpoch: UInt64? = nil
-    ) async {
-        guard let exactResolver,
-              let batch = makeUpgradeBatch()
-        else { return }
-        let requestSelectionEpoch = resumedSelectionEpoch ?? selectionEpoch
-        exactUpgrade = (token, requestTypeDefinition, requestSelectionEpoch)
-        let result = await exactResolver(
-            token.file,
-            token.offset,
-            context.generation,
-            batch
-        )
-        guard requestID == request,
-              batch.isCurrent,
-              sessionIsCurrent(session, context)
-        else {
-            finishExactUpgrade(batch)
-            // Still this request's stage (the batch was cancelled from
-            // outside): a pending type hop must not spin forever.
-            if requestID == request { markTypeHopExactUnavailable() }
-            return
+    private func upgradeExact(_ asked: Query) async {
+        guard let exactResolver else { return }
+        cancelExactUpgrade()
+        let batch = ExactRequestBatch()
+        exactBatch = batch
+        defer { if exactBatch === batch { exactBatch = nil } }
+        var query = asked
+        query.selectionEpoch = asked.selectionEpoch ?? selectionEpoch
+        exactUpgrade = query
+        let (token, generation) = (query.token, query.context.generation)
+        // The batch cancelled from outside under this request's own stage: a
+        // pending type hop must not spin forever.
+        func isAwaited() -> Bool {
+            if isCurrent(query), batch.isCurrent { return true }
+            if requestID == query.request { markTypeHopExactUnavailable() }
+            return false
         }
-        let definitions: [ExactOverlay.Entry] = if case .completed(let entries) = result {
-            entries
-        } else {
-            []
-        }
-        for exact in definitions {
-            await applyExact(
-                exact,
-                token: token,
-                session: session,
-                context: context,
-                request: request,
-                selectionEpoch: requestSelectionEpoch
-            )
-        }
+        let reply = await exactResolver(token.file, token.offset, generation, batch)
+        guard isAwaited() else { return }
+        let definitions = if case let .completed(entries) = reply { entries } else { [ExactOverlay.Entry]() }
+        for exact in definitions { await applyExact(exact, for: query) }
         // P2: the typeDefinition request rides the same batch as the
         // definition upgrade.
-        if requestTypeDefinition, let typeDefinitionResolver {
-            let typeResult = await typeDefinitionResolver(
-                token.file,
-                token.offset,
-                context.generation,
-                batch
-            )
-            defer { finishExactUpgrade(batch) }
-            guard requestID == request,
-                  batch.isCurrent,
-                  sessionIsCurrent(session, context)
-            else {
-                if requestID == request { markTypeHopExactUnavailable() }
-                return
-            }
-            switch typeResult {
-            case .completed(let entries):
-                for exact in entries {
-                    await applyTypeDefinition(
-                        exact,
-                        token: token,
-                        session: session,
-                        context: context,
-                        request: request,
-                        selectionEpoch: requestSelectionEpoch
-                    )
-                }
-                // No entry (or none presentable) promoted the hop: stop
-                // resolving instead of spinning forever.
-                if requestID == request { markTypeHopExactUnavailable(foundNoType: true) }
-            case .unsupported:
-                // The server never answers typeDefinition: that is not
-                // "not ready". Leave the pending hop
-                // for the candidates and show the definition it refused.
-                guard requestID == request,
-                      case let .typeHop(hop, _) = stage,
-                      hop.pendingExact, hop.targets.isEmpty
-                else { return }
-                stage = .candidates([hop.via], selected: 0)
-                for exact in definitions {
-                    await applyExact(
-                        exact,
-                        token: token,
-                        session: session,
-                        context: context,
-                        request: request,
-                        selectionEpoch: requestSelectionEpoch
-                    )
-                }
-            case nil, .cancelled, .unavailable:
-                // A cancelled batch normally means a newer click already
-                // replaced the stage; when it was the final reply, stop the
-                // resolving state instead of spinning forever.
-                markTypeHopExactUnavailable()
-            }
-        } else {
-            finishExactUpgrade(batch)
+        guard query.typeDefinition, let typeDefinitionResolver else { return }
+        let types = await typeDefinitionResolver(token.file, token.offset, generation, batch)
+        guard isAwaited() else { return }
+        switch types {
+        case .completed(let entries):
+            for exact in entries { await applyTypeDefinition(exact, for: query) }
+            // No entry (or none presentable) promoted the hop: stop
+            // resolving instead of spinning forever.
+            if requestID == query.request { markTypeHopExactUnavailable(foundNoType: true) }
+        case .unsupported:
+            // The server never answers typeDefinition: that is not
+            // "not ready". Leave the pending hop
+            // for the candidates and show the definition it refused.
+            guard case let .typeHop(hop, _) = stage, hop.pendingExact, hop.targets.isEmpty else { return }
+            stage = .candidates([hop.via], selected: 0)
+            for exact in definitions { await applyExact(exact, for: query) }
+        case nil, .cancelled, .unavailable:
+            // A cancelled batch normally means a newer click already
+            // replaced the stage; when it was the final reply, stop the
+            // resolving state instead of spinning forever.
+            markTypeHopExactUnavailable()
         }
     }
 
     /// P2: the exact layer cannot answer the type hop, or answered with no
     /// presentable type — surface that instead of an endless resolving state.
     private func markTypeHopExactUnavailable(foundNoType: Bool = false) {
-        guard case let .typeHop(hop, selected) = stage, hop.pendingExact else {
-            return
-        }
-        var updated = hop
-        updated.pendingExact = false
-        updated.exactFoundNoType = foundNoType
-        stage = .typeHop(updated, selected: selected)
+        guard case .typeHop(var hop, let selected) = stage, hop.pendingExact else { return }
+        hop.pendingExact = false
+        hop.exactFoundNoType = foundNoType
+        stage = .typeHop(hop, selected: selected)
     }
 
     package func cancelExactUpgrade() {
@@ -1647,108 +1157,68 @@ public final class ContextWindowModel {
         self.exactBatch = nil
     }
 
-    private func makeUpgradeBatch() -> ExactRequestBatch? {
-        cancelExactUpgrade()
-        guard exactResolver != nil else { return nil }
-        let batch = ExactRequestBatch()
-        exactBatch = batch
-        return batch
-    }
-
-    private func finishExactUpgrade(_ batch: ExactRequestBatch) {
-        if exactBatch === batch {
-            exactBatch = nil
+    /// Where `exact` points. The provider answered against the captured
+    /// bytes; matching profile and snapshot alone does not prove the query
+    /// source and target still hold those bytes. Drift suspends the upgrade
+    /// instead of presenting changed content as Exact.
+    private func verifiedTarget(
+        of exact: ExactOverlay.Entry,
+        for query: Query
+    ) async -> (path: String, offset: UInt32)? {
+        guard isCurrent(query), let offset = UInt32(exactly: exact.location.byteOffset) else { return nil }
+        let path = projectPath(exact.location.file, in: query.session)
+        let sourceIsCurrent = await indexContentIsCurrent(query.token.file, session: query.session)
+        let targetIsCurrent = await indexContentIsCurrent(path, session: query.session)
+        guard isCurrent(query) else { return nil }
+        guard sourceIsCurrent, targetIsCurrent else {
+            onStaleIndexContent?(sourceIsCurrent ? path : query.token.file)
+            return nil
         }
+        return (path, offset)
     }
 
-    private func applyExact(
-        _ exact: ExactOverlay.Entry,
-        token: Token,
-        session: EngineSession,
-        context: QueryContext,
-        request: UInt64,
-        selectionEpoch requestSelectionEpoch: UInt64
-    ) async {
+    /// The selection once a candidate goes in front: the user's own choice
+    /// stays, otherwise the new one is shown.
+    private func selection(_ selected: Int, in candidates: [Candidate], afterInsertFor query: Query) -> Int {
+        selectionEpoch != query.selectionEpoch && candidates.indices.contains(selected) ? selected + 1 : 0
+    }
+
+    private func applyExact(_ exact: ExactOverlay.Entry, for query: Query) async {
         // Candidates are identified by (path, targetByteOffset), never by a
         // captured index: every await below may interleave with user
         // selection, so the stage is re-read after each one. An idle stage
         // under this request means it found no local candidate.
-        guard requestID == request,
-              sessionIsCurrent(session, context),
-              stageAcceptsExact,
-              let targetOffset = UInt32(exactly: exact.location.byteOffset)
-        else { return }
-        let targetPath = projectPath(exact.location.file, in: session)
-        // The provider answered against the captured bytes; matching profile
-        // and snapshot alone does not prove the query source and target still
-        // hold those bytes. Drift suspends the upgrade instead of presenting
-        // changed content as Exact.
-        let sourceIsCurrent = await indexContentIsCurrent(
-            token.file,
-            session: session
-        )
-        let targetIsCurrent = await indexContentIsCurrent(
-            targetPath,
-            session: session
-        )
-        guard requestID == request,
-              sessionIsCurrent(session, context),
+        guard stageAcceptsExact,
+              let target = await verifiedTarget(of: exact, for: query),
               stageAcceptsExact
         else { return }
-        guard sourceIsCurrent && targetIsCurrent else {
-            onStaleIndexContent?(
-                sourceIsCurrent ? targetPath : token.file
-            )
-            return
-        }
-        if case let .candidates(current, selected) = stage,
-           let index = current.firstIndex(where: {
-            $0.path == targetPath && $0.targetByteOffset == targetOffset
-        }) {
-            var candidates = current
-            let upgraded = exactCandidate(
-                upgrading: candidates[index],
-                attribution: exact.attribution,
-                origin: exact.origin,
-                language: session.analysisProfile.language
-            )
-            if mode == .pinned {
-                guard index == selected else { return }
-                candidates[index] = upgraded
-                stage = .candidates(candidates, selected: selected)
-            } else if index == selected || selectionEpoch != requestSelectionEpoch {
-                candidates[index] = upgraded
+        if case .candidates(var candidates, let selected) = stage,
+           let index = candidates.firstIndex(where: { $0.path == target.path && $0.targetByteOffset == target.offset })
+        {
+            guard !isPinned || index == selected else { return }
+            candidates[index] = upgraded(candidates[index], by: exact, in: query.session)
+            if index == selected || selectionEpoch != query.selectionEpoch {
                 stage = .candidates(candidates, selected: selected)
             } else {
-                candidates.remove(at: index)
-                candidates.insert(upgraded, at: 0)
+                candidates.insert(candidates.remove(at: index), at: 0)
                 stage = .candidates(candidates, selected: 0)
             }
             return
         }
 
-        guard mode != .pinned,
-              let candidate = await exactCandidate(
-                  at: targetPath,
-                  offset: targetOffset,
-                  attribution: exact.attribution,
-                  origin: exact.origin,
-                  session: session
-              ),
-              requestID == request,
-              sessionIsCurrent(session, context)
+        guard !isPinned,
+              let candidate = await exactCandidate(exact, at: target, session: query.session),
+              isCurrent(query)
         else { return }
         switch stage {
-        case let .candidates(latest, latestSelected):
-            let keepsUserChoice = selectionEpoch != requestSelectionEpoch
-                && latest.indices.contains(latestSelected)
+        case let .candidates(latest, selected):
             stage = .candidates(
                 [candidate] + latest,
-                selected: keepsUserChoice ? latestSelected + 1 : 0
+                selected: selection(selected, in: latest, afterInsertFor: query)
             )
         case .idle where tracking == .symbol:
             stage = .candidates([candidate], selected: 0)
-            displayedToken = token
+            displayedToken = query.token
             unansweredToken = nil
         default:
             return
@@ -1770,208 +1240,106 @@ public final class ContextWindowModel {
     /// matching target upgrades to Exact in place (never moving the user's
     /// selection) and non-matching targets are inserted at the front; a
     /// pending stage (no syntactic type) is promoted in place (R1.7).
-    private func applyTypeDefinition(
-        _ exact: ExactOverlay.Entry,
-        token: Token,
-        session: EngineSession,
-        context: QueryContext,
-        request: UInt64,
-        selectionEpoch requestSelectionEpoch: UInt64
-    ) async {
-        guard requestID == request,
-              sessionIsCurrent(session, context),
-              let targetOffset = UInt32(exactly: exact.location.byteOffset)
-        else { return }
-        let targetPath = projectPath(exact.location.file, in: session)
-        let sourceIsCurrent = await indexContentIsCurrent(
-            token.file,
-            session: session
-        )
-        let targetIsCurrent = await indexContentIsCurrent(
-            targetPath,
-            session: session
-        )
-        guard requestID == request,
-              sessionIsCurrent(session, context)
-        else { return }
-        guard sourceIsCurrent && targetIsCurrent else {
-            onStaleIndexContent?(
-                sourceIsCurrent ? targetPath : token.file
-            )
-            markTypeHopExactUnavailable()
+    private func applyTypeDefinition(_ exact: ExactOverlay.Entry, for query: Query) async {
+        guard let target = await verifiedTarget(of: exact, for: query) else {
+            if isCurrent(query) { markTypeHopExactUnavailable() }
             return
         }
         // Re-read the stage after every await; replies may interleave with
         // user selection or newer clicks.
+        if case .typeHop(var hop, let selected) = stage,
+           let index = hop.targets.firstIndex(where: { $0.path == target.path && $0.targetByteOffset == target.offset })
+        {
+            hop.pendingExact = false
+            hop.targets[index] = upgraded(hop.targets[index], by: exact, in: query.session)
+            stage = .typeHop(hop, selected: selected)
+            return
+        }
+        guard !isPinned,
+              let candidate = await exactCandidate(exact, at: target, session: query.session),
+              isCurrent(query)
+        else { return }
         switch stage {
-        case let .typeHop(hop, selected):
-            var updated = hop
-            updated.pendingExact = false
-            if let index = updated.targets.firstIndex(where: {
-                $0.path == targetPath && $0.targetByteOffset == targetOffset
-            }) {
-                updated.targets[index] = exactCandidate(
-                    upgrading: updated.targets[index],
-                    attribution: exact.attribution,
-                    origin: exact.origin,
-                    language: session.analysisProfile.language
-                )
-                stage = .typeHop(updated, selected: selected)
-                return
-            }
-            guard mode != .pinned,
-                  let candidate = await exactCandidate(
-                      at: targetPath,
-                      offset: targetOffset,
-                      attribution: exact.attribution,
-                      origin: exact.origin,
-                      session: session
-                  ),
-                  requestID == request,
-                  sessionIsCurrent(session, context),
-                  case let .typeHop(latest, latestSelected) = stage
-            else { return }
-            updated = latest
-            updated.pendingExact = false
-            let keepsUserChoice = selectionEpoch != requestSelectionEpoch
-                && latest.targets.indices.contains(latestSelected)
-            updated.targets = [candidate] + latest.targets
-            stage = .typeHop(
-                updated,
-                selected: keepsUserChoice ? latestSelected + 1 : 0
-            )
-        case let .candidates(current, selected):
+        case .typeHop(var hop, let selected):
+            hop.pendingExact = false
+            let kept = selection(selected, in: hop.targets, afterInsertFor: query)
+            hop.targets.insert(candidate, at: 0)
+            stage = .typeHop(hop, selected: kept)
+        case let .candidates(candidates, selected) where candidates.indices.contains(selected):
             // R1.7: the syntax spelled no type; the Exact answer promotes the
             // lens to the type in place.
-            guard current.indices.contains(selected),
-                  mode != .pinned,
-                  let candidate = await exactCandidate(
-                      at: targetPath,
-                      offset: targetOffset,
-                      attribution: exact.attribution,
-                      origin: exact.origin,
-                      session: session
-                  ),
-                  requestID == request,
-                  sessionIsCurrent(session, context),
-                  case let .candidates(latest, latestSelected) = stage,
-                  latest.indices.contains(latestSelected)
-            else { return }
-            let via = latest[latestSelected]
+            let via = candidates[selected]
             stage = .typeHop(TypeHop(
                 via: via,
                 viaText: via.excerpt,
                 viaKind: via.bindingKind ?? viaKindLabel(.parameter),
-                targets: [candidate],
-                showing: .type
+                targets: [candidate]
             ), selected: 0)
-        case .idle, .indexBuilding, .enclosing:
+        case .candidates, .idle, .indexBuilding, .enclosing:
             return
         }
     }
 
-    private func exactCandidate(
-        upgrading candidate: Candidate,
-        attribution: ExactAttribution,
-        origin: ExactOrigin,
-        language: LanguageID
+    private func upgraded(
+        _ candidate: Candidate,
+        by exact: ExactOverlay.Entry,
+        in session: EngineSession
     ) -> Candidate {
-        Candidate(
-            symbol: candidate.symbol,
-            path: candidate.path,
-            line: candidate.line,
-            column: candidate.column,
-            excerpt: candidate.excerpt,
-            bindingKind: candidate.bindingKind,
-            targetByteOffset: candidate.targetByteOffset,
-            basis: .exact(attribution, origin: origin, language: language),
-            isImportBinding: candidate.isImportBinding
-        )
+        candidate.with(.exact(
+            exact.attribution, origin: exact.origin, language: session.analysisProfile.language
+        ))
     }
 
+    /// The declaration named at `target`; a project path needs one, a
+    /// dependency is read wherever the server points.
     private func exactCandidate(
-        at path: String,
-        offset: UInt32,
-        attribution: ExactAttribution,
-        origin: ExactOrigin,
+        _ exact: ExactOverlay.Entry,
+        at target: (path: String, offset: UInt32),
         session: EngineSession
     ) async -> Candidate? {
+        let (path, offset) = target
+        func isNamed(_ name: ByteRange) -> Bool { name.contains(offset) || name.lowerBound == offset }
+        let source: ReaderDocument
+        let range: ByteRange
+        var symbol: SymbolOccurrenceID?
+        var dependency: String?
         if exactLocationIsInDependency(path) {
-            return await dependencyExactCandidate(
-                at: path,
-                offset: offset,
-                attribution: attribution,
-                origin: origin,
-                language: session.analysisProfile.language
-            )
-        }
-        guard let pathID = pathID(path, in: session),
-              let (key, index) = session.content(at: pathID),
-              let symbolIndex = index.symbols.firstIndex(where: {
-                  $0.nameRange.contains(offset) || $0.nameRange.lowerBound == offset
-              }),
-              let coordinate = index.lineTable.lineColumn(at: offset),
-              let contentID = contentID(at: pathID, in: session),
-              let document = await document(
-                  path: path,
-                  contentID: contentID,
-                  languageMode: key.languageMode
-              )
-        else { return nil }
-        let facet = index.symbols[symbolIndex]
-        return Candidate(
-            symbol: SymbolOccurrenceID(
+            guard let languageMode = dependencyLanguageMode(path: path),
+                  let document = await dependencyDocument(path: path, languageMode: languageMode),
+                  Int(offset) <= document.bytes.count
+            else { return nil }
+            source = document
+            range = document.outlineFacets.first { isNamed($0.nameRange) }?.range
+                ?? ByteRange(lowerBound: offset, upperBound: offset)
+            dependency = dependencyCrateName(path) ?? path
+        } else {
+            guard let pathID = indexedFile(path, in: session)?.pathID,
+                  let (key, index) = session.content(at: pathID),
+                  let ordinal = index.symbols.firstIndex(where: { isNamed($0.nameRange) }),
+                  let document = await document(path: path, key: key)
+            else { return nil }
+            source = document
+            range = index.symbols[ordinal].range
+            symbol = SymbolOccurrenceID(
                 snapshotID: session.snapshotID,
                 pathID: pathID,
                 localKind: .declarationFacet,
-                localIndex: UInt32(symbolIndex)
-            ),
+                localIndex: UInt32(ordinal)
+            )
+        }
+        guard let coordinate = source.lineTable.lineColumn(at: offset) else { return nil }
+        return Candidate(
+            symbol: symbol,
             path: path,
             line: coordinate.line,
             column: coordinate.column,
-            excerpt: excerpt(for: facet.range, in: document, binding: false),
-            bindingKind: nil,
+            excerpt: excerpt(for: range, in: source),
             targetByteOffset: offset,
             basis: .exact(
-                attribution,
-                origin: origin,
-                language: session.analysisProfile.language
-            )
-        )
-    }
-
-    private func dependencyExactCandidate(
-        at path: String,
-        offset: UInt32,
-        attribution: ExactAttribution,
-        origin: ExactOrigin,
-        language: LanguageID
-    ) async -> Candidate? {
-        guard let languageMode = dependencyLanguageMode(path: path),
-              let document = await dependencyDocument(
-                  path: path,
-                  languageMode: languageMode
-              ),
-              let byteCount = UInt32(exactly: document.bytes.count),
-              offset <= byteCount,
-              let coordinate = document.lineTable.lineColumn(at: offset)
-        else { return nil }
-        let targetRange = document.outlineFacets.first {
-            $0.nameRange.contains(offset) || $0.nameRange.lowerBound == offset
-        }?.range ?? ByteRange(lowerBound: offset, upperBound: offset)
-        return Candidate(
-            symbol: nil,
-            path: path,
-            line: coordinate.line,
-            column: coordinate.column,
-            excerpt: excerpt(for: targetRange, in: document, binding: false),
-            bindingKind: nil,
-            targetByteOffset: offset,
-            basis: .dependencyExact(
-                crate: dependencyCrateName(path) ?? path,
-                attribution,
-                origin: origin,
-                language: language
+                exact.attribution,
+                origin: exact.origin,
+                language: session.analysisProfile.language,
+                dependency: dependency
             )
         )
     }
@@ -1987,7 +1355,7 @@ public final class ContextWindowModel {
         }
         let relative = file.pathComponents.dropFirst(root.pathComponents.count)
             .joined(separator: "/")
-        return pathID(relative, in: session) == nil ? path : relative
+        return indexedFile(relative, in: session) == nil ? path : relative
     }
 
     /// Whether a result computed against `session`/`context` may still be
@@ -2001,49 +1369,37 @@ public final class ContextWindowModel {
             && currentSession.analysisProfile.id == session.analysisProfile.id
     }
 
-    private func pathID(_ path: String, in session: EngineSession) -> PathID? {
-        session.manifest.files.first {
-            session.paths.resolve($0.pathID) == path
-        }?.pathID
+    private func isCurrent(_ query: Query) -> Bool {
+        (query.request == nil || query.request == requestID) && sessionIsCurrent(query.session, query.context)
     }
 
-    private func contentID(at pathID: PathID, in session: EngineSession) -> ContentID? {
-        session.manifest.files.first { $0.pathID == pathID }?.contentID
+    private func indexedFile(_ path: String, in session: EngineSession) -> FileOccurrence? {
+        session.manifest.files.first { session.paths.resolve($0.pathID) == path }
     }
 
-    private func document(
-        path: String,
-        contentID: ContentID,
-        languageMode: LanguageMode
-    ) async -> ReaderDocument? {
-        let key = DocumentKey(
-            path: path,
-            contentID: contentID,
-            languageMode: languageMode
-        )
-        if let cached = documents[key] {
-            documentRecency.removeAll { $0 == key }
-            documentRecency.append(key)
+    private func document(path: String, key: ContentIndexKey) async -> ReaderDocument? {
+        if let cached = recentDocument(path: path, languageMode: key.languageMode, contentID: key.contentID) {
             return cached
         }
-        guard let root else { return nil }
-        let file = root.appendingPathComponent(path)
-        let loaded: ReaderDocument?
-        if let contentSource {
-            loaded = await Task.detached(priority: .userInitiated) {
-                try? DocumentLoader(source: contentSource).load(
-                    file: file,
-                    languageMode: languageMode
-                ).document
-            }.value
-        } else {
-            loaded = await loader(file, languageMode)
-        }
-        guard let loaded else { return nil }
-        // A worktree file may have drifted since indexing; never hand back
-        // different bytes under the requested identity.
-        guard loaded.contentID == contentID else { return nil }
+        guard let root,
+              let loaded = await load(root.appendingPathComponent(path), key.languageMode, from: contentSource),
+              // A worktree file may have drifted since indexing; never hand
+              // back different bytes under the requested identity.
+              loaded.contentID == key.contentID
+        else { return nil }
         return remember(loaded, path: path)
+    }
+
+    private func load(
+        _ file: URL,
+        _ languageMode: LanguageMode,
+        from source: DocumentLoader.ContentSource?
+    ) async -> ReaderDocument? {
+        if source == nil, let loader { return await loader(file, languageMode) }
+        return await Task.detached(priority: .userInitiated) {
+            try? (source.map { DocumentLoader(source: $0) } ?? DocumentLoader())
+                .load(file: file, languageMode: languageMode).document
+        }.value
     }
 
     /// Freshly verifies that an indexed project file still holds the bytes
@@ -2055,64 +1411,61 @@ public final class ContextWindowModel {
         _ path: String,
         session: EngineSession
     ) async -> Bool {
-        guard exactLocationIsInDependency(path) == false,
-              let pathID = pathID(path, in: session),
-              session.content(at: pathID) != nil,
-              let expected = contentID(at: pathID, in: session),
+        guard !exactLocationIsInDependency(path),
+              let indexed = indexedFile(path, in: session),
+              session.content(at: indexed.pathID) != nil,
               let root
         else { return true }
+        let expected = indexed.contentID
         let file = root.appendingPathComponent(path)
         if let contentIdentityOverride {
             return await contentIdentityOverride(file) == expected
         }
         // Identity only needs the bytes; building a reader document here
         // would run the full syntax pass for every verification.
-        let source = contentSource
-        let current = await Task.detached(priority: .userInitiated) { () -> ContentID?? in
-            let bytes: [UInt8]?
-            if let source {
-                do {
-                    bytes = try source(file)
-                } catch let failure as SSHTransport.Failure where failure.isConnectionLoss {
-                    // A lost remote link cannot say the file changed; the
-                    // index's captured bytes stand and the window shows the
-                    // disconnect.
-                    return .none
-                } catch {
-                    bytes = nil
-                }
-            } else {
-                bytes = (try? Data(contentsOf: file, options: .mappedIfSafe)).map { [UInt8]($0) }
+        return await Task.detached(priority: .userInitiated) { [contentSource] in
+            do {
+                let bytes = try contentSource?(file) ?? [UInt8](Data(contentsOf: file, options: .mappedIfSafe))
+                return ContentID.sha256(of: bytes) == expected
+            } catch let failure as SSHTransport.Failure where failure.isConnectionLoss {
+                // A lost remote link cannot say the file changed; the
+                // index's captured bytes stand and the window shows the
+                // disconnect.
+                return true
+            } catch {
+                return false
             }
-            return .some(bytes.map { ContentID.sha256(of: $0) })
         }.value
-        guard let current else { return true }
-        return current == expected
     }
 
     private func dependencyDocument(
         path: String,
         languageMode: LanguageMode
     ) async -> ReaderDocument? {
-        if let key = documentRecency.last(where: {
-            $0.path == path && $0.languageMode == languageMode
-        }),
-           let cached = documents[key]
-        {
-            documentRecency.removeAll { $0 == key }
-            documentRecency.append(key)
-            return cached
+        if let cached = recentDocument(path: path, languageMode: languageMode) { return cached }
+        return await load(URL(fileURLWithPath: path), languageMode, from: dependencySource?())
+            .map { remember($0, path: path) }
+    }
+
+    private func recentDocument(
+        path: String,
+        languageMode: LanguageMode,
+        contentID: ContentID? = nil
+    ) -> ReaderDocument? {
+        recentDocuments.last {
+            $0.path == path && $0.document.languageMode == languageMode
+                && (contentID == nil || $0.document.contentID == contentID)
+        }.map { remember($0.document, path: path) }
+    }
+
+    private func remember(_ document: ReaderDocument, path: String) -> ReaderDocument {
+        recentDocuments.removeAll {
+            $0.path == path && $0.document.languageMode == document.languageMode
+                && $0.document.contentID == document.contentID
         }
-        let file = URL(fileURLWithPath: path)
-        let loaded: ReaderDocument? = if let source = dependencySource?() {
-            await Task.detached(priority: .userInitiated) {
-                try? DocumentLoader(source: source).load(file: file, languageMode: languageMode).document
-            }.value
-        } else {
-            await loader(file, languageMode)
-        }
-        guard let loaded else { return nil }
-        return remember(loaded, path: path)
+        recentDocuments.append((path, document))
+        if recentDocuments.count > 8 { recentDocuments.removeFirst() }
+        return document
     }
 
     private func dependencyLanguageMode(path: String) -> LanguageMode? {
@@ -2122,24 +1475,6 @@ public final class ContextWindowModel {
             ?? (URL(fileURLWithPath: path).pathExtension.isEmpty
                 ? LanguageMode(language: language)
                 : nil)
-    }
-
-    private func remember(
-        _ document: ReaderDocument,
-        path: String
-    ) -> ReaderDocument {
-        let key = DocumentKey(
-            path: path,
-            contentID: document.contentID,
-            languageMode: document.languageMode
-        )
-        documents[key] = document
-        documentRecency.removeAll { $0 == key }
-        documentRecency.append(key)
-        if documentRecency.count > 8 {
-            documents.removeValue(forKey: documentRecency.removeFirst())
-        }
-        return document
     }
 
     private func bindingLabel(_ kind: BindingKind) -> String {
@@ -2207,20 +1542,7 @@ func goModuleCachePath(_ ancestors: [String]) -> String? {
     return module
 }
 
-private func loadReaderDocument(
-    at file: URL,
-    languageMode: LanguageMode
-) async -> ReaderDocument? {
-    await Task.detached(priority: .userInitiated) {
-        try? DocumentLoader().load(
-            file: file,
-            languageMode: languageMode
-        ).document
-    }.value
-}
-
 private func exactProvenanceBadge(
-    _ label: String,
     attribution: ExactAttribution,
     origin: ExactOrigin,
     language: LanguageID
@@ -2254,7 +1576,7 @@ private func exactProvenanceBadge(
     let environment = limitations.isEmpty
         ? localized("model.context.unlimited")
         : localizedFormat("model.context.limitations", limitations)
-    return "\(label) · \(attribution.provider) \(attribution.toolVersion) · \(trust) · \(environment)\(source)\(featureSuffix)"
+    return "\(localized("model.context.exactDirect")) · \(attribution.provider) \(attribution.toolVersion) · \(trust) · \(environment)\(source)\(featureSuffix)"
 }
 
 package func resolutionCertaintyLabel(_ certainty: Certainty) -> String {

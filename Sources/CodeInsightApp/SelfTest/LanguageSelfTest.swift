@@ -1573,7 +1573,7 @@ private final class LanguageSelfTestRun {
 
         controller.checkpointSessionSynchronously()
         guard let saved = model.loadSessionSnapshot(forProject: root).snapshot,
-              saved.language == language
+              saved.languages.first == language
         else {
             fail("session checkpoint language not \(name)")
         }

@@ -38,7 +38,7 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
         sourceKind: .worktreeCaptured, inspector: inspector, caveat: nil)
     func model() -> AppModel {
         AppModel(sessionURL: session,
-            exactCoordinator: ExactCoordinator(providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+            exactCoordinator: ExactCoordinator(providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
                                                sandboxAvailable: { false }))
     }
     let originalModel = model()

@@ -1606,7 +1606,7 @@ private func makeRelationNavigationFixture(
     }
     let indexService = ExactSelfTestIndexService()
     let exactCoordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false }
     )
     let model = if let sessionURL {

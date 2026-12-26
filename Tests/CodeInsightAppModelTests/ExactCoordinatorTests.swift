@@ -19,7 +19,7 @@ func exactCoordinatorAttributionObservationTracksPrepareAndInvalidate()
     let state = ExactProviderState()
     let prepareGate = DispatchSemaphore(value: 0)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: { _, _ in
             prepareGate.wait()
             return ExactTestSnapshot(files: fixture.files)
@@ -62,7 +62,7 @@ func exactCoordinatorReportsPreparingUntilALoadingServerIsReady() async throws {
     defer { fixture.remove() }
     let state = ExactProviderState(startsLoading: true)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: { _, _ in ExactTestSnapshot(files: fixture.files) },
         sandboxAvailable: { true },
         trustRegistry: fixture.trustRegistry
@@ -223,7 +223,7 @@ func exactCoordinatorRejectsInvalidProfileRootBeforeInvalidate() throws {
     let state = ExactProviderState()
     let providerCalls = ExactVersionBox("not called")
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             providerCalls.value = "called"
             return ExactTestProvider(state: state)
         },
@@ -433,7 +433,7 @@ func exactCoordinatorPublishesTrustBeforeSessionReadyAndClearsOnInvalidate()
     let state = ExactProviderState()
     let prepareGate = DispatchSemaphore(value: 0)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: { _, _ in
             prepareGate.wait()
             return ExactTestSnapshot(files: fixture.files)
@@ -887,7 +887,7 @@ func exactCoordinatorAcceptsRustProfileWithDifferentFingerprintRepresentation()
     defer { try? FileManager.default.removeItem(at: root) }
     let state = ExactProviderState()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: ExactSnapshotFactoryState(files: [
             "Cargo.toml": "[package]\nname='exact-test'\nversion='0.1.0'\n",
             "main.rs": "fn main() {}\n",
@@ -1255,7 +1255,7 @@ func exactOverlayReusesVersionProfileAndToolButNotSnapshotID() async throws {
         environmentFingerprint: exactProfile.environmentFingerprint
     )
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             ExactTestProvider(toolVersion: versions.value, state: state)
         },
         snapshotFactory: snapshots.make,
@@ -1411,7 +1411,7 @@ func exactOverlayRequestsDefinitionAgainWhenWorktreeSourceChanges() async throws
     let state = ExactProviderState()
     let snapshots = ExactSnapshotFactoryState(files: fixture.files)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: snapshots.make,
         sandboxAvailable: { true },
         trustRegistry: fixture.trustRegistry
@@ -1510,7 +1510,7 @@ func exactCoordinatorInvalidatesAnOlderSnapshotResult() async throws {
     defer { fixture.remove() }
     let blocker = BlockingExactSession()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in BlockingExactProvider(session: blocker) },
+        providerFactory: { _, _ in BlockingExactProvider(session: blocker) },
         snapshotFactory: ExactSnapshotFactoryState(files: fixture.files).make,
         sandboxAvailable: { true },
         trustRegistry: fixture.trustRegistry
@@ -1558,7 +1558,7 @@ func exactCoordinatorChecksOutCommitRootAndMapsResultPath() async throws {
         )
     }
     let coordinator = ExactCoordinator(
-        providerFactory: { root in
+        providerFactory: { root, _ in
             providerRoot.value = root.path
             return ExactTestProvider(state: state)
         },
@@ -3365,7 +3365,7 @@ private struct ExactTestFixture {
         sandboxAvailable: @escaping @Sendable () -> Bool = { true }
     ) -> ExactCoordinator {
         ExactCoordinator(
-            providerFactory: { _ in ExactTestProvider(state: state) },
+            providerFactory: { _, _ in ExactTestProvider(state: state) },
             snapshotFactory: ExactSnapshotFactoryState(files: files).make,
             sandboxAvailable: sandboxAvailable,
             trustRegistry: trustRegistry
@@ -3661,14 +3661,14 @@ func coordinatorKeepsTypeDefinitionCacheSeparate() {
         origin: .worktree
     )
     overlay.store([definitionEntry], for: key, file: "main.rs", byteOffset: 0)
-    overlay.storeTypeDefinition([typeDefinitionEntry], for: key, file: "main.rs", byteOffset: 0)
+    overlay.store([typeDefinitionEntry], for: key, file: "main.rs", byteOffset: 0, ofType: true)
 
     #expect(overlay.definition(for: key, file: "main.rs", byteOffset: 0)?
         .first?.location.file == "def.rs")
-    #expect(overlay.typeDefinition(for: key, file: "main.rs", byteOffset: 0)?
+    #expect(overlay.definition(for: key, file: "main.rs", byteOffset: 0, ofType: true)?
         .first?.location.file == "type.rs")
     // Storing one does not evict the other.
-    overlay.storeTypeDefinition([], for: key, file: "main.rs", byteOffset: 0)
+    overlay.store([], for: key, file: "main.rs", byteOffset: 0, ofType: true)
     #expect(overlay.definition(for: key, file: "main.rs", byteOffset: 0) != nil)
 }
 
@@ -3816,7 +3816,7 @@ private struct WarmSwitchFixture {
     @MainActor
     func coordinator(state: ExactProviderState) -> ExactCoordinator {
         ExactCoordinator(
-            providerFactory: { _ in ExactTestProvider(state: state) },
+            providerFactory: { _, _ in ExactTestProvider(state: state) },
             snapshotFactory: { root, revision in
                 if let revision {
                     return try CommitSnapshot(repositoryURL: root, revision: revision)
@@ -4225,7 +4225,7 @@ func revokeTrustAfterInvalidateClosesInFlightTrustedPrepare() async throws {
     let enteredProvider = LockedBox<Bool>(false)
     let releaseProvider = DispatchSemaphore(value: 0)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             enteredProvider.set(true)
             _ = releaseProvider.wait(timeout: .now() + 5)
             return ExactTestProvider(state: state)
@@ -4269,7 +4269,7 @@ func releaseStandbyCloseIsAwaitedByShutdownAndWait() async throws {
     let releaseClose = DispatchSemaphore(value: 0)
     let sessionBox = LockedBox<GatedCloseSession?>(nil)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             GatedExactProvider { _, profile, trustMode in
                 let session = GatedCloseSession(
                     attribution: ExactAttribution(
@@ -4331,7 +4331,7 @@ func shutdownAndWaitAwaitsInFlightRestartAndClosesRestartedSession() async throw
         return nil
     })
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             GatedExactProvider { snapshot, profile, trustMode in
                 let count = prepareCount.modify { value -> Int in
                     value += 1
@@ -4391,7 +4391,7 @@ func clearCheckoutsSerializesWithCloseTaskAndEntersMaintenance() async throws {
     let enteredClose = LockedBox<Bool>(false)
     let releaseClose = DispatchSemaphore(value: 0)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             GatedExactProvider { _, profile, trustMode in
                 GatedCloseSession(
                     attribution: ExactAttribution(

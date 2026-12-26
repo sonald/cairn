@@ -17,16 +17,8 @@ package struct SessionLoadResult: Sendable {
         case projectUnavailable
     }
 
-    package let snapshot: SessionCodec.Snapshot?
-    package let problem: Problem?
-
-    package init(
-        snapshot: SessionCodec.Snapshot?,
-        problem: Problem? = nil
-    ) {
-        self.snapshot = snapshot
-        self.problem = problem
-    }
+    package var snapshot: SessionCodec.Snapshot?
+    package var problem: Problem?
 }
 
 /// The on-disk reading-session store: per-project files beside the legacy
@@ -66,189 +58,109 @@ final class SessionCheckpointStore {
     /// Stable per-project file name: SHA-256 of the standardized,
     /// symlink-resolved absolute root path. Swift's Hasher is not stable
     /// across processes and must never be used here.
-    nonisolated static func projectKey(
-        for root: URL
-    ) -> String {
+    nonisolated static func projectKey(for root: URL) -> String {
         let path = root.standardizedFileURL.resolvingSymlinksInPath().path
         return ContentID.sha256(of: Array(path.utf8)).bytes
             .map { String(format: "%02x", $0) }
             .joined()
     }
 
-    nonisolated private static func isSameProjectRoot(
-        _ lhs: String,
-        _ rhs: URL
-    ) -> Bool {
-        URL(fileURLWithPath: lhs, isDirectory: true)
-            .resolvingSymlinksInPath()
-            .standardizedFileURL.path
+    nonisolated private static func isSameProjectRoot(_ lhs: String, _ rhs: URL) -> Bool {
+        URL(fileURLWithPath: lhs, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
             == rhs.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
     /// When the project was last read: its session checkpoint's modification
     /// time. Nil when the project has no saved session.
     func lastSessionDate(forProjectRoot root: String) -> Date? {
-        let fileURL = fileURL(forProjectRoot: root)
-        return (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[
+        try? FileManager.default.attributesOfItem(atPath: fileURL(forProjectRoot: root).path)[
             .modificationDate
         ] as? Date
     }
 
-    private func fileURL(
-        forProjectRoot root: String
-    ) -> URL {
+    private func fileURL(forProjectRoot root: String) -> URL {
         legacyURL.deletingLastPathComponent()
             .appendingPathComponent("sessions", isDirectory: true)
             .appendingPathComponent(
-                Self.projectKey(
-                    for: URL(fileURLWithPath: root, isDirectory: true)
-                ) + ".json"
+                Self.projectKey(for: URL(fileURLWithPath: root, isDirectory: true)) + ".json"
             )
     }
 
     /// Loads the newest saved session for `root` from the per-project
     /// store. The snapshot's own `projectRoot` must match the requested
     /// project; the file name alone is not trusted.
-    func load(
-        forProject root: URL
-    ) -> SessionLoadResult {
-        let fileURL = fileURL(forProjectRoot: root.path)
+    func load(forProject root: URL) -> SessionLoadResult {
         let projectKey = Self.projectKey(for: root)
+        func settle(_ result: SessionLoadResult) -> SessionLoadResult {
+            loadNotice = result.problem.map(Self.problemText)
+            switch result.problem {
+            case .readFailed, .unsupportedSchemaVersion: overwriteBlockedKeys.insert(projectKey)
+            case .corruptFile, .projectUnavailable, nil: overwriteBlockedKeys.remove(projectKey)
+            }
+            return result
+        }
+        if let saved = read(fileURL(forProjectRoot: root.path), of: root) { return settle(saved) }
+        // A legacy problem leaves the old root unknown. Do not let a fresh
+        // checkpoint hide this file from a later successful migration retry.
+        let legacy = settle(loadLegacy())
+        guard let snapshot = legacy.snapshot, !Self.isSameProjectRoot(snapshot.projectRoot, root)
+        else { return legacy }
+        return SessionLoadResult()
+    }
+
+    /// Loads the legacy single-file session (v1/v2 data) for one-time
+    /// migration at launch or when reopening its project without a new snapshot.
+    func loadLegacy() -> SessionLoadResult {
+        let legacy = read(legacyURL) ?? SessionLoadResult()
+        if legacy.problem == .readFailed { loadNotice = Self.problemText(.readFailed) }
+        if let snapshot = legacy.snapshot { legacyRootPendingMigration = snapshot.projectRoot }
+        return legacy
+    }
+
+    /// The session saved in `fileURL`; nil when there is none. A file that
+    /// does not decode, or that belongs to another project than `root`, is
+    /// quarantined.
+    private func read(_ fileURL: URL, of root: URL? = nil) -> SessionLoadResult? {
         let data: Data
         do {
             data = try Data(contentsOf: fileURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             // Only absence permits fallback. fileExists also returns false
             // for inaccessible parent directories, which must remain protected.
-            let legacy = loadLegacy()
-            if let problem = legacy.problem {
-                loadNotice = Self.problemText(problem)
-                switch problem {
-                case .readFailed, .unsupportedSchemaVersion:
-                    // The old root is unknown. Do not let a fresh checkpoint
-                    // hide this file from a later successful migration retry.
-                    overwriteBlockedKeys.insert(projectKey)
-                case .corruptFile, .projectUnavailable:
-                    overwriteBlockedKeys.remove(projectKey)
-                }
-                return legacy
-            }
-            overwriteBlockedKeys.remove(projectKey)
-            loadNotice = nil
-            guard let snapshot = legacy.snapshot,
-                  Self.isSameProjectRoot(snapshot.projectRoot, root)
-            else { return SessionLoadResult(snapshot: nil) }
-            return legacy
+            return nil
         } catch {
-            overwriteBlockedKeys.insert(projectKey)
-            loadNotice = Self.problemText(.readFailed)
-            return SessionLoadResult(snapshot: nil, problem: .readFailed)
+            return SessionLoadResult(problem: .readFailed)
         }
         do {
-            let snapshot = try SessionCodec.decode(
-                data,
-                maximumTabCount: maximumTabCount,
-                dependencyAllowed: exactLocationIsInDependency
-            )
+            let snapshot = try decode(data)
             var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(
-                atPath: snapshot.projectRoot,
-                isDirectory: &isDirectory
-            ), isDirectory.boolValue else {
-                loadNotice = Self.problemText(
-                    .projectUnavailable
-                )
-                return SessionLoadResult(
-                    snapshot: nil,
-                    problem: .projectUnavailable
-                )
+            guard FileManager.default.fileExists(atPath: snapshot.projectRoot, isDirectory: &isDirectory),
+                  isDirectory.boolValue
+            else { return SessionLoadResult(problem: .projectUnavailable) }
+            if root.map({ Self.isSameProjectRoot(snapshot.projectRoot, $0) }) != false {
+                return SessionLoadResult(snapshot: snapshot)
             }
-            guard Self.isSameProjectRoot(snapshot.projectRoot, root) else {
-                try quarantineCorrupt(at: fileURL)
-                loadNotice = Self.problemText(.corruptFile)
-                return SessionLoadResult(snapshot: nil, problem: .corruptFile)
-            }
-            overwriteBlockedKeys.remove(projectKey)
-            loadNotice = nil
-            return SessionLoadResult(snapshot: snapshot)
         } catch SessionCodec.DecodeError.unsupportedSchemaVersion(let version) {
-            overwriteBlockedKeys.insert(
-                Self.projectKey(for: root)
-            )
-            loadNotice = Self.problemText(
-                .unsupportedSchemaVersion(version)
-            )
-            return SessionLoadResult(
-                snapshot: nil,
-                problem: .unsupportedSchemaVersion(version)
-            )
+            return SessionLoadResult(problem: .unsupportedSchemaVersion(version))
+        } catch {}
+        do {
+            try setAside(fileURL, as: ".corrupt")
+            return SessionLoadResult(problem: .corruptFile)
         } catch {
-            do {
-                try quarantineCorrupt(at: fileURL)
-                overwriteBlockedKeys.remove(projectKey)
-            } catch {
-                overwriteBlockedKeys.insert(projectKey)
-                loadNotice = Self.problemText(.readFailed)
-                return SessionLoadResult(snapshot: nil, problem: .readFailed)
-            }
-            loadNotice = Self.problemText(.corruptFile)
-            return SessionLoadResult(snapshot: nil, problem: .corruptFile)
+            return SessionLoadResult(problem: .readFailed)
         }
     }
 
-    /// Loads the legacy single-file session (v1/v2 data) for one-time
-    /// migration at launch or when reopening its project without a new snapshot.
-    func loadLegacy() -> SessionLoadResult {
-        let data: Data
-        do {
-            data = try Data(contentsOf: legacyURL)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            return SessionLoadResult(snapshot: nil)
-        } catch {
-            loadNotice = Self.problemText(.readFailed)
-            return SessionLoadResult(snapshot: nil, problem: .readFailed)
-        }
-        do {
-            let snapshot = try SessionCodec.decode(
-                data,
-                maximumTabCount: maximumTabCount,
-                dependencyAllowed: exactLocationIsInDependency
-            )
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(
-                atPath: snapshot.projectRoot,
-                isDirectory: &isDirectory
-            ), isDirectory.boolValue else {
-                return SessionLoadResult(
-                    snapshot: nil,
-                    problem: .projectUnavailable
-                )
-            }
-            legacyRootPendingMigration = snapshot.projectRoot
-            return SessionLoadResult(snapshot: snapshot)
-        } catch SessionCodec.DecodeError.unsupportedSchemaVersion(let version) {
-            return SessionLoadResult(
-                snapshot: nil,
-                problem: .unsupportedSchemaVersion(version)
-            )
-        } catch {
-            do {
-                try quarantineCorrupt(at: legacyURL)
-            } catch {
-                loadNotice = Self.problemText(.readFailed)
-                return SessionLoadResult(snapshot: nil, problem: .readFailed)
-            }
-            return SessionLoadResult(snapshot: nil, problem: .corruptFile)
-        }
-    }
-
-    private func quarantineCorrupt(at fileURL: URL) throws {
-        let quarantineURL = URL(
-            fileURLWithPath: fileURL.path + ".corrupt",
-            isDirectory: false
+    private func decode(_ data: Data) throws -> SessionCodec.Snapshot {
+        try SessionCodec.decode(
+            data, maximumTabCount: maximumTabCount, dependencyAllowed: exactLocationIsInDependency
         )
-        try? FileManager.default.removeItem(at: quarantineURL)
-        try FileManager.default.moveItem(at: fileURL, to: quarantineURL)
+    }
+
+    private func setAside(_ fileURL: URL, as suffix: String) throws {
+        let kept = URL(fileURLWithPath: fileURL.path + suffix, isDirectory: false)
+        try? FileManager.default.removeItem(at: kept)
+        try FileManager.default.moveItem(at: fileURL, to: kept)
     }
 
     nonisolated private static func problemText(
@@ -269,13 +181,8 @@ final class SessionCheckpointStore {
     /// Writes `snapshot` to its project's file unless that file is protected.
     /// `onWritten` runs after a successful write, before the legacy source
     /// it was migrated from is retired.
-    func write(
-        _ snapshot: SessionCodec.Snapshot,
-        onWritten: (String) -> Void
-    ) throws {
-        let projectKey = Self.projectKey(
-            for: URL(fileURLWithPath: snapshot.projectRoot, isDirectory: true)
-        )
+    func write(_ snapshot: SessionCodec.Snapshot, onWritten: (String) -> Void) throws {
+        let projectKey = Self.projectKey(for: URL(fileURLWithPath: snapshot.projectRoot, isDirectory: true))
         guard !overwriteBlockedKeys.contains(projectKey) else { return }
         let targetURL = fileURL(forProjectRoot: snapshot.projectRoot)
         do {
@@ -297,9 +204,11 @@ final class SessionCheckpointStore {
             // implicitly). A legacy file the snapshot was migrated from
             // can now be retired (kept as a one-time backup).
             onWritten(snapshot.projectRoot)
-            retireLegacyIfPendingMigration(
-                for: snapshot.projectRoot
-            )
+            if legacyRootPendingMigration == snapshot.projectRoot,
+               FileManager.default.fileExists(atPath: legacyURL.path)
+            {
+                retireLegacy()
+            }
         } catch {
             saveNotice =
                 localizedFormat("model.app.sessionSaveFailed", AppModel.failureSummary(error))
@@ -307,18 +216,8 @@ final class SessionCheckpointStore {
         }
     }
 
-    private func retireLegacyIfPendingMigration(
-        for projectRoot: String
-    ) {
-        guard legacyRootPendingMigration == projectRoot,
-              FileManager.default.fileExists(atPath: legacyURL.path)
-        else { return }
-        let backupURL = URL(
-            fileURLWithPath: legacyURL.path + ".migrated",
-            isDirectory: false
-        )
-        try? FileManager.default.removeItem(at: backupURL)
-        try? FileManager.default.moveItem(at: legacyURL, to: backupURL)
+    private func retireLegacy() {
+        try? setAside(legacyURL, as: ".migrated")
         legacyRootPendingMigration = nil
     }
 
@@ -330,20 +229,9 @@ final class SessionCheckpointStore {
     func clear(projectRoot root: URL) {
         overwriteBlockedKeys.remove(Self.projectKey(for: root))
         try? FileManager.default.removeItem(at: fileURL(forProjectRoot: root.path))
-        guard let data = try? Data(contentsOf: legacyURL),
-              let legacy = try? SessionCodec.decode(
-                  data,
-                  maximumTabCount: maximumTabCount,
-                  dependencyAllowed: exactLocationIsInDependency
-              ),
+        guard let legacy = try? decode(Data(contentsOf: legacyURL)),
               Self.isSameProjectRoot(legacy.projectRoot, root)
         else { return }
-        let backupURL = URL(
-            fileURLWithPath: legacyURL.path + ".migrated",
-            isDirectory: false
-        )
-        try? FileManager.default.removeItem(at: backupURL)
-        try? FileManager.default.moveItem(at: legacyURL, to: backupURL)
-        legacyRootPendingMigration = nil
+        retireLegacy()
     }
 }

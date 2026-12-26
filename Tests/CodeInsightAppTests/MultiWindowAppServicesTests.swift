@@ -52,7 +52,7 @@ func appCacheClearResumesExactAfterSuccessOrFailure(retainedDirectory: Bool) asy
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let store = CheckoutStore(parentURL: cache)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry,
         checkoutStore: store
@@ -135,7 +135,7 @@ func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
     let registry = TrustRegistry(fileURL: trustFile)
     let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in InProcessExactProvider(location: nil) },
+        providerFactory: { _, _ in InProcessExactProvider(location: nil) },
         sandboxAvailable: { true },
         trustRegistry: registry,
         checkoutStore: store
@@ -181,7 +181,7 @@ func appTrustGrantRefreshesExistingSettingsAndOtherWindows() async throws {
     )
     let coordinators = (0..<2).map { _ in
         ExactCoordinator(
-            providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+            providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
             sandboxAvailable: { false },
             trustRegistry: registry,
             checkoutStore: store
@@ -256,7 +256,11 @@ func productionFirstAndLaterWindowsShareBookmarksTrustAndCache() async throws {
     defer { store.endMaintenance() }
     for controller in [first, second] {
         let coordinator = controller.model.exactCoordinator
-        coordinator.prepare(projectURL: root, revision: nil, generation: 1)
+        try coordinator.prepare(projectURL: root, revision: nil, analysisProfile: AnalysisProfile(
+            language: .rust, projectRoot: PathID(rawValue: 0), projectUnitName: ".",
+            configFingerprint: "", environmentFingerprint: "", featureSelection: .defaultFeatures,
+            featureNames: [], edition: nil, trustMode: .safe
+        ), generation: 1)
         #expect(coordinator.readiness == .off("cache maintenance"))
         await coordinator.shutdownAndWait()
     }
@@ -277,7 +281,7 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
     try appServicesMakeGitProject(at: project)
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry,
         checkoutStore: CheckoutStore(parentURL: root.appendingPathComponent("cache"))

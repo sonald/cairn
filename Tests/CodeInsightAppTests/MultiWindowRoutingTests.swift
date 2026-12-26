@@ -198,7 +198,7 @@ func menuRoutingResolvesProjectWindowsPanelsAndGlobalWindows() throws {
     let settings = ReaderSettingsWindowController(
         settings: ReaderSettings(),
         exactCoordinator: ExactCoordinator(
-            providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+            providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
             sandboxAvailable: { false }
         ),
         onRevoke: { _ in },
