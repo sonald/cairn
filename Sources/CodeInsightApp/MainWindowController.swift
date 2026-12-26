@@ -36,20 +36,21 @@ extension KeyBindingTable {
     }
 
     /// The first keyboard chord of a command; nil while it has none.
-    func chord(for id: CommandID) -> KeyChord? {
-        guard case let .keyboard(chord)? = bindings(for: id).first else { return nil }
-        return chord
-    }
+    func chord(for id: CommandID) -> KeyChord? { bindings(for: id).first?.keyboardChord }
+}
+
+extension KeyBinding {
+    var keyboardChord: KeyChord? { if case let .keyboard(chord) = self { chord } else { nil } }
 }
 
 extension NSToolbarItem.Identifier {
     fileprivate static let back = Self("Back")
     fileprivate static let forward = Self("Forward")
     fileprivate static let project = Self("Project")
-    fileprivate static let commit = Self("Commit")
-    fileprivate static let symbols = Self("Symbols")
-    fileprivate static let settings = Self("Settings")
-    fileprivate static let profile = Self("Profile")
+    static let commit = Self("Commit")
+    static let symbols = Self("Symbols")
+    static let settings = Self("Settings")
+    static let profile = Self("Profile")
 }
 
 @MainActor
@@ -70,7 +71,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private let centerSplitController = NSSplitViewController()
     private let readerSplitController = NSSplitViewController()
     private let readerGroupItem: NSSplitViewItem
-    private let secondaryReaderItem: NSSplitViewItem
+    let secondaryReaderItem: NSSplitViewItem
     private let zoneViews: [PanelZone: PanelZoneView]
     private let zoneItems: [PanelZone: NSSplitViewItem]
     private var chromes: [PanelID: PanelChromeView] = [:]
@@ -88,14 +89,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// Panels the user showed inside a Reading Set (evidence, menu).
     private var readingSetRevealed: Set<PanelID> = []
     private let projectLabel = NSTextField.label("Cairn", size: 13, weight: .semibold)
-    private let commitButton = NSButton()
+    let commitButton = NSButton()
     private let symbolsButton = NSButton()
     private let settingsButton = NSButton()
-    private let profileButton = NSButton()
-    private let indexLabel = NSTextField.label(size: 12, color: .secondaryLabelColor)
+    let profileButton = NSButton()
+    let indexLabel = NSTextField.label(size: 12, color: .secondaryLabelColor)
     private let identifierStatusLabel = NSTextField.label(size: 12, color: .secondaryLabelColor)
     private let refreshIndexButton = NSButton()
-    private let exactLabel = NSTextField.label(
+    let exactLabel = NSTextField.label(
         localized("main.exact.off.safe"), size: 12, weight: .semibold, truncating: .byTruncatingMiddle)
     private let exactInfoButton = NSButton()
     private let exactStatusPopover = NSPopover()
@@ -161,10 +162,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     nonisolated(unsafe) private var escapeMonitor: Any?
     private var palettePanel: PalettePanel?
     private(set) var searchPanel: SearchPanel?
-    private var bookmarkPanel: BookmarkPanel?
+    private(set) var bookmarkPanel: BookmarkPanel?
     private var commitPickerPopover: CommitPickerPopover?
     private var compareCommitPickerPopover: CommitPickerPopover?
-    private var panelPreset = PanelPresetModel.reading
+    private(set) var panelPreset = PanelPresetModel.reading
     private var readingSetLayoutActive = false
     private var lastOpenedProjectRoot: URL?
     private var pendingRecentProjectRoot: URL? {
@@ -971,22 +972,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     // MARK: - Commit selection and self-test hooks
 
-    func selectFileInSidebar(_ file: URL) -> Bool {
-        sidebarController.selectFile(file)
-    }
-
-    func renderForSelfTest() {
-        render()
-    }
-
-    func openFileForSelfTest(_ file: URL) {
-        navigate(to: file)
-    }
-
-    func openFileInNewTabForSelfTest(_ file: URL) {
-        openInNewTab(file)
-    }
-
     func setReadingPositionForSelfTest(
         scrollByteOffset: UInt32,
         selectionByteOffset: UInt32
@@ -1005,8 +990,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func selectCompareCommit(_ revision: String) -> Bool { compareVersionPicker().chooseCommit(revision) }
 
-    var displayedReaderFile: URL? { readerController.displayedFile }
-    var selfTestPanelPreset: PanelPresetModel { panelPreset }
     var selfTestPanelCollapses: (Bool, Bool, Bool, Bool) {
         (
             !isPanelShown(.files),
@@ -1015,44 +998,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             secondaryReaderItem.isCollapsed
         )
     }
-    var selfTestTabCount: Int { model.tabStrip.tabs.count }
-    var selfTestActiveTabIndex: Int? { model.tabStrip.activeIndex }
-    var selfTestActiveTabFile: URL? { model.tabStrip.activeTab?.fileURL }
-    var selfTestActiveTabSelectionByteOffset: UInt32? {
-        model.tabStrip.activeTab?.selectionByteOffset
-    }
-    func selfTestScrollReader(toByteOffset offset: UInt32) {
-        readerController.restoreReadingPosition(scrollByteOffset: offset, selectionByteOffset: nil)
-    }
-    func selfTestNavigate(to file: URL, byteOffset: UInt32) {
-        navigate(to: file, byteOffset: byteOffset)
-    }
     @discardableResult
     func selfTestOpenPreviewLink(_ url: URL) -> Bool {
         openPreviewLink(url)
     }
 
-    var selectedSidebarFile: URL? { sidebarController.selectedFile }
-    var readerHasReadingPosition: Bool {
-        readerController.currentReadingPosition() != nil
-    }
     var selfTestContextProvenance: String? {
         // S6 moved full provider/environment detail to the tooltip; checks
         // about provenance content read the complete source.
         contextController.selfTestProvenanceTooltip
             ?? contextController.selfTestProvenance
     }
-    var selfTestExactStatusText: String { exactLabel.stringValue }
-    var selfTestSidebarPaneCollapsed: Bool { !isPanelShown(.files) }
-    var selfTestReaderGroupWidth: CGFloat {
-        readerGroupItem.viewController.view.frame.width
-    }
-    var selfTestRelationsPaneWidth: CGFloat {
-        chromes[.relations]?.frame.width ?? 0
-    }
-    var selfTestContextPaneCollapsed: Bool { !isPanelShown(.context) }
-    var selfTestRelationsPaneCollapsed: Bool { !isPanelShown(.relations) }
-    var selfTestOutlineHidden: Bool { !isPanelShown(.outline) }
+    var selfTestRelationsPaneWidth: CGFloat { chromes[.relations]?.frame.width ?? 0 }
     /// Zone sizes as laid out (0 while a zone is collapsed): the side
     /// zones' widths and the bottom zone's height.
     var selfTestZoneWidths: [PanelZone: CGFloat] {
@@ -1079,7 +1036,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestOuterSplit: NSSplitView { outerSplitController.splitView }
     /// Reader group over the bottom zone, for simulating its divider drag.
     var selfTestCenterSplit: NSSplitView { centerSplitController.splitView }
-    var selfTestTrailBarVisible: Bool { trailView.selfTestIsVisibleInWindow }
     var selfTestTrailBarFrameInContentView: NSRect { frameInContentView(of: trailView) }
     var selfTestContentSplitFrameInContentView: NSRect { frameInContentView(of: outerSplitController.view) }
     var selfTestStatusBarFrameInContentView: NSRect { frameInContentView(of: statusBar) }
@@ -1096,7 +1052,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         return abs(statusFrame.height - 24) < 0.5
             && statusFrame.maxY <= contentFrame.minY + 0.5
     }
-    var selfTestIndexStatusText: String { indexLabel.stringValue }
     var selfTestIndexStatusVisible: Bool {
         selfTestStatusBarVisible && indexLabel.isDescendant(of: statusBar) && indexLabel.selfTestIsVisibleInWindow
     }
@@ -1110,9 +1065,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let marked = [readerController, secondaryReaderController].filter { !$0.diffMarkerCounts.isEmpty }
         return !marked.isEmpty && marked.allSatisfy(\.gutterShowsLineNumbersAndDiff)
     }
-    var selfTestSecondaryReaderCollapsed: Bool { secondaryReaderItem.isCollapsed }
-    var selfTestCommitButtonTitle: String { commitButton.title }
-    var selfTestCommitToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.commit) }
     func selfTestShowCommitPicker(compare: Bool) {
         if compare {
             showCompareCommitPicker()
@@ -1133,27 +1085,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         (compare ? compareCommitPickerPopover : commitPickerPopover)?
             .selfTestGeometry
     }
-    var selfTestSymbolsToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.symbols) }
-    var selfTestSettingsToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.settings) }
-    var selfTestProfileToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.profile) }
     var selfTestProfileToolbarItemRegisteredAndHidden: Bool {
         guard let toolbar = window?.toolbar else { return false }
-        return toolbarAllowedItemIdentifiers(toolbar).contains(.profile) && !selfTestProfileToolbarItemExistsAndVisible
+        return toolbarAllowedItemIdentifiers(toolbar).contains(.profile) && !selfTestShowsToolbarItem(.profile)
     }
-    var selfTestProfileTitle: String { profileButton.title }
     var selfTestProfileButtonVisibleWithGeometry: Bool {
         guard window != nil,
-              selfTestProfileToolbarItemExistsAndVisible,
+              selfTestShowsToolbarItem(.profile),
               !profileButton.isHiddenOrHasHiddenAncestor,
               profileButton.frame.width > 0,
               profileButton.frame.height > 0,
               let container = profileButton.superview
         else { return false }
         return !container.visibleRect.intersection(profileButton.frame).isEmpty
-    }
-    var selfTestProfileButtonFrame: NSRect { profileButton.frame }
-    var selfTestProfileContainerBounds: NSRect {
-        profileButton.superview?.bounds ?? .zero
     }
     var selfTestProfileMenuTitles: [String] {
         makeProfileMenu().items.compactMap(\.title)
@@ -1193,14 +1137,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         handleReaderClick(offset: offset, commandClick: commandClick, from: readerController)
     }
 
-    func selfTestReaderRelation(
-        offset: UInt32,
-        direction: RelationTreeModel.Direction
-    ) {
-        handleReaderRelation(offset: offset, direction: direction)
-    }
-
-    private func selfTestShowsToolbarItem(_ identifier: NSToolbarItem.Identifier) -> Bool {
+    func selfTestShowsToolbarItem(_ identifier: NSToolbarItem.Identifier) -> Bool {
         window?.toolbar?.visibleItems?.contains { $0.itemIdentifier == identifier } == true
     }
 
@@ -1347,8 +1284,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         model.scheduleSessionCheckpoint(panelPreset: panelPreset)
         render()
     }
-
-    func toggleRelations() { setPanelVisible(.relations, !isPanelShown(.relations)) }
 
     /// Status-bar Context button: the same switch as the panel menu.
     @objc func toggleContext(_ sender: Any?) {
@@ -1655,22 +1590,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         await withCheckedContinuation { continuation in
             closeWaiters.append(continuation)
         }
-    }
-
-    /// Teardown entry for application termination: identical to a window
-    /// close except that the terminator already ran (or explicitly skipped)
-    /// the final saves, so no second checkpoint runs here. The terminator
-    /// then awaits `teardownCompletion()` for every window, including ones
-    /// whose close is still finishing (§7.2).
-    func beginTerminateTeardown() {
-        beginTeardown(runFinalCheckpoint: false)
-    }
-
-    /// Waits for this window's asynchronous teardown to finish (provider
-    /// exit, cache reference release, claim release). Returns immediately
-    /// when teardown never started.
-    func teardownCompletion() async {
-        await teardownTask?.value
     }
 
     private func resumeCloseWaiters() {
@@ -2042,7 +1961,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var bookmarkCommandAccessibilityHelp: String? { model.bookmarkEligibility().accessibilityHelp }
 
     var bookmarksPanelIsVisible: Bool { bookmarkPanel?.window?.isVisible == true }
-    var selfTestBookmarkPanel: BookmarkPanel? { bookmarkPanel }
 
     func showBookmarks() {
         if bookmarkPanel == nil {
@@ -2082,8 +2000,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestUpperPaneWidths: (sidebar: CGFloat, reader: CGFloat) {
         (selfTestZoneWidths[.left] ?? 0, readerGroupItem.viewController.view.frame.width)
     }
-
-    var selfTestContentView: NSView? { window?.contentView }
 
     private func openInSecondaryReader(_ file: URL) {
         navigate(to: file)
@@ -2218,54 +2134,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     private func observe() {
         guard !isClosing else { return }
-        withObservationTracking {
-            _ = model.projectState
-            _ = model.generation
-            _ = model.snapshotPhase
-            _ = model.coverage
-            _ = model.currentRevision
-            _ = model.currentSnapshotID
-            _ = model.fileTree
-            _ = model.selectedFile
-            _ = model.navigationGeneration
-            _ = model.replayNotice
-            _ = model.staleIndexNotice
-            _ = model.sessionSaveNotice
-            _ = model.sessionLoadNotice
-            _ = model.isRestoringSession
-            _ = model.isRefreshingIndex
-            _ = model.indexRefreshNotice
-            _ = model.remoteDisconnectedNotice
-            _ = model.projectFailureReason
-            _ = model.commitPicker.currentCommit
-            _ = model.commitPicker.currentBranchName
-            _ = model.commitPicker.isLoading
-            _ = model.compare.rightRevision
-            _ = model.compare.rightSnapshotID
-            _ = model.compare.diff
-            _ = model.compare.functionChanges
-            _ = model.compare.selectedHunkIndex
-            _ = model.compare.isLoading
-            _ = model.compare.errorMessage
-            _ = model.exactCoordinator.readiness
-            _ = model.exactCoordinator.analysisEnvironment
-            _ = model.exactCoordinator.trustMode
-            _ = model.dependencyFetch
-            _ = model.contextWindow.stage
-            _ = model.contextWindow.mode
-            _ = model.contextWindow.tracking
-            _ = model.contextWindow.isPinned
-            _ = model.readingTrail
-            _ = model.bookmarkModel.records
-            _ = model.bookmarkModel.storageError
-            _ = model.bookmarkModel.lastAttemptMessage
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isClosing else { return }
-                self.render()
-                self.observe()
-            }
-        }
+        observing({
+            let picker = model.commitPicker, compare = model.compare, exact = model.exactCoordinator
+            let lens = model.contextWindow, bookmarks = model.bookmarkModel
+            _ = (model.projectState, model.projectFailureReason, model.fileTree, model.selectedFile)
+            _ = (model.generation, model.navigationGeneration, model.snapshotPhase, model.coverage)
+            _ = (model.currentRevision, model.currentSnapshotID, model.readingTrail, model.dependencyFetch)
+            _ = (model.isRestoringSession, model.isRefreshingIndex)
+            _ = (model.replayNotice, model.staleIndexNotice, model.sessionSaveNotice, model.sessionLoadNotice)
+            _ = (model.indexRefreshNotice, model.remoteDisconnectedNotice)
+            _ = (picker.currentCommit, picker.currentBranchName, picker.isLoading)
+            _ = (compare.rightRevision, compare.rightSnapshotID, compare.diff, compare.functionChanges)
+            _ = (compare.selectedHunkIndex, compare.isLoading, compare.errorMessage)
+            _ = (exact.readiness, exact.analysisEnvironment, exact.trustMode)
+            _ = (lens.stage, lens.mode, lens.tracking, lens.isPinned)
+            _ = (bookmarks.records, bookmarks.storageError, bookmarks.lastAttemptMessage)
+        }, changed: { [weak self] in
+            guard let self, !isClosing else { return }
+            render()
+            observe()
+        })
     }
 
     // MARK: Change ages
@@ -2335,7 +2223,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
 
-    private func render() {
+    func render() {
         guard !isClosing else { return }
         updateContentSurfaceIfNeeded()
         if displayedGeneration != model.generation
@@ -3105,15 +2993,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     private func observeSymbolHover() {
         guard !isClosing else { return }
-        withObservationTracking {
-            _ = model.symbolHover.phase
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, !self.isClosing else { return }
-                self.renderSymbolHover()
-                self.observeSymbolHover()
-            }
-        }
+        observing({ _ = model.symbolHover.phase }, changed: { [weak self] in
+            guard let self, !isClosing else { return }
+            renderSymbolHover()
+            observeSymbolHover()
+        })
     }
 
     private func renderSymbolHover() {
@@ -3866,7 +3750,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
     }
 
-    private func handleReaderRelation(
+    func handleReaderRelation(
         offset: UInt32,
         direction: RelationTreeModel.Direction,
         from reader: ReaderViewController? = nil
@@ -4131,7 +4015,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         return [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key)
     }
 
-    private func navigate(
+    func navigate(
         to file: URL,
         byteOffset: UInt32? = nil,
         cause: NavigationCause = .fileSelection,
@@ -4186,7 +4070,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         return changed
     }
 
-    private func openInNewTab(_ file: URL) {
+    func openInNewTab(_ file: URL) {
         let opensNewTab = !model.tabStrip.tabs.contains {
             $0.fileURL?.standardizedFileURL == file.standardizedFileURL
         }

@@ -69,12 +69,12 @@ struct ReadonlyFontRegistrationTests {
         // The real Core Text local notification must reach AppDelegate; never call refresh().
         try #require(await readonlyFontWait { ReaderFontResolver.shared.fontEnvironmentRevision > initialRevision },
                      "Core Text registration did not automatically refresh AppDelegate")
-        delegate.selfTestLaunchOffscreen()
-        let controller = try #require(delegate.selfTestProjectWindow(0))
+        delegate.launch(offscreen: true)
+        let controller = try #require(delegate.projectWindows.first)
         defer { controller.close() }
         controller.openProject(root: project)
         try #require(await readonlyFontWait { model.snapshotPhase == .fullReady })
-        controller.openFileForSelfTest(file)
+        controller.navigate(to: file)
         try #require(await readonlyFontWait { controller.readerController.displayedBytes == Array(source.utf8) })
         let content = try #require(controller.window?.contentView)
         let view = try #require(readonlyFontTextViews(content).first { $0.string == source })

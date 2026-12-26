@@ -126,12 +126,12 @@ func launchSelfTestIfRequested(
         // Multi-window acceptance: one process, isolated session
         // store, isolated defaults, temp trust and cache (§11).
         let storage = selfTestTemporaryURL("CodeInsightMultiWindowStorage")
-        return run(AppDelegate.production(
+        return run(AppDelegate(
             startedAt: startedAt,
-            sessionURL: storage.appendingPathComponent("session.json"),
             recentProjectsStore: RecentProjectsStore(
                 defaults: UserDefaults(suiteName: storage.path + "-defaults")!
             ),
+            windowSessionURL: storage.appendingPathComponent("session.json"),
             sharedTrustRegistry: TrustRegistry(fileURL: storage.appendingPathComponent("trust.json")),
             sharedCheckoutStore: CheckoutStore(
                 parentURL: storage.appendingPathComponent("checkouts")
@@ -268,7 +268,7 @@ extension AppDelegate {
         func isVisible(_ view: NSView?) -> Bool { view?.selfTestIsVisibleInWindow == true }
         // §3.1: without a project the sidebar retires around the brand
         // empty state instead of showing its placeholders.
-        check("sidebarRetiredWithoutProject", controller.selfTestSidebarPaneCollapsed)
+        check("sidebarRetiredWithoutProject", !controller.isPanelShown(.files))
         check("emptyStateExists", emptyState != nil)
         check(
             "emptyStateHasCairn",
@@ -298,7 +298,7 @@ extension AppDelegate {
         let context = controller.contextController
         check(
             "contextRetiredWithoutProject",
-            controller.selfTestContextPaneCollapsed && !context.selfTestPlaceholderVisible
+            !controller.isPanelShown(.context) && !context.selfTestPlaceholderVisible
         )
         check(
             "contextPlaceholderTextWithoutCandidate",
@@ -307,23 +307,23 @@ extension AppDelegate {
         )
         check("contextReaderHiddenWithoutCandidate", !context.selfTestReaderVisible)
         check(
-            "symbolsToolbarItemExistsAndVisible", controller.selfTestSymbolsToolbarItemExistsAndVisible
+            "symbolsToolbarItemExistsAndVisible", controller.selfTestShowsToolbarItem(.symbols)
         )
         check(
             "settingsToolbarItemExistsAndVisible",
-            controller.selfTestSettingsToolbarItemExistsAndVisible
+            controller.selfTestShowsToolbarItem(.settings)
         )
         check(
             "profileToolbarItemRegisteredAndHiddenWithoutProject",
             controller.selfTestProfileToolbarItemRegisteredAndHidden
         )
         check("statusBarHiddenWithoutProject", !controller.selfTestStatusBarVisible)
-        check("readingTrailBarHiddenWithoutProject", !controller.selfTestTrailBarVisible)
+        check("readingTrailBarHiddenWithoutProject", !controller.trailView.selfTestIsVisibleInWindow)
         check("windowTitleIsCairn", window.title == "Cairn")
         controller.applyPanelPreset(.relations)
         pumpRunLoop()
         // §3.1: the relations pane retires without a project.
-        check("relationsRetiredWithoutRoot", controller.selfTestRelationsPaneCollapsed)
+        check("relationsRetiredWithoutRoot", !controller.isPanelShown(.relations))
 
         let passed = !check.results.values.contains(false)
         Self.writeJSON((check.results as [String: Any]).merging([
@@ -340,9 +340,9 @@ extension AppDelegate {
     private func checkMenus(_ controller: MainWindowController, _ check: SelfTestChecks) {
         func has(
             _ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags,
-            _ action: Selector? = nil
+            _ command: CommandID? = nil
         ) -> Bool {
-            selfTestMenuItem(title)?.selfTestHas(key, modifiers, action) == true
+            selfTestMenuItem(title)?.selfTestHas(key, modifiers, command) == true
         }
         let shortcuts: [(check: String, title: String, key: String, modifiers: NSEvent.ModifierFlags)] = [
             ("quickOpenUsesCommandP", "File ▸ Quick Open…", "p", .command),
@@ -395,22 +395,22 @@ extension AppDelegate {
             "relationsMenuExposesResolutionInspector",
             has(
                 "Relations ▸ Show Resolution Inspector", "i", [.command, .option],
-                #selector(showResolutionInspector(_:))
+                .relationsShowResolutionInspector
             ) && selfTestMenuItem("Relations ▸ Show Resolution Inspector")?.target === self
         )
         check(
             "viewMenuExposesReadingTrail",
             has(
                 "View ▸ Show Reading Trail", "t", [.command, .option],
-                #selector(showReadingTrail(_:))
+                .viewShowReadingTrail
             ) && selfTestMenuItem("View ▸ Show Reading Trail")?.target === self
         )
         check(
             "bookmarksMenuHasNonConflictingToggleAndPanelCommands",
-            has("View ▸ Toggle Bookmark", "m", [.command, .shift], #selector(toggleBookmark(_:)))
-                && has("View ▸ Show Bookmarks", "b", [.command, .option], #selector(showBookmarks(_:)))
-                && selfTestMenuItem("View ▸ Hide Bookmarks")?.action
-                    == #selector(closeBookmarks(_:))
+            has("View ▸ Toggle Bookmark", "m", [.command, .shift], .viewToggleBookmark)
+                && has("View ▸ Show Bookmarks", "b", [.command, .option], .viewShowBookmarks)
+                && selfTestMenuItem("View ▸ Hide Bookmarks")?.representedObject as? String
+                    == CommandID.viewHideBookmarks.rawValue
                 && Self.menuItems(in: NSApp.mainMenu)
                     .filter { $0.selfTestHas("b", [.command, .option]) }.count == 1
         )
@@ -451,7 +451,7 @@ extension AppDelegate {
                 && abs(header.controlFrame.height - 24) <= 1
                 && header.frame.contains(header.controlFrame)
         )
-        useFullReadingHeight(nil)
+        _ = performCommand(.viewReadingHeightFull)
     }
 
     /// Checks the main window at its enlarged size and returns what was measured.
@@ -471,7 +471,7 @@ extension AppDelegate {
         func near(_ first: CGFloat, _ second: CGFloat) -> Bool { abs(first - second) <= 1 }
         // The trail bar retires on the no-project surface (§3.1); only a
         // visible bar occupies content height.
-        let trailHeight = controller.selfTestTrailBarVisible ? trail.height : 0
+        let trailHeight = controller.trailView.selfTestIsVisibleInWindow ? trail.height : 0
         check("contentSplitWidthFillsContentView", near(split.width, content.width))
         check(
             "contentSplitHeightFillsAvailableContent",

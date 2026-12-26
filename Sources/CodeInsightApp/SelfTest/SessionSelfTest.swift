@@ -33,9 +33,9 @@ extension AppDelegate {
         func waitWhileIndexing(until condition: () -> Bool) {
             _ = waitUntil(timeout: 30) {
                 if controller.selfTestIndexStatusVisible,
-                   controller.selfTestIndexStatusText.contains("Files")
+                   controller.indexLabel.stringValue.contains("Files")
                 {
-                    indexStatusText = controller.selfTestIndexStatusText
+                    indexStatusText = controller.indexLabel.stringValue
                 }
                 if case .failed = model.projectState { return true }
                 return condition()
@@ -80,7 +80,7 @@ extension AppDelegate {
             }
         }
         func opens(_ file: URL) -> Bool {
-            controller.selectFileInSidebar(file) && waitUntil { controller.selfTestShows(file) }
+            controller.sidebarController.selectFile(file) && waitUntil { controller.selfTestShows(file) }
         }
         if let file = firstFile(where: { $0.tier == .regular && $0.document.outlineFacets.isEmpty }),
            opens(file)
@@ -96,7 +96,7 @@ extension AppDelegate {
         })
         let geometry = checkEnlargedWindowLayout(controller, statusBarHeight: 24, check)
         let branchName = currentBranchName(repositoryURL: root)
-        let commitTitle = controller.selfTestCommitButtonTitle
+        let commitTitle = controller.commitButton.title
         let titleMatchesRepository = if (try? GitRepository(url: root)) != nil {
             branchName.map {
                 $0 == "HEAD" ? commitTitle == "⎇ detached"
@@ -107,7 +107,7 @@ extension AppDelegate {
         }
         check(
             "commitPickerShowsCurrentBranch",
-            titleMatchesRepository && controller.selfTestCommitToolbarItemExistsAndVisible
+            titleMatchesRepository && controller.selfTestShowsToolbarItem(.commit)
         )
         model.flushPersistentIndexCache()
         let checks = check.results
@@ -152,8 +152,8 @@ extension AppDelegate {
         guard let controller = windowController else { finish(error: "window unavailable") }
         let history = model.navigationHistory
         func report(_ step: String) {
-            let readerFile = controller.displayedReaderFile
-            let treeFile = controller.selectedSidebarFile
+            let readerFile = controller.readerController.displayedFile
+            let treeFile = controller.sidebarController.selectedFile
             Self.writeJSON([
                 "step": step,
                 "snapshotShort": model.currentRevision.map { String($0.prefix(7)) } ?? "worktree",
@@ -162,7 +162,7 @@ extension AppDelegate {
                 "canGoBack": history.canGoBack,
                 "canGoForward": history.canGoForward,
                 "historyCount": history.records.count,
-                "readerHasReadingPosition": controller.readerHasReadingPosition,
+                "readerHasReadingPosition": controller.readerController.currentReadingPosition() != nil,
             ])
             if readerFile?.standardizedFileURL != treeFile?.standardizedFileURL {
                 selectionSynchronized = false
@@ -239,7 +239,7 @@ extension AppDelegate {
         func report(_ step: String, _ extra: [String: Any]) {
             Self.writeJSON([
                 "step": step,
-                "readerFile": orNull(windowController?.displayedReaderFile?.lastPathComponent),
+                "readerFile": orNull(windowController?.readerController.displayedFile?.lastPathComponent),
                 "contextSummary": orNull(contextSummary()),
                 "relationRootSummary": orNull(relationSummary()),
                 "pinned": model.contextWindow.mode == .pinned,
@@ -293,7 +293,7 @@ extension AppDelegate {
         /// Shows callers and waits for the tree to have another root.
         func showCallers(at offset: UInt32) -> Bool {
             let before = relationSummary()
-            controller.selfTestReaderRelation(offset: offset, direction: .callers)
+            controller.handleReaderRelation(offset: offset, direction: .callers)
             let changed = waitUntil { relationSummary() != before && relationSummary() != nil }
             pumpRunLoop()
             return changed
@@ -357,7 +357,7 @@ extension AppDelegate {
         else { Self.failSelfTest(channel, "project not ready") }
         let files = ["main.rs", "other.rs", "third.rs"].map { root.appendingPathComponent($0) }
         let (main, other, third) = (files[0], files[1], files[2])
-        for file in files { controller.openFileInNewTabForSelfTest(file) }
+        for file in files { controller.openInNewTab(file) }
         guard waitUntil(timeout: 15, condition: { model.tabStrip.tabs.count == 3 }) else {
             Self.failSelfTest(channel, "tabs unavailable")
         }
@@ -401,8 +401,8 @@ extension AppDelegate {
             controller.selfTestShows(third) && model.tabStrip.activeDocument != nil
         }) else {
             Self.failSelfTest(channel, "reader unavailable", [
-                "displayed": controller.displayedReaderFile?.path ?? "",
-                "activeTab": controller.selfTestActiveTabFile?.path ?? "",
+                "displayed": controller.readerController.displayedFile?.path ?? "",
+                "activeTab": controller.model.tabStrip.activeTab?.fileURL?.path ?? "",
                 "activeDocument": model.tabStrip.activeDocument == nil,
                 "lastRequest": model.activeNavigationRequest?.destination.file.lastPathComponent ?? "",
                 "tabs": model.tabStrip.tabs.map { $0.fileURL?.lastPathComponent ?? "" },
@@ -514,7 +514,7 @@ extension AppDelegate {
         else { fail("window titles not project-scoped") }
 
         // Reading state is per-window: tabs opened in A never appear in B.
-        windowA.openFileInNewTabForSelfTest(projectA.appendingPathComponent("src/main.rs"))
+        windowA.openInNewTab(projectA.appendingPathComponent("src/main.rs"))
         guard waitUntil(timeout: 15, condition: { windowA.model.tabStrip.tabs.count == 1 }) else {
             fail("tab never opened in A")
         }
@@ -562,7 +562,7 @@ extension AppDelegate {
 
         // Projects left per-project snapshots behind (§7.3).
         windowA.checkpointSessionSynchronously()
-        let sessionsDirectory = (windowSessionURL ?? AppModel.defaultSessionURL)
+        let sessionsDirectory = windowSessionURL
             .deletingLastPathComponent()
             .appendingPathComponent("sessions", isDirectory: true)
         let persisted = (try? FileManager.default.contentsOfDirectory(
@@ -602,7 +602,7 @@ extension AppDelegate {
             (sessionSelfTestScene(controller)[key] as? NSObject)?.isEqual(expected[key]) == true
         }
         func shows(_ name: String) -> Bool {
-            controller.displayedReaderFile?.lastPathComponent == name
+            controller.readerController.displayedFile?.lastPathComponent == name
         }
         guard waitUntil(timeout: 120, condition: {
             model.projectRoot?.standardizedFileURL.path == expected["root"] as? String
@@ -663,7 +663,7 @@ extension AppDelegate {
             performMenuShortcut(characters: characters, modifiers: modifiers, window: window)
         }
         func opens(_ file: URL) -> Bool {
-            controller.openFileForSelfTest(file)
+            controller.navigate(to: file)
             return waitUntil(timeout: 15) {
                 controller.selfTestShows(file) && model.tabStrip.activeDocument != nil
             }
@@ -701,8 +701,8 @@ extension AppDelegate {
             show.keyEquivalent == "b" && show.keyEquivalentModifierMask == [.command, .option]
         )
         guard waitUntil(condition: {
-            controller.selfTestBookmarkPanel?.window?.isVisible == true
-        }), let panel = controller.selfTestBookmarkPanel else { fail("panel unavailable") }
+            controller.bookmarkPanel?.window?.isVisible == true
+        }), let panel = controller.bookmarkPanel else { fail("panel unavailable") }
         let shownIDs = panel.rows.map(\.id.uuidString)
         let panelLabel = panel.tableView.accessibilityLabel() ?? ""
         check("panelAX", panelLabel == "Bookmarks")
@@ -884,7 +884,7 @@ extension AppDelegate {
                             && $0.path == file.path.replacingOccurrences(of: projectPath + "/", with: "")
                     }
                 }
-                controller.openFileForSelfTest(file)
+                controller.navigate(to: file)
                 let readerReady = waitUntil(timeout: 15) { controller.selfTestShows(file) }
                 let existing = worktreeRecord()
                 controller.setReadingPositionForSelfTest(scrollByteOffset: 1, selectionByteOffset: 1)

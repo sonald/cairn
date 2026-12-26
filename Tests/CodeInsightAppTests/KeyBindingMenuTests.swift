@@ -36,8 +36,8 @@ import Testing
         #expect(NSApplication.shared.sendAction(
             NSSelectorFromString("newWindow:"), to: delegate, from: nil
         ))
-        let first = try #require(delegate.selfTestProjectWindow(0))
-        let second = try #require(delegate.selfTestProjectWindow(1))
+        let first = try #require(delegate.projectWindows.first)
+        let second = try #require(delegate.projectWindows.dropFirst().first)
         defer { first.close(); second.close() }
 
         // The live toolbar menu-form items carry ⌘P before the override.
@@ -59,7 +59,7 @@ import Testing
         }
         let mainMenu = try #require(NSApp.mainMenu)
         let quickOpenItems = descendants(mainMenu)
-            .filter { $0.action == NSSelectorFromString("quickOpen:") }
+            .filter { $0.representedObject as? String == CommandID.fileQuickOpen.rawValue }
         #expect(quickOpenItems.count == 1)
         #expect(quickOpenItems.first?.keyEquivalent == "b")
 
@@ -281,7 +281,7 @@ import Testing
                 guard case let .keyboard(chord) = binding else { continue }
                 let found = items.contains {
                     $0.keyEquivalent == chord.keyEquivalent
-                        && $0.keyEquivalentModifierMask == chord.keyEquivalentModifierMask
+                        && $0.keyEquivalentModifierMask == chord.modifiers.eventFlags
                 }
                 #expect(
                     found,

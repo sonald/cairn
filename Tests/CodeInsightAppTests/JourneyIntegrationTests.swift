@@ -55,7 +55,7 @@ struct JourneyIntegrationTests {
             window.openProject(root: root)
             try await wait("project") { model.snapshotPhase == .fullReady }
             if !empty {
-                window.openFileForSelfTest(origin)
+                window.navigate(to: origin)
                 try await wait("origin") { model.selectedFile == origin && window.readerController.displayedBytes != nil }
             }
             window.setPanelVisible(.guide, true)
@@ -124,7 +124,7 @@ struct JourneyIntegrationTests {
         try await visit(0)
         for index in 1...last { try await visit(index) }
         #expect(model.navigationHistory.exportState().records.count == before)
-        window.openFileForSelfTest(origin)
+        window.navigate(to: origin)
         try await wait("exploration") { model.selectedFile == origin && panel.readerNote == nil }
         #expect(writer.journey?.index == last)
         try await visit(last)
@@ -202,7 +202,7 @@ struct JourneyIntegrationTests {
         }
         let landing = root.appendingPathComponent(route.steps[last].path)
         try await wait("step from its explanation") {
-            saved.isStale || (blank.displayedReaderFile == landing && blank.guideController.readerNote != nil)
+            saved.isStale || (blank.readerController.displayedFile == landing && blank.guideController.readerNote != nil)
         }
         #expect(!saved.isStale)
     }

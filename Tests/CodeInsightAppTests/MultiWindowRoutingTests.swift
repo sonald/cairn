@@ -183,7 +183,7 @@ func menuRoutingResolvesProjectWindowsPanelsAndGlobalWindows() throws {
 
     // A tool panel owned by a project window still routes to its owner.
     controllerA.showBookmarks()
-    let panelWindow = controllerA.selfTestBookmarkPanel?.window
+    let panelWindow = controllerA.bookmarkPanel?.window
     #expect(panelWindow != nil)
     #expect(
         delegate.projectCommandTarget(
@@ -268,8 +268,8 @@ func sameNamedProjectTitlesSurviveRenderAndSiblingClose() throws {
     controllerA.updateWindowTitle(among: identities)
     controllerB.updateWindowTitle(among: identities)
 
-    controllerA.renderForSelfTest()
-    controllerB.renderForSelfTest()
+    controllerA.render()
+    controllerB.render()
     #expect(controllerA.window?.title == "proj (a) — Cairn")
     #expect(controllerB.window?.title == "proj (b) — Cairn")
 
@@ -278,6 +278,6 @@ func sameNamedProjectTitlesSurviveRenderAndSiblingClose() throws {
     controllerB.windowWillClose(
         Notification(name: NSWindow.willCloseNotification, object: controllerB.window!)
     )
-    controllerA.renderForSelfTest()
+    controllerA.render()
     #expect(controllerA.window?.title == "proj — Cairn")
 }

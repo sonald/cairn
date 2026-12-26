@@ -103,11 +103,11 @@ func firstOpenLoadsDirectlyInTheBlankLaunchWindow() async throws {
         sessionURL: storageRoot.appendingPathComponent("session.json"),
         defaults: defaults
     )
-    delegate.selfTestLaunchOffscreen()
-    let blank = try #require(delegate.selfTestProjectWindow(0))
+    delegate.launch(offscreen: true)
+    let blank = try #require(delegate.projectWindows.first)
 
     // No language choice: the request loads with what the worktree has.
-    delegate.selfTestEnqueueOpenRequest(root: project)
+    delegate.enqueueOpenRequest(root: project)
     #expect(
         await lifecycleWaitUntil(
             lifecycleProjectIsReady(blank.model)
@@ -116,7 +116,7 @@ func firstOpenLoadsDirectlyInTheBlankLaunchWindow() async throws {
         )
     )
     #expect(blank.model.projectLanguages == [.rust, .python])
-    #expect(delegate.selfTestProjectWindowCount == 1)
+    #expect(delegate.projectWindows.count == 1)
 }
 
 // MARK: - F2: closing keeps the claim until teardown finishes
@@ -137,12 +137,12 @@ func closedWindowReleasesClaimOnlyAfterTeardownFinishes() async throws {
         sessionURL: storageRoot.appendingPathComponent("session.json"),
         defaults: defaults
     )
-    delegate.selfTestLaunchOffscreen()
-    guard let window = delegate.selfTestProjectWindow(0) else {
+    delegate.launch(offscreen: true)
+    guard let window = delegate.projectWindows.first else {
         Issue.record("launch window missing")
         return
     }
-    delegate.selfTestEnqueueOpenRequest(root: project)
+    delegate.enqueueOpenRequest(root: project)
     #expect(await lifecycleWaitUntil(lifecycleProjectIsReady(window.model)))
 
     window.window?.performClose(nil)
@@ -153,7 +153,7 @@ func closedWindowReleasesClaimOnlyAfterTeardownFinishes() async throws {
     #expect(window.isClosing)
     #expect(window.projectURL != nil, "claim must survive until teardown ends")
     #expect(
-        await lifecycleWaitUntil(delegate.selfTestProjectWindowCount == 0),
+        await lifecycleWaitUntil(delegate.projectWindows.count == 0),
         "controller leaves the collection only after teardown finished"
     )
     #expect(window.projectURL == nil)
@@ -179,17 +179,17 @@ func closingWindowWithPendingClearSessionSheetPreservesBothSessions(
         sessionURL: storageRoot.appendingPathComponent("session.json"),
         defaults: defaults
     )
-    delegate.selfTestLaunchOffscreen()
-    let controllerA = try #require(delegate.selfTestProjectWindow(0))
-    delegate.selfTestEnqueueOpenRequest(root: projectA)
+    delegate.launch(offscreen: true)
+    let controllerA = try #require(delegate.projectWindows.first)
+    delegate.enqueueOpenRequest(root: projectA)
     try #require(await lifecycleWaitUntil(controllerA.model.snapshotPhase == .fullReady))
-    delegate.selfTestEnqueueOpenRequest(root: projectB)
-    try #require(await lifecycleWaitUntil(delegate.selfTestProjectWindowCount == 2))
-    let controllerB = try #require(delegate.selfTestProjectWindow(1))
+    delegate.enqueueOpenRequest(root: projectB)
+    try #require(await lifecycleWaitUntil(delegate.projectWindows.count == 2))
+    let controllerB = try #require(delegate.projectWindows.dropFirst().first)
     try #require(await lifecycleWaitUntil(controllerB.model.snapshotPhase == .fullReady))
     defer { controllerB.window?.close() }
-    controllerA.openFileForSelfTest(projectA.appendingPathComponent("src/a.rs"))
-    controllerB.openFileForSelfTest(projectB.appendingPathComponent("src/b.rs"))
+    controllerA.navigate(to: projectA.appendingPathComponent("src/a.rs"))
+    controllerB.navigate(to: projectB.appendingPathComponent("src/b.rs"))
     try #require(await lifecycleWaitUntil(
         controllerA.model.selectedFile != nil && controllerB.model.selectedFile != nil
     ))
@@ -234,9 +234,9 @@ func closingWindowWithPendingClearSessionSheetPreservesBothSessions(
         windowA.endSheet(sheet, returnCode: .alertFirstButtonReturn)
     }
     try #require(await lifecycleWaitUntil(
-        delegate.selfTestProjectWindowCount == 1 && sheet.sheetParent == nil
+        delegate.projectWindows.count == 1 && sheet.sheetParent == nil
     ))
-    await controllerA.teardownCompletion()
+    await controllerA.teardownTask?.value
     await Task.yield()
 
     #expect(try Data(contentsOf: savedA) == afterCloseA)
@@ -244,7 +244,7 @@ func closingWindowWithPendingClearSessionSheetPreservesBothSessions(
     #expect(controllerB.model.selectedFile == selectedB)
     #expect(controllerB.model.tabStrip.tabs.map(\.fileURL) == tabsB)
     #expect(lifecycleProjectIsReady(controllerB.model))
-    #expect(delegate.selfTestProjectWindow(0) === controllerB)
+    #expect(delegate.projectWindows.first === controllerB)
     #expect(controllerA.projectURL == nil && controllerA.model.projectRoot == nil)
     #expect(!windowA.isVisible)
     if let bookmarkID {
@@ -274,16 +274,16 @@ func quitSavesRemainingWindowsWhenOneWindowFails() async throws {
         sessionURL: storageRoot.appendingPathComponent("session.json"),
         defaults: defaults
     )
-    delegate.selfTestLaunchOffscreen()
-    guard let windowA = delegate.selfTestProjectWindow(0) else {
+    delegate.launch(offscreen: true)
+    guard let windowA = delegate.projectWindows.first else {
         Issue.record("launch window missing")
         return
     }
-    delegate.selfTestEnqueueOpenRequest(root: projectA)
+    delegate.enqueueOpenRequest(root: projectA)
     #expect(await lifecycleWaitUntil(lifecycleProjectIsReady(windowA.model)))
-    delegate.selfTestEnqueueOpenRequest(root: projectB)
-    #expect(await lifecycleWaitUntil(delegate.selfTestProjectWindowCount == 2))
-    guard let windowB = delegate.selfTestProjectWindow(1) else {
+    delegate.enqueueOpenRequest(root: projectB)
+    #expect(await lifecycleWaitUntil(delegate.projectWindows.count == 2))
+    guard let windowB = delegate.projectWindows.dropFirst().first else {
         Issue.record("second window missing")
         return
     }
@@ -337,7 +337,7 @@ func quitSavesRemainingWindowsWhenOneWindowFails() async throws {
     // Cancelling the quit returns false and no window is destroyed.
     decisions.script = [.cancelQuit]
     #expect(!delegate.finalizeQuitSaves { _, _ in decisions.next() })
-    #expect(delegate.selfTestProjectWindowCount == 2)
+    #expect(delegate.projectWindows.count == 2)
     #expect(!windowA.isClosing && !windowB.isClosing)
 }
 

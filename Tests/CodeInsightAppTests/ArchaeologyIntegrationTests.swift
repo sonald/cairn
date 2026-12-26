@@ -53,7 +53,7 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     defer { controller.close() }
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileForSelfTest(file)
+    controller.navigate(to: file)
     controller.setPanelVisible(.guide, true)
     controller.showWindow(nil)
     let window = try #require(controller.window)
@@ -209,7 +209,7 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     try await wait("arch.replay")
     let target = UInt32(source.utf8.count - 3)
     let last = source.utf8.count { $0 == 0x0A } + 1
-    controller.selfTestNavigate(to: file, byteOffset: target)
+    controller.navigate(to: file, byteOffset: target)
     #expect(!view.subviews.contains { $0.accessibilityIdentifier() == "arch.workspace" })
     #expect(model.selectedByteOffset == target)
     #expect(await mainWindowWaitUntil(hover.context?()?.2.contains { $0.line == last } == true))

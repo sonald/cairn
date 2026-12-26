@@ -138,10 +138,10 @@ func selfTestMenuItem(_ path: String) -> NSMenuItem? {
 
 extension NSMenuItem {
     func selfTestHas(
-        _ key: String, _ modifiers: NSEvent.ModifierFlags, _ action: Selector? = nil
+        _ key: String, _ modifiers: NSEvent.ModifierFlags, _ command: CommandID? = nil
     ) -> Bool {
         keyEquivalent == key && keyEquivalentModifierMask == modifiers
-            && (action == nil || self.action == action)
+            && (command == nil || representedObject as? String == command?.rawValue)
     }
 
     @MainActor func selfTestSend() -> Bool {
@@ -159,7 +159,7 @@ extension AppDelegate {
         let tree = controller.model.relationTree
         let previousGeneration = tree.generation
         let startedAt = ContinuousClock.now
-        controller.selfTestReaderRelation(offset: offset, direction: direction)
+        controller.handleReaderRelation(offset: offset, direction: direction)
         var timing = RelationTiming()
         _ = waitUntil(timeout: timeout) {
             guard tree.generation > previousGeneration else { return false }

@@ -295,9 +295,9 @@ private final class ReadingSetExcerptView: NSView {
     private let roleLabel = NSTextField.label(size: 9.5, weight: .bold)
     private let symbolLabel = NSTextField(labelWithString: "")
     private let pathLabel = NSTextField(labelWithString: "")
-    private let badge = ReadingSetChipView()
-    private let caveat = ReadingSetChipView()
-    private let provenance = ReadingSetChipView()
+    private let badge = RelationChipView()
+    private let caveat = RelationChipView()
+    private let provenance = RelationChipView()
     let codeScroll = NSScrollView()
     let codeDocument = FlippedView()
     private let lineNumbers = ReadingSetGutterView()
@@ -626,49 +626,5 @@ private final class ReadingSetGutterView: NSView {
             let size = (label as NSString).size(withAttributes: attributes)
             (label as NSString).draw(at: NSPoint(x: bounds.width - size.width - 4, y: row.minY + (row.height - size.height) / 2), withAttributes: attributes)
         }
-    }
-}
-
-@MainActor
-private final class ReadingSetChipView: NSStackView {
-    private let label = NSTextField.label(size: 9.5, weight: .medium)
-    private let dashedBorder = CAShapeLayer()
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        orientation = .horizontal
-        alignment = .centerY
-        edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-        wantsLayer = true
-        addArrangedSubview(label)
-        dashedBorder.fillColor = NSColor.clear.cgColor
-        dashedBorder.lineWidth = 1
-        dashedBorder.lineDashPattern = [3, 2]
-        layer?.addSublayer(dashedBorder)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    func display(
-        _ text: String?, foreground: NSColor, background: NSColor, border: NSColor, dashed: Bool = false
-    ) {
-        label.stringValue = text ?? ""
-        label.textColor = foreground
-        paint(background, cornerRadius: 4)
-        layer?.borderColor = border.cgColor
-        layer?.borderWidth = dashed ? 0 : 1
-        dashedBorder.strokeColor = border.cgColor
-        dashedBorder.isHidden = !dashed
-        isHidden = text == nil
-    }
-
-    override func layout() {
-        super.layout()
-        dashedBorder.frame = bounds
-        dashedBorder.path = CGPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 4, cornerHeight: 4, transform: nil
-        )
     }
 }

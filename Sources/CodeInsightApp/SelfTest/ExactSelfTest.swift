@@ -44,7 +44,7 @@ extension AppDelegate {
             Self.emitExactStep(step, variant: variant, controller: window, extra: extra)
         }
         func show(_ direction: RelationTreeModel.Direction, at offset: UInt32) {
-            window.selfTestReaderRelation(offset: offset, direction: direction)
+            window.handleReaderRelation(offset: offset, direction: direction)
         }
         func click(_ offset: UInt32) {
             window.selfTestReaderClick(offset: offset, commandClick: false)
@@ -68,18 +68,18 @@ extension AppDelegate {
         check("initialStatusSafeBeforeClick", waitUntil {
             model.exactCoordinator.readiness == .ready
                 && window.selfTestExactStatusVisible
-                && window.selfTestExactStatusText.contains("Safe")
+                && window.exactLabel.stringValue.contains("Safe")
         })
         let initialProfileTitle =
             "Rust · \(projectRoot.lastPathComponent) · default · Safe"
         let initialProfileVisible = check("initialProfileVisible", waitUntil {
-            window.selfTestProfileToolbarItemExistsAndVisible
-                && window.selfTestProfileTitle == initialProfileTitle
+            window.selfTestShowsToolbarItem(.profile)
+                && window.profileButton.title == initialProfileTitle
         })
-        check("initialProfileTitleSafe", window.selfTestProfileTitle == initialProfileTitle)
+        check("initialProfileTitleSafe", window.profileButton.title == initialProfileTitle)
         report("initial-status", [
             "profileVisible": initialProfileVisible,
-            "profileTitle": window.selfTestProfileTitle,
+            "profileTitle": window.profileButton.title,
         ])
 
         let sessionCountBefore = fake.trustModes.count
@@ -204,7 +204,7 @@ extension AppDelegate {
             "Rust · \(projectRoot.lastPathComponent) · all · Safe"
         let profileButtonVisible = check("featureProfileButtonVisibleWithGeometry", waitUntil {
             window.selfTestProfileButtonVisibleWithGeometry
-                && window.selfTestProfileTitle == switchedProfileTitle
+                && window.profileButton.title == switchedProfileTitle
         })
         report("feature-switch", [
             "menuActionTriggered": menuActionTriggered,
@@ -222,9 +222,9 @@ extension AppDelegate {
             "contextReadyMS": contextReadyMS,
             "extracted": reprofileExtracted,
             "profileButtonVisibleWithGeometry": profileButtonVisible,
-            "profileButtonFrame": NSStringFromRect(window.selfTestProfileButtonFrame),
-            "profileContainerBounds": NSStringFromRect(window.selfTestProfileContainerBounds),
-            "profileTitle": window.selfTestProfileTitle,
+            "profileButtonFrame": NSStringFromRect(window.profileButton.frame),
+            "profileContainerBounds": NSStringFromRect(window.profileButton.superview?.bounds ?? .zero),
+            "profileTitle": window.profileButton.title,
         ])
 
         let relationFileVisible = check("relationFileVisible", window.selfTestOpen(target.relationFile))
@@ -512,7 +512,7 @@ extension AppDelegate {
         )
         check(
             "exactStatusVisible",
-            window.selfTestExactStatusText.contains("Exact:") && window.selfTestExactStatusVisible
+            window.exactLabel.stringValue.contains("Exact:") && window.selfTestExactStatusVisible
         )
         let exactCaller = tree.selfTestVerifiedEdges.first { $0.title == "exact_dependency_caller" }
         let callerVisible = check("exactCallerVisible", exactCaller != nil)
@@ -919,7 +919,7 @@ extension AppDelegate {
         }
         check("trustInitialStatusSafe", showsStatus("Safe"))
         check("trustInitialProfileVisible", showsProfile(safeProfileTitle))
-        check("trustInitialProfileTitleSafe", controller.selfTestProfileTitle == safeProfileTitle)
+        check("trustInitialProfileTitleSafe", controller.profileButton.title == safeProfileTitle)
 
         Task { try? await trustModel.grantCurrentRepositoryTrust() }
         let trusted = check("trustRevokeTrustedReady", waitUntil {
@@ -927,7 +927,7 @@ extension AppDelegate {
         })
         check("trustStatusTrusted", trusted && showsStatus("Trusted"))
         check("trustProfileTitleTrusted", trusted && showsProfile("Rust · \(unit) · default · Trusted"))
-        run.report("trusted-status", ["profileTitle": controller.selfTestProfileTitle])
+        run.report("trusted-status", ["profileTitle": controller.profileButton.title])
 
         let settingsTrustModel = TrustListModel()
         settingsTrustModel.replace(coordinator.trustedRepositories)
@@ -1044,7 +1044,7 @@ extension AppDelegate {
         else { return fail("HEAD~1 switch or file open failed") }
 
         check("historicalInitialStatusSafe", waitUntil {
-            controller.selfTestExactStatusText.contains("Safe")
+            controller.exactLabel.stringValue.contains("Safe")
         })
         controller.selfTestReaderClick(offset: target.clickOffset, commandClick: false)
         check("historicalExactVisible", waitUntil {
@@ -1113,7 +1113,7 @@ extension AppDelegate {
         }
         // Ready now means rust-analyzer finished loading, not just started.
         let initialStatusSafe = waitUntil(timeout: 45) {
-            coordinator.readiness == .ready && controller.selfTestExactStatusText.contains("Safe")
+            coordinator.readiness == .ready && controller.exactLabel.stringValue.contains("Safe")
         }
         run.report("initial-status")
         guard initialStatusSafe else {
@@ -1214,7 +1214,7 @@ extension AppDelegate {
                     edge.target.map { ["symbol": edge.title, "file": $0.path] }
                 }
             }
-            controller.selfTestReaderRelation(offset: offset, direction: direction)
+            controller.handleReaderRelation(offset: offset, direction: direction)
             let reached = check(name, waitUntil(timeout: 45) {
                 tree.direction == direction && tree.root?.title == root
                     && expected.allSatisfy { edges().contains(["symbol": $0, "file": $1]) }
@@ -1238,7 +1238,7 @@ extension AppDelegate {
             step: "real-outgoing-calls", name: "callHierarchyOutgoingCallsReached"
         ) else { return run.fail("outgoing-calls") }
 
-        controller.selfTestReaderRelation(offset: definitionOffset, direction: .references)
+        controller.handleReaderRelation(offset: definitionOffset, direction: .references)
         let referencesReached = waitUntil(timeout: 45) {
             tree.direction == .references
                 && tree.selfTestVerifiedEdges.contains {
@@ -1310,7 +1310,7 @@ extension AppDelegate {
                 : run.skip("diagnostics-timeout", "diagnostics-timeout", extra)
         }
         let passed = waitUntil {
-            let status = controller.selfTestExactStatusText
+            let status = controller.exactLabel.stringValue
             return status.contains("deps missing") && status.contains("Safe")
         }
         run.report(passed ? "offline-coverage" : "failed", ["noDefinitionRequest": true])
@@ -1327,14 +1327,14 @@ extension AppDelegate {
         let object: [String: Any] = [
             "step": step,
             "variant": variant,
-            "readerFile": orNull(controller?.displayedReaderFile?.lastPathComponent),
+            "readerFile": orNull(controller?.readerController.displayedFile?.lastPathComponent),
             "contextSummary": orNull(context?.selfTestSummary),
             "contextProvenance": orNull(controller?.selfTestContextProvenance),
             "candidateCount": context?.selfTestCandidateCount ?? 0,
             "pinned": context?.selfTestPinned ?? false,
             "exactGroupRowCount": controller?.relationController.selfTestEdges(inGroup: "Exact").count ?? 0,
             "exactGroupTitle": NSNull(),
-            "exactStatusText": controller?.selfTestExactStatusText ?? "Exact: unavailable",
+            "exactStatusText": controller?.exactLabel.stringValue ?? "Exact: unavailable",
         ]
         writeJSON(object.merging(extra) { _, new in new })
     }

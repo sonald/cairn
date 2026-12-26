@@ -651,29 +651,29 @@ func relationReferenceSingleClicksNavigateEachLocationOnce() async throws {
     let main = fixture.root.appendingPathComponent("main.rs")
     let a = fixture.root.appendingPathComponent("a.rs")
     let b = fixture.root.appendingPathComponent("b.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
-    fixture.controller.openFileInNewTabForSelfTest(a)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == a.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.openInNewTab(a)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == a.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == a.standardizedFileURL
     })
-    fixture.controller.openFileInNewTabForSelfTest(b)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == b.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.openInNewTab(b)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == b.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == b.standardizedFileURL
     })
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
-    #expect(fixture.controller.selfTestTabCount == 3)
+    #expect(fixture.controller.model.tabStrip.tabs.count == 3)
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -703,19 +703,19 @@ func relationReferenceSingleClicksNavigateEachLocationOnce() async throws {
     ] {
         let beforeNavigation = fixture.model.navigationGeneration
         #expect(fixture.controller.relationController.selfTestSelectEdge(titled: edge.title))
-        try #require(await relationTestWaitUntil("fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL && fixture.model.selectedByteOffset == edge.target?.byteOffset && fixture.controller.displayedReaderFile?.standardizedFileURL == file.standar...") {
+        try #require(await relationTestWaitUntil("fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL && fixture.model.selectedByteOffset == edge.target?.byteOffset && fixture.controller.readerController.displayedFile?.standardizedFileURL == file.standar...") {
             fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL
                 && fixture.model.selectedByteOffset == edge.target?.byteOffset
-                && fixture.controller.displayedReaderFile?.standardizedFileURL
+                && fixture.controller.readerController.displayedFile?.standardizedFileURL
                     == file.standardizedFileURL
                 && fixture.controller.readerController.displayedBytes == bytes
         })
         await pumpRunLoop()
         #expect(fixture.model.navigationGeneration == beforeNavigation + 1)
         #expect(selectionCount == index + 1)
-        #expect(fixture.controller.selfTestTabCount == 3)
+        #expect(fixture.controller.model.tabStrip.tabs.count == 3)
         #expect(
-            fixture.controller.selfTestActiveTabFile?.standardizedFileURL
+            fixture.controller.model.tabStrip.activeTab?.fileURL?.standardizedFileURL
                 == file.standardizedFileURL
         )
     }
@@ -732,9 +732,9 @@ func mixedProjectUnsupportedLanguageFileUsesTextPreviewWithoutActiveLanguageFall
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
             && fixture.controller.readerController.displayedBytes
                 == Array(fixture.mainSource.utf8)
@@ -743,11 +743,11 @@ func mixedProjectUnsupportedLanguageFileUsesTextPreviewWithoutActiveLanguageFall
     let plainText = "class Notes { String plain = \"plain\"; }\n"
     let unsupported = fixture.root.appendingPathComponent("Notes.java")
     try plainText.write(to: unsupported, atomically: true, encoding: .utf8)
-    fixture.controller.openFileForSelfTest(unsupported)
+    fixture.controller.navigate(to: unsupported)
     #expect(fixture.model.selectedFile?.standardizedFileURL
         == unsupported.standardizedFileURL)
     #expect(fixture.model.languageMode(for: unsupported) == nil)
-    #expect(fixture.controller.displayedReaderFile?.standardizedFileURL
+    #expect(fixture.controller.readerController.displayedFile?.standardizedFileURL
         == unsupported.standardizedFileURL)
     #expect(fixture.controller.readerController.displayedBytes == nil)
     #expect(fixture.controller.readerController.selfTestPlaceholderText == nil)
@@ -759,7 +759,7 @@ func mixedProjectUnsupportedLanguageFileUsesTextPreviewWithoutActiveLanguageFall
     let script = "const notes = \"plain\";\n"
     let javaScript = fixture.root.appendingPathComponent("notes.js")
     try script.write(to: javaScript, atomically: true, encoding: .utf8)
-    fixture.controller.openFileForSelfTest(javaScript)
+    fixture.controller.navigate(to: javaScript)
     #expect(fixture.model.languageMode(for: javaScript) == LanguageMode(language: .javascript))
     #expect(fixture.controller.readerController.displayedBytes == Array(script.utf8))
     #expect(fixture.controller.readerController.selfTestPreviewState.kind == nil)
@@ -829,9 +829,9 @@ func mixedProjectReaderDisplaysFourModesWithTsxVariant() async throws {
         ("b.tsx", "export const button = <div />\n"),
     ] {
         let file = root.appendingPathComponent(name)
-        controller.openFileForSelfTest(file)
+        controller.navigate(to: file)
         try #require(await relationTestWaitUntil("\(name) displays") {
-            controller.displayedReaderFile?.standardizedFileURL
+            controller.readerController.displayedFile?.standardizedFileURL
                 == file.standardizedFileURL
                 && controller.readerController.displayedBytes == Array(source.utf8)
         })
@@ -865,11 +865,11 @@ func sessionCheckpointCapturesTwoAnchorsAndSynchronizesCloseAndLRU() async throw
     }
     let main = fixture.root.appendingPathComponent("main.rs")
     let selection = byteOffset(of: "target();", in: fixture.mainSource)
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil(
         "the main document is loaded",
         {
-            fixture.controller.displayedReaderFile?.standardizedFileURL
+            fixture.controller.readerController.displayedFile?.standardizedFileURL
                 == main.standardizedFileURL
                 && fixture.model.tabStrip.activeDocument != nil
         }
@@ -933,7 +933,7 @@ func sessionCheckpointCapturesTwoAnchorsAndSynchronizesCloseAndLRU() async throw
 
     fixture.controller.closeActiveTab()
     for index in 0...fixture.model.tabStrip.maximumCount {
-        fixture.controller.openFileInNewTabForSelfTest(
+        fixture.controller.openInNewTab(
             fixture.root.appendingPathComponent("generated\(index).rs")
         )
     }
@@ -959,7 +959,7 @@ func sessionCheckpointCapturesTwoAnchorsAndSynchronizesCloseAndLRU() async throw
             title: "set \(index)", excerpts: [], skippedReasons: [], scrollOffset: nil, activationRank: index)
     }
     strip.endRestoredBatch(activating: 0)
-    fixture.controller.openFileInNewTabForSelfTest(fixture.root.appendingPathComponent("generated0.rs"))
+    fixture.controller.openInNewTab(fixture.root.appendingPathComponent("generated0.rs"))
     #expect(strip.readingSetCount == strip.maximumCount)
     snapshot = try SessionCodec.decode(
         Data(contentsOf: perProjectURL),
@@ -1013,17 +1013,17 @@ func sessionRestoreRemembersPresetAndDistinctViewportAndSelectionAnchors() async
     fixture.controller.restoreSession(snapshot)
     #expect(await relationTestWaitUntil("restored file, viewport and caret") {
         fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL
-            && fixture.controller.selfTestTabCount == 1
+            && fixture.controller.model.tabStrip.tabs.count == 1
             && fixture.controller.readerController.currentReadingPosition()?.byteOffset == scroll
             && fixture.controller.readerController.textView.selectedByteOffset == selection
     })
     #expect(fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL)
 
-    #expect(fixture.controller.selfTestPanelPreset == .relations)
-    #expect(fixture.controller.selfTestRelationsPaneCollapsed,
+    #expect(fixture.controller.panelPreset == .relations)
+    #expect(!fixture.controller.isPanelShown(.relations),
             "Restoring a session keeps the stored panel visibility; the preset is only remembered")
-    #expect(fixture.controller.selfTestTabCount == 1)
-    #expect(fixture.controller.selfTestActiveTabIndex == 0)
+    #expect(fixture.controller.model.tabStrip.tabs.count == 1)
+    #expect(fixture.controller.model.tabStrip.activeIndex == 0)
     #expect(fixture.controller.readerController.currentReadingPosition()?.byteOffset == scroll)
     #expect(fixture.controller.readerController.textView.selectedByteOffset == selection)
 }
@@ -1037,9 +1037,9 @@ func rightClickRelationsUsePagedContextCandidateInAllDirections() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     let offset = byteOffset(of: "value.close();", in: fixture.mainSource)
@@ -1060,7 +1060,7 @@ func rightClickRelationsUsePagedContextCandidateInAllDirections() async throws {
         .references,
     ] {
         let generation = fixture.model.relationTree.generation
-        fixture.controller.selfTestReaderRelation(offset: offset, direction: direction)
+        fixture.controller.handleReaderRelation(offset: offset, direction: direction)
         try #require(await relationTestWaitUntil("fixture.model.relationTree.generation > generation && fixture.model.relationTree.direction == direction") {
             fixture.model.relationTree.generation > generation
                 && fixture.model.relationTree.direction == direction
@@ -1078,9 +1078,9 @@ func rightClickRelationReparsesAStaleContextSelection() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     let ambiguousOffset = byteOffset(of: "value.close();", in: fixture.mainSource)
@@ -1102,7 +1102,7 @@ func rightClickRelationReparsesAStaleContextSelection() async throws {
         session.definitions(of: "target", context: context).first?.0
     )
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .callers
     )
@@ -1122,9 +1122,9 @@ func pinnedRightClickReparsesNewTokenAndReusesDisplayedToken() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     let pinnedOffset = byteOffset(of: "value.close();", in: fixture.mainSource)
@@ -1144,7 +1144,7 @@ func pinnedRightClickReparsesNewTokenAndReusesDisplayedToken() async throws {
         session.definitions(of: "target", context: context).first?.0
     )
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .callers
     )
@@ -1154,7 +1154,7 @@ func pinnedRightClickReparsesNewTokenAndReusesDisplayedToken() async throws {
     #expect(fixture.model.relationTree.root?.symbol == target)
     #expect(fixture.model.relationTree.root?.symbol != pinned)
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: pinnedOffset,
         direction: .callers
     )
@@ -1176,9 +1176,9 @@ func relationReferenceSingleClickNavigatesWhileContextIsPinned() async throws {
     }
     let main = fixture.root.appendingPathComponent("main.rs")
     let a = fixture.root.appendingPathComponent("a.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     fixture.controller.selfTestReaderClick(
@@ -1190,7 +1190,7 @@ func relationReferenceSingleClickNavigatesWhileContextIsPinned() async throws {
     let pinnedCandidate = try #require(fixture.model.contextWindow.symbolCandidate)
     let pinnedRequest = fixture.model.contextWindow.requestID
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -1230,14 +1230,14 @@ func relationProgrammaticRootDirectionAndReloadChangesDoNotNavigate() async thro
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     let beforeNavigation = fixture.model.navigationGeneration
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .callers
     )
@@ -1254,7 +1254,7 @@ func relationProgrammaticRootDirectionAndReloadChangesDoNotNavigate() async thro
     })
     #expect(fixture.model.navigationGeneration == beforeNavigation)
 
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -1277,12 +1277,12 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     }
     let main = fixture.root.appendingPathComponent("main.rs")
     let a = fixture.root.appendingPathComponent("a.rs")
-    fixture.controller.openFileForSelfTest(main)
-    try #require(await relationTestWaitUntil("fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+    fixture.controller.navigate(to: main)
+    try #require(await relationTestWaitUntil("fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -1339,10 +1339,10 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     fixture.controller.showWindow(nil)
     #expect(await relationTestWaitUntil("trail bar shows both nodes") {
         fixture.controller.window?.displayIfNeeded()
-        return fixture.controller.selfTestTrailBarVisible
+        return fixture.controller.trailView.selfTestIsVisibleInWindow
             && fixture.controller.trailView.breadcrumbTitles.count == 2
     })
-    #expect(fixture.controller.selfTestTrailBarVisible)
+    #expect(fixture.controller.trailView.selfTestIsVisibleInWindow)
     #expect(fixture.controller.trailView.breadcrumbTitles.count == 2)
     #expect(fixture.controller.trailView.breadcrumbText.contains("relation"))
     let trailAccessibility = fixture.controller.trailView.selfTestAccessibility
@@ -1362,7 +1362,7 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     #expect(!fixture.controller.trailView.detailText.stringValue.contains("explanation store"))
     fixture.controller.trailView.popover.close()
 
-    fixture.controller.relationController.openSelection(relationController.outlineView)
+    fixture.controller.relationController.openSelection(fixture.controller.relationController.outlineView)
     await pumpRunLoop()
     #expect(fixture.model.navigationGeneration == navigationAfterSingleClick)
     #expect(fixture.model.navigationHistory.records.count == historyAfterSingleClick)
@@ -1370,9 +1370,9 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     #expect(fixture.model.relationTree.generation == relationGeneration)
 
     fixture.controller.goBack(nil)
-    try #require(await relationTestWaitUntil("fixture.model.selectedFile?.standardizedFileURL == main.standardizedFileURL && fixture.controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL") {
+    try #require(await relationTestWaitUntil("fixture.model.selectedFile?.standardizedFileURL == main.standardizedFileURL && fixture.controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL") {
         fixture.model.selectedFile?.standardizedFileURL == main.standardizedFileURL
-            && fixture.controller.displayedReaderFile?.standardizedFileURL
+            && fixture.controller.readerController.displayedFile?.standardizedFileURL
                 == main.standardizedFileURL
     })
 }
@@ -1389,12 +1389,12 @@ func trailOpensObservedNavigationAsReadingSetWithoutReadingDriftedWorktree()
     }
     let main = fixture.root.appendingPathComponent("main.rs")
     let a = fixture.root.appendingPathComponent("a.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -1435,9 +1435,9 @@ func trailOpensObservedNavigationAsReadingSetWithoutReadingDriftedWorktree()
     #expect(excerpts[0].sourceText.contains("target"))
     #expect(!excerpts[0].sourceText.contains("drifted"))
     #expect(excerpts[0].inspector.nodeTitle == edge.title)
-    #expect(fixture.controller.selfTestPanelPreset == .reading)
+    #expect(fixture.controller.panelPreset == .reading)
     #expect(fixture.controller.selfTestPanelCollapses == (true, true, true, true))
-    fixture.controller.renderForSelfTest()
+    fixture.controller.render()
     #expect(fixture.controller.readerController.selfTestPlaceholderText == nil)
     #expect(!fixture.controller.readerController.selfTestPreviewState.sourceVisible)
 
@@ -1459,12 +1459,12 @@ func semanticTrailKeepsBranchesVisibleAndRestorable() async throws {
     let b = fixture.root.appendingPathComponent("b.rs")
     fixture.controller.showWindow(nil)
     fixture.controller.window?.displayIfNeeded()
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
-    fixture.controller.selfTestReaderRelation(
+    fixture.controller.handleReaderRelation(
         offset: byteOffset(of: "target() {}", in: fixture.mainSource),
         direction: .references
     )
@@ -1665,7 +1665,7 @@ func markdownPreviewHeadingLinksScrollWithinAndAcrossFiles() async throws {
     }
     let readme = fixture.root.appendingPathComponent("README.md")
     let guide = fixture.root.appendingPathComponent("docs/guide.md")
-    fixture.controller.openFileForSelfTest(readme)
+    fixture.controller.navigate(to: readme)
     try #require(await relationTestWaitUntil("README preview shows") {
         fixture.controller.readerController.selfTestPreviewTopParagraph?.hasPrefix("later") == true
     })
@@ -1680,12 +1680,12 @@ func markdownPreviewHeadingLinksScrollWithinAndAcrossFiles() async throws {
     })
 
     // With the guide in its own tab, following the link focuses that tab.
-    fixture.controller.openFileInNewTabForSelfTest(readme)
+    fixture.controller.openInNewTab(readme)
     try #require(await relationTestWaitUntil("README opens in a second tab") {
         fixture.model.selectedFile?.standardizedFileURL == readme.standardizedFileURL
             && fixture.controller.readerController.selfTestPreviewTopParagraph?.hasPrefix("later") == true
     })
-    #expect(fixture.controller.selfTestTabCount == 2)
+    #expect(fixture.controller.model.tabStrip.tabs.count == 2)
     #expect(fixture.controller.readerController.selfTestActivatePreviewLink(at: 2))
     try #require(await relationTestWaitUntil("existing guide tab scrolls to the new heading") {
         fixture.model.selectedFile?.standardizedFileURL == guide.standardizedFileURL
@@ -1712,12 +1712,12 @@ func markdownPreviewLinkNavigatesProjectHistoryWithoutReadingTrailEdge()
     }
     let readme = fixture.root.appendingPathComponent("README.md")
     let guide = fixture.root.appendingPathComponent("docs/guide.md")
-    fixture.controller.openFileForSelfTest(readme)
+    fixture.controller.navigate(to: readme)
     #expect(fixture.model.readingTrail.edges.isEmpty)
     #expect(fixture.controller.readerController.selfTestActivatePreviewLink(at: 0))
     try #require(await relationTestWaitUntil("guide is selected") {
         fixture.model.selectedFile?.standardizedFileURL == guide.standardizedFileURL
-            && fixture.controller.selfTestActiveTabFile?.standardizedFileURL
+            && fixture.controller.model.tabStrip.activeTab?.fileURL?.standardizedFileURL
                 == guide.standardizedFileURL
     })
     #expect(fixture.model.readingTrail.edges.isEmpty)
@@ -2200,9 +2200,9 @@ func keyboardRelationCommandsFollowTheReaderSelection() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     // No Context candidate exists (nothing was ever clicked), matching the
@@ -2236,9 +2236,9 @@ func pinnedContextDoesNotStealRelationCommandTargets() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     // Pin a Context preview on `first` by clicking its definition token.
@@ -2280,14 +2280,14 @@ func openingRelationsInTheNarrowestWindowSqueezesZonesWithoutGrowingIt() async t
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     fixture.controller.applyPanelPreset(.reading)
-    fixture.controller.renderForSelfTest()
-    #expect(!fixture.controller.selfTestSidebarPaneCollapsed)
+    fixture.controller.render()
+    #expect(fixture.controller.isPanelShown(.files))
 
     // Open Relations from the reader caret at the 900pt minimum window.
     fixture.controller.window?.setContentSize(NSSize(width: 900, height: 600))
@@ -2301,17 +2301,17 @@ func openingRelationsInTheNarrowestWindowSqueezesZonesWithoutGrowingIt() async t
         referenceEdge(path: "a.rs", in: fixture.model) != nil
     })
     #expect(await relationTestWaitUntil("relations pane rendered open") {
-        fixture.controller.renderForSelfTest()
+        fixture.controller.render()
         fixture.controller.window?.contentView?.layoutSubtreeIfNeeded()
-        return !fixture.controller.selfTestRelationsPaneCollapsed
+        return fixture.controller.isPanelShown(.relations)
     })
 
     // Both zones stay open and are squeezed: the window keeps its width
     // and the reader its 320pt floor.
-    #expect(!fixture.controller.selfTestSidebarPaneCollapsed)
-    #expect(!fixture.controller.selfTestRelationsPaneCollapsed)
+    #expect(fixture.controller.isPanelShown(.files))
+    #expect(fixture.controller.isPanelShown(.relations))
     #expect(abs((fixture.controller.window?.contentLayoutRect.width ?? 0) - 900) <= 1)
-    #expect(fixture.controller.selfTestReaderGroupWidth >= 320)
+    #expect(fixture.controller.selfTestUpperPaneWidths.reader >= 320)
 }
 
 @MainActor
@@ -2323,9 +2323,9 @@ func inspectorReplacesTheListInNarrowRightAreaAndRestoresIt() async throws {
         try? FileManager.default.removeItem(at: fixture.root)
     }
     let main = fixture.root.appendingPathComponent("main.rs")
-    fixture.controller.openFileForSelfTest(main)
+    fixture.controller.navigate(to: main)
     try #require(await relationTestWaitUntil("main is displayed") {
-        fixture.controller.displayedReaderFile?.standardizedFileURL
+        fixture.controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     })
     await fixture.controller.readerController.textView.waitForIdentifierPreparation()
@@ -2356,7 +2356,7 @@ func inspectorReplacesTheListInNarrowRightAreaAndRestoresIt() async throws {
     #expect(fixture.controller.canShowResolutionInspector)
     fixture.controller.showResolutionInspector()
     #expect(fixture.controller.relationController.isInspectorShown)
-    fixture.controller.renderForSelfTest()
+    fixture.controller.render()
     #expect(
         fixture.controller.relationController.listPane.isHidden,
         "the inspector replaces the list in the narrow right area"
@@ -2365,7 +2365,7 @@ func inspectorReplacesTheListInNarrowRightAreaAndRestoresIt() async throws {
     // Closing brings the same results back with the root and selection
     // intact; no query is rebuilt.
     fixture.controller.relationController.hideInspector()
-    fixture.controller.renderForSelfTest()
+    fixture.controller.render()
     #expect(!fixture.controller.relationController.listPane.isHidden)
     #expect(fixture.controller.relationController.selfTestVisibleEdgeTitles(
         inGroup: "References"
@@ -2405,12 +2405,12 @@ func projectSearchRefreshKeepsReaderSelectionSeparateFromViewport() async throws
     try #require(await relationTestWaitUntil("second file preview") {
         model.selectedFile?.standardizedFileURL == conn.standardizedFileURL
             && model.selectedByteOffset == selectedOffset
-            && controller.displayedReaderFile?.standardizedFileURL == conn.standardizedFileURL
+            && controller.readerController.displayedFile?.standardizedFileURL == conn.standardizedFileURL
     })
     await pumpRunLoop()
     // Scroll the match off-screen: re-following the selection would move the viewport.
     let tailLine = UInt32(prefix.utf8.count + "    needle();\n".utf8.count + 30 * "    // tail filler\n".utf8.count)
-    controller.selfTestScrollReader(toByteOffset: tailLine)
+    controller.readerController.restoreReadingPosition(scrollByteOffset: tailLine, selectionByteOffset: nil)
     try #require(await relationTestWaitUntil("viewport below the selected match") {
         controller.readerController.currentReadingPosition()?.byteOffset == tailLine
     })
@@ -2445,13 +2445,13 @@ func projectSearchRefreshKeepsReaderSelectionSeparateFromViewport() async throws
 
     // A tab switch between two same-sized documents redisplays and restores;
     // the restored document must still scroll past one screen.
-    controller.openFileInNewTabForSelfTest(twin)
+    controller.openInNewTab(twin)
     try #require(await relationTestWaitUntil("twin tab shown") {
-        controller.displayedReaderFile?.standardizedFileURL == twin.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == twin.standardizedFileURL
     })
     controller.selectPreviousTab()
     try #require(await relationTestWaitUntil("conn.rs restored below one screen") {
-        controller.displayedReaderFile?.standardizedFileURL == conn.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == conn.standardizedFileURL
             && controller.readerController.currentReadingPosition()?.byteOffset == viewportOffset
     })
 }

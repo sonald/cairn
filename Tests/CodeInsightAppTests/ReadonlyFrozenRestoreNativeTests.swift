@@ -48,7 +48,7 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
     original.openProject(root: project)
     try #require(await readonlyHostWait { originalModel.snapshotPhase == .fullReady })
     originalModel.tabStrip.openReadingSet(title: "Frozen native restore", excerpts: [excerpt])
-    original.renderForSelfTest()
+    original.render()
     let originalRoot = try #require(original.window?.contentViewController)
     try #require(await readonlyHostWait {
         original.window?.contentView?.layoutSubtreeIfNeeded()
@@ -82,7 +82,7 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
     #expect(excerpts.first?.contentID == contentID)
     #expect(excerpts.first?.byteRange == excerpt.byteRange)
     #expect(original.window !== restored.window)
-    restored.renderForSelfTest()
+    restored.render()
     let restoredRoot = try #require(restored.window?.contentViewController)
     try #require(await readonlyHostWait {
         restored.window?.contentView?.layoutSubtreeIfNeeded()

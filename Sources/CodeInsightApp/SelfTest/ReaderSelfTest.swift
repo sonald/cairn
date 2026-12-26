@@ -57,9 +57,9 @@ extension AppDelegate {
         let nextTab = selfTestMenuItem("Go ▸ Next Tab")
         let closeTab = selfTestMenuItem("File ▸ Close Tab")
         func has(
-            _ item: NSMenuItem?, _ key: String, _ modifiers: NSEvent.ModifierFlags, _ action: Selector
+            _ item: NSMenuItem?, _ key: String, _ modifiers: NSEvent.ModifierFlags, _ command: CommandID
         ) -> Bool {
-            item?.selfTestHas(key, modifiers, action) == true && item?.target === self
+            item?.selfTestHas(key, modifiers, command) == true && item?.target === self
         }
         check(
             "sidebarHasOpenInNewTab",
@@ -69,13 +69,13 @@ extension AppDelegate {
         )
         check("commandShiftReturnOpensNewTab", has(
             selfTestMenuItem("File ▸ Open in New Tab"),
-            "\r", [.command, .shift], #selector(openSelectedFileInNewTab(_:))
+            "\r", [.command, .shift], .fileOpenInNewTab
         ))
-        check("commandWClosesTab", has(closeTab, "w", .command, #selector(closeActiveTab(_:))))
+        check("commandWClosesTab", has(closeTab, "w", .command, .fileCloseTab))
         check(
             "commandShiftBracketSwitchesTabs",
-            has(previousTab, "[", [.command, .shift], #selector(selectPreviousTab(_:)))
-                && has(nextTab, "]", [.command, .shift], #selector(selectNextTab(_:)))
+            has(previousTab, "[", [.command, .shift], .goPreviousTab)
+                && has(nextTab, "]", [.command, .shift], .goNextTab)
         )
 
         guard let bytesA = try? [UInt8](Data(contentsOf: fileA)),
@@ -123,8 +123,8 @@ extension AppDelegate {
         func report(_ step: String, _ extra: [String: Any]) {
             Self.writeJSON([
                 "step": step,
-                "tabs": controller.selfTestTabCount,
-                "active": controller.selfTestActiveTabIndex ?? -1,
+                "tabs": controller.model.tabStrip.tabs.count,
+                "active": controller.model.tabStrip.activeIndex ?? -1,
             ].merging(extra) { _, new in new })
         }
 
@@ -141,7 +141,7 @@ extension AppDelegate {
         checkGeometry("oneTab")
         check(
             "oneTabOpened",
-            controller.selfTestTabCount == 1 && controller.selfTestActiveTabIndex == 0
+            controller.model.tabStrip.tabs.count == 1 && controller.model.tabStrip.activeIndex == 0
                 && reader.displayedBytes == bytesA
         )
         report("openA", [
@@ -149,7 +149,7 @@ extension AppDelegate {
             "recordedScroll": recordedScroll,
         ])
 
-        controller.openFileInNewTabForSelfTest(fileB)
+        controller.openInNewTab(fileB)
         guard waitUntil(condition: { shows(fileB, bytesB) }) else {
             finish(error: "could not open tab fixture B")
         }
@@ -157,8 +157,8 @@ extension AppDelegate {
         checkGeometry("twoTabs")
         check(
             "openedBInNewTab",
-            controller.selfTestTabCount == 2 && controller.selfTestActiveTabIndex == 1
-                && controller.selfTestActiveTabFile?.standardizedFileURL == fileB
+            controller.model.tabStrip.tabs.count == 2 && controller.model.tabStrip.activeIndex == 1
+                && controller.model.tabStrip.activeTab?.fileURL?.standardizedFileURL == fileB
                 && reader.displayedBytes == bytesB
         )
         let footprintMB = physicalFootprintMB()
@@ -184,17 +184,17 @@ extension AppDelegate {
             } == true),
             "selectionRestored": check(
                 "selectionAnchorRestored",
-                controller.selfTestActiveTabSelectionByteOffset == anchor + 4
+                controller.model.tabStrip.activeTab?.selectionByteOffset == anchor + 4
             ),
         ])
 
-        func showsOnlyA() -> Bool { controller.selfTestTabCount == 1 && shows(fileA, bytesA) }
+        func showsOnlyA() -> Bool { controller.model.tabStrip.tabs.count == 1 && shows(fileA, bytesA) }
         let selectedB = nextTab?.selfTestSend() == true && waitUntil { shows(fileB, bytesB) }
         let closedB = closeTab?.selfTestSend() == true && waitUntil(condition: showsOnlyA)
         pumpRunLoop()
         check(
             "closedBWhileReaderStayedOnA",
-            selectedB && closedB && showsOnlyA() && controller.selfTestActiveTabIndex == 0
+            selectedB && closedB && showsOnlyA() && controller.model.tabStrip.activeIndex == 0
         )
         checkGeometry("oneTabAfterClose")
         report("closeB", [
@@ -203,7 +203,7 @@ extension AppDelegate {
             "geometry": tabGeometryJSON(controller),
         ])
 
-        controller.openFileInNewTabForSelfTest(fileB)
+        controller.openInNewTab(fileB)
         controller.selectPreviousTab()
         let previousRevision = model.commitPicker.commits[1].fullSHA
         guard controller.selectCommit(previousRevision), waitUntil(timeout: 30, condition: {
@@ -219,7 +219,7 @@ extension AppDelegate {
         Self.writeJSON([
             "step": "missingSnapshotFile",
             "revision": previousRevision,
-            "file": controller.displayedReaderFile?.path ?? "",
+            "file": controller.readerController.displayedFile?.path ?? "",
             "placeholder": reader.selfTestPlaceholderText ?? "",
             "bytesAreNil": reader.displayedBytes == nil,
             "honestPlaceholder": honestPlaceholder,
@@ -335,7 +335,7 @@ extension AppDelegate {
         func open(_ file: URL, timeout: TimeInterval = 5) -> Double? {
             guard let bytes = try? [UInt8](Data(contentsOf: file)) else { return nil }
             let openedAt = ContinuousClock.now
-            controller.openFileForSelfTest(file)
+            controller.navigate(to: file)
             guard waitUntil(timeout: timeout, condition: { reader.displayedBytes == bytes }) else {
                 return nil
             }
@@ -542,7 +542,7 @@ extension AppDelegate {
             "referenceStyledFragmentsWhenOff": fragmentsWhenOff,
         ])
 
-        controller.selfTestNavigate(to: regular, byteOffset: alpha)
+        controller.navigate(to: regular, byteOffset: alpha)
         pumpRunLoop()
         check(
             "navigationSetsNativePrimarySelection",
@@ -723,7 +723,7 @@ extension AppDelegate {
         let reader = controller.readerController
         func visibleTitles() -> [String] { relations.selfTestVisibleEdgeTitles(inGroup: "References") }
         let shownAt = ContinuousClock.now
-        controller.selfTestReaderRelation(offset: declaration.lowerBound, direction: .references)
+        controller.handleReaderRelation(offset: declaration.lowerBound, direction: .references)
         let collapsed = check("largeReferencePossibleDefaultCollapsed", waitUntil(timeout: 10) {
             relations.group(.possible)?.title == "Show \(verifiedCount) possible matches"
         } && visibleTitles().isEmpty)

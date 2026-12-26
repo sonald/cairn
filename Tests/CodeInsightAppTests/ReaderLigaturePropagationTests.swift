@@ -34,7 +34,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     first.openProject(root: root)
     try #require(await waitForLigatureSurface { model.snapshotPhase == .fullReady })
     first.showWindow(nil)
-    first.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    first.navigate(to: root.appendingPathComponent("main.rs"))
     try #require(await waitForLigatureSurface { first.readerController.displayedBytes == Array(source.utf8) })
     model.selectCompareCommit("HEAD")
     first.applyPanelPreset(.compare)
@@ -42,7 +42,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     model.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
     try #require(await waitForLigatureSurface { model.contextWindow.displayedCandidate != nil })
     model.contextWindow.setMode(.pinned)
-    first.renderForSelfTest()
+    first.render()
     let rootController = try #require(first.window?.contentViewController)
     let readers = ligatureControllers(rootController).compactMap { $0 as? ReaderViewController }
     let context = try #require(ligatureControllers(rootController).compactMap { $0 as? ContextWindowViewController }.first)
@@ -53,8 +53,8 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     try #require(codeViews.count == 3)
     if ProcessInfo.processInfo.environment["CAIRN_READONLY_SURFACE_EVIDENCE_DIR"] != nil {
         first.window?.setContentSize(NSSize(width: 1600, height: 900))
-        if first.selfTestContextPaneCollapsed { first.toggleContext(nil) }
-        first.renderForSelfTest()
+        if !first.isPanelShown(.context) { first.toggleContext(nil) }
+        first.render()
         first.window?.contentView?.layoutSubtreeIfNeeded()
     }
     var settings = ReaderSettings()
@@ -98,7 +98,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     second.openProject(root: root)
     try #require(await waitForLigatureSurface { secondModel.snapshotPhase == .fullReady })
     second.showWindow(nil)
-    second.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    second.navigate(to: root.appendingPathComponent("main.rs"))
     try #require(await waitForLigatureSurface { second.readerController.displayedBytes == Array(source.utf8) })
     #expect(second.readerController.textView.font(atByteOffset: 0)?.fontName == "Menlo-Regular")
     let secondContent = try #require(second.window?.contentView)
@@ -109,7 +109,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     try #require(await waitForLigatureSurface { second.secondaryReaderController.displayedBytes == Array(source.utf8) })
     secondModel.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
     try #require(await waitForLigatureSurface { secondModel.contextWindow.displayedCandidate != nil })
-    second.renderForSelfTest()
+    second.render()
     let secondRoot = try #require(second.window?.contentViewController)
     let secondContext = try #require(ligatureControllers(secondRoot).compactMap { $0 as? ContextWindowViewController }.first)
     try #require(await waitForLigatureSurface { ligatureTextViews(secondContext.view).contains { $0.string.contains("pub fn target") } })
@@ -123,7 +123,7 @@ func readerFontsPropagateToComparisonContextAndNewWindowsWithoutChangingPlainTex
     }
 
     first.closeComparison()
-    first.openFileForSelfTest(root.appendingPathComponent("notes.txt"))
+    first.navigate(to: root.appendingPathComponent("notes.txt"))
     try #require(await waitForLigatureSurface { first.readerController.selfTestPreviewState.renderedText == plain })
     let plainView = try #require(ligatureTextViews(rootController.view).first { $0.string == plain })
     let oldFont = try #require(plainView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
@@ -188,12 +188,12 @@ func appDelegateFontEnvironmentNotificationAutomaticallyRefreshesReaderAndSettin
         sharedCheckoutStore: CheckoutStore(parentURL: root.appendingPathComponent("cache"))
     )
     let savedPreferences = ReaderSettings(defaults: .standard)
-    delegate.selfTestLaunchOffscreen()
-    let controller = try #require(delegate.selfTestProjectWindow(0))
+    delegate.launch(offscreen: true)
+    let controller = try #require(delegate.projectWindows.first)
     defer { delegate.settingsWindowController?.close(); controller.close() }
     controller.openProject(root: project)
     try #require(await waitForLigatureSurface { model.snapshotPhase == .fullReady })
-    controller.openFileForSelfTest(file)
+    controller.navigate(to: file)
     try #require(await waitForLigatureSurface { controller.readerController.displayedBytes == Array(source.utf8) })
     delegate.showSettings(nil)
     let settings = try #require(delegate.settingsWindowController)

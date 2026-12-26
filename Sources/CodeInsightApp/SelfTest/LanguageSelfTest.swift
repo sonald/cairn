@@ -84,7 +84,7 @@ extension AppDelegate {
         }
         func select(_ path: String) -> Bool {
             let file = root.appendingPathComponent(path)
-            return controller.selectFileInSidebar(file) && waitUntil { controller.selfTestShows(file) }
+            return controller.sidebarController.selectFile(file) && waitUntil { controller.selfTestShows(file) }
         }
         // Markdown previews fold by heading, so they skip the fold check.
         func sourceControlsAreLocked(foldable: Bool) -> Bool {
@@ -92,7 +92,7 @@ extension AppDelegate {
             return !controller.canFindInFile
                 && !controller.canFocusCurrentScope
                 && (foldable || !controller.canToggleFoldAtSelection)
-                && !controller.readerHasReadingPosition
+                && controller.readerController.currentReadingPosition() == nil
                 && height.hidden
                 && !height.enabled
         }
@@ -354,9 +354,9 @@ extension AppDelegate {
             finishDiffSelfTest(error: "no earlier commit has a multi-line source diff")
         }
 
-        controller.openFileForSelfTest(target.file)
+        controller.navigate(to: target.file)
         guard waitUntil(condition: {
-            model.selectedFile == target.file && controller.displayedReaderFile == target.file
+            model.selectedFile == target.file && controller.readerController.displayedFile == target.file
         }) else {
             finishDiffSelfTest(error: "left reader did not open target file")
         }
@@ -441,7 +441,7 @@ extension AppDelegate {
         pumpRunLoop()
         report("readingPreset", [
             "rightReaderCollapsed": check(
-                "readingPresetCollapsedRight", controller.selfTestSecondaryReaderCollapsed
+                "readingPresetCollapsedRight", controller.secondaryReaderItem.isCollapsed
             ),
             "comparisonPreserved": check(
                 "readingPresetPreservedComparison",
@@ -464,7 +464,7 @@ extension AppDelegate {
                 "closeComparisonClearedMarkers", controller.selfTestGutterCounts.isEmpty
             ),
         ])
-        check("closeComparisonCollapsedRight", controller.selfTestSecondaryReaderCollapsed)
+        check("closeComparisonCollapsedRight", controller.secondaryReaderItem.isCollapsed)
         check("closeComparisonDisabledAfterClosing", closeItem.map { !validateMenuItem($0) } ?? false)
         var siClassicSettings = readerSettings
         siClassicSettings.theme = .siClassic
@@ -521,7 +521,7 @@ extension AppDelegate {
             "rightRevision": orNull(model.compare.rightRevision),
             "file": orNull(model.selectedFile?.path),
             "hunkCount": model.compare.diff?.hunks.count ?? 0,
-            "rightReaderCollapsed": controller.selfTestSecondaryReaderCollapsed,
+            "rightReaderCollapsed": controller.secondaryReaderItem.isCollapsed,
         ].merging(extra) { _, new in new })
     }
 
@@ -536,7 +536,7 @@ extension AppDelegate {
         summary["step"] = "summary"
         summary["passed"] = passed
         summary["gutterCounts"] = Self.jsonGutterCounts(gutterCounts)
-        summary["rightReaderCollapsed"] = controller?.selfTestSecondaryReaderCollapsed ?? true
+        summary["rightReaderCollapsed"] = controller?.secondaryReaderItem.isCollapsed ?? true
         if let error { summary["error"] = error }
         Self.writeJSON(summary)
         Self.exitSelfTest(channel: "diff", status: passed ? 0 : 1)
@@ -597,7 +597,7 @@ extension AppDelegate {
             run.fail("fuzzy context had no Python symbol")
         }
         check("fuzzyContextSymbol", true)
-        controller.selfTestReaderRelation(offset: callOffset, direction: .references)
+        controller.handleReaderRelation(offset: callOffset, direction: .references)
         guard await run.wait(30, { tree.selfTestIsLoaded && !tree.selfTestEdges.isEmpty }) else {
             run.fail("local relation tree did not load")
         }
@@ -644,7 +644,7 @@ extension AppDelegate {
         }
         // S5/D3: the global relation commands resolve from the Reader's
         // selection, so place it on the hierarchy symbol first.
-        controller.selfTestNavigate(
+        controller.navigate(
             to: run.file(hierarchyPath), byteOffset: hierarchyOffset
         )
         controller.showRelations(direction: .implementations)
@@ -780,7 +780,7 @@ extension AppDelegate {
         }
         check("tsxReaderExplicitMode", true)
         _ = run.checkReader()
-        let profileTitle = run.controller.selfTestProfileTitle
+        let profileTitle = run.controller.profileButton.title
         let profileMenu = run.controller.selfTestProfileMenuTitles.joined(separator: " ")
         check(
             "profileHasNoCargo",
@@ -1030,7 +1030,7 @@ extension AppDelegate {
             func edges() -> [RelationTreeModel.Node] {
                 verified ? tree.selfTestVerifiedEdges : tree.selfTestEdges
             }
-            controller.selfTestReaderRelation(offset: offset, direction: .references)
+            controller.handleReaderRelation(offset: offset, direction: .references)
             _ = await run.wait(timeout) {
                 tree.root !== previousRoot && tree.selfTestIsLoaded && !edges().isEmpty
             }
@@ -1050,7 +1050,7 @@ extension AppDelegate {
         ]
         var readerOutputs: [[String: Any]] = []
         for (language, path, mode, needle, occurrence) in readerCases {
-            controller.openFileForSelfTest(run.file(path))
+            controller.navigate(to: run.file(path))
             let rendering = controller.readerController.textView.renderingCoordinator
             guard await run.wait(60, {
                 guard let document = model.tabStrip.activeDocument else { return false }
@@ -1101,7 +1101,7 @@ extension AppDelegate {
         ]
         var exactOutputs: [[String: Any]] = []
         for (language, path, needle, occurrence, provider) in exactCases {
-            controller.openFileForSelfTest(run.file(path))
+            controller.navigate(to: run.file(path))
             let waitStartedAt = ContinuousClock.now
             guard await run.wait(30, {
                 coordinator.readiness == .ready
@@ -1198,7 +1198,7 @@ extension AppDelegate {
             model.tabStrip.activeDocument?.languageMode == appMode
                 && controller.selfTestShows(run.file(appPath))
         }
-        controller.openFileForSelfTest(run.file(appPath))
+        controller.navigate(to: run.file(appPath))
         guard await run.wait(30, showsApp) else {
             run.fail("checkpoint TSX reader was not active")
         }
@@ -1369,7 +1369,7 @@ private final class LanguageSelfTestRun {
     }
 
     private func previewsConfiguration(_ path: String, kind: String, bytes: [UInt8]) async -> Bool {
-        guard controller.selectFileInSidebar(file(path)) else { return false }
+        guard controller.sidebarController.selectFile(file(path)) else { return false }
         return await wait(30) {
             let preview = controller.readerController.selfTestPreviewState
             return controller.selfTestShows(file(path))
@@ -1422,7 +1422,7 @@ private final class LanguageSelfTestRun {
     }
 
     func openFile(_ path: String) async {
-        guard controller.selectFileInSidebar(file(path)), await wait(30, {
+        guard controller.sidebarController.selectFile(file(path)), await wait(30, {
             controller.selfTestShows(file(path))
                 && model.tabStrip.activeDocument != nil
                 && controller.readerController.textView.renderingCoordinator.styledFragmentCount > 0
@@ -1495,7 +1495,7 @@ private final class LanguageSelfTestRun {
         else {
             fail("compare fixture or HEAD~1 diff unavailable")
         }
-        controller.openFileForSelfTest(file(path))
+        controller.navigate(to: file(path))
         guard await wait(30, {
             model.selectedFile?.standardizedFileURL == file(path)
                 && controller.selfTestShows(file(path))

@@ -16,7 +16,7 @@ public struct KeyChord: Hashable, Codable, Sendable {
         case special(Special)
     }
 
-    public enum Special: String, Codable, Sendable {
+    public enum Special: String, Codable, Sendable, CaseIterable {
         case left, right, up, down, `return`, escape, space, delete, tab
     }
 
