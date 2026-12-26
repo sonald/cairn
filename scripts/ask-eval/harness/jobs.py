@@ -5,6 +5,7 @@
   jobs.py cairn REPOS RUNS OUT pilot|rest   the job list the Cairn test build reads
   jobs.py effort REPOS RUNS OUT          the questions Cairn lost points on, twice each at medium and high effort
   jobs.py hint REPOS RUNS OUT            wp-calypso's caching question 12 times without and with a hint on searching
+  jobs.py wide REPOS RUNS OUT            the other 11 questions and 6 new ones, once without and once with that hint
   jobs.py spent RUNS                     input tokens used so far, unfinished runs included
 """
 import json, pathlib, subprocess, sys
@@ -76,5 +77,13 @@ if __name__ == "__main__":
         jobs = [dict(project=str(project(repos, q)), question=q["question"], model=MODEL, hint=HINT if arm == "new" else "",
                      output=str(pathlib.Path(runs).resolve() / f"{arm}-{time:02}" / q["id"]))
                 for time in range(1, 13) for arm in (("old", "new") if time % 2 else ("new", "old"))]
+        pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
+    elif do == "wide":
+        repos, runs, out = a
+        new = json.loads((pathlib.Path(__file__).parent / "questions-new.json").read_text())
+        jobs = [dict(project=str(project(repos, q)), question=q["question"], model=MODEL, hint=HINT if arm == "new" else "",
+                     output=str(pathlib.Path(runs).resolve() / arm / q["id"]))
+                for i, q in enumerate([q for q in QUESTIONS if q["id"] != "7ba999"] + new)
+                for arm in (("old", "new") if i % 2 else ("new", "old"))]
         pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
     else: sys.exit(__doc__)
