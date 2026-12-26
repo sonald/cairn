@@ -48,20 +48,15 @@ public func distillSkeleton(
 private func withDistiller<T>(
     bytes: [UInt8], language: LanguageID, variant: String?, _ body: (inout SkeletonDistiller, Node) -> T
 ) -> T? {
-    let grammar: OpaquePointer?
-    let kind: SkeletonLanguage
-    switch language {
-    case .rust: (grammar, kind) = (tree_sitter_rust(), .rust)
-    case .python: (grammar, kind) = (tree_sitter_python(), .python)
-    case .typescript: (grammar, kind) = (variant == "tsx" ? tree_sitter_tsx() : tree_sitter_typescript(), .typescript)
-    case .javascript: (grammar, kind) = (tree_sitter_tsx(), .typescript)
-    case .swift: return nil
-    case .go: (grammar, kind) = (tree_sitter_go(), .go)
+    let (grammar, kind): (OpaquePointer?, SkeletonLanguage?) = switch language {
+    case .rust: (tree_sitter_rust(), .rust)
+    case .python: (tree_sitter_python(), .python)
+    case .typescript: (variant == "tsx" ? tree_sitter_tsx() : tree_sitter_typescript(), .typescript)
+    case .javascript: (tree_sitter_tsx(), .typescript)
+    case .swift: (nil, nil)
+    case .go: (tree_sitter_go(), .go)
     }
-    guard let grammar,
-          let parser = Parser(language: grammar),
-          let tree = parser.parse(bytes)
-    else { return nil }
+    guard let grammar, let kind, let tree = Parser(language: grammar)?.parse(bytes) else { return nil }
     var distiller = SkeletonDistiller(bytes: bytes, language: kind)
     return body(&distiller, tree.rootNode)
 }
@@ -136,40 +131,26 @@ public struct SkeletonQuestions: Sendable {
         }), !questions.isEmpty else { return nil }
         // Jev and Clef take `state` and a map of `noul` questions by id;
         // OpenAI takes `input` and a list of `predicate` questions by name.
-        struct Ask: Encodable { let type: String; let name: String?; let instructions: String }
-        struct Body: Encodable {
-            let service: Service
-            let state: String
-            let asks: [(id: String, ask: Ask)]
-            enum Key: String, CodingKey { case model, state, input, questions }
-            func encode(to encoder: any Encoder) throws {
-                var container = encoder.container(keyedBy: Key.self)
-                try container.encode(service.model, forKey: .model)
-                if service == .openAI {
-                    try container.encode(state, forKey: .input)
-                    try container.encode(asks.map(\.ask), forKey: .questions)
-                } else {
-                    try container.encode(state, forKey: .state)
-                    try container.encode(Dictionary(asks.map { ($0.id, $0.ask) }) { first, _ in first }, forKey: .questions)
-                }
-            }
-        }
+        typealias Ask = [String: String]
+        let isList = service == .openAI
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        struct Body<Questions: Encodable>: Encodable { let model: String, state: String?, input: String?, questions: Questions }
         func body(_ asks: [(id: String, ask: Ask)]) -> Data? {
-            try? encoder.encode(Body(service: service, state: state, asks: asks))
+            isList ? try? encoder.encode(Body(model: service.model, state: nil, input: state, questions: asks.map(\.ask)))
+                : try? encoder.encode(Body(model: service.model, state: state, input: nil,
+                                           questions: Dictionary(asks.map { ($0.id, $0.ask) }) { first, _ in first }))
         }
         guard let empty = body([])?.count else { return nil }
         var shares: [[(id: String, ask: Ask)]] = [[]]
         var size = empty
         for question in questions {
-            let ask = service == .openAI
-                ? Ask(type: "predicate", name: question.id, instructions: question.instructions)
-                : Ask(type: "noul", name: nil, instructions: question.instructions)
+            let ask: Ask = isList
+                ? ["type": "predicate", "name": question.id, "instructions": question.instructions]
+                : ["type": "noul", "instructions": question.instructions]
             // A question adds its own encoding and a comma; in a map, less the braces around it.
-            guard let added = service == .openAI
-                ? (try? encoder.encode(ask))?.count.advanced(by: 1)
-                : (try? encoder.encode([question.id: ask]))?.count.advanced(by: -1)
+            guard let added = isList ? (try? encoder.encode(ask)).map({ $0.count + 1 })
+                : (try? encoder.encode([question.id: ask])).map({ $0.count - 1 })
             else { return nil }
             let last = shares[shares.count - 1]
             if size + added > service.maxRequestBytes || last.count == service.maxQuestions, !last.isEmpty {
@@ -235,9 +216,7 @@ package struct SkeletonOverview: Sendable {
         guard let lines = distillSkeleton(
             bytes: source.bytes, language: source.languageMode.language,
             variant: source.languageMode.variant, scores: scores
-        ),
-              !lines.isEmpty
-        else { return nil }
+        ), !lines.isEmpty else { return nil }
         let bytes = Array(lines.map(\.text).joined(separator: "\n").utf8)
         let highlighted = try? DocumentLoader.highlightWithFolds(
             bytes: bytes, languageMode: source.languageMode, resolutionObserver: nil
@@ -305,11 +284,79 @@ private struct RenderedBody {
 
 // MARK: - Distiller
 
-private enum SkeletonLanguage { case rust, python, typescript, go }
+private enum SkeletonLanguage {
+    case rust, python, typescript, go
+
+    /// The node kinds that play each part in the rules below.
+    struct Kinds {
+        var comments: Set<String> = ["comment"]
+        /// Whole statements no skeleton shows.
+        var skipped: Set<String>
+        var blocks: Set<String>
+        /// Statements that are their own block, braced after their header.
+        var switches: Set<String> = []
+        var cases: Set<String> = []
+        /// Read as one line, callbacks and all.
+        var opaque: Set<String> = []
+        /// Strings and characters, copied as one piece.
+        var atoms: Set<String>
+        /// Statements and expressions that are work whatever they hold.
+        var effects: Set<String>
+        /// The words a clause of an earlier statement starts with.
+        var branches = ["else", "elif", "except", "finally"]
+        /// Calls without arguments that read as their receiver.
+        var noise: Set<String> = []
+        /// How a call names a method: its kind, the member expression, and that one's object and name.
+        var call = "call_expression", member = "", object = "object", name = ""
+    }
+
+    static let kinds: [SkeletonLanguage: Kinds] = [
+        .rust: Kinds(
+            comments: ["line_comment", "block_comment"],
+            skipped: ["line_comment", "block_comment", "attribute_item", "inner_attribute_item", "ERROR",
+                      "use_declaration", "const_item", "static_item", "function_item", "struct_item",
+                      "enum_item", "impl_item", "trait_item", "type_item", "mod_item", "macro_definition",
+                      "label", "empty_statement", "extern_crate_declaration", "union_item"],
+            blocks: ["block", "match_block"],
+            atoms: ["string_literal", "raw_string_literal", "char_literal"],
+            effects: ["await_expression", "yield_expression", "break_expression", "continue_expression"],
+            noise: ["clone", "to_string", "to_owned", "into", "as_str", "as_ref"],
+            member: "field_expression", object: "value", name: "field"),
+        .python: Kinds(
+            skipped: ["comment", "ERROR", "function_definition", "class_definition", "decorated_definition"],
+            blocks: ["block"],
+            atoms: ["string"],
+            effects: ["await", "yield", "return_statement", "break_statement", "continue_statement"],
+            call: "call", member: "attribute", name: "attribute"),
+        .typescript: Kinds(
+            skipped: ["comment", "ERROR", "function_declaration", "generator_function_declaration",
+                      "class_declaration", "abstract_class_declaration", "interface_declaration",
+                      "type_alias_declaration", "enum_declaration", "import_statement", "empty_statement"],
+            blocks: ["statement_block", "switch_body"],
+            cases: ["switch_case", "switch_default"],
+            opaque: ["object", "jsx_element", "jsx_self_closing_element", "jsx_fragment"],
+            atoms: ["string", "template_string"],
+            effects: ["await_expression", "yield_expression", "return_statement", "break_statement", "continue_statement"],
+            branches: ["else", "catch", "finally"],
+            noise: ["toString", "slice"],
+            member: "member_expression", name: "property"),
+        .go: Kinds(
+            skipped: ["comment", "ERROR", "type_declaration", "const_declaration", "empty_statement"],
+            blocks: ["block", "expression_switch_statement", "type_switch_statement", "select_statement"],
+            switches: ["expression_switch_statement", "type_switch_statement", "select_statement"],
+            cases: ["expression_case", "type_case", "communication_case", "default_case"],
+            opaque: ["composite_literal"],
+            atoms: ["interpreted_string_literal", "raw_string_literal", "rune_literal"],
+            effects: ["go_statement", "defer_statement", "send_statement", "break_statement", "continue_statement"],
+            branches: ["else"],
+            member: "selector_expression", object: "operand", name: "field"),
+    ]
+}
 
 private struct SkeletonDistiller {
     let bytes: [UInt8]
     let language: SkeletonLanguage
+    let kinds: SkeletonLanguage.Kinds
     let lineTable: LineTable
     /// Rust, TypeScript and Go: bodies open with `{` and close with `}`.
     var braces: Bool { language != .python }
@@ -335,16 +382,12 @@ private struct SkeletonDistiller {
 
     static let maxLine = 120
     static let maxDepth = 48
-    static let noiseMethods: Set<String> = ["clone", "to_string", "to_owned", "into", "as_str", "as_ref"]
-    static let typeScriptNoiseMethods: Set<String> = ["toString", "slice"]
-    static let typeScriptOpaque: Set<String> = ["object", "jsx_element", "jsx_self_closing_element", "jsx_fragment"]
     static let effectNames: Set<String> = ["send", "spawn", "append", "insert", "push"]
-    static let goSwitches: Set<String> = ["expression_switch_statement", "type_switch_statement", "select_statement"]
-    static let goCases: Set<String> = ["expression_case", "type_case", "communication_case", "default_case"]
 
     init(bytes: [UInt8], language: SkeletonLanguage) {
         self.bytes = bytes
         self.language = language
+        kinds = SkeletonLanguage.kinds[language]!
         self.lineTable = LineTable(bytes: bytes)
     }
 
@@ -718,45 +761,19 @@ private struct SkeletonDistiller {
     /// functions of this file, and `self.method(...)` calls to its methods.
     /// Calls on any other receiver are not resolved.
     func resolvedCalls(_ node: Node, owner: String?, receiver: String? = nil) -> [(Int, Int)] {
-        switch language {
-        case .rust:
-            if node.kind == "call_expression", var callee = node.field("function") {
-                if callee.kind == "generic_function", let inner = callee.field("function") { callee = inner }
-                if let index = rustCallee(callee, owner: owner) { return [(callee.start, index)] }
-            } else if node.kind == "token_tree" {
-                return tokenTreeCalls(node, owner: owner)
-            }
-            return []
-        case .python:
-            return memberCalls(node, owner: owner, call: "call", member: "attribute", name: "attribute", receiver: "self")
-        case .typescript:
-            return memberCalls(
-                node, owner: owner, call: "call_expression", member: "member_expression", name: "property", receiver: "this"
-            )
-        case .go:
-            // A method called on anything but the receiver is not resolved.
-            return memberCalls(
-                node, owner: owner, call: "call_expression", member: "selector_expression", name: "field",
-                receiver: receiver ?? "", object: "operand"
-            )
+        if language == .rust, node.kind == "token_tree" { return tokenTreeCalls(node, owner: owner) }
+        guard node.kind == kinds.call, var callee = node.field("function") else { return [] }
+        if language == .rust {
+            if callee.kind == "generic_function", let inner = callee.field("function") { callee = inner }
+            return rustCallee(callee, owner: owner).map { [(callee.start, $0)] } ?? []
         }
-    }
-
-    /// `name(...)` to a free function, `self.name(...)` / `this.name(...)` to a method.
-    func memberCalls(
-        _ node: Node, owner: String?, call: String, member: String, name: String, receiver: String,
-        object: String = "object"
-    ) -> [(Int, Int)] {
-        guard node.kind == call, let callee = node.field("function") else { return [] }
-        if callee.kind == "identifier", let index = freeFunctions[text(callee)] {
-            return [(callee.start, index)]
-        }
-        if callee.kind == member, !receiver.isEmpty, text(callee, object) == receiver,
-           let attribute = callee.field(name),
-           let index = method(text(attribute), owner: owner) {
-            return [(attribute.start, index)]
-        }
-        return []
+        if callee.kind == "identifier", let index = freeFunctions[text(callee)] { return [(callee.start, index)] }
+        // A method called on anything but the receiver is not resolved.
+        let this = language == .python ? "self" : language == .typescript ? "this" : receiver
+        guard let this, let (object, name) = member(callee), text(object) == this,
+              let index = method(text(name), owner: owner)
+        else { return [] }
+        return [(name.start, index)]
     }
 
     func rustCallee(_ callee: Node, owner: String?) -> Int? {
@@ -862,23 +879,12 @@ private struct SkeletonDistiller {
     }
 
     func statements(of body: Node) -> [SkeletonStatement] {
-        let skipped: Set<String> = switch language {
-        case .rust: ["line_comment", "block_comment", "attribute_item", "inner_attribute_item", "ERROR",
-               "use_declaration", "const_item", "static_item", "function_item", "struct_item",
-               "enum_item", "impl_item", "trait_item", "type_item", "mod_item", "macro_definition",
-               "label", "empty_statement", "extern_crate_declaration", "union_item"]
-        case .python: ["comment", "ERROR", "function_definition", "class_definition", "decorated_definition"]
-        case .typescript: ["comment", "ERROR", "function_declaration", "generator_function_declaration",
-                           "class_declaration", "abstract_class_declaration", "interface_declaration",
-                           "type_alias_declaration", "enum_declaration", "import_statement", "empty_statement"]
-        case .go: ["comment", "ERROR", "type_declaration", "const_declaration", "empty_statement"]
-        }
         var children = body.children
         if language == .go {
             // A switch's statements are its cases; a block's and a case's are in a list.
-            if Self.goSwitches.contains(body.kind) {
-                children = children.filter { Self.goCases.contains($0.kind) }
-            } else if Self.goCases.contains(body.kind) || body.kind == "block" {
+            if kinds.switches.contains(body.kind) {
+                children = children.filter { kinds.cases.contains($0.kind) }
+            } else if kinds.cases.contains(body.kind) || body.kind == "block" {
                 children = children.first { $0.kind == "statement_list" }?.children ?? []
             }
         }
@@ -886,7 +892,7 @@ private struct SkeletonDistiller {
         let first = body.kind == "switch_case" ? caseColon(body)?.end ?? body.end : body.start
         var found: [SkeletonStatement] = []
         for (index, child) in children.enumerated()
-        where child.isNamed && !skipped.contains(child.kind) && child.start >= first {
+        where child.isNamed && !kinds.skipped.contains(child.kind) && child.start >= first {
             guard child.end > child.start else { continue }
             var end = child.end
             // A match arm's separating comma belongs to the arm.
@@ -1021,7 +1027,7 @@ private struct SkeletonDistiller {
         }
         let blocks = depth >= Self.maxDepth ? []
             : language == .typescript && node.kind == "statement_block" ? [node]
-            : language == .go && (node.kind == "block" || Self.goSwitches.contains(node.kind)) ? [node]
+            : language == .go && (node.kind == "block" || kinds.switches.contains(node.kind)) ? [node]
             : bodies(of: node)
         guard !blocks.isEmpty else {
             return ([Row(text: render(node, range, edits), depth: depth, lines: whole)], false)
@@ -1072,7 +1078,7 @@ private struct SkeletonDistiller {
     /// Where a block's statements start and end: inside its braces. A Go
     /// switch is its own block, braced after its header.
     func innerBounds(_ block: Node) -> (Int, Int) {
-        if language == .go, Self.goSwitches.contains(block.kind) {
+        if language == .go, kinds.switches.contains(block.kind) {
             let children = block.children
             return (children.first { $0.kind == "{" }?.end ?? block.end, children.last { $0.kind == "}" }?.start ?? block.end)
         }
@@ -1085,7 +1091,7 @@ private struct SkeletonDistiller {
     /// A block with one or two short statements on one line.
     func joinedLine(_ head: Row?, _ body: RenderedBody, _ tail: Row?, blocks: [Node]) -> String? {
         // Go cases have no `;` or `break` to tell them apart on one line.
-        guard let head, !(language == .go && blocks.contains { Self.goSwitches.contains($0.kind) }) else { return nil }
+        guard let head, !(language == .go && blocks.contains { kinds.switches.contains($0.kind) }) else { return nil }
         let inner = body.rows.map(\.text)
         var text: String
         if braces {
@@ -1119,20 +1125,12 @@ private struct SkeletonDistiller {
     func isBranch(_ clause: String) -> Bool {
         var text = Substring(clause)
         if text.hasPrefix("}") { text = text.dropFirst().drop { $0 == " " } }
-        let words = switch language {
-        case .typescript: ["else", "catch", "finally"]
-        case .go: ["else"]
-        default: ["else", "elif", "except", "finally"]
-        }
-        return words.contains { text.hasPrefix($0) }
+        return kinds.branches.contains { text.hasPrefix($0) }
     }
 
     /// The `:` ending a TypeScript or Go `case value:` or `default:`.
     func caseColon(_ node: Node) -> Node? {
-        let cases: Set<String> = language == .go ? Self.goCases
-            : language == .typescript ? ["switch_case", "switch_default"] : []
-        guard cases.contains(node.kind) else { return nil }
-        return node.children.first { $0.kind == ":" }
+        kinds.cases.contains(node.kind) ? node.children.first { $0.kind == ":" } : nil
     }
 
     /// A switch case as its `case value:` line and its statements, or one
@@ -1163,28 +1161,16 @@ private struct SkeletonDistiller {
         return Row(text: text, depth: depth, lines: line(span.lowerBound)...line(span.upperBound))
     }
 
-    func isBlock(_ node: Node) -> Bool {
-        switch language {
-        case .rust: node.kind == "block" || node.kind == "match_block"
-        case .python: node.kind == "block"
-        case .typescript: node.kind == "statement_block" || node.kind == "switch_body"
-        case .go: node.kind == "block" || Self.goSwitches.contains(node.kind)
-        }
-    }
-
     /// The blocks a statement holds, outermost first, in source order.
     func bodies(of node: Node) -> [Node] {
         var found: [Node] = []
         var stack = Array(node.children.reversed())
         while let next = stack.popLast() {
-            if isBlock(next) {
+            if kinds.blocks.contains(next.kind) {
                 found.append(next)
                 continue
             }
-            // An object literal or JSX reads as one line, callbacks and all.
-            if language == .typescript, Self.typeScriptOpaque.contains(next.kind) { continue }
-            if language == .go, next.kind == "composite_literal" { continue }
-            stack.append(contentsOf: next.children.reversed())
+            if !kinds.opaque.contains(next.kind) { stack.append(contentsOf: next.children.reversed()) }
         }
         return found
     }
@@ -1212,16 +1198,8 @@ private struct SkeletonDistiller {
         return found
     }
 
-    /// Statements and expressions that are work whatever they hold.
-    static let effectKinds: [SkeletonLanguage: Set<String>] = [
-        .rust: ["await_expression", "yield_expression", "break_expression", "continue_expression"],
-        .python: ["await", "yield", "return_statement", "break_statement", "continue_statement"],
-        .typescript: ["await_expression", "yield_expression", "return_statement", "break_statement", "continue_statement"],
-        .go: ["go_statement", "defer_statement", "send_statement", "break_statement", "continue_statement"],
-    ]
-
     func isEffect(_ node: Node) -> Bool {
-        if Self.effectKinds[language]!.contains(node.kind) { return true }
+        if kinds.effects.contains(node.kind) { return true }
         switch node.kind {
         case "call", "call_expression":
             return calleeName(node).map(isEffectName) ?? false
@@ -1310,9 +1288,7 @@ private struct SkeletonDistiller {
         return switch callee.kind {
         case "identifier": text(callee)
         case "scoped_identifier": text(callee, "name")
-        case "field_expression", "selector_expression": text(callee, "field")
-        case "attribute": text(callee, "attribute")
-        case "member_expression": text(callee, "property")
+        case kinds.member: text(callee, kinds.name)
         default: nil
         }
     }
@@ -1475,23 +1451,17 @@ private struct SkeletonDistiller {
 
     /// `x.clone()` and friends read as `x`.
     func noiseCall(_ call: Node) -> Edit? {
-        let noise = language == .typescript ? Self.typeScriptNoiseMethods : language == .go ? [] : Self.noiseMethods
         guard call.kind == "call_expression", let function = call.field("function"),
-              let (value, field) = member(function), noise.contains(text(field)),
+              let (value, field) = member(function), kinds.noise.contains(text(field)),
               let arguments = call.field("arguments"), arguments.namedChildren.isEmpty
         else { return nil }
         return Edit(range: value.end..<call.end)
     }
 
-    /// The receiver and name of `a.b`: a Rust field or a TypeScript member expression.
+    /// The receiver and name of `a.b`.
     func member(_ node: Node) -> (Node, Node)? {
-        let fields = switch node.kind {
-        case "field_expression": ("value", "field")
-        case "member_expression": ("object", "property")
-        case "selector_expression": ("operand", "field")
-        default: ("", "")
-        }
-        guard !fields.0.isEmpty, let receiver = node.field(fields.0), let name = node.field(fields.1) else { return nil }
+        guard node.kind == kinds.member, let receiver = node.field(kinds.object), let name = node.field(kinds.name)
+        else { return nil }
         return (receiver, name)
     }
 
@@ -1569,7 +1539,7 @@ private struct SkeletonDistiller {
                     }
                     if next < tokens.count { edits.append(Edit(range: token.start..<tokens[next].start)) }
                 }
-            } else if kind == ".", index + 2 < tokens.count, Self.noiseMethods.contains(text(tokens[index + 1])),
+            } else if kind == ".", index + 2 < tokens.count, kinds.noise.contains(text(tokens[index + 1])),
                       tokens[index + 2].kind == "token_tree", text(tokens[index + 2]) == "()" {
                 edits.append(Edit(range: token.start..<tokens[index + 2].end))
                 index += 3
@@ -1965,7 +1935,7 @@ private struct SkeletonDistiller {
             }
             let overlapsEdit = (active.map { node.start < $0.range.upperBound && node.end > $0.range.upperBound } ?? false)
                 || (nextEdit < edits.count && edits[nextEdit].range.lowerBound < node.end)
-            if inside, !overlapsEdit, node.childCount == 0 || isAtomic(node.kind) {
+            if inside, !overlapsEdit, node.childCount == 0 || kinds.atoms.contains(node.kind) {
                 emit(leaf(node), at: node.start, through: node.end - 1)
                 previousEnd = node.end
                 continue
@@ -2012,18 +1982,7 @@ private struct SkeletonDistiller {
         return head + Array("…".utf8) + Array(bytes[closing..<node.end])
     }
 
-    func isAtomic(_ kind: String) -> Bool {
-        switch language {
-        case .rust: ["string_literal", "raw_string_literal", "char_literal"].contains(kind)
-        case .python: kind == "string"
-        case .typescript: kind == "string" || kind == "template_string"
-        case .go: ["interpreted_string_literal", "raw_string_literal", "rune_literal"].contains(kind)
-        }
-    }
-
-    func isComment(_ node: Node) -> Bool {
-        language == .rust ? node.kind == "line_comment" || node.kind == "block_comment" : node.kind == "comment"
-    }
+    func isComment(_ node: Node) -> Bool { kinds.comments.contains(node.kind) }
 
     // MARK: Small helpers
 
