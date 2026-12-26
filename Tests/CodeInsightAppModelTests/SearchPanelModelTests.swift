@@ -720,6 +720,11 @@ private func stream(
     }
 }
 
+@MainActor
+private func displayedMatches(in model: SearchPanelModel) -> Int {
+    model.groups.reduce(0) { $0 + $1.matches.count }
+}
+
 private func activeWorkspacePathID(
     fixture: SearchPanelFixture,
     session: EngineSession
