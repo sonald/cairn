@@ -35,13 +35,8 @@ public enum LSPError: Error, LocalizedError {
 
 public enum LSPFraming {
     public static func encode(_ message: [String: Any]) throws -> Data {
-        let body = try JSONSerialization.data(
-            withJSONObject: message,
-            options: [.sortedKeys]
-        )
-        var frame = Data("Content-Length: \(body.count)\r\n\r\n".utf8)
-        frame.append(body)
-        return frame
+        let body = try JSONSerialization.data(withJSONObject: message, options: [.sortedKeys])
+        return Data("Content-Length: \(body.count)\r\n\r\n".utf8) + body
     }
 }
 
@@ -58,27 +53,15 @@ public struct LSPFrameDecoder {
         var messages: [[String: Any]] = []
 
         while let headerRange = buffer.range(of: Self.separator) {
-            guard let header = String(
-                data: buffer[..<headerRange.lowerBound],
-                encoding: .ascii
-            ) else {
+            guard let header = String(data: buffer[..<headerRange.lowerBound], encoding: .ascii) else {
                 throw LSPError.invalidFrame("header is not ASCII")
             }
-            let contentLength = header.components(separatedBy: "\r\n")
-                .compactMap { line -> Int? in
-                    let parts = line.split(
-                        separator: ":",
-                        maxSplits: 1,
-                        omittingEmptySubsequences: false
-                    )
-                    guard parts.count == 2,
-                          parts[0].trimmingCharacters(in: .whitespaces)
-                            .lowercased() == "content-length"
-                    else { return nil }
-                    return Int(parts[1].trimmingCharacters(in: .whitespaces))
-                }
-                .first
-            guard let contentLength, contentLength >= 0 else {
+            let lengths = header.components(separatedBy: "\r\n").compactMap { line -> Int? in
+                let parts = line.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                return parts.count == 2 && parts[0].lowercased() == "content-length" ? Int(parts[1]) : nil
+            }
+            guard let contentLength = lengths.first, contentLength >= 0 else {
                 throw LSPError.invalidFrame("missing or invalid Content-Length")
             }
 
@@ -92,21 +75,14 @@ public struct LSPFrameDecoder {
             guard String(data: body, encoding: .utf8) != nil else {
                 throw LSPError.invalidFrame("body is not UTF-8")
             }
-            guard let message = try JSONSerialization.jsonObject(with: body)
-                as? [String: Any]
-            else {
-                throw LSPError.invalidMessage
-            }
+            guard let message = try JSONSerialization.jsonObject(with: body) as? [String: Any]
+            else { throw LSPError.invalidMessage }
             messages.append(message)
             buffer.removeSubrange(..<bodyEnd)
         }
         return messages
     }
 }
-
-/// A location's file as read once per response: its reported path, the
-/// URL named in errors, and its position map.
-typealias ExactLocationFiles = [String: (file: String?, url: URL, map: LSPPositionMap)]
 
 /// Reads a file a server names that the snapshot does not hold (a
 /// dependency): the URL to report for it and its bytes.
@@ -119,82 +95,116 @@ let localDependencyFile: LSPDependencyReader = { url in
     return (resolved, [UInt8](try Data(contentsOf: resolved, options: .mappedIfSafe)))
 }
 
-func parseExactLocation(
-    _ object: [String: Any],
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> ExactLocation {
-    var files: ExactLocationFiles = [:]
-    return try parseExactLocation(
-        object, projectURL: projectURL, snapshot: snapshot, files: &files, dependencyFile: dependencyFile
-    )
-}
+/// Turns one response into locations, reading and mapping each file it names
+/// once. Reports a dependency by the path its reader gives.
+final class LSPResponseReader {
+    private let projectURL: URL
+    private let snapshot: any Snapshot
+    private let dependencyFile: LSPDependencyReader
+    private var files: [String: (path: String, map: LSPPositionMap)] = [:]
 
-/// `files` keeps each file read and mapped once while one response with
-/// many locations (references, call sites) is converted.
-func parseExactLocation(
-    _ object: [String: Any],
-    projectURL: URL,
-    snapshot: any Snapshot,
-    files: inout ExactLocationFiles,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> ExactLocation {
-    guard let uri = (object["targetUri"] ?? object["uri"]) as? String,
-          let range = (object["targetSelectionRange"] ?? object["range"])
-            as? [String: Any],
-          let start = range["start"] as? [String: Any],
-          let line = (start["line"] as? NSNumber)?.intValue,
-          let character = (start["character"] as? NSNumber)?.intValue,
-          let url = URL(string: uri), url.isFileURL
-    else {
-        throw ExactError.invalidDefinitionResponse(String(describing: object))
+    init(projectURL: URL, snapshot: any Snapshot, dependencyFile: @escaping LSPDependencyReader = localDependencyFile) {
+        self.projectURL = projectURL
+        self.snapshot = snapshot
+        self.dependencyFile = dependencyFile
     }
-    if files[uri] == nil {
-        files[uri] = try exactLocationFile(
-            url, projectURL: projectURL, snapshot: snapshot, dependencyFile: dependencyFile
+
+    /// A `Location` or `LocationLink`.
+    func location(_ object: [String: Any]) throws -> ExactLocation {
+        guard let uri = (object["targetUri"] ?? object["uri"]) as? String,
+              let range = (object["targetSelectionRange"] ?? object["range"]) as? [String: Any],
+              let start = range["start"] as? [String: Any],
+              let line = (start["line"] as? NSNumber)?.intValue,
+              let character = (start["character"] as? NSNumber)?.intValue,
+              let url = URL(string: uri), url.isFileURL
+        else { throw invalid(object) }
+        let (path, map) = try files[uri] ?? file(at: url)
+        files[uri] = (path, map)
+        guard let byteOffset = map.byteOffset(for: LSPPosition(line: line, character: character)),
+              let coordinate = map.lineAndByteColumn(at: byteOffset)
+        else { throw ExactError.invalidDefinitionResponse("position \(line):\(character) is outside \(url.path)") }
+        return ExactLocation(file: path, byteOffset: byteOffset, line: coordinate.line, column: coordinate.column)
+    }
+
+    private func file(at url: URL) throws -> (path: String, map: LSPPositionMap) {
+        var path = projectRelativePath(of: url, projectURL: projectURL)
+        var bytes = try path.flatMap { try snapshotBytesIfPresent(path: $0, snapshot: snapshot) }
+        if bytes == nil {
+            // Not a snapshot file: a dependency, never reported by a
+            // project-relative path the snapshot cannot serve.
+            let dependency = try dependencyFile(url.standardizedFileURL)
+            (path, bytes) = (dependency.url.path, dependency.bytes)
+        }
+        guard let path, let map = LSPPositionMap(utf8: bytes ?? []) else { throw ExactError.invalidUTF8(url.path) }
+        return (path, map)
+    }
+
+    /// One location or a list; nil for `null`.
+    func locations(_ value: Any) throws -> [ExactLocation]? {
+        if let object = value as? [String: Any] { return [try location(object)] }
+        return try objects(value)?.map(location)
+    }
+
+    func callHierarchyItems(_ value: Any) throws -> [ExactCallHierarchyItem]? {
+        try objects(value)?.map(callHierarchyItem)
+    }
+
+    /// Call sites lie in `callSiteURI`, or in each relation's own item.
+    func callRelations(_ value: Any, itemKey: String, callSiteURI: String? = nil) throws -> [ExactCallRelation]? {
+        try objects(value)?.map { object in
+            guard let itemObject = object[itemKey] as? [String: Any],
+                  let ranges = object["fromRanges"] as? [[String: Any]]
+            else { throw invalid(object) }
+            let item = try callHierarchyItem(itemObject)
+            return ExactCallRelation(item: item, callSites: try ranges.map {
+                try location(["uri": callSiteURI ?? item.uri, "range": $0])
+            })
+        }
+    }
+
+    private func callHierarchyItem(_ object: [String: Any]) throws -> ExactCallHierarchyItem {
+        guard let name = object["name"] as? String,
+              let kind = (object["kind"] as? NSNumber)?.intValue,
+              let uri = object["uri"] as? String,
+              let range = object["range"] as? [String: Any],
+              let selectionRange = object["selectionRange"] as? [String: Any]
+        else { throw invalid(object) }
+        return ExactCallHierarchyItem(
+            name: name,
+            kind: kind,
+            uri: uri,
+            range: try location(["uri": uri, "range": range]),
+            selectionRange: try location(["uri": uri, "range": selectionRange]),
+            data: try object["data"].map {
+                try JSONSerialization.data(withJSONObject: $0, options: [.fragmentsAllowed, .sortedKeys])
+            }
         )
     }
-    let (relative, targetURL, map) = files[uri]!
-    guard let byteOffset = map.byteOffset(
-        for: LSPPosition(line: line, character: character)
-    ), let coordinate = map.lineAndByteColumn(at: byteOffset) else {
-        throw ExactError.invalidDefinitionResponse(
-            "position \(line):\(character) is outside \(targetURL.path)"
-        )
-    }
-    return ExactLocation(
-        file: relative ?? targetURL.path,
-        byteOffset: byteOffset,
-        line: coordinate.line,
-        column: coordinate.column
-    )
-}
 
-private func exactLocationFile(
-    _ url: URL,
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader
-) throws -> (file: String?, url: URL, map: LSPPositionMap) {
-    var targetURL = url.standardizedFileURL
-    var relative = projectRelativePath(
-        of: targetURL,
-        projectURL: projectURL
-    )
-    let bytes: [UInt8]
-    if let path = relative, let captured = try snapshotBytesIfPresent(path: path, snapshot: snapshot) {
-        bytes = captured
-    } else {
-        // Not a snapshot file: a dependency. Report the path the reader
-        // gives, never a project-relative one the snapshot cannot serve.
-        relative = nil
-        (targetURL, bytes) = try dependencyFile(targetURL)
+    private func objects(_ value: Any) throws -> [[String: Any]]? {
+        if value is NSNull { return nil }
+        guard let objects = value as? [[String: Any]] else { throw invalid(value) }
+        return objects
     }
-    guard let map = LSPPositionMap(utf8: bytes) else {
-        throw ExactError.invalidUTF8(targetURL.path)
+
+    private func invalid(_ value: Any) -> ExactError { .invalidDefinitionResponse(String(describing: value)) }
+
+    /// The empty LSP range at `location`.
+    func lspRange(at location: ExactLocation) throws -> [String: Any] {
+        let bytes = location.file.hasPrefix("/")
+            ? try dependencyFile(URL(fileURLWithPath: location.file)).bytes
+            : try snapshot.readBytes(path: relativeProjectPath(location.file, projectURL: projectURL))
+        let position = try Self.lspPosition(at: location.byteOffset, in: bytes, of: location.file)
+        return ["start": position, "end": position]
     }
-    return (relative, targetURL, map)
+
+    static func lspPosition(at byteOffset: Int, in bytes: [UInt8], of path: String) throws -> [String: Any] {
+        guard let map = LSPPositionMap(utf8: bytes) else { throw ExactError.invalidUTF8(path) }
+        guard let position = map.position(forByteOffset: byteOffset) else {
+            throw ExactError.invalidPosition(path, byteOffset)
+        }
+        return ["line": position.line, "character": position.character]
+    }
 }
 
 func snapshotBytesIfPresent(path: String, snapshot: any Snapshot) throws -> [UInt8]? {
@@ -225,174 +235,6 @@ func relativeProjectPath(
     ), !relative.isEmpty
     else { throw ExactError.invalidPath(input) }
     return relative
-}
-
-func parseCallHierarchyItems(
-    _ value: Any,
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> [ExactCallHierarchyItem]? {
-    if value is NSNull { return nil }
-    guard let objects = value as? [[String: Any]] else {
-        throw ExactError.invalidDefinitionResponse(String(describing: value))
-    }
-    var files: ExactLocationFiles = [:]
-    return try objects.map {
-        try parseCallHierarchyItem(
-            $0,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            files: &files,
-            dependencyFile: dependencyFile
-        )
-    }
-}
-
-func parseCallHierarchyItem(
-    _ object: [String: Any],
-    projectURL: URL,
-    snapshot: any Snapshot,
-    files: inout ExactLocationFiles,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> ExactCallHierarchyItem {
-    guard let name = object["name"] as? String,
-          let kind = (object["kind"] as? NSNumber)?.intValue,
-          let uri = object["uri"] as? String,
-          let range = object["range"] as? [String: Any],
-          let selectionRange = object["selectionRange"] as? [String: Any]
-    else {
-        throw ExactError.invalidDefinitionResponse(String(describing: object))
-    }
-    let data: Data?
-    if let value = object["data"] {
-        data = try JSONSerialization.data(
-            withJSONObject: value,
-            options: [.fragmentsAllowed, .sortedKeys]
-        )
-    } else {
-        data = nil
-    }
-    return ExactCallHierarchyItem(
-        name: name,
-        kind: kind,
-        uri: uri,
-        range: try parseExactLocation(
-            ["uri": uri, "range": range],
-            projectURL: projectURL,
-            snapshot: snapshot,
-            files: &files,
-            dependencyFile: dependencyFile
-        ),
-        selectionRange: try parseExactLocation(
-            ["uri": uri, "range": selectionRange],
-            projectURL: projectURL,
-            snapshot: snapshot,
-            files: &files,
-            dependencyFile: dependencyFile
-        ),
-        data: data
-    )
-}
-
-func parseCallRelations(
-    _ value: Any,
-    itemKey: String,
-    callSiteURI: (ExactCallHierarchyItem) -> String,
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> [ExactCallRelation]? {
-    if value is NSNull { return nil }
-    guard let objects = value as? [[String: Any]] else {
-        throw ExactError.invalidDefinitionResponse(String(describing: value))
-    }
-    var files: ExactLocationFiles = [:]
-    return try objects.map { object in
-        guard let itemObject = object[itemKey] as? [String: Any],
-              let ranges = object["fromRanges"] as? [[String: Any]]
-        else {
-            throw ExactError.invalidDefinitionResponse(
-                String(describing: object)
-            )
-        }
-        let item = try parseCallHierarchyItem(
-            itemObject,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            files: &files,
-            dependencyFile: dependencyFile
-        )
-        let uri = callSiteURI(item)
-        return ExactCallRelation(
-            item: item,
-            callSites: try ranges.map {
-                try parseExactLocation(
-                    ["uri": uri, "range": $0],
-                    projectURL: projectURL,
-                    snapshot: snapshot,
-                    files: &files,
-                    dependencyFile: dependencyFile
-                )
-            }
-        )
-    }
-}
-
-func exactLSPRange(
-    for location: ExactLocation,
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> [String: Any] {
-    let bytes: [UInt8]
-    if location.file.hasPrefix("/") {
-        bytes = try dependencyFile(URL(fileURLWithPath: location.file)).bytes
-    } else {
-        bytes = try snapshot.readBytes(
-            path: try relativeProjectPath(
-                location.file,
-                projectURL: projectURL
-            )
-        )
-    }
-    guard let map = LSPPositionMap(utf8: bytes) else {
-        throw ExactError.invalidUTF8(location.file)
-    }
-    guard let position = map.position(forByteOffset: location.byteOffset) else {
-        throw ExactError.invalidPosition(location.file, location.byteOffset)
-    }
-    return [
-        "start": ["line": position.line, "character": position.character],
-        "end": ["line": position.line, "character": position.character],
-    ]
-}
-
-func exactLocations(
-    _ value: Any,
-    projectURL: URL,
-    snapshot: any Snapshot,
-    dependencyFile: LSPDependencyReader = localDependencyFile
-) throws -> [ExactLocation]? {
-    if value is NSNull { return nil }
-    let objects: [[String: Any]]
-    if let dictionary = value as? [String: Any] {
-        objects = [dictionary]
-    } else if let array = value as? [[String: Any]] {
-        objects = array
-    } else {
-        throw ExactError.invalidDefinitionResponse(String(describing: value))
-    }
-    var files: ExactLocationFiles = [:]
-    return try objects.map {
-        try parseExactLocation(
-            $0,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            files: &files,
-            dependencyFile: dependencyFile
-        )
-    }
 }
 
 /// Maps file URIs between the root a session reads and the root its server
@@ -510,13 +352,8 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     var diagnosticSummary: String {
-        condition.lock()
-        defer { condition.unlock() }
-        let errors = String(decoding: stderr, as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = errors.isEmpty
-            ? serverDiagnostics.trimmingCharacters(in: .whitespacesAndNewlines)
-            : errors
+        let texts = condition.withLock { [String(decoding: stderr, as: UTF8.self), serverDiagnostics] }
+        let text = texts.lazy.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? ""
         return text.count > 1_000 ? "…" + text.suffix(1_000) : text
     }
 
@@ -525,11 +362,8 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     private var diagnosticTextLocked: String {
-        return String(decoding: stderr, as: UTF8.self)
-            + serverDiagnostics
-            + (keptPublishedDiagnostics.values.min().map {
-                "\ntextDocument/publishDiagnostics: \($0)"
-            } ?? "")
+        String(decoding: stderr, as: UTF8.self) + serverDiagnostics
+            + (keptPublishedDiagnostics.values.min().map { "\ntextDocument/publishDiagnostics: \($0)" } ?? "")
     }
 
     #if os(macOS)
@@ -634,36 +468,24 @@ public final class LSPClient: @unchecked Sendable {
             && Darwin.fcntl(fd, F_SETNOSIGPIPE, 1) != -1
     }
 
-    public func observeTermination(
-        _ observer: @escaping @Sendable (Int32) -> Void
-    ) {
-        condition.lock()
-        #if os(macOS)
-        if let process, !process.isRunning {
-            let status = process.terminationStatus
-            condition.unlock()
-            observer(status)
-            return
+    public func observeTermination(_ observer: @escaping @Sendable (Int32) -> Void) {
+        let status = condition.withLock { () -> Int32? in
+            #if os(macOS)
+            if let process, !process.isRunning { return process.terminationStatus }
+            #else
+            if reachedEOF { return -1 }
+            #endif
+            terminationObserver = observer
+            return nil
         }
-        #endif
-        #if os(iOS)
-        if reachedEOF {
-            condition.unlock()
-            observer(-1)
-            return
-        }
-        #endif
-        terminationObserver = observer
-        condition.unlock()
+        if let status { observer(status) }
     }
 
-    public func observeDiagnostics(
-        _ observer: @escaping @Sendable (String) -> Void
-    ) {
-        condition.lock()
-        diagnosticObserver = observer
-        let diagnostic = diagnosticTextLocked
-        condition.unlock()
+    public func observeDiagnostics(_ observer: @escaping @Sendable (String) -> Void) {
+        let diagnostic = condition.withLock {
+            diagnosticObserver = observer
+            return diagnosticTextLocked
+        }
         if !diagnostic.isEmpty { observer(diagnostic) }
     }
 
@@ -699,44 +521,33 @@ public final class LSPClient: @unchecked Sendable {
             "trace": "off",
         ], timeout: timeout)
         try notify("initialized", params: [:], timeout: timeout)
-        condition.lock()
-        let tracksLoad = loadProgressTitle != nil
-        condition.unlock()
-        if tracksLoad {
-            DispatchQueue.global().asyncAfter(
-                deadline: .now() + Self.loadProgressWindow
-            ) { [weak self] in self?.loadProgressNeverBegan() }
+        if condition.withLock({ loadProgressTitle != nil }) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.loadProgressWindow) { [weak self] in
+                self?.loadProgressNeverBegan()
+            }
         }
         return result
     }
 
     /// Call before `initialize`.
     func keepPublishedDiagnostics(matching keeps: @escaping @Sendable (_ uri: String, _ message: String) -> Bool) {
-        condition.lock()
-        keepsPublishedDiagnostic = keeps
-        condition.unlock()
+        condition.withLock { keepsPublishedDiagnostic = keeps }
     }
 
     /// Call before `initialize`: the server is quiescent once a `$/progress`
     /// with this title ends.
     func trackLoadProgress(title: String) {
-        condition.lock()
-        loadProgressTitle = title
-        condition.unlock()
+        condition.withLock { loadProgressTitle = title }
     }
 
     private func loadProgressNeverBegan() {
-        condition.lock()
-        guard !loadProgressBegan, !serverIsQuiescent else {
-            condition.unlock()
-            return
+        let notice = condition.withLock { () -> (observer: (@Sendable (String) -> Void)?, text: String)? in
+            guard !loadProgressBegan, !serverIsQuiescent else { return nil }
+            serverIsQuiescent = true
+            condition.broadcast()
+            return (diagnosticObserver, diagnosticTextLocked)
         }
-        serverIsQuiescent = true
-        let observer = diagnosticObserver
-        let diagnostic = diagnosticTextLocked
-        condition.broadcast()
-        condition.unlock()
-        observer?(diagnostic)
+        if let notice { notice.observer?(notice.text) }
     }
 
     public func notify(_ method: String, params: Any? = nil, timeout: TimeInterval = 30) throws {
@@ -752,30 +563,22 @@ public final class LSPClient: @unchecked Sendable {
         shouldStart: @Sendable () -> Bool = { true }
     ) throws -> Any {
         let deadline = Self.uptime + timeout
-        condition.lock()
-        guard !closed else {
-            condition.unlock()
-            throw LSPError.connectionClosed
+        let id = try condition.withLock {
+            guard !closed else { throw LSPError.connectionClosed }
+            guard shouldStart() else { throw LSPError.cancelled(method) }
+            defer { nextID += 1 }
+            pendingRequestIDs.insert(nextID)
+            return nextID
         }
-        guard shouldStart() else {
-            condition.unlock()
-            throw LSPError.cancelled(method)
-        }
-        let id = nextID
-        nextID += 1
-        pendingRequestIDs.insert(id)
-        condition.unlock()
         defer {
-            condition.lock()
-            pendingRequestIDs.remove(id)
-            cancelledRequestIDs.remove(id)
-            responses.removeValue(forKey: id)
-            condition.unlock()
+            condition.withLock {
+                pendingRequestIDs.remove(id)
+                cancelledRequestIDs.remove(id)
+                responses.removeValue(forKey: id)
+            }
         }
 
-        var message: [String: Any] = [
-            "jsonrpc": "2.0", "id": id, "method": method,
-        ]
+        var message: [String: Any] = ["jsonrpc": "2.0", "id": id, "method": method]
         if let params { message["params"] = params }
         try send(message, method: method, deadline: deadline, requestID: id)
         condition.lock()
@@ -792,10 +595,10 @@ public final class LSPClient: @unchecked Sendable {
         if cancelledRequestIDs.contains(id) { throw LSPError.cancelled(method) }
         if let response = responses[id] {
             if let error = response["error"] as? [String: Any] {
-                let code = (error["code"] as? NSNumber)?.intValue
-                let message = error["message"] as? String
-                    ?? String(describing: error)
-                throw LSPError.requestFailed(code: code, message: message)
+                throw LSPError.requestFailed(
+                    code: (error["code"] as? NSNumber)?.intValue,
+                    message: error["message"] as? String ?? String(describing: error)
+                )
             }
             return response["result"] ?? NSNull()
         }
@@ -821,19 +624,11 @@ public final class LSPClient: @unchecked Sendable {
         shouldContinue: @Sendable () -> Bool = { true }
     ) throws {
         condition.lock()
-        let deadline = Date().addingTimeInterval(max(0, timeout))
-        while !serverIsQuiescent,
-              shouldContinue(),
-              readError == nil,
-              !reachedEOF,
-              transportIsOpen,
-              Date() < deadline
-        {
-            _ = condition.wait(
-                until: min(deadline, Date().addingTimeInterval(0.01))
-            )
-        }
         defer { condition.unlock() }
+        let deadline = Date(timeIntervalSinceNow: max(0, timeout))
+        while !serverIsQuiescent, shouldContinue(), readError == nil, !reachedEOF, transportIsOpen, Date() < deadline {
+            _ = condition.wait(until: min(deadline, Date(timeIntervalSinceNow: 0.01)))
+        }
         if serverIsQuiescent { return }
         if !shouldContinue() { throw LSPError.cancelled(method) }
         try throwIfDisconnected()
@@ -858,33 +653,28 @@ public final class LSPClient: @unchecked Sendable {
     ) throws -> (mark: Int, params: [String: Any])? {
         condition.lock()
         defer { condition.unlock() }
-        let deadline = Date().addingTimeInterval(max(0, timeout))
+        let deadline = Date(timeIntervalSinceNow: max(0, timeout))
         var next = mark
         while true {
             next = max(next, signalBase)
-            while next < signalBase + signals.count {
-                let signal = signals[next - signalBase]
-                next += 1
-                if matches(signal.method, signal.params) {
-                    return (next, signal.params)
-                }
+            if let found = signals[min(next - signalBase, signals.count)...].firstIndex(where: { matches($0.method, $0.params) }) {
+                return (signalBase + found + 1, signals[found].params)
             }
+            next = signalBase + signals.count
             try throwIfDisconnected()
             if closed { throw LSPError.connectionClosed }
             if !shouldContinue() { throw LSPError.cancelled("readiness signal") }
             guard Date() < deadline else { return nil }
-            _ = condition.wait(
-                until: min(deadline, Date().addingTimeInterval(0.01))
-            )
+            _ = condition.wait(until: min(deadline, Date(timeIntervalSinceNow: 0.01)))
         }
     }
 
     public func cancelOutstandingRequests() {
-        condition.lock()
-        let ids = Array(pendingRequestIDs)
-        cancelledRequestIDs.formUnion(ids)
-        condition.broadcast()
-        condition.unlock()
+        let ids = condition.withLock {
+            cancelledRequestIDs.formUnion(pendingRequestIDs)
+            condition.broadcast()
+            return pendingRequestIDs
+        }
         // Cancellation takes effect locally even if the server cannot read.
         // Give all advisory notifications one short, shared write budget.
         let deadline = Self.uptime + 0.05
@@ -897,14 +687,12 @@ public final class LSPClient: @unchecked Sendable {
     }
 
     public func close(grace: TimeInterval = 1) {
-        condition.lock()
-        guard !closed, !closing else {
-            condition.unlock()
-            return
+        let isFirst = condition.withLock {
+            guard !closed, !closing else { return false }
+            closing = true
+            return true
         }
-        closing = true
-        condition.unlock()
-
+        guard isFirst else { return }
         cancelOutstandingRequests()
         let grace = max(0.01, grace)
         if isRunning {
@@ -926,18 +714,23 @@ public final class LSPClient: @unchecked Sendable {
             ci_process_guard_unregister(process.processIdentifier)
         }
         #endif
-        finishClose()
+        condition.withLock {
+            closed = true
+            closing = false
+            condition.broadcast()
+        }
+        releaseHandles()
     }
 
     deinit {
         outputHandle.readabilityHandler = nil
         errorHandle?.readabilityHandler = nil
         #if os(macOS)
-        if let process, process.isRunning {
-            Darwin.kill(process.processIdentifier, SIGKILL)
-            process.waitUntilExit()
-        }
         if let process {
+            if process.isRunning {
+                Darwin.kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+            }
             ci_process_guard_unregister(process.processIdentifier)
         }
         #endif
@@ -985,24 +778,20 @@ public final class LSPClient: @unchecked Sendable {
                 handle.readabilityHandler = nil
                 return
             }
-            condition.lock()
-            stderr.append(data)
-            if stderr.count > 16_384 {
-                stderr = Data(stderr.suffix(16_384))
+            let (observer, diagnostic) = condition.withLock {
+                stderr = Data((stderr + data).suffix(16_384))
+                return (diagnosticObserver, diagnosticTextLocked)
             }
-            let observer = diagnosticObserver
-            let diagnostic = diagnosticTextLocked
-            condition.unlock()
             observer?(diagnostic)
         }
         #if os(macOS)
         process?.terminationHandler = { [weak self] process in
             ci_process_guard_unregister(process.processIdentifier)
             guard let self else { return }
-            condition.lock()
-            let observer = terminationObserver
-            condition.broadcast()
-            condition.unlock()
+            let observer = condition.withLock {
+                condition.broadcast()
+                return terminationObserver
+            }
             observer?(process.terminationStatus)
         }
         #endif
@@ -1096,47 +885,28 @@ public final class LSPClient: @unchecked Sendable {
         do {
             for received in try decoder.append(data) {
                 let message = uriRewrite?.incoming(received) ?? received
-                if let method = message["method"] as? String,
-                   let id = message["id"]
-                {
+                guard let method = message["method"] as? String else {
+                    if let id = (message["id"] as? NSNumber)?.intValue, pendingRequestIDs.contains(id) {
+                        responses[id] = message
+                    }
+                    continue
+                }
+                if let id = message["id"] {
                     serverRequests.append((id, method, message["params"]))
-                } else if let method = message["method"] as? String {
-                    if method == "experimental/serverStatus",
-                       let params = message["params"] as? [String: Any],
-                       let quiescent = params["quiescent"] as? Bool
-                    {
-                        serverIsQuiescent = quiescent
-                    }
-                    if let params = message["params"] as? [String: Any] {
-                        recordSignal(method: method, params: params)
-                    }
-                    if method == "textDocument/publishDiagnostics",
-                       let keeps = keepsPublishedDiagnostic,
-                       let params = message["params"] as? [String: Any],
-                       let uri = params["uri"] as? String
-                    {
-                        let kept = (params["diagnostics"] as? [[String: Any]] ?? [])
-                            .lazy.compactMap { $0["message"] as? String }
-                            .first(where: { keeps(uri, $0) })
-                        if keptPublishedDiagnostics[uri] != kept {
-                            keptPublishedDiagnostics[uri] = kept
-                            diagnosticsChanged = true
-                        }
-                    }
-                    if method == "window/showMessage"
-                        || method == "window/logMessage"
-                        || method.localizedCaseInsensitiveContains("status")
-                    {
-                        serverDiagnostics += "\n\(method): \(String(describing: message["params"]))"
-                        if serverDiagnostics.utf8.count > 65_536 {
-                            serverDiagnostics = String(serverDiagnostics.suffix(32_768))
-                        }
-                        diagnosticsChanged = true
-                    }
-                } else if let id = (message["id"] as? NSNumber)?.intValue,
-                          pendingRequestIDs.contains(id)
+                    continue
+                }
+                if let params = message["params"] as? [String: Any] {
+                    recordSignal(method: method, params: params)
+                    if method == "textDocument/publishDiagnostics", keep(published: params) { diagnosticsChanged = true }
+                }
+                if method == "window/showMessage" || method == "window/logMessage"
+                    || method.localizedCaseInsensitiveContains("status")
                 {
-                    responses[id] = message
+                    serverDiagnostics += "\n\(method): \(String(describing: message["params"]))"
+                    if serverDiagnostics.utf8.count > 65_536 {
+                        serverDiagnostics = String(serverDiagnostics.suffix(32_768))
+                    }
+                    diagnosticsChanged = true
                 }
             }
         } catch {
@@ -1144,61 +914,61 @@ public final class LSPClient: @unchecked Sendable {
         }
         // Quiescence observers (the session's readiness) hear every change.
         if serverIsQuiescent != wasQuiescent { diagnosticsChanged = true }
-        let diagnosticObserver = diagnosticsChanged ? diagnosticObserver : nil
+        let observer = diagnosticsChanged ? diagnosticObserver : nil
         let diagnostic = diagnosticsChanged ? diagnosticTextLocked : ""
         condition.broadcast()
         condition.unlock()
 
-        diagnosticObserver?(diagnostic)
-        if !serverRequests.isEmpty {
-            let encodedReplies = serverRequests.map { request in
-                (
-                    method: request.method,
-                    data: encodedServerReply(
-                        id: request.id,
-                        method: request.method,
-                        params: request.params
-                    )
-                )
-            }
-            serverReplyQueue.async { [weak self] in
-                guard let self else { return }
-                for reply in encodedReplies {
-                    self.sendEncodedServerReply(data: reply.data, method: reply.method)
-                }
-            }
+        observer?(diagnostic)
+        let replies = serverRequests.map { id, method, params in
+            (method: method, data: encodedServerReply(id: id, method: method, params: params))
         }
+        guard !replies.isEmpty else { return }
+        serverReplyQueue.async { [weak self] in
+            for reply in replies { self?.sendEncodedServerReply(data: reply.data, method: reply.method) }
+        }
+    }
+
+    /// Keeps the first message of a document's latest publication that
+    /// `keepsPublishedDiagnostic` accepts; false when nothing changed.
+    /// Called with `condition` held.
+    private func keep(published params: [String: Any]) -> Bool {
+        guard let keeps = keepsPublishedDiagnostic, let uri = params["uri"] as? String else { return false }
+        let kept = (params["diagnostics"] as? [[String: Any]] ?? [])
+            .lazy.compactMap { $0["message"] as? String }.first { keeps(uri, $0) }
+        guard keptPublishedDiagnostics[uri] != kept else { return false }
+        keptPublishedDiagnostics[uri] = kept
+        return true
     }
 
     /// Called with `condition` held.
     private func recordSignal(method: String, params: [String: Any]) {
-        let kind = (params["value"] as? [String: Any])?["kind"] as? String
         switch method {
         case "$/progress":
-            guard kind == "begin" || kind == "end" else { return }
-            // rust-analyzer starts a reload without sending quiescent=false
-            // (a manifest change never does), so the sticky value would
-            // still say ready; the next quiescent=true ends the reload.
-            if kind == "begin",
-               params["token"] as? String == "rustAnalyzer/Fetching"
-            {
-                serverIsQuiescent = false
-            }
+            let value = params["value"] as? [String: Any]
             let token = "\(params["token"] ?? "")"
-            if kind == "begin", let loadProgressTitle,
-               (params["value"] as? [String: Any])?["title"] as? String == loadProgressTitle
-            {
-                loadProgressToken = token
-                loadProgressBegan = true
-                serverIsQuiescent = false
-            } else if kind == "end", token == loadProgressToken {
-                loadProgressToken = nil
-                serverIsQuiescent = true
+            switch value?["kind"] as? String {
+            case "begin":
+                // rust-analyzer starts a reload without sending quiescent=false
+                // (a manifest change never does), so the sticky value would
+                // still say ready; the next quiescent=true ends the reload.
+                if token == "rustAnalyzer/Fetching" { serverIsQuiescent = false }
+                if let loadProgressTitle, value?["title"] as? String == loadProgressTitle {
+                    loadProgressToken = token
+                    loadProgressBegan = true
+                    serverIsQuiescent = false
+                }
+            case "end":
+                if token == loadProgressToken {
+                    loadProgressToken = nil
+                    serverIsQuiescent = true
+                }
+            default: return
             }
-        case "experimental/serverStatus", "window/logMessage":
-            break
-        default:
-            return
+        case "experimental/serverStatus":
+            if let quiescent = params["quiescent"] as? Bool { serverIsQuiescent = quiescent }
+        case "window/logMessage": break
+        default: return
         }
         signals.append((method, params))
         if signals.count > 4_096 {
@@ -1212,11 +982,7 @@ public final class LSPClient: @unchecked Sendable {
         switch method {
         case "workspace/configuration":
             let items = ((params as? [String: Any])?["items"] as? [Any]) ?? []
-            result = items.map { item -> Any in
-                (item as? [String: Any])?["section"]
-                    .flatMap { $0 as? String }
-                    .flatMap { configuration[$0] } ?? NSNull()
-            }
+            result = items.map { (($0 as? [String: Any])?["section"] as? String).flatMap { configuration[$0] } ?? NSNull() }
         case "workspace/workspaceFolders":
             result = []
         default:
@@ -1252,15 +1018,6 @@ public final class LSPClient: @unchecked Sendable {
         return true
     }
     #endif
-
-    private func finishClose() {
-        condition.lock()
-        closed = true
-        closing = false
-        condition.broadcast()
-        condition.unlock()
-        releaseHandles()
-    }
 
     private func releaseHandles() {
         condition.lock()
