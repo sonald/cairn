@@ -1,3 +1,5 @@
+import Foundation
+
 /// Which project paths take part in reading, indexing and search.
 ///
 /// Built-in skipped directories apply first (worktree only), then the user's
@@ -69,5 +71,26 @@ public struct ProjectPathRules: Equatable, Sendable {
             verdict = rule.include ? .included : .excludedByRule(rule.line)
         }
         return verdict
+    }
+
+    /// What of `path` the user's rules exclude: the topmost directory above it, as in a walk, or the file itself.
+    /// `known` keeps the directories already looked at.
+    package func exclusion(of path: String, known: inout [String: Bool]) -> String? {
+        var directory = ""
+        for component in path.split(separator: "/").dropLast() {
+            directory += directory.isEmpty ? String(component) : "/" + component
+            let isExcluded = known[directory] ?? verdict(for: directory, isDirectory: true, appliesDefaults: false).isExcluded
+            known[directory] = isExcluded
+            if isExcluded { return directory }
+        }
+        return verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded ? path : nil
+    }
+}
+
+public extension URL {
+    /// This file's path from `root` down; empty for `root` itself, nil outside it. Links are not followed.
+    func path(under root: URL) -> String? {
+        let root = root.standardizedFileURL.pathComponents, own = standardizedFileURL.pathComponents
+        return own.starts(with: root) ? own.dropFirst(root.count).joined(separator: "/") : nil
     }
 }

@@ -243,7 +243,7 @@ public final class ExactCoordinator {
             // Judged by the capture; the command is for the user's terminal.
             let paths = Set(active.snapshot.listFiles().map(\.path))
             let unit = profileRootURL(workspaceRoot: active.workspaceRoot, prefix: active.profilePrefix)
-            func relative(_ url: URL) -> String? { snapshotPath(for: url, under: active.workspaceRoot) }
+            func relative(_ url: URL) -> String? { url.path(under: active.workspaceRoot) }
             let setup = DependencySetup.suggestion(language: language, unitRoot: unit) { url, directory in
                 guard let path = relative(url) else { return false }
                 return directory ? paths.contains { $0.hasPrefix(path + "/") } : paths.contains(path)
@@ -1429,7 +1429,7 @@ public final class ExactCoordinator {
             // when the snapshot holds it; anything else there (a borrowed
             // `node_modules`, the venv) stays an absolute dependency path.
             let path = [source.checkoutRoot, source.workspaceRoot].lazy
-                .compactMap { $0.flatMap { snapshotPath(for: URL(fileURLWithPath: location.file), under: $0) } }
+                .compactMap { $0.flatMap { URL(fileURLWithPath: location.file).path(under: $0) } }
                 .first { (try? source.snapshot.readBytes(path: $0)) != nil }
             if let path {
                 guard isInUnit(path) else { return nil }
@@ -1498,15 +1498,6 @@ private func profileRootURL(
     prefix: String
 ) -> URL {
     prefix.isEmpty ? workspaceRoot : workspaceRoot.appendingPathComponent(prefix)
-}
-
-/// The snapshot-relative path of a file under `root`, or nil when the file
-/// lies outside it; empty for `root` itself.
-private func snapshotPath(for file: URL, under root: URL) -> String? {
-    let rootComponents = root.standardizedFileURL.pathComponents
-    let components = file.standardizedFileURL.pathComponents
-    guard components.starts(with: rootComponents) else { return nil }
-    return components.dropFirst(rootComponents.count).joined(separator: "/")
 }
 
 /// A process's physical footprint (Activity Monitor's Memory column), for

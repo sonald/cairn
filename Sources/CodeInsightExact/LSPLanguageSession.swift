@@ -570,7 +570,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         guard let url = URL(string: item.uri), url.isFileURL else { throw ExactError.invalidDefinitionResponse(item.uri) }
         // Dependency items (outside the project, or under it through a
         // borrowed link) are not snapshot files; the server reads them.
-        guard let path = projectRelativePath(of: url, projectURL: projectURL),
+        guard let path = url.path(under: projectURL),
               let bytes = try snapshotBytesIfPresent(path: path, snapshot: snapshot)
         else { return }
         try open(path: path, bytes: bytes, client: client)

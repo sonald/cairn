@@ -2,6 +2,7 @@
 #if os(macOS)
 import CProcessGuard
 #endif
+import CodeInsightCore
 import CodeInsightGit
 import Darwin
 import Foundation
@@ -127,7 +128,7 @@ final class LSPResponseReader {
     }
 
     private func file(at url: URL) throws -> (path: String, map: LSPPositionMap) {
-        var path = projectRelativePath(of: url, projectURL: projectURL)
+        var path = url.path(under: projectURL)
         var bytes = try path.flatMap { try snapshotBytesIfPresent(path: $0, snapshot: snapshot) }
         if bytes == nil {
             // Not a snapshot file: a dependency, never reported by a
@@ -215,13 +216,6 @@ func snapshotBytesIfPresent(path: String, snapshot: any Snapshot) throws -> [UIn
     }
 }
 
-func projectRelativePath(of url: URL, projectURL: URL) -> String? {
-    let rootComponents = projectURL.pathComponents
-    let components = url.standardizedFileURL.pathComponents
-    guard components.starts(with: rootComponents) else { return nil }
-    return components.dropFirst(rootComponents.count).joined(separator: "/")
-}
-
 func relativeProjectPath(
     _ input: String,
     projectURL: URL
@@ -229,11 +223,7 @@ func relativeProjectPath(
     let candidate = input.hasPrefix("/")
         ? URL(fileURLWithPath: input)
         : projectURL.appendingPathComponent(input)
-    guard let relative = projectRelativePath(
-        of: candidate.standardizedFileURL,
-        projectURL: projectURL
-    ), !relative.isEmpty
-    else { throw ExactError.invalidPath(input) }
+    guard let relative = candidate.path(under: projectURL), !relative.isEmpty else { throw ExactError.invalidPath(input) }
     return relative
 }
 

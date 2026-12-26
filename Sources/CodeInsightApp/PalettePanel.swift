@@ -778,14 +778,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
     }
 
     private var selectedProjectPath: String? {
-        guard let rawRoot = appModel.fileTree?.root,
-              let rawFile = appModel.selectedFile
-        else { return nil }
-        let root = rawRoot.resolvingSymlinksInPath()
-        let file = rawFile.resolvingSymlinksInPath()
-        guard file.pathComponents.starts(with: root.pathComponents) else { return nil }
-        return file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
+        guard let root = appModel.fileTree?.root else { return nil }
+        return appModel.selectedFile?.resolvingSymlinksInPath().path(under: root.resolvingSymlinksInPath())
     }
 
     private func observeSymbolModel() {
@@ -814,8 +808,8 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
             let parents: ArraySlice<Substring>
         }
         let root = tree.root.resolvingSymlinksInPath()
-        let entries = flatten(tree.children).map { file in
-            let path = relativePath(file, resolvedRoot: root)
+        let entries = tree.files.map { file in
+            let path = file.resolvingSymlinksInPath().path(under: root) ?? file.path
             return Entry(
                 file: file, standardized: file.standardizedFileURL, path: path,
                 parents: path.split(separator: "/").dropLast()
@@ -974,16 +968,6 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         let key = item.keyEquivalent
         result += key.count == 1 ? key.uppercased() : key
         return result
-    }
-
-    private static func flatten(_ nodes: [FileTreeNode]) -> [URL] {
-        nodes.flatMap { $0.isDirectory ? flatten($0.children) : [$0.url] }
-    }
-
-    private static func relativePath(_ file: URL, resolvedRoot root: URL) -> String {
-        let file = file.resolvingSymlinksInPath()
-        return file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
     }
 
     private static func contains(_ value: String, query: String) -> Bool {

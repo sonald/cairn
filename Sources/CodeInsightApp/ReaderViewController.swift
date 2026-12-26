@@ -905,8 +905,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             // the remote directory instead.
             if let remote = RemoteOrigin(placeholder: root) {
                 items.first?.title = remote.path.split(separator: "/").last.map(String.init) ?? "/"
-                let relative = file.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
-                pathControl.toolTip = remote.displayName + "/" + relative
+                pathControl.toolTip = remote.displayName + "/" + (file.path(under: root) ?? "")
             }
             pathControl.pathItems = items
         }

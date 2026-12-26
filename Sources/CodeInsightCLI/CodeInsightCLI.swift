@@ -1317,10 +1317,8 @@ extension EngineSession {
     }
 
     fileprivate func path(_ input: String, project: String) throws -> PathID {
-        let root = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL.pathComponents
-        let components = URL(fileURLWithPath: input).standardizedFileURL.pathComponents
         let direct = input.hasPrefix("./") ? String(input.dropFirst(2)) : input
-        let relative = components.starts(with: root) ? components.dropFirst(root.count).joined(separator: "/") : direct
+        let relative = URL(fileURLWithPath: input).path(under: URL(fileURLWithPath: project, isDirectory: true)) ?? direct
         guard let file = manifest.files.first(where: { [direct, relative].contains(paths.resolve($0.pathID)) })
         else { throw ValidationError("File is not indexed: \(input)") }
         return file.pathID

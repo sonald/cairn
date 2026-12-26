@@ -1349,12 +1349,7 @@ public final class ContextWindowModel {
     /// `node_modules`, the venv) stays an absolute dependency path.
     private func projectPath(_ path: String, in session: EngineSession) -> String {
         guard path.hasPrefix("/"), let root else { return path }
-        let file = URL(fileURLWithPath: path).standardizedFileURL
-        guard file.pathComponents.starts(with: root.pathComponents) else {
-            return path
-        }
-        let relative = file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
+        guard let relative = URL(fileURLWithPath: path).path(under: root) else { return path }
         return indexedFile(relative, in: session) == nil ? path : relative
     }
 

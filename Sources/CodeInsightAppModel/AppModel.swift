@@ -240,65 +240,36 @@ public struct FileTreeModel: Sendable {
         unreadablePaths: [String] = []
     ) {
         self.root = root.standardizedFileURL
-        let paths = snapshotPaths.map { $0.split(separator: "/").map(String.init) }
-        children = Self.children(from: paths, under: self.root)
-        fileCount = Self.fileCount(in: children)
+        children = Self.children(from: snapshotPaths.map { $0.split(separator: "/")[...] }.filter { !$0.isEmpty }, under: self.root)
+        fileCount = Self.files(in: children).count
         self.ruleExcludedPaths = ruleExcludedPaths
         self.unreadablePaths = unreadablePaths
     }
 
-    public func selectionPath(for selectedFile: URL?) -> [FileTreeNode]? {
-        guard let selectedFile else { return nil }
-        return Self.selectionPath(
-            for: selectedFile.standardizedFileURL,
-            in: children
-        )
+    public var files: [URL] { Self.files(in: children) }
+
+    /// The nodes from the top of the tree down to `file`.
+    public func selectionPath(for file: URL?) -> [FileTreeNode]? {
+        guard let path = file?.path(under: root), !path.isEmpty else { return nil }
+        var level = children, found: [FileTreeNode] = []
+        for name in path.split(separator: "/") {
+            guard let node = level.first(where: { $0.name == name }) else { return nil }
+            found.append(node)
+            level = node.children
+        }
+        return found
     }
 
-    private static func children(
-        from paths: [[String]],
-        under directory: URL
-    ) -> [FileTreeNode] {
-        // ponytail: rescans each directory group; replace with a trie only if
-        // very large Rust manifests make first paint miss its budget.
-        var nodes: [FileTreeNode] = []
-        for name in Set(paths.compactMap(\.first)) {
-            let matching = paths.filter { $0.first == name }
-            let tails = matching.map { Array($0.dropFirst()) }
-            let url = directory.appendingPathComponent(name)
-            if tails.contains(where: \.isEmpty) {
-                nodes.append(FileTreeNode(url: url, isDirectory: false))
-            } else {
-                nodes.append(FileTreeNode(
-                    url: url,
-                    isDirectory: true,
-                    children: children(from: tails, under: url)
-                ))
-            }
-        }
-        return nodes.sorted {
-            if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
-            return $0.name < $1.name
-        }
+    private static func children(from paths: [ArraySlice<Substring>], under directory: URL) -> [FileTreeNode] {
+        Dictionary(grouping: paths, by: \.first!).map { name, paths in
+            let tails = paths.map { $0.dropFirst() }, url = directory.appendingPathComponent(String(name))
+            return tails.contains(where: \.isEmpty) ? FileTreeNode(url: url, isDirectory: false)
+                : FileTreeNode(url: url, isDirectory: true, children: children(from: tails, under: url))
+        }.sorted { ($0.isDirectory ? 0 : 1, $0.name) < ($1.isDirectory ? 0 : 1, $1.name) }
     }
 
-    private static func fileCount(in nodes: [FileTreeNode]) -> Int {
-        nodes.reduce(0) { count, node in
-            count + (node.isDirectory ? fileCount(in: node.children) : 1)
-        }
-    }
-
-    private static func selectionPath(
-        for selectedFile: URL,
-        in nodes: [FileTreeNode]
-    ) -> [FileTreeNode]? {
-        for node in nodes {
-            if node.url.standardizedFileURL == selectedFile { return [node] }
-            if let descendants = selectionPath(for: selectedFile, in: node.children) {
-                return [node] + descendants
-            }
-        }
-        return nil
+    private static func files(in nodes: [FileTreeNode]) -> [URL] {
+        nodes.flatMap { $0.isDirectory ? files(in: $0.children) : [$0.url] }
     }
 }
 
@@ -712,7 +683,7 @@ public final class AppModel {
             case .file(let file):
                 let path: String
                 if !isDependencyFile(file),
-                   let relative = Self.relativePath(of: file, under: root)
+                   let relative = file.path(under: root)
                 {
                     path = relative
                 } else if exactLocationIsInDependency(file.path) {
@@ -753,7 +724,7 @@ public final class AppModel {
             contextTracking: contextWindow.tracking.rawValue,
             highlights: highlightedNames.entries,
             referencePane: referencePane.flatMap { pane in
-                Self.relativePath(of: pane.file, under: root).map {
+                pane.file.path(under: root).map {
                     SessionCodec.ReferencePane(path: $0, byteOffset: pane.byteOffset)
                 }
             },
@@ -950,7 +921,7 @@ public final class AppModel {
     ) -> DocumentLoader.ContentSource? {
         guard let remote = snapshot as? RemoteSnapshot else { return nil }
         return { file in
-            guard let path = relativePath(of: file, under: root) else { throw CocoaError(.fileReadNoSuchFile) }
+            guard let path = file.path(under: root) else { throw CocoaError(.fileReadNoSuchFile) }
             do {
                 guard let bytes = try remote.transport.readFile(path) else { throw CocoaError(.fileReadNoSuchFile) }
                 return bytes
@@ -1731,7 +1702,7 @@ public final class AppModel {
               !exactLocationIsInDependency(path)
         else { return nil }
         let file = root.appendingPathComponent(path).standardizedFileURL
-        guard let relative = Self.relativePath(of: file, under: root) else {
+        guard let relative = file.path(under: root) else {
             return nil
         }
         for (session, _) in querySessions {
@@ -1825,7 +1796,7 @@ public final class AppModel {
         guard selectedFile?.standardizedFileURL == file.standardizedFileURL,
               let document = tabStrip.activeDocument
         else { throw .readerNotReady }
-        guard let path = Self.relativePath(of: file, under: root) else { throw .dependency }
+        guard let path = file.path(under: root) else { throw .dependency }
         // Bookmarks anchor to captured snapshot source; files Cairn reads but
         // does not analyse (JavaScript) have none.
         guard LanguageMode.classify(path: path, languages: projectLanguages) != nil else { throw .unanalyzed }
@@ -1890,7 +1861,7 @@ public final class AppModel {
         document: ReaderDocument
     ) -> [Int: [String]] {
         guard let root = projectRoot,
-              let path = Self.relativePath(of: file, under: root),
+              let path = file.path(under: root),
               let anchor = currentBookmarkAnchor(),
               let captured = capturedProjectSource(at: path),
               captured.contentID == document.contentID
@@ -1997,7 +1968,7 @@ public final class AppModel {
         if !readsCapturedBytes {
             let path = record.path
             documentSource = { file in
-                try Self.relativePath(of: file, under: root) == path ? source(file) : current(file)
+                try file.path(under: root) == path ? source(file) : current(file)
             }
             publishProjectState(projectState, root: root)
         }
@@ -2637,7 +2608,7 @@ public final class AppModel {
         root: URL
     ) -> DocumentLoader.ContentSource {
         { file in
-            guard let path = relativePath(of: file, under: root), paths.contains(path)
+            guard let path = file.path(under: root), paths.contains(path)
             else { throw CocoaError(.fileReadNoSuchFile) }
             return try snapshot.readBytes(path: path)
         }
@@ -2648,9 +2619,7 @@ public final class AppModel {
         root: URL,
         revision: String?
     ) {
-        let selectedPath = selectedFile.flatMap {
-            Self.relativePath(of: $0, under: root)
-        }
+        let selectedPath = selectedFile?.path(under: root)
         let paths = showFiles(of: snapshot, root: root, revision: revision)
         if let selectedPath, paths.contains(selectedPath) {
             selectedFile = root.appendingPathComponent(selectedPath)
@@ -2757,7 +2726,7 @@ public final class AppModel {
         }
         guard !sessions.isEmpty else { return nil }
         return { file in
-            guard let path = Self.relativePath(of: file, under: root) else {
+            guard let path = file.path(under: root) else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
             for session in sessions {
@@ -2769,10 +2738,7 @@ public final class AppModel {
 
     private func safeProjectFile(_ path: String, under root: URL) -> URL? {
         let file = root.appendingPathComponent(path).standardizedFileURL
-        guard file.pathComponents.starts(with: root.pathComponents),
-              file.pathComponents.count > root.pathComponents.count
-        else { return nil }
-        return file
+        return file.path(under: root)?.isEmpty == false ? file : nil
     }
 
     private func selectFile(_ file: URL, byteOffset: UInt32?) {
@@ -2915,9 +2881,7 @@ public final class AppModel {
         guard let mode = languageMode(for: file),
               let session = unitSession(
                   language: mode.language,
-                  relativePath: projectRoot.flatMap {
-                      Self.relativePath(of: file, under: $0)
-                  }
+                  relativePath: projectRoot.flatMap { file.path(under: $0) }
               )
         else { return nil }
         return session
@@ -2938,19 +2902,6 @@ public final class AppModel {
               let index = roots.firstIndex(of: root)
         else { return sessions.first }
         return sessions[index]
-    }
-
-    nonisolated private static func relativePath(
-        of file: URL,
-        under root: URL
-    ) -> String? {
-        let root = root.standardizedFileURL
-        let file = file.standardizedFileURL
-        guard file.pathComponents.starts(with: root.pathComponents),
-              file.pathComponents.count > root.pathComponents.count
-        else { return nil }
-        return file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
     }
 
     /// How dependency files (named by the analysis, outside the snapshot)
@@ -2974,7 +2925,7 @@ public final class AppModel {
         else { return nil }
         let file = file.standardizedFileURL
         if !isDependencyFile(file),
-           let path = Self.relativePath(of: file, under: root)
+           let path = file.path(under: root)
         {
             let classified = LanguageMode.classify(
                 path: path,
@@ -3014,7 +2965,7 @@ public final class AppModel {
         let captured: (contentID: ContentID, bytes: [UInt8])?
         let isDependency: Bool
         if let root = fileTree?.root,
-           let relative = Self.relativePath(of: file, under: root),
+           let relative = file.path(under: root),
            !isDependencyFile(file)
         {
             path = relative

@@ -349,10 +349,8 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
     /// (a `node_modules` or `.venv` the snapshot leaves out) by relative
     /// path, elsewhere only under the probed dependency roots.
     public func readDependency(_ url: URL) throws -> [UInt8] {
-        let components = url.standardizedFileURL.pathComponents
-        let root = projectRoot.pathComponents
-        let bytes = if components.starts(with: root) {
-            try connection.readFile(components.dropFirst(root.count).joined(separator: "/"))
+        let bytes = if let path = url.path(under: projectRoot) {
+            try connection.readFile(path)
         } else {
             try connection.readAbsolute(url.standardizedFileURL.path, toolchain.dependencyRoots)?.bytes
         }
@@ -365,7 +363,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
     /// refused: project files are read without a check of where links lead.
     public var dependencyReader: DependencyReader {
         DependencyReader(isLocal: false) { [connection, projectRoot, roots = toolchain.dependencyRoots] path in
-            guard !URL(fileURLWithPath: path).standardizedFileURL.pathComponents.starts(with: projectRoot.pathComponents) else {
+            guard URL(fileURLWithPath: path).path(under: projectRoot) == nil else {
                 throw DependencyReader.Refused(description: "dependencies inside a remote project cannot be read yet")
             }
             guard let file = try connection.readAbsolute(path, roots) else { throw DependencyReader.Refused.notInstalled }

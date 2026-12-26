@@ -4183,15 +4183,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     nonisolated static func pathLineText(for file: URL, under projectRoot: URL?, line: UInt32) -> String {
-        let path = projectRoot.flatMap { projectRelativePath(for: file, under: $0) } ?? file.path
+        let path = projectRoot.flatMap { file.path(under: $0) } ?? file.path
         return "\(path):\(line)"
-    }
-
-    nonisolated private static func projectRelativePath(for file: URL, under root: URL) -> String? {
-        guard file.pathComponents.starts(with: root.pathComponents)
-        else { return nil }
-        return file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
     }
 
     private func allowsOverviewScoring(_ file: URL) -> Bool {
@@ -4208,17 +4201,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     static func allowsOverviewScoring(
         _ file: URL, root: URL, rules: ProjectPathRules, appliesDefaults: Bool
     ) -> Bool {
-        guard let path = projectRelativePath(
-            for: file.resolvingSymlinksInPath().standardizedFileURL,
-            under: root.resolvingSymlinksInPath().standardizedFileURL
-        ), !path.isEmpty
+        guard let path = file.resolvingSymlinksInPath().path(under: root.resolvingSymlinksInPath()), !path.isEmpty
         else { return false }
         return !rules.verdict(for: path, isDirectory: false, appliesDefaults: appliesDefaults).isExcluded
     }
 
     private func projectPath(for file: URL) -> String? {
-        guard let root = model.fileTree?.root else { return nil }
-        return Self.projectRelativePath(for: file, under: root)
+        model.fileTree.flatMap { file.path(under: $0.root) }
     }
 
     @discardableResult

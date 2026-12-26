@@ -214,22 +214,10 @@ public final class CommitSnapshot: Snapshot, Sendable {
         var reused = 0
         var excluded = Set<String>()
         var excludedDirectory: [String: Bool] = [:]
-        // As in the worktree walk, a file under an excluded directory
-        // stays out even if a `!` rule matches the file itself.
-        func exclusion(of path: String) -> String? {
-            var directory = ""
-            for component in path.split(separator: "/").dropLast() {
-                directory += directory.isEmpty ? String(component) : "/" + component
-                let verdict = excludedDirectory[directory] ?? pathRules.verdict(
-                    for: directory, isDirectory: true, appliesDefaults: false
-                ).isExcluded
-                excludedDirectory[directory] = verdict
-                if verdict { return directory }
-            }
-            return pathRules.verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded ? path : nil
-        }
         for entry in entries {
-            if let top = exclusion(of: entry.path) {
+            // As in the worktree walk, a file under an excluded directory
+            // stays out even if a `!` rule matches the file itself.
+            if let top = pathRules.exclusion(of: entry.path, known: &excludedDirectory) {
                 excluded.insert(top)
                 continue
             }

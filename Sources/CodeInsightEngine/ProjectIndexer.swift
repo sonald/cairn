@@ -90,7 +90,7 @@ public struct ProjectIndexer: Sendable {
         let root = root.standardizedFileURL
         let walked = try ProjectTreeWalk.regularFiles(under: root, rules: pathRules)
         func relativePath(_ file: URL) -> String {
-            file.standardizedFileURL.pathComponents.dropFirst(root.pathComponents.count).joined(separator: "/")
+            ProjectTreeWalk.relativePath(of: file, under: root)
         }
         let sources = walked.files.filter { LanguageMode.classify(path: $0.path, language: language) != nil }
             .map { (relativePath($0), $0) }.sorted { $0.0 < $1.0 }
