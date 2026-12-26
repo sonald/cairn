@@ -57,7 +57,7 @@ extension AppDelegate {
         check("indexStatusVisibleDuringIndexing", !indexStatusText.isEmpty)
         _ = waitUntil { !model.commitPicker.isLoading }
         controller.window?.contentView?.layoutSubtreeIfNeeded()
-        check("emptyStateRemoved", !controller.readerController.selfTestEmptyStateExists)
+        check("emptyStateRemoved", controller.readerController.emptyStateView == nil)
         check("readerDocumentVisible", controller.readerController.selfTestReaderDocumentVisibleInWindow)
         check("statusBarVisibleAfterReady", waitUntil { controller.selfTestStatusBarVisible })
         check("indexStatusHiddenAfterFullReady", waitUntil { !controller.selfTestIndexStatusVisible })
@@ -94,7 +94,7 @@ extension AppDelegate {
         check("outlinePlaceholderHiddenWithContent", outlined.map(opens) == true && waitUntil {
             !sidebar.selfTestOutlinePlaceholderVisible && sidebar.selfTestOutlineContentVisible
         })
-        let layout = enlargedWindowLayout(controller: controller, statusBarOccupancyHeight: 24)
+        let geometry = checkEnlargedWindowLayout(controller, statusBarHeight: 24, check)
         let branchName = currentBranchName(repositoryURL: root)
         let commitTitle = controller.selfTestCommitButtonTitle
         let titleMatchesRepository = if (try? GitRepository(url: root)) != nil {
@@ -110,7 +110,7 @@ extension AppDelegate {
             titleMatchesRepository && controller.selfTestCommitToolbarItemExistsAndVisible
         )
         model.flushPersistentIndexCache()
-        let checks = check.results.merging(layout.checks) { _, new in new }
+        let checks = check.results
         Self.writeJSON([
             "treeVisibleMS": treeVisibleMS,
             "indexReadyMS": indexReadyMS,
@@ -122,7 +122,7 @@ extension AppDelegate {
             "branchName": branchName ?? "",
             "commitTitle": commitTitle,
             "indexStatusTextDuringIndexing": indexStatusText,
-            "enlargedWindowGeometry": layout.geometry,
+            "enlargedWindowGeometry": geometry,
         ].merging(checks) { _, new in new })
         Self.exitSelfTest(
             channel: "project",
@@ -267,16 +267,11 @@ extension AppDelegate {
         let files = ["a.rs", "b.rs", "main.rs"].map {
             fixture.appendingPathComponent($0).standardizedFileURL
         }
-        func offset(of text: String, in file: URL) -> UInt32? {
-            (try? Data(contentsOf: file))?.range(of: Data(text.utf8)).flatMap {
-                UInt32(exactly: $0.lowerBound)
-            }
-        }
         guard Set(rustFiles(in: model.fileTree?.children ?? [])).isSuperset(of: files),
-              let realOffset = offset(of: "real", in: files[0]),
-              let localCallOffset = offset(of: "y();", in: files[1]),
-              let callerOffset = offset(of: "call_local", in: files[1]),
-              let mainCallOffset = offset(of: "y();", in: files[2])
+              let realOffset = selfTestOffset(of: "real", in: files[0]),
+              let localCallOffset = selfTestOffset(of: "y();", in: files[1]),
+              let callerOffset = selfTestOffset(of: "call_local", in: files[1]),
+              let mainCallOffset = selfTestOffset(of: "y();", in: files[2])
         else { finish(error: "expected a.rs, b.rs, and main.rs fixture symbols") }
 
         func contextIsShown() -> Bool {
@@ -689,10 +684,8 @@ extension AppDelegate {
         guard opens(file) else { fail("reader unavailable") }
         controller.setReadingPositionForSelfTest(scrollByteOffset: 0, selectionByteOffset: 0)
         pumpRunLoop()
-        let viewMenu = NSApplication.shared.mainMenu?.items.compactMap(\.submenu)
-            .first { $0.title == "View" }
-        guard let toggle = viewMenu?.item(withTitle: "Toggle Bookmark"),
-              let show = viewMenu?.item(withTitle: "Show Bookmarks")
+        guard let toggle = selfTestMenuItem("View ▸ Toggle Bookmark"),
+              let show = selfTestMenuItem("View ▸ Show Bookmarks")
         else { fail("menu unavailable") }
         let toggleEnabled = check("toggleEnabled", validateMenuItem(toggle))
         check("toggleShortcut", toggleEnabled && press("m", [.command, .shift]))

@@ -14,1332 +14,221 @@ import SwiftUI
 import WebKit
 
 extension AppDelegate {
-    func runProjectorSelfTest() -> Never {
-        let checks = ReaderTextView.projectorSelfTestChecks()
-        let passed = !checks.isEmpty && checks.values.allSatisfy { $0 }
-        do {
-            var object: [String: Any] = checks
-            object["channel"] = "projector"
-            object["passed"] = passed
-            let data = try JSONSerialization.data(
-                withJSONObject: object,
-                options: [.sortedKeys]
-            )
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write(Data([0x0A]))
-        } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
-            Self.exitSelfTest(channel: "projector", status: 1)
-        }
-        Self.exitSelfTest(channel: "projector", status: passed ? 0 : 1)
-    }
-
-    func runFoldSelfTest() -> Never {
-        let checks = ReaderTextView.foldSelfTestChecks()
-        let passed = !checks.isEmpty && checks.values.allSatisfy { $0 }
-        do {
-            var object: [String: Any] = checks
-            object["channel"] = "fold"
-            object["passed"] = passed
-            let data = try JSONSerialization.data(
-                withJSONObject: object,
-                options: [.sortedKeys]
-            )
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write(Data([0x0A]))
-        } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
-            Self.exitSelfTest(channel: "fold", status: 1)
-        }
-        Self.exitSelfTest(channel: "fold", status: passed ? 0 : 1)
+    func runReaderTextSelfTest(_ channel: String, checks: [String: Bool]) -> Never {
+        let passed = !checks.isEmpty && !checks.values.contains(false)
+        Self.writeJSON((checks as [String: Any]).merging([
+            "channel": channel, "passed": passed,
+        ]) { _, new in new })
+        Self.exitSelfTest(channel: channel, status: passed ? 0 : 1)
     }
 
     func runTabsSelfTest() -> Never {
+        let check = SelfTestChecks()
         let root: URL
         do {
             root = try makeTabsSelfTestRepository()
         } catch {
-            Self.finishTabsSelfTest(
-                checks: [:],
-                geometry: [:],
-                error: error.localizedDescription
-            )
+            Self.summarizeSelfTest("tabs", check, ["geometry": [String: Double]()], error: error.localizedDescription)
         }
-
-        func finish(
-            checks: [String: Bool],
-            geometry: [String: Double],
-            error: String? = nil
-        ) -> Never {
+        func finish(error: String? = nil) -> Never {
             try? FileManager.default.removeItem(at: root)
-            Self.finishTabsSelfTest(
-                checks: checks,
-                geometry: geometry,
+            Self.summarizeSelfTest(
+                "tabs", check,
+                ["geometry": windowController.map(tabGeometryJSON) ?? [:]],
                 error: error
             )
         }
 
         // Exclude the titled-window WindowServer cache from the tab footprint measurement.
         launch(offscreen: true, measuresIdleFootprint: true)
-        guard let controller = windowController else {
-            finish(checks: [:], geometry: [:], error: "window unavailable")
-        }
-        let contentSize = NSSize(width: 1_600, height: 1_000)
-        controller.window?.setContentSize(contentSize)
-        controller.window?.contentView?.setFrameSize(contentSize)
+        guard let controller = windowController else { finish(error: "window unavailable") }
+        let reader = controller.readerController
+        controller.selfTestUseLargeWindow()
         pumpRunLoop()
-
-        controller.openProject(root: root)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = self.model.projectState { return true }
-            if case .ready = self.model.projectState {
-                return !self.model.commitPicker.isLoading
-            }
-            return false
-        }),
-        case .ready = model.projectState,
-        model.commitPicker.errorMessage == nil,
-        model.commitPicker.commits.indices.contains(1)
-        else {
-            finish(
-                checks: [:],
-                geometry: [:],
-                error: "project or HEAD~1 unavailable"
-            )
-        }
+        guard controller.selfTestOpenProject(root),
+              waitUntil(timeout: 30, condition: { !model.commitPicker.isLoading }),
+              model.commitPicker.errorMessage == nil,
+              model.commitPicker.commits.indices.contains(1)
+        else { finish(error: "project or HEAD~1 unavailable") }
 
         let fileA = root.appendingPathComponent("src/a.rs").standardizedFileURL
         let fileB = root.appendingPathComponent("src/b.rs").standardizedFileURL
-        let menus = NSApplication.shared.mainMenu?.items.compactMap(\.submenu)
-        let fileMenu = menus?.first { $0.title == "File" }
-        let goMenu = menus?.first { $0.title == "Go" }
-        let openInNewTabItem = fileMenu?.item(withTitle: "Open in New Tab")
-        let closeTabItem = fileMenu?.item(withTitle: "Close Tab")
-        let previousTabItem = goMenu?.item(withTitle: "Previous Tab")
-        let nextTabItem = goMenu?.item(withTitle: "Next Tab")
-        let menuChecks = [
-            "sidebarHasOpenInNewTab":
-                controller.sidebarController.selfTestFileContextMenuHasOpenInNewTab,
-            "commandShiftReturnOpensNewTab":
-                openInNewTabItem?.keyEquivalent == "\r"
-                && openInNewTabItem?.keyEquivalentModifierMask
-                    == [.command, .shift]
-                && openInNewTabItem?.action
-                    == #selector(openSelectedFileInNewTab(_:))
-                && openInNewTabItem?.target === self,
-            "commandWClosesTab":
-                closeTabItem?.keyEquivalent == "w"
-                && closeTabItem?.keyEquivalentModifierMask == .command
-                && closeTabItem?.action == #selector(closeActiveTab(_:))
-                && closeTabItem?.target === self,
-            "commandShiftBracketSwitchesTabs":
-                previousTabItem?.keyEquivalent == "["
-                && previousTabItem?.keyEquivalentModifierMask
-                    == [.command, .shift]
-                && previousTabItem?.action == #selector(selectPreviousTab(_:))
-                && previousTabItem?.target === self
-                && nextTabItem?.keyEquivalent == "]"
-                && nextTabItem?.keyEquivalentModifierMask
-                    == [.command, .shift]
-                && nextTabItem?.action == #selector(selectNextTab(_:))
-                && nextTabItem?.target === self,
-        ]
+        let previousTab = selfTestMenuItem("Go ▸ Previous Tab")
+        let nextTab = selfTestMenuItem("Go ▸ Next Tab")
+        let closeTab = selfTestMenuItem("File ▸ Close Tab")
+        func has(
+            _ item: NSMenuItem?, _ key: String, _ modifiers: NSEvent.ModifierFlags, _ action: Selector
+        ) -> Bool {
+            item?.selfTestHas(key, modifiers, action) == true && item?.target === self
+        }
+        check(
+            "sidebarHasOpenInNewTab",
+            controller.sidebarController.selfTestFileContextMenuHasOpenInNewTab
+        )
+        check("commandShiftReturnOpensNewTab", has(
+            selfTestMenuItem("File ▸ Open in New Tab"),
+            "\r", [.command, .shift], #selector(openSelectedFileInNewTab(_:))
+        ))
+        check("commandWClosesTab", has(closeTab, "w", .command, #selector(closeActiveTab(_:))))
+        check(
+            "commandShiftBracketSwitchesTabs",
+            has(previousTab, "[", [.command, .shift], #selector(selectPreviousTab(_:)))
+                && has(nextTab, "]", [.command, .shift], #selector(selectNextTab(_:)))
+        )
+
         guard let bytesA = try? [UInt8](Data(contentsOf: fileA)),
               let bytesB = try? [UInt8](Data(contentsOf: fileB)),
-              let scrollTarget = Data(bytesA).range(
-                  of: Data("let anchor_180".utf8)
-              )?.lowerBound,
-              let scrollByteOffset = UInt32(exactly: scrollTarget),
-              let selectionByteOffset = UInt32(exactly: scrollTarget + 4),
-              waitUntil(timeout: 5, condition: {
-                  controller.selectFileInSidebar(fileA)
-              }),
-              waitUntil(timeout: 5, condition: {
-                  controller.displayedReaderFile?.standardizedFileURL == fileA
-                      && controller.readerController.displayedBytes == bytesA
-              })
-        else {
-            finish(
-                checks: [:],
-                geometry: [:],
-                error: "could not open tab fixture A"
+              let anchor = selfTestOffset(of: "let anchor_180", in: fileA)
+        else { finish(error: "could not open tab fixture A") }
+        func shows(_ file: URL, _ bytes: [UInt8]) -> Bool {
+            controller.selfTestShows(file) && reader.displayedBytes == bytes
+        }
+        func checkGeometry(_ prefix: String) {
+            let geometry = reader.selfTestTabGeometry
+            let strip = geometry.stripFrame
+            func near(_ first: CGFloat, _ second: CGFloat) -> Bool { abs(first - second) <= 1 }
+            check(
+                "\(prefix)StripVisible",
+                !geometry.stripHidden && !geometry.stripHiddenOrHasHiddenAncestor
+                    && strip.width > 0 && strip.height > 0
             )
+            check(
+                "\(prefix)StripInsideWindowContent",
+                controller.selfTestContentFrame.insetBy(dx: -1, dy: -1).contains(strip)
+            )
+            check(
+                "\(prefix)StripInsideHeader",
+                geometry.headerFrame.insetBy(dx: -1, dy: -1).contains(strip)
+            )
+            check("\(prefix)StripSharesReadingHeightRow", near(strip.midY, geometry.controlFrame.midY))
+            check(
+                "\(prefix)StripStopsBeforeReadingHeight",
+                strip.maxX <= geometry.controlFrame.minX - 9
+            )
+            check(
+                "\(prefix)ReadingHeightRightAligned",
+                near(geometry.controlFrame.maxX, geometry.headerFrame.maxX - 13)
+            )
+            check(
+                "\(prefix)ReaderFillsContainerHeight",
+                near(geometry.readerFrame.height, geometry.containerFrame.height)
+            )
+            check(
+                "\(prefix)ReaderFillsContainerWidth",
+                near(geometry.readerFrame.width, geometry.containerFrame.width)
+            )
+        }
+        func report(_ step: String, _ extra: [String: Any]) {
+            Self.writeJSON([
+                "step": step,
+                "tabs": controller.selfTestTabCount,
+                "active": controller.selfTestActiveTabIndex ?? -1,
+            ].merging(extra) { _, new in new })
         }
 
+        guard controller.selfTestOpen(fileA), waitUntil(condition: { shows(fileA, bytesA) }) else {
+            finish(error: "could not open tab fixture A")
+        }
         controller.setReadingPositionForSelfTest(
-            scrollByteOffset: scrollByteOffset,
-            selectionByteOffset: selectionByteOffset
+            scrollByteOffset: anchor, selectionByteOffset: anchor + 4
         )
         pumpRunLoop()
-        guard let recordedScroll = controller.readerController.currentReadingPosition()?.byteOffset else {
-            finish(
-                checks: [:],
-                geometry: [:],
-                error: "could not record A reading position"
-            )
+        guard let recordedScroll = reader.currentReadingPosition()?.byteOffset else {
+            finish(error: "could not record A reading position")
         }
-        let oneTabGeometry = Self.tabGeometryChecks(
-            controller.selfTestTabGeometry,
-            prefix: "oneTab",
-            expectsVisibleStrip: true
+        checkGeometry("oneTab")
+        check(
+            "oneTabOpened",
+            controller.selfTestTabCount == 1 && controller.selfTestActiveTabIndex == 0
+                && reader.displayedBytes == bytesA
         )
-        let openedA = controller.selfTestTabCount == 1
-            && controller.selfTestActiveTabIndex == 0
-            && controller.readerController.displayedBytes == bytesA
-        Self.writeJSON([
-            "step": "openA",
-            "tabs": controller.selfTestTabCount,
-            "active": controller.selfTestActiveTabIndex ?? -1,
-            "stripHidden": controller.selfTestTabGeometry.stripHidden,
+        report("openA", [
+            "stripHidden": reader.selfTestTabGeometry.stripHidden,
             "recordedScroll": recordedScroll,
         ])
 
         controller.openFileInNewTabForSelfTest(fileB)
-        guard waitUntil(timeout: 5, condition: {
-            controller.displayedReaderFile?.standardizedFileURL == fileB
-                && controller.readerController.displayedBytes == bytesB
-        }) else {
-            finish(
-                checks: oneTabGeometry,
-                geometry: [:],
-                error: "could not open tab fixture B"
-            )
+        guard waitUntil(condition: { shows(fileB, bytesB) }) else {
+            finish(error: "could not open tab fixture B")
         }
         pumpRunLoop()
-        let twoTabGeometry = Self.tabGeometryChecks(
-            controller.selfTestTabGeometry,
-            prefix: "twoTabs",
-            expectsVisibleStrip: true
+        checkGeometry("twoTabs")
+        check(
+            "openedBInNewTab",
+            controller.selfTestTabCount == 2 && controller.selfTestActiveTabIndex == 1
+                && controller.selfTestActiveTabFile?.standardizedFileURL == fileB
+                && reader.displayedBytes == bytesB
         )
-        let openedB = controller.selfTestTabCount == 2
-            && controller.selfTestActiveTabIndex == 1
-            && controller.selfTestActiveTabFile?.standardizedFileURL == fileB
-            && controller.readerController.displayedBytes == bytesB
-        let dualTabFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        let dualTabFootprintUnderBudget = dualTabFootprintMB >= 0
-            && dualTabFootprintMB < SelfTestBudgets.idleFootprintMB
-        Self.writeJSON([
-            "step": "openB",
-            "tabs": controller.selfTestTabCount,
-            "active": controller.selfTestActiveTabIndex ?? -1,
-            "bytesEqual": controller.readerController.displayedBytes == bytesB,
-            "footprintMB": dualTabFootprintMB,
-            "footprintUnderBudget": dualTabFootprintUnderBudget,
-            "geometry": Self.tabGeometryJSON(controller.selfTestTabGeometry),
+        let footprintMB = physicalFootprintMB()
+        report("openB", [
+            "bytesEqual": reader.displayedBytes == bytesB,
+            "footprintMB": footprintMB,
+            "footprintUnderBudget": footprintMB >= 0 && footprintMB < SelfTestBudgets.idleFootprintMB,
+            "geometry": tabGeometryJSON(controller),
         ])
 
-        let previousTabActionSent = previousTabItem.flatMap { item in
-            item.action.map {
-                NSApplication.shared.sendAction(
-                    $0,
-                    to: item.target,
-                    from: item
-                )
-            }
-        } ?? false
-        let restoredA = previousTabActionSent
-            && waitUntil(timeout: 5, condition: {
-                controller.displayedReaderFile?.standardizedFileURL == fileA
-                    && controller.readerController.displayedBytes == bytesA
-            })
+        let restoredA = previousTab?.selfTestSend() == true && waitUntil { shows(fileA, bytesA) }
+        check("switchedBackToA", restoredA)
+        check("aBytesRestored", restoredA)
         pumpRunLoop()
-        let restoredScroll = controller.readerController.currentReadingPosition()?.byteOffset
-        let scrollRestored = restoredScroll.map {
-            abs(Int64($0) - Int64(recordedScroll)) <= 4
-        } == true
-        let selectionRestored =
-            controller.selfTestActiveTabSelectionByteOffset == selectionByteOffset
+        let restoredScroll = reader.currentReadingPosition()?.byteOffset
         Self.writeJSON([
             "step": "switchA",
-            "bytesEqual": controller.readerController.displayedBytes == bytesA,
+            "bytesEqual": reader.displayedBytes == bytesA,
             "recordedScroll": recordedScroll,
             "restoredScroll": restoredScroll.map(Int.init) ?? -1,
-            "scrollRestored": scrollRestored,
-            "selectionRestored": selectionRestored,
+            "scrollRestored": check("scrollRestored", restoredScroll.map {
+                abs(Int64($0) - Int64(recordedScroll)) <= 4
+            } == true),
+            "selectionRestored": check(
+                "selectionAnchorRestored",
+                controller.selfTestActiveTabSelectionByteOffset == anchor + 4
+            ),
         ])
 
-        let nextTabActionSent = nextTabItem.flatMap { item in
-            item.action.map {
-                NSApplication.shared.sendAction(
-                    $0,
-                    to: item.target,
-                    from: item
-                )
-            }
-        } ?? false
-        let selectedBByCommand = nextTabActionSent
-            && waitUntil(timeout: 5, condition: {
-                controller.displayedReaderFile?.standardizedFileURL == fileB
-                    && controller.readerController.displayedBytes == bytesB
-            })
-        let closeTabActionSent = closeTabItem.flatMap { item in
-            item.action.map {
-                NSApplication.shared.sendAction(
-                    $0,
-                    to: item.target,
-                    from: item
-                )
-            }
-        } ?? false
-        let closedBByCommand = closeTabActionSent
-            && waitUntil(timeout: 5, condition: {
-                controller.selfTestTabCount == 1
-                    && controller.displayedReaderFile?
-                        .standardizedFileURL == fileA
-                    && controller.readerController.displayedBytes == bytesA
-            })
+        func showsOnlyA() -> Bool { controller.selfTestTabCount == 1 && shows(fileA, bytesA) }
+        let selectedB = nextTab?.selfTestSend() == true && waitUntil { shows(fileB, bytesB) }
+        let closedB = closeTab?.selfTestSend() == true && waitUntil(condition: showsOnlyA)
         pumpRunLoop()
-        let closedB = selectedBByCommand
-            && closedBByCommand
-            && controller.selfTestTabCount == 1
-            && controller.selfTestActiveTabIndex == 0
-            && controller.displayedReaderFile?.standardizedFileURL == fileA
-            && controller.readerController.displayedBytes == bytesA
-        let hiddenAfterCloseGeometry = Self.tabGeometryChecks(
-            controller.selfTestTabGeometry,
-            prefix: "oneTabAfterClose",
-            expectsVisibleStrip: true
+        check(
+            "closedBWhileReaderStayedOnA",
+            selectedB && closedB && showsOnlyA() && controller.selfTestActiveTabIndex == 0
         )
-        Self.writeJSON([
-            "step": "closeB",
-            "tabs": controller.selfTestTabCount,
-            "active": controller.selfTestActiveTabIndex ?? -1,
-            "readerStillA": controller.displayedReaderFile?
-                .standardizedFileURL == fileA,
-            "stripHidden": controller.selfTestTabGeometry.stripHidden,
-            "geometry": Self.tabGeometryJSON(controller.selfTestTabGeometry),
+        checkGeometry("oneTabAfterClose")
+        report("closeB", [
+            "readerStillA": controller.selfTestShows(fileA),
+            "stripHidden": reader.selfTestTabGeometry.stripHidden,
+            "geometry": tabGeometryJSON(controller),
         ])
 
         controller.openFileInNewTabForSelfTest(fileB)
         controller.selectPreviousTab()
         let previousRevision = model.commitPicker.commits[1].fullSHA
-        guard controller.selectCommit(previousRevision),
-              waitUntil(timeout: 30, condition: {
-                  self.model.currentRevision == previousRevision
-                      && self.model.snapshotPhase == .fullReady
-              })
-        else {
-            var checks = oneTabGeometry
-            checks.merge(twoTabGeometry) { _, new in new }
-            checks.merge(hiddenAfterCloseGeometry) { _, new in new }
-            finish(
-                checks: checks,
-                geometry: Self.tabGeometryJSON(controller.selfTestTabGeometry),
-                error: "snapshot switch did not complete"
-            )
-        }
+        guard controller.selectCommit(previousRevision), waitUntil(timeout: 30, condition: {
+            model.currentRevision == previousRevision && model.snapshotPhase == .fullReady
+        }) else { finish(error: "snapshot switch did not complete") }
         controller.selectNextTab()
-        let missingFilePlaceholder = waitUntil(timeout: 5, condition: {
-            controller.displayedReaderFile?.standardizedFileURL == fileB
-                && controller.readerController.displayedBytes == nil
-                && controller.readerController.selfTestPlaceholderVisible
-                && controller.readerController.selfTestPlaceholderText
-                    == "Could not open b.rs"
+        let honestPlaceholder = check("missingSnapshotFileShowsHonestPlaceholder", waitUntil {
+            controller.selfTestShows(fileB)
+                && reader.displayedBytes == nil
+                && reader.selfTestPlaceholderVisible
+                && reader.selfTestPlaceholderText == "Could not open b.rs"
         })
         Self.writeJSON([
             "step": "missingSnapshotFile",
             "revision": previousRevision,
             "file": controller.displayedReaderFile?.path ?? "",
-            "placeholder": controller.readerController.selfTestPlaceholderText ?? "",
-            "bytesAreNil": controller.readerController.displayedBytes == nil,
-            "honestPlaceholder": missingFilePlaceholder,
+            "placeholder": reader.selfTestPlaceholderText ?? "",
+            "bytesAreNil": reader.displayedBytes == nil,
+            "honestPlaceholder": honestPlaceholder,
         ])
-
-        var checks = oneTabGeometry
-        checks.merge(twoTabGeometry) { _, new in new }
-        checks.merge(hiddenAfterCloseGeometry) { _, new in new }
-        checks.merge(menuChecks) { _, new in new }
-        checks.merge([
-            "oneTabOpened": openedA,
-            "openedBInNewTab": openedB,
-            "switchedBackToA": restoredA,
-            "aBytesRestored": restoredA,
-            "scrollRestored": scrollRestored,
-            "selectionAnchorRestored": selectionRestored,
-            "closedBWhileReaderStayedOnA": closedB,
-            "missingSnapshotFileShowsHonestPlaceholder":
-                missingFilePlaceholder,
-        ]) { _, new in new }
-        finish(
-            checks: checks,
-            geometry: Self.tabGeometryJSON(controller.selfTestTabGeometry)
-        )
+        finish()
     }
 
-    func runSearchSelfTest() -> Never {
-        let root: URL
-        do {
-            root = try makeSearchSelfTestDirectory()
-        } catch {
-            Self.writeJSON([
-                "error": error.localizedDescription,
-                "selfTest": "search",
-            ])
-            Self.exitSelfTest(channel: "search", status: 1)
-        }
-
-        func finish(
-            state: (
-                totalRows: Int,
-                groupRows: Int,
-                matchRows: Int,
-                truncationRows: Int,
-                truncationVisible: Bool,
-                truncationDiagnostic: [String: String]?,
-                status: String,
-                searching: Bool
-            )?,
-            error: String? = nil
-        ) -> Never {
-            try? FileManager.default.removeItem(at: root)
-            let checks = [
-                "matchRowsCappedAt2000": state?.matchRows == 2_000,
-                "statusContainsTrueTotal": state?.status.contains(localizedFormat("panel.search.matches", Int64(2_001))) == true,
-                "truncationRowExists": state?.truncationRows == 1,
-                "truncationRowVisible": state?.truncationVisible == true,
-            ]
-            Self.writeJSON([
-                "checks": checks,
-                "error": error as Any,
-                "groupRows": state?.groupRows as Any,
-                "matchRows": state?.matchRows as Any,
-                "searching": state?.searching as Any,
-                "selfTest": "search",
-                "status": state?.status as Any,
-                "totalRows": state?.totalRows as Any,
-                "truncationRows": state?.truncationRows as Any,
-                "truncationDiagnostic": state?.truncationDiagnostic as Any,
-            ])
-            Self.exitSelfTest(
-                channel: "search",
-                status: error == nil && checks.values.allSatisfy { $0 } ? 0 : 1
-            )
-        }
-
-        launch(offscreen: true)
-        guard let controller = windowController else {
-            finish(state: nil, error: "window unavailable")
-        }
-        let contentSize = NSSize(width: 1_600, height: 1_000)
-        controller.window?.setContentSize(contentSize)
-        controller.window?.contentView?.setFrameSize(contentSize)
-        pumpRunLoop()
-
-        controller.openProject(root: root)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = self.model.projectState { return true }
-            if case .ready = self.model.projectState { return true }
-            return false
-        }), case .ready = model.projectState else {
-            finish(state: nil, error: "fixture indexing failed")
-        }
-
-        controller.showProjectSearch()
-        controller.searchPanel?.selfTestSetQuery("zzqqmarker")
-        guard waitUntil(timeout: 30, condition: {
-            guard let state = controller.searchPanel?.selfTestOutlineState else {
-                return false
-            }
-            return !state.searching && state.status.contains(localizedFormat("panel.search.matches", Int64(2_001)))
-        }) else {
-            finish(
-                state: controller.searchPanel?.selfTestOutlineState,
-                error: "search did not finish"
-            )
-        }
-
-        controller.searchPanel?.selfTestRevealTruncationRow()
-        pumpRunLoop()
-        finish(state: controller.searchPanel?.selfTestOutlineState)
-    }
-
-    func runReadingSelfTest() -> Never {
-        let root: URL
-        do {
-            root = try makeReadingSelfTestDirectory()
-        } catch {
-            Self.finishReadingSelfTest(
-                checks: [:],
-                metrics: [:],
-                error: error.localizedDescription
-            )
-        }
-
-        func finish(
-            checks: [String: Bool],
-            metrics: [String: Double],
-            error: String? = nil
-        ) -> Never {
-            try? FileManager.default.removeItem(at: root)
-            Self.finishReadingSelfTest(
-                checks: checks,
-                metrics: metrics,
-                error: error
-            )
-        }
-
-        launch(offscreen: true, measuresIdleFootprint: true)
-        guard let controller = windowController else {
-            finish(checks: [:], metrics: [:], error: "window unavailable")
-        }
-        // The design's 100 MB budget is for an idle app, before a project
-        // or the enlarged reading viewport is loaded. Report loaded memory
-        // separately instead of comparing it with the idle budget.
-        let readingIdleFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        let contentSize = NSSize(width: 1_600, height: 1_000)
-        controller.window?.setContentSize(contentSize)
-        controller.window?.contentView?.setFrameSize(contentSize)
-        controller.window?.contentView?.layoutSubtreeIfNeeded()
-        controller.window?.displayIfNeeded()
-        controller.openProject(root: root)
-        guard waitUntil(timeout: 10, condition: {
-            if case .failed = self.model.projectState { return true }
-            if case .ready = self.model.projectState { return true }
-            return false
-        }), case .ready = model.projectState
-        else {
-            finish(checks: [:], metrics: [:], error: "fixture project unavailable")
-        }
-
-        let regular = root.appendingPathComponent("regular.rs")
-        guard let regularBytes = try? [UInt8](Data(contentsOf: regular)),
-              let alphaOffset = Data(regularBytes).range(
-                  of: Data("alpha".utf8)
-              )?.lowerBound,
-              let betaOffset = Data(regularBytes).range(
-                  of: Data("beta".utf8)
-              )?.lowerBound
-        else {
-            finish(checks: [:], metrics: [:], error: "regular fixture unavailable")
-        }
-        controller.openFileForSelfTest(regular)
-        guard waitUntil(timeout: 5, condition: {
-            controller.readerController.displayedBytes == regularBytes
-        }) else {
-            finish(checks: [:], metrics: [:], error: "regular reader did not open")
-        }
-        pumpRunLoop()
-
-        let geometryOn = controller.selfTestReadingGeometry
-        guard waitUntil(timeout: 10, condition: {
-            controller.readerController.textView.identifierPreparationState == .ready
-        }) else {
-            finish(checks: [:], metrics: [:], error: "regular identifier preparation did not finish")
-        }
-        let alphaCount = controller.readerController.selfTestActivate(
-            at: UInt32(alphaOffset)
-        )
-        let betaCount = controller.readerController.selfTestActivate(
-            at: UInt32(betaOffset)
-        )
-        let currentLine = controller.readerController.textView.currentLineNumber
-        let currentLineState = controller.readerController.selfTestVisibleCurrentLineNumbers
-        let visibleLineNumbers = controller.readerController.selfTestVisibleLineNumbers
-        let regularFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        let blankCount = controller.readerController.textView.activate(atByteOffset: 2)
-
-        var disabledSettings = readerSettings
-        disabledSettings.lineNumbers = false
-        controller.applyReaderSettings(disabledSettings)
-        pumpRunLoop()
-        let geometryOff = controller.selfTestReadingGeometry
-
-        let tolerance: CGFloat = 1
-        let rulerInsideWindow = geometryOn.windowContentFrame
-            .insetBy(dx: -tolerance, dy: -tolerance)
-            .contains(geometryOn.rulerFrame)
-        let rulerInClip = geometryOn.clipFrame.intersection(geometryOn.rulerFrame)
-        let occupiedRulerWidth = rulerInClip.isNull ? 0 : rulerInClip.width
-        let rulerWidthEquation = abs(
-            geometryOn.contentFrame.width
-                - (
-                    geometryOn.clipFrame.width
-                        - occupiedRulerWidth
-                )
-        ) <= tolerance
-        let disabledWidthEquation = abs(
-            geometryOff.contentFrame.width
-                - geometryOff.clipFrame.width
-        ) <= tolerance
-        let disabledWidthGainEquation =
-            abs(geometryOff.clipFrame.width - geometryOn.clipFrame.width) <= tolerance
-            && abs(geometryOff.contentFrame.width
-                - geometryOn.contentFrame.width
-                - occupiedRulerWidth) <= tolerance
-        let legacySettings = ReaderSettings()
-        controller.applyReaderSettings(legacySettings)
-        let legacyFunctionFontName = controller.readerController.selfTestFontName(
-            at: UInt32(alphaOffset)
-        )
-        var changedVisualSettings = legacySettings
-        changedVisualSettings.functionDeclarationFontWeight =
-            Double(NSFont.Weight.regular.rawValue)
-        controller.applyReaderSettings(changedVisualSettings)
-        pumpRunLoop()
-        let changedFunctionFontName = controller.readerController.selfTestFontName(
-            at: UInt32(alphaOffset)
-        )
-        let visualSettingAppliedImmediately =
-            legacyFunctionFontName
-                == NSFont.monospacedSystemFont(
-                    ofSize: legacySettings.fontSize
-                        + legacySettings.functionNameDelta,
-                    weight: NSFont.Weight(rawValue: legacySettings.functionDeclarationFontWeight)
-                ).fontName
-            && changedFunctionFontName
-                == NSFont.monospacedSystemFont(
-                    ofSize: legacySettings.fontSize
-                        + legacySettings.functionNameDelta,
-                    weight: .regular
-                ).fontName
-            && changedFunctionFontName != legacyFunctionFontName
-
-        let originalReaderSettings = readerSettings
-        var commandSettings = legacySettings
-        commandSettings.fontSize = 12
-        commitReaderSettings(commandSettings)
-        showSettings(nil)
-        settingsWindowController?.window?.setFrameOrigin(
-            NSPoint(x: -20_000, y: -20_000)
-        )
-        pumpRunLoop()
-        let viewMenu = NSApplication.shared.mainMenu?.items
-            .compactMap(\.submenu).first { $0.title == "View" }
-        let increaseFontItem = viewMenu?.item(withTitle: "Increase Font Size")
-        let decreaseFontItem = viewMenu?.item(withTitle: "Decrease Font Size")
-        let fontMenuUsesExactKeyEquivalents =
-            increaseFontItem?.keyEquivalent == "+"
-            && increaseFontItem?.keyEquivalentModifierMask == .command
-            && decreaseFontItem?.keyEquivalent == "-"
-            && decreaseFontItem?.keyEquivalentModifierMask == .command
-        increaseReaderFontSize(nil)
-        let firstIncrease = readerSettings.fontSize
-        increaseReaderFontSize(nil)
-        pumpRunLoop()
-        let secondIncrease = readerSettings.fontSize
-        let fontChangesByOnePoint = firstIncrease == 13 && secondIncrease == 14
-        let fileReaderFontUpdatesImmediately =
-            controller.readerController.selfTestFontSize(at: 0) == 14
-        let openSettingsWindowUpdatesImmediately =
-            settingsWindowController?.currentSettings.fontSize == 14
-        let defaultsRoundTripAfterMenuChange =
-            ReaderSettings(defaults: .standard) == readerSettings
-        while readerSettings.fontSize < ReaderSettings.fontSizeRange.upperBound {
-            increaseReaderFontSize(nil)
-        }
-        let upperBoundDisablesIncrease = increaseFontItem.map {
-            readerSettings.fontSize == 24 && !validateMenuItem($0)
-        } ?? false
-        increaseReaderFontSize(nil)
-        let upperBoundClamps = readerSettings.fontSize == 24
-        while readerSettings.fontSize > ReaderSettings.fontSizeRange.lowerBound {
-            decreaseReaderFontSize(nil)
-        }
-        let lowerBoundDisablesDecrease = decreaseFontItem.map {
-            readerSettings.fontSize == 10 && !validateMenuItem($0)
-        } ?? false
-        decreaseReaderFontSize(nil)
-        let lowerBoundClamps = readerSettings.fontSize == 10
-        settingsWindowController?.close()
-        commitReaderSettings(originalReaderSettings)
-
-        ReaderSettingsWindowController.selfTestEnableAccessibility()
-        let settingsController = ReaderSettingsWindowController(
-            settings: legacySettings,
-            exactCoordinator: model.exactCoordinator,
-            onRevoke: { _ in },
-            onChange: { _ in }
-        )
-        settingsController.window?.setFrameOrigin(
-            NSPoint(x: -20_000, y: -20_000)
-        )
-        settingsController.showWindow(nil)
-        pumpRunLoop()
-        _ = settingsController.selfTestPressReaderControl("Advanced typography")
-        pumpRunLoop()
-        let settingsGeometry = settingsController.selfTestVisualControlGeometry
-        settingsController.close()
-        let visualControlsVisible = settingsGeometry.frames.count == 4
-            && settingsGeometry.frames.allSatisfy {
-                $0.width > 0 && $0.height > 0
-                    && settingsGeometry.visibleFrame.contains($0)
-            }
-        let visualControlsDoNotOverlap = settingsGeometry.frames.indices.allSatisfy {
-            index in
-            settingsGeometry.frames.indices.allSatisfy {
-                $0 == index
-                    || !settingsGeometry.frames[index]
-                        .intersects(settingsGeometry.frames[$0])
-            }
-                && settingsGeometry.existingFrames.allSatisfy {
-                    !settingsGeometry.frames[index].intersects($0)
-                }
-        }
-        var checks: [String: Bool] = [
-            "rulerExistsByDefault":
-                geometryOn.hasRuler && geometryOn.rulerThickness > 0,
-            "rulerInsideWindowContent": rulerInsideWindow,
-            "readerWidthEqualsContainerMinusRuler": rulerWidthEquation,
-            "firstGlyphGapIsReadableWithRuler":
-                geometryOn.firstGlyphGap.map { (8...12).contains($0) } ?? false,
-            "firstGlyphGapIsReadableWithoutRuler":
-                geometryOff.firstGlyphGap.map { (8...12).contains($0) } ?? false,
-            "disabledRulerRestoresFullWidth":
-                !geometryOff.hasRuler
-                && geometryOff.rulerThickness == 0
-                && disabledWidthEquation,
-            "disabledRulerExpandsReaderByRulerWidth":
-                disabledWidthGainEquation,
-            "visibleLineNumbersMatchFixture":
-                visibleLineNumbers.contains(1)
-                && visibleLineNumbers.allSatisfy { (1...3).contains($0) },
-            "alphaOccurrenceCountMatches": alphaCount == 3,
-            "switchingToBetaReplacesOccurrences": betaCount == 2,
-            "currentLineIsExclusive":
-                currentLine == 2 && currentLineState == [2],
-            "blankClickClearsOccurrences":
-                blankCount == 0 && controller.readerController.textView.occurrenceCount == 0,
-            "readerVisualSettingAppliedImmediately":
-                visualSettingAppliedImmediately,
-            "fontMenuUsesExactKeyEquivalents":
-                fontMenuUsesExactKeyEquivalents,
-            "fontMenuChangesByOnePoint": fontChangesByOnePoint,
-            "fontMenuUpperBoundDisabledAndClamped":
-                upperBoundDisablesIncrease && upperBoundClamps,
-            "fontMenuLowerBoundDisabledAndClamped":
-                lowerBoundDisablesDecrease && lowerBoundClamps,
-            "fontMenuPersistsUserDefaults": defaultsRoundTripAfterMenuChange,
-            "fontMenuUpdatesFileReaderImmediately":
-                fileReaderFontUpdatesImmediately,
-            "fontMenuUpdatesOpenSettingsImmediately":
-                openSettingsWindowUpdatesImmediately,
-            "readerVisualControlsVisibleWithGeometry":
-                visualControlsVisible,
-            "readerVisualControlsDoNotOverlap":
-                visualControlsDoNotOverlap,
-        ]
-        Self.writeJSON([
-            "step": "regular",
-            "alphaOccurrences": alphaCount,
-            "betaOccurrences": betaCount,
-            "currentLine": currentLine ?? -1,
-            "visibleLineNumbers": visibleLineNumbers,
-            "footprintMB": regularFootprintMB,
-            "idleFootprintMB": readingIdleFootprintMB,
-            "idleFootprintUnderBudget":
-                readingIdleFootprintMB >= 0
-                    && readingIdleFootprintMB < SelfTestBudgets.idleFootprintMB,
-            "rulerWidth": Double(geometryOn.rulerFrame.width),
-            "rulerMinX": Double(geometryOn.rulerFrame.minX),
-            "rulerMaxX": Double(geometryOn.rulerFrame.maxX),
-            "readerWidth": Double(geometryOn.contentFrame.width),
-            "readerMinX": Double(geometryOn.contentFrame.minX),
-            "readerMaxX": Double(geometryOn.contentFrame.maxX),
-            "firstGlyphGapWithRuler": Double(geometryOn.firstGlyphGap ?? -1),
-            "firstGlyphGapWithoutRuler": Double(geometryOff.firstGlyphGap ?? -1),
-            "readerWidthWithoutRuler": Double(geometryOff.contentFrame.width),
-            "containerWidth": Double(geometryOn.scrollFrame.width),
-            "containerMinX": Double(geometryOn.scrollFrame.minX),
-            "containerMaxX": Double(geometryOn.scrollFrame.maxX),
-            "availableContentWidth":
-                Double(
-                    geometryOn.clipFrame.width
-                        - occupiedRulerWidth
-                ),
-            "availableContentMinX":
-                Double(geometryOn.contentFrame.minX),
-            "availableContentMaxX":
-                Double(geometryOn.clipFrame.maxX),
-        ])
-
-        let referenceFixture = root.appendingPathComponent(
-            "target/m6_reference_density.rs"
-        )
-        let referenceProjectFixture = root.appendingPathComponent(
-            "m6_reference_density.rs"
-        )
-        do {
-            try FileManager.default.copyItem(
-                at: referenceFixture,
-                to: referenceProjectFixture
-            )
-        } catch {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "M6 reference scale copy failed: \(error)"
-            )
-        }
-        // Opening the same project now focuses its existing reading session.
-        // The fixture added above needs an explicit index refresh instead.
-        let beforeReferenceRefresh = model.generation
-        controller.refreshProjectIndex(nil)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = self.model.projectState { return true }
-            if !self.model.isRefreshingIndex
-                && self.model.generation > beforeReferenceRefresh
-                && self.model.fileTree != nil
-                && self.model.snapshotPhase == .fullReady
-            {
-                return true
-            }
-            return false
-        }) && model.fileTree != nil
-            && model.snapshotPhase == .fullReady
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "reference fixture project unavailable"
-            )
-        }
-        controller.openFileForSelfTest(regular)
-        guard waitUntil(timeout: 5, condition: {
-            controller.readerController.displayedBytes == regularBytes
-        }) else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "reference reader did not reopen"
-            )
-        }
-        let referenceUsesFixture = root.appendingPathComponent(
-            "a_reference_use.rs"
-        )
-        guard let referenceBytes = try? [UInt8](Data(contentsOf: referenceFixture)),
-              let referenceProjectBytes = try? [UInt8](
-                  Data(contentsOf: referenceProjectFixture)
-              ),
-              let referenceUsesBytes = try? [UInt8](
-                  Data(contentsOf: referenceUsesFixture)
-              )
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "M6 reference scale bytes unavailable"
-            )
-        }
-        guard case let .ready(referenceSession, referenceContext) =
-                model.projectState
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "M6 reference scale session unavailable"
-            )
-        }
-        let regularPathID = referenceSession.manifest.files.first {
-            URL(
-                fileURLWithPath: referenceSession.paths.resolve($0.pathID)
-            ).lastPathComponent == regular.lastPathComponent
-        }?.pathID
-        guard let referenceSymbol = (try? referenceSession.definitions(
-            of: "p0",
-            context: referenceContext
-        ))?.first(where: { $0.0.pathID == regularPathID })?.0
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "regular p0 definition unavailable; files="
-                    + referenceSession.manifest.files.map {
-                        referenceSession.paths.resolve($0.pathID)
-                    }.joined(separator: ",")
-            )
-        }
-        guard let referenceFile = referenceSession.manifest.files.first(where: {
-                  $0.pathID == referenceSymbol.pathID
-              }),
-              let referenceIndex = referenceSession.contentIndexes.first(where: {
-                  $0.key.contentID == referenceFile.contentID
-              })?.value,
-              referenceIndex.symbols.indices.contains(
-                  Int(referenceSymbol.localIndex)
-              )
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: "regular p0 content index unavailable"
-            )
-        }
-        let referenceCandidateNeedle = Data("p0".utf8)
-        var referenceCandidateCount = 0
-        for candidateBytes in [referenceProjectBytes, referenceUsesBytes] {
-            let bytes = Data(candidateBytes)
-            var offset = 0
-            while offset < bytes.count,
-                  let range = bytes.range(
-                      of: referenceCandidateNeedle,
-                      in: offset..<bytes.count
-                  )
-            {
-                referenceCandidateCount += 1
-                offset = range.upperBound
-            }
-        }
-        let referenceDeclarationRange =
-            referenceIndex.symbols[Int(referenceSymbol.localIndex)].nameRange
-        let referenceScaleBaselineFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        var referenceProbe: (
-            verifiedCount: Int,
-            firstBatchMS: Double,
-            totalMS: Double,
-            isTruncated: Bool,
-            error: String?
-        )?
-        let referenceProbeStartedAt = ContinuousClock.now
-        Task { @MainActor in
-            do {
-                let stream = try referenceSession.searchReferences(
-                    ContentSearchQuery(
-                        pattern: "p0",
-                        caseSensitive: true
-                    ),
-                    excludingPathID: referenceSymbol.pathID,
-                    excludingRange: referenceDeclarationRange,
-                    context: referenceContext
-                )
-                var verifiedCount = 0
-                var firstBatchMS: Double?
-                var isTruncated = false
-                for try await batch in stream {
-                    let count = batch.matchesByPath.values.reduce(0) {
-                        $0 + $1.count
-                    }
-                    if firstBatchMS == nil, count > 0 {
-                        firstBatchMS = milliseconds(
-                            since: referenceProbeStartedAt
-                        )
-                    }
-                    verifiedCount += count
-                    isTruncated =
-                        isTruncated || batch.completeness == .truncated
-                }
-                referenceProbe = (
-                    verifiedCount,
-                    firstBatchMS ?? -1,
-                    milliseconds(since: referenceProbeStartedAt),
-                    isTruncated,
-                    nil
-                )
-            } catch {
-                referenceProbe = (
-                    0,
-                    -1,
-                    milliseconds(since: referenceProbeStartedAt),
-                    false,
-                    error.localizedDescription
-                )
-            }
-        }
-        guard waitUntil(timeout: 10, condition: { referenceProbe != nil }),
-              let referenceProbe,
-              referenceProbe.error == nil
-        else {
-            finish(
-                checks: checks,
-                metrics: [:],
-                error: referenceProbe?.error ?? "reference scale probe timed out"
-            )
-        }
-        let referenceResultStartedAt = ContinuousClock.now
-        controller.selfTestReaderRelation(
-            offset: referenceDeclarationRange.lowerBound,
-            direction: .references
-        )
-        let referenceDisclosureReady = waitUntil(timeout: 10, condition: {
-            controller.relationController.selfTestPossibleDisclosureTitle
-                == "Show \(referenceProbe.verifiedCount) possible matches"
-        })
-        let referencePossibleDefaultCollapsed =
-            referenceDisclosureReady
-            && controller.relationController.selfTestVisibleEdgeTitles(
-                inGroup: "References"
-            ).isEmpty
-        let referenceResultVisible =
-            referencePossibleDefaultCollapsed
-            && controller.relationController.selfTestExpandPossibleMatches()
-            && waitUntil(timeout: 10, condition: {
-                controller.relationController.selfTestVisibleEdgeTitles(
-                    inGroup: "References"
-                ).count == referenceProbe.verifiedCount
-            })
-        let referenceResultTotalMS = milliseconds(
-            since: referenceResultStartedAt
-        )
-        let referenceVisibleRowCount = controller.relationController.selfTestVisibleEdgeTitles(inGroup: "References").count
-        let referenceFooter = model.relationTree.root?.children?.first {
-            $0.kind == .truncated
-                && $0.title.hasSuffix("verified references · partial")
-        }?.title
-        let referenceResultVisibleWithGeometry =
-            controller.relationController.selfTestReferenceGroupVisibleWithGeometry
-        let referenceScaleAfterFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        let referenceScaleDeltaFootprintMB =
-            referenceScaleAfterFootprintMB
-                - referenceScaleBaselineFootprintMB
-        let referenceOriginOffset = controller.readerController.currentReadingPosition()?.byteOffset
-        let historyCountBeforeReferenceOpen =
-            model.navigationHistory.records.count
-        let referenceFirstTitle = controller.relationController.selfTestVisibleEdgeTitles(
-            inGroup: "References"
-        ).first
-        let referenceSelected = referenceFirstTitle.map {
-            controller.relationController.selfTestSelectEdge(titled: $0)
-        } == true
-        let referenceOpenedCrossFile = referenceSelected
-            && waitUntil(timeout: 5, condition: {
-                controller.displayedReaderFile?.standardizedFileURL
-                    == referenceUsesFixture.standardizedFileURL
-            })
-        let referenceHistoryRecorded =
-            model.navigationHistory.records.count
-                > historyCountBeforeReferenceOpen
-        if referenceOpenedCrossFile {
-            controller.goBack(nil)
-        }
-        let referenceHistoryBack = referenceOriginOffset.map { origin in
-            waitUntil(timeout: 5, condition: {
-                controller.displayedReaderFile?.standardizedFileURL
-                    == regular.standardizedFileURL
-                    && model.selectedByteOffset == origin
-            })
-        } ?? false
-        checks.merge([
-            "largeReferenceCandidateCountMeasured":
-                referenceCandidateCount == 18_001,
-            "largeReferenceVerifiedCountMeasured":
-                referenceProbe.verifiedCount == 201,
-            "largeReferenceFirstBatchMeasured":
-                referenceProbe.firstBatchMS >= 0
-                    && referenceProbe.firstBatchMS <= referenceProbe.totalMS,
-            "largeReferenceTotalMeasured":
-                referenceProbe.totalMS >= 0,
-            "largeReferenceRowsVisible":
-                referenceResultVisible
-                    && referenceVisibleRowCount == referenceProbe.verifiedCount,
-            "largeReferencePossibleDefaultCollapsed":
-                referencePossibleDefaultCollapsed,
-            "largeReferenceServicePartialHonest":
-                referenceProbe.isTruncated
-                    && referenceFooter
-                        == "\(referenceProbe.verifiedCount) "
-                            + "verified references · partial"
-                    && referenceFooter?.contains("18001") == false,
-            "largeReferenceResultVisibleWithGeometry":
-                referenceResultVisibleWithGeometry,
-            "largeReferenceHistoryRecorded":
-                referenceHistoryRecorded,
-            "largeReferenceHistoryBack":
-                referenceHistoryBack,
-        ]) { _, new in new }
-        Self.writeJSON([
-            "step": "reference-scale",
-            "candidateCount": referenceCandidateCount,
-            "verifiedCount": referenceProbe.verifiedCount,
-            "firstBatchMS": referenceProbe.firstBatchMS,
-            "serviceTotalMS": referenceProbe.totalMS,
-            "resultTotalMS": referenceResultTotalMS,
-            "visibleRowCount": referenceVisibleRowCount,
-            "possibleDefaultCollapsed": referencePossibleDefaultCollapsed,
-            "serviceTruncated": referenceProbe.isTruncated,
-            "footer": referenceFooter ?? "",
-            "historyRecorded": referenceHistoryRecorded,
-            "historyBack": referenceHistoryBack,
-            "baselineFootprintMB": referenceScaleBaselineFootprintMB,
-            "afterFootprintMB": referenceScaleAfterFootprintMB,
-            "deltaFootprintMB": referenceScaleDeltaFootprintMB,
-            "footprintUnderBudget":
-                referenceScaleBaselineFootprintMB >= 0
-                    && referenceScaleAfterFootprintMB >= 0
-                    && referenceScaleDeltaFootprintMB
-                        < SelfTestBudgets.largeReferenceDeltaFootprintMB,
-        ])
-
-        controller.applyReaderSettings(readerSettings)
-        let huge = root.appendingPathComponent("target/huge.rs")
-        guard let hugeBytes = try? [UInt8](Data(contentsOf: huge)),
-              let needleOffset = Data(hugeBytes).range(
-                  of: Data("needle".utf8)
-              )?.lowerBound
-        else {
-            finish(checks: checks, metrics: [:], error: "huge fixture unavailable")
-        }
-        let hugeOpenedAt = ContinuousClock.now
-        controller.openFileForSelfTest(huge)
-        guard waitUntil(timeout: 10, condition: {
-            controller.readerController.displayedBytes?.count == hugeBytes.count
-        }) else {
-            finish(checks: checks, metrics: [:], error: "huge reader did not open")
-        }
-        pumpRunLoop()
-        let hugeFirstVisibleMS = milliseconds(since: hugeOpenedAt)
-        let hugeBaselineFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        guard waitUntil(timeout: 30, condition: {
-            controller.readerController.textView.identifierPreparationState == .ready
-        }) else {
-            finish(checks: checks, metrics: [:], error: "huge identifier preparation did not finish")
-        }
-        let hugeOccurrenceCount = controller.readerController.selfTestActivate(
-            at: UInt32(needleOffset)
-        )
-        let styledFragments = controller.readerController.textView.renderingCoordinator.styledFragmentCount
-        let hugeVisibleLines = controller.readerController.selfTestVisibleLineNumbers.count
-        let hugeFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        } ?? -1
-        let hugeIncrementalFootprintMB =
-            hugeFootprintMB - hugeBaselineFootprintMB
-        let hugeLineCount = 100_000
-        let expectedHugeOccurrences = 200
-        checks.merge([
-            "hugeOccurrenceCountMatches":
-                hugeOccurrenceCount == expectedHugeOccurrences,
-            "styledFragmentsTrackViewport":
-                styledFragments > 0
-                && styledFragments < SelfTestBudgets.hugeStyledFragments,
-            "rulerLinesTrackViewport":
-                hugeVisibleLines > 0
-                && hugeVisibleLines < SelfTestBudgets.hugeStyledFragments,
-            "styledFragmentsDoNotTrackFile":
-                styledFragments * 100 < hugeLineCount,
-        ]) { _, new in new }
-        // phys_footprint is a process-wide net metric. TextKit rendering-cache
-        // reclamation can dominate this interval, so it cannot gate S7 cost.
-        // The >100 MB absolute baseline predates S7 and is an M7 candidate.
-        var metrics = [
-            "idleFootprintMB": readingIdleFootprintMB,
-            "regularFootprintMB": regularFootprintMB,
-            "referenceCandidateCount": Double(referenceCandidateCount),
-            "referenceVerifiedCount": Double(referenceProbe.verifiedCount),
-            "referenceFirstBatchMS": referenceProbe.firstBatchMS,
-            "referenceServiceTotalMS": referenceProbe.totalMS,
-            "referenceResultTotalMS": referenceResultTotalMS,
-            "referenceVisibleRowCount": Double(referenceVisibleRowCount),
-            "referenceScaleBaselineFootprintMB":
-                referenceScaleBaselineFootprintMB,
-            "referenceScaleAfterFootprintMB":
-                referenceScaleAfterFootprintMB,
-            "referenceScaleDeltaFootprintMB":
-                referenceScaleDeltaFootprintMB,
-            "hugeBaselineFootprintMB": hugeBaselineFootprintMB,
-            "hugeAfterFootprintMB": hugeFootprintMB,
-            "hugeDeltaFootprintMB": hugeIncrementalFootprintMB,
-            "hugeLineCount": Double(hugeLineCount),
-            "hugeOccurrenceCount": Double(hugeOccurrenceCount),
-            "styledFragmentCount": Double(styledFragments),
-            "visibleLineCount": Double(hugeVisibleLines),
-            "firstVisibleMS": hugeFirstVisibleMS,
-        ]
-        Self.writeJSON([
-            "step": "huge",
-            "totalLines": hugeLineCount,
-            "occurrences": hugeOccurrenceCount,
-            "styledFragments": styledFragments,
-            "visibleLines": hugeVisibleLines,
-            "firstVisibleMS": hugeFirstVisibleMS,
-            "baselineFootprintMB": hugeBaselineFootprintMB,
-            "afterFootprintMB": hugeFootprintMB,
-            "deltaFootprintMB": hugeIncrementalFootprintMB,
-            // Keep the established keys for downstream readers.
-            "incrementalFootprintMB": hugeIncrementalFootprintMB,
-            "footprintMB": hugeFootprintMB,
-            "memoryAssessment":
-                "metric-only: TextKit cache reclamation makes the S7 delta "
-                + "non-attributable; >100 MB absolute baseline predates S7 "
-                + "and is an M7 candidate after attributable measurement",
-        ])
-
-        controller.openFileForSelfTest(referenceFixture)
-        guard waitUntil(timeout: 30, condition: {
-            controller.readerController.displayedBytes?.count == referenceBytes.count
-                && controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount > 0
-        }) else {
-            finish(
-                checks: checks,
-                metrics: metrics,
-                error: "M6 reference styling did not render"
-            )
-        }
-        pumpRunLoop()
-        let referenceRuns = controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount
-        let referenceFragments =
-            controller.readerController.textView.renderingCoordinator.referenceStyledFragmentCount
-        let referenceScanned = controller.readerController.textView.renderingCoordinator.referenceScannedCount
-
-        var syntaxOffSettings = readerSettings
-        syntaxOffSettings.syntaxFormatting = false
-        controller.applyReaderSettings(syntaxOffSettings)
-        pumpRunLoop()
-        let referenceRunsWhenOff =
-            controller.readerController.textView.renderingCoordinator.referenceAttributeRunCount
-        let referenceFragmentsWhenOff =
-            controller.readerController.textView.renderingCoordinator.referenceStyledFragmentCount
-        checks.merge([
-            "referenceRunsTrackViewport":
-                referenceRuns > 0 && referenceRuns < 350,
-            "referenceFragmentsTrackViewport":
-                referenceFragments > 0 && referenceFragments < 350,
-            "referenceRunsDoNotTrackFile":
-                referenceRuns * 100 < 35_000,
-            // 工作量门：输出计数会被 fragment 交集过滤，即使 viewport 门控失效
-            // 也仍是 51。必须另测"实际扫描到多少候选"才能抓住门控回退。
-            "referenceLookupIsViewportGated":
-                referenceScanned > 0 && referenceScanned * 50 < 35_000,
-            "syntaxFormattingOffSuppressesReferenceRuns":
-                referenceRunsWhenOff == 0
-                    && referenceFragmentsWhenOff == 0,
-        ]) { _, new in new }
-        metrics["referenceAttributeRunCount"] = Double(referenceRuns)
-        metrics["referenceStyledFragmentCount"] = Double(referenceFragments)
-        metrics["referenceScannedCount"] = Double(referenceScanned)
-        Self.writeJSON([
-            "step": "references",
-            "totalReferences": 35_000,
-            "referenceAttributeRuns": referenceRuns,
-            "referenceStyledFragments": referenceFragments,
-            "referenceScannedCount": referenceScanned,
-            "referenceAttributeRunsWhenOff": referenceRunsWhenOff,
-            "referenceStyledFragmentsWhenOff": referenceFragmentsWhenOff,
-        ])
-        controller.selfTestNavigate(to: regular, byteOffset: UInt32(alphaOffset))
-        pumpRunLoop()
-        let primarySelectionRange = controller.readerController.textView.primarySelectionRange
-        let explicitOutlineRow = controller.sidebarController.selfTestSelectedOutlineRow
-        controller.readerController.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
-        pumpRunLoop()
-        let programmaticFollowIsBlocked = explicitOutlineRow >= 0
-            && controller.sidebarController.selfTestSelectedOutlineRow == explicitOutlineRow
-        controller.readerController.selfTestPostLiveScroll()
-        pumpRunLoop()
-        controller.readerController.selfTestEmitOutlineFollow(at: UInt32(betaOffset))
-        pumpRunLoop()
-        checks.merge([
-            "navigationSetsNativePrimarySelection":
-                primarySelectionRange?.length == "alpha".utf16.count,
-            "programmaticNavigationBlocksViewportFollow":
-                programmaticFollowIsBlocked,
-            "didLiveScrollResumesViewportFollow":
-                controller.sidebarController.selfTestSelectedOutlineRow >= 0
-                && controller.sidebarController.selfTestSelectedOutlineRow != explicitOutlineRow,
-        ]) { _, new in new }
-        finish(checks: checks, metrics: metrics)
-    }
-
-    private static func tabGeometryChecks(
-        _ geometry: (
-            stripFrame: NSRect,
-            headerFrame: NSRect,
-            controlFrame: NSRect,
-            scopeFrame: NSRect,
-            readerFrame: NSRect,
-            containerFrame: NSRect,
-            contentFrame: NSRect,
-            stripHidden: Bool,
-            scopeHidden: Bool,
-            stripHiddenOrHasHiddenAncestor: Bool
-        ),
-        prefix: String,
-        expectsVisibleStrip: Bool
-    ) -> [String: Bool] {
-        let tolerance: CGFloat = 1
-        let contentBounds = geometry.contentFrame.insetBy(
-            dx: -tolerance,
-            dy: -tolerance
-        )
-        if expectsVisibleStrip {
-            return [
-                "\(prefix)StripVisible":
-                    !geometry.stripHidden
-                    && !geometry.stripHiddenOrHasHiddenAncestor
-                    && geometry.stripFrame.width > 0
-                    && geometry.stripFrame.height > 0,
-                "\(prefix)StripInsideWindowContent":
-                    contentBounds.contains(geometry.stripFrame),
-                "\(prefix)StripInsideHeader":
-                    geometry.headerFrame.insetBy(
-                        dx: -tolerance,
-                        dy: -tolerance
-                    ).contains(geometry.stripFrame),
-                "\(prefix)StripSharesReadingHeightRow":
-                    abs(geometry.stripFrame.midY - geometry.controlFrame.midY)
-                        <= tolerance,
-                "\(prefix)StripStopsBeforeReadingHeight":
-                    geometry.stripFrame.maxX
-                        <= geometry.controlFrame.minX - 10 + tolerance,
-                "\(prefix)ReadingHeightRightAligned":
-                    abs(
-                        geometry.controlFrame.maxX
-                            - (geometry.headerFrame.maxX - 13)
-                    ) <= tolerance,
-                "\(prefix)ReaderFillsContainerHeight":
-                    abs(
-                        geometry.readerFrame.height
-                            - geometry.containerFrame.height
-                    ) <= tolerance,
-                "\(prefix)ReaderFillsContainerWidth":
-                    abs(
-                        geometry.readerFrame.width
-                            - geometry.containerFrame.width
-                    ) <= tolerance,
-            ]
-        }
+    private func tabGeometryJSON(_ controller: MainWindowController) -> [String: Double] {
+        let geometry = controller.readerController.selfTestTabGeometry
+        let content = controller.selfTestContentFrame
         return [
-            "\(prefix)StripHidden":
-                geometry.stripHidden
-                && geometry.stripHiddenOrHasHiddenAncestor,
-            "\(prefix)ReaderRestoresFullHeight":
-                abs(
-                    geometry.readerFrame.height
-                        - geometry.containerFrame.height
-                ) <= tolerance,
-            "\(prefix)ReaderRestoresFullWidth":
-                abs(
-                    geometry.readerFrame.width
-                        - geometry.containerFrame.width
-                ) <= tolerance,
-            "\(prefix)ReaderRestoresContainerTop":
-                abs(
-                    geometry.readerFrame.maxY
-                        - geometry.containerFrame.maxY
-                ) <= tolerance,
-            "\(prefix)ReaderRestoresContainerBottom":
-                abs(
-                    geometry.readerFrame.minY
-                        - geometry.containerFrame.minY
-                ) <= tolerance,
-        ]
-    }
-
-    private static func tabGeometryJSON(
-        _ geometry: (
-            stripFrame: NSRect,
-            headerFrame: NSRect,
-            controlFrame: NSRect,
-            scopeFrame: NSRect,
-            readerFrame: NSRect,
-            containerFrame: NSRect,
-            contentFrame: NSRect,
-            stripHidden: Bool,
-            scopeHidden: Bool,
-            stripHiddenOrHasHiddenAncestor: Bool
-        )
-    ) -> [String: Double] {
-        [
             "stripMinY": geometry.stripFrame.minY,
             "stripMaxY": geometry.stripFrame.maxY,
             "stripWidth": geometry.stripFrame.width,
@@ -1355,43 +244,555 @@ extension AppDelegate {
             "readerHeight": geometry.readerFrame.height,
             "containerWidth": geometry.containerFrame.width,
             "containerHeight": geometry.containerFrame.height,
-            "contentWidth": geometry.contentFrame.width,
-            "contentHeight": geometry.contentFrame.height,
+            "contentWidth": content.width,
+            "contentHeight": content.height,
         ]
     }
 
-    private static func finishTabsSelfTest(
-        checks: [String: Bool],
-        geometry: [String: Double],
-        error: String?
-    ) -> Never {
-        let passed = error == nil
-            && !checks.isEmpty
-            && checks.values.allSatisfy { $0 }
-        var summary: [String: Any] = checks
-        summary["step"] = "summary"
-        summary["geometry"] = geometry
-        summary["passed"] = passed
-        if let error { summary["error"] = error }
-        writeJSON(summary)
-        exitSelfTest(channel: "tabs", status: passed ? 0 : 1)
+    func runSearchSelfTest() -> Never {
+        let root = selfTestTemporaryURL("CodeInsightSearchSelfTest")
+        func finish(error: String? = nil) -> Never {
+            try? FileManager.default.removeItem(at: root)
+            let state = windowController?.searchPanel?.selfTestOutlineState
+            let checks = [
+                "matchRowsCappedAt2000": state?.matchRows == 2_000,
+                "statusContainsTrueTotal": state?.status.contains(
+                    localizedFormat("panel.search.matches", Int64(2_001))
+                ) == true,
+                "truncationRowExists": state?.truncationRows == 1,
+                "truncationRowVisible": state?.truncationVisible == true,
+            ]
+            Self.writeJSON([
+                "checks": checks,
+                "error": orNull(error),
+                "groupRows": orNull(state?.groupRows),
+                "matchRows": orNull(state?.matchRows),
+                "searching": orNull(state?.searching),
+                "selfTest": "search",
+                "status": orNull(state?.status),
+                "totalRows": orNull(state?.totalRows),
+                "truncationRows": orNull(state?.truncationRows),
+                "truncationDiagnostic": orNull(state?.truncationDiagnostic),
+            ])
+            Self.exitSelfTest(
+                channel: "search",
+                status: error == nil && !checks.values.contains(false) ? 0 : 1
+            )
+        }
+        do {
+            try writeSearchSelfTestFixture(to: root)
+        } catch {
+            finish(error: error.localizedDescription)
+        }
+        launch(offscreen: true)
+        guard let controller = windowController else { finish(error: "window unavailable") }
+        controller.selfTestUseLargeWindow()
+        pumpRunLoop()
+        guard controller.selfTestOpenProject(root) else { finish(error: "fixture indexing failed") }
+        controller.showProjectSearch()
+        controller.searchPanel?.selfTestSetQuery("zzqqmarker")
+        guard waitUntil(timeout: 30, condition: {
+            guard let state = controller.searchPanel?.selfTestOutlineState else { return false }
+            return !state.searching
+                && state.status.contains(localizedFormat("panel.search.matches", Int64(2_001)))
+        }) else { finish(error: "search did not finish") }
+        controller.searchPanel?.selfTestRevealTruncationRow()
+        pumpRunLoop()
+        finish()
     }
 
-    private static func finishReadingSelfTest(
-        checks: [String: Bool],
-        metrics: [String: Double],
-        error: String?
-    ) -> Never {
-        let passed = error == nil
-            && !checks.isEmpty
-            && checks.values.allSatisfy { $0 }
-        var summary: [String: Any] = checks
-        summary["step"] = "summary"
-        summary["metrics"] = metrics
-        summary["passed"] = passed
-        if let error { summary["error"] = error }
-        writeJSON(summary)
-        exitSelfTest(channel: "reading", status: passed ? 0 : 1)
+    func runReadingSelfTest() -> Never {
+        let check = SelfTestChecks()
+        var metrics: [String: Double] = [:]
+        let root = selfTestTemporaryURL("CodeInsightReadingFixture")
+        func finish(error: String? = nil) -> Never {
+            try? FileManager.default.removeItem(at: root)
+            Self.summarizeSelfTest("reading", check, ["metrics": metrics], error: error)
+        }
+        do {
+            try writeReadingSelfTestFixture(to: root)
+        } catch {
+            finish(error: error.localizedDescription)
+        }
+        launch(offscreen: true, measuresIdleFootprint: true)
+        guard let controller = windowController else { finish(error: "window unavailable") }
+        let reader = controller.readerController
+        let textView = reader.textView
+        // The design's 100 MB budget is for an idle app, before a project
+        // or the enlarged reading viewport is loaded. Report loaded memory
+        // separately instead of comparing it with the idle budget.
+        let idleFootprintMB = physicalFootprintMB()
+        controller.selfTestUseLargeWindow()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.window?.displayIfNeeded()
+        guard controller.selfTestOpenProject(root, timeout: 10) else {
+            finish(error: "fixture project unavailable")
+        }
+
+        /// How long `file` took to show, or nil when it did not.
+        func open(_ file: URL, timeout: TimeInterval = 5) -> Double? {
+            guard let bytes = try? [UInt8](Data(contentsOf: file)) else { return nil }
+            let openedAt = ContinuousClock.now
+            controller.openFileForSelfTest(file)
+            guard waitUntil(timeout: timeout, condition: { reader.displayedBytes == bytes }) else {
+                return nil
+            }
+            pumpRunLoop()
+            return milliseconds(since: openedAt)
+        }
+        func identifiersAreReady(timeout: TimeInterval) -> Bool {
+            waitUntil(timeout: timeout) { textView.identifierPreparationState == .ready }
+        }
+        let regular = root.appendingPathComponent("regular.rs")
+        guard let alpha = selfTestOffset(of: "alpha", in: regular),
+              let beta = selfTestOffset(of: "beta", in: regular)
+        else { finish(error: "regular fixture unavailable") }
+        guard open(regular) != nil else { finish(error: "regular reader did not open") }
+        let withRuler = reader.selfTestReadingGeometry
+        guard identifiersAreReady(timeout: 10) else {
+            finish(error: "regular identifier preparation did not finish")
+        }
+        let alphaCount = reader.selfTestActivate(at: alpha)
+        check("alphaOccurrenceCountMatches", alphaCount == 3)
+        let betaCount = reader.selfTestActivate(at: beta)
+        check("switchingToBetaReplacesOccurrences", betaCount == 2)
+        let currentLine = textView.currentLineNumber
+        check(
+            "currentLineIsExclusive",
+            currentLine == 2 && reader.selfTestVisibleCurrentLineNumbers == [2]
+        )
+        let visibleLineNumbers = reader.selfTestVisibleLineNumbers
+        check(
+            "visibleLineNumbersMatchFixture",
+            visibleLineNumbers.contains(1) && visibleLineNumbers.allSatisfy { (1...3).contains($0) }
+        )
+        let regularFootprintMB = physicalFootprintMB()
+        let blankCount = textView.activate(atByteOffset: 2)
+        check("blankClickClearsOccurrences", blankCount == 0 && textView.occurrenceCount == 0)
+
+        var withoutLineNumbers = readerSettings
+        withoutLineNumbers.lineNumbers = false
+        controller.applyReaderSettings(withoutLineNumbers)
+        pumpRunLoop()
+        let withoutRuler = reader.selfTestReadingGeometry
+        func near(_ first: CGFloat, _ second: CGFloat) -> Bool { abs(first - second) <= 1 }
+        func isReadable(_ gap: CGFloat?) -> Bool { gap.map { (8...12).contains($0) } ?? false }
+        let rulerInClip = withRuler.clipFrame.intersection(withRuler.rulerFrame)
+        let rulerWidth = rulerInClip.isNull ? 0 : rulerInClip.width
+        let availableWidth = withRuler.clipFrame.width - rulerWidth
+        check("rulerExistsByDefault", withRuler.hasRuler && withRuler.rulerThickness > 0)
+        check(
+            "rulerInsideWindowContent",
+            controller.selfTestContentFrame.insetBy(dx: -1, dy: -1).contains(withRuler.rulerFrame)
+        )
+        check("readerWidthEqualsContainerMinusRuler", near(withRuler.contentFrame.width, availableWidth))
+        check("firstGlyphGapIsReadableWithRuler", isReadable(withRuler.firstGlyphGap))
+        check("firstGlyphGapIsReadableWithoutRuler", isReadable(withoutRuler.firstGlyphGap))
+        check(
+            "disabledRulerRestoresFullWidth",
+            !withoutRuler.hasRuler && withoutRuler.rulerThickness == 0
+                && near(withoutRuler.contentFrame.width, withoutRuler.clipFrame.width)
+        )
+        check(
+            "disabledRulerExpandsReaderByRulerWidth",
+            near(withoutRuler.clipFrame.width, withRuler.clipFrame.width)
+                && near(withoutRuler.contentFrame.width - withRuler.contentFrame.width, rulerWidth)
+        )
+        checkReaderSettings(functionOffset: alpha, check)
+        Self.writeJSON([
+            "step": "regular",
+            "alphaOccurrences": alphaCount,
+            "betaOccurrences": betaCount,
+            "currentLine": currentLine ?? -1,
+            "visibleLineNumbers": visibleLineNumbers,
+            "footprintMB": regularFootprintMB,
+            "idleFootprintMB": idleFootprintMB,
+            "idleFootprintUnderBudget":
+                idleFootprintMB >= 0 && idleFootprintMB < SelfTestBudgets.idleFootprintMB,
+            "rulerWidth": withRuler.rulerFrame.width,
+            "rulerMinX": withRuler.rulerFrame.minX,
+            "rulerMaxX": withRuler.rulerFrame.maxX,
+            "readerWidth": withRuler.contentFrame.width,
+            "readerMinX": withRuler.contentFrame.minX,
+            "readerMaxX": withRuler.contentFrame.maxX,
+            "firstGlyphGapWithRuler": withRuler.firstGlyphGap ?? -1,
+            "firstGlyphGapWithoutRuler": withoutRuler.firstGlyphGap ?? -1,
+            "readerWidthWithoutRuler": withoutRuler.contentFrame.width,
+            "containerWidth": withRuler.scrollFrame.width,
+            "containerMinX": withRuler.scrollFrame.minX,
+            "containerMaxX": withRuler.scrollFrame.maxX,
+            "availableContentWidth": availableWidth,
+            "availableContentMinX": withRuler.contentFrame.minX,
+            "availableContentMaxX": withRuler.clipFrame.maxX,
+        ])
+        metrics["idleFootprintMB"] = idleFootprintMB
+        metrics["regularFootprintMB"] = regularFootprintMB
+
+        let referenceFixture = root.appendingPathComponent("target/m6_reference_density.rs")
+        let referenceCopy = root.appendingPathComponent("m6_reference_density.rs")
+        do {
+            try FileManager.default.copyItem(at: referenceFixture, to: referenceCopy)
+        } catch {
+            finish(error: "M6 reference scale copy failed: \(error)")
+        }
+        // Opening the same project now focuses its existing reading session.
+        // The fixture added above needs an explicit index refresh instead.
+        let generation = model.generation
+        controller.refreshProjectIndex(nil)
+        guard waitUntil(timeout: 30, condition: {
+            !model.isRefreshingIndex && model.generation > generation
+                && model.fileTree != nil && model.snapshotPhase == .fullReady
+        }) else { finish(error: "reference fixture project unavailable") }
+        guard open(regular) != nil else { finish(error: "reference reader did not reopen") }
+        let referenceScale = checkReferenceScale(controller, regular: regular, check) {
+            finish(error: $0)
+        }
+        metrics.merge(referenceScale) { _, new in new }
+
+        controller.applyReaderSettings(readerSettings)
+        let huge = root.appendingPathComponent("target/huge.rs")
+        guard let needle = selfTestOffset(of: "needle", in: huge) else {
+            finish(error: "huge fixture unavailable")
+        }
+        guard let hugeFirstVisibleMS = open(huge, timeout: 10) else {
+            finish(error: "huge reader did not open")
+        }
+        let rendering = textView.renderingCoordinator
+        let hugeBaselineFootprintMB = physicalFootprintMB()
+        guard identifiersAreReady(timeout: 30) else {
+            finish(error: "huge identifier preparation did not finish")
+        }
+        let hugeOccurrences = reader.selfTestActivate(at: needle)
+        let styledFragments = rendering.styledFragmentCount
+        let hugeVisibleLines = reader.selfTestVisibleLineNumbers.count
+        let hugeFootprintMB = physicalFootprintMB()
+        let hugeDeltaFootprintMB = hugeFootprintMB - hugeBaselineFootprintMB
+        let hugeLineCount = 100_000
+        let viewportFragments = 1 ..< SelfTestBudgets.hugeStyledFragments
+        check("hugeOccurrenceCountMatches", hugeOccurrences == 200)
+        check("styledFragmentsTrackViewport", viewportFragments.contains(styledFragments))
+        check("rulerLinesTrackViewport", viewportFragments.contains(hugeVisibleLines))
+        check("styledFragmentsDoNotTrackFile", styledFragments * 100 < hugeLineCount)
+        // phys_footprint is a process-wide net metric. TextKit rendering-cache
+        // reclamation can dominate this interval, so it cannot gate S7 cost.
+        // The >100 MB absolute baseline predates S7 and is an M7 candidate.
+        metrics.merge([
+            "hugeBaselineFootprintMB": hugeBaselineFootprintMB,
+            "hugeAfterFootprintMB": hugeFootprintMB,
+            "hugeDeltaFootprintMB": hugeDeltaFootprintMB,
+            "hugeLineCount": Double(hugeLineCount),
+            "hugeOccurrenceCount": Double(hugeOccurrences),
+            "styledFragmentCount": Double(styledFragments),
+            "visibleLineCount": Double(hugeVisibleLines),
+            "firstVisibleMS": hugeFirstVisibleMS,
+        ]) { _, new in new }
+        Self.writeJSON([
+            "step": "huge",
+            "totalLines": hugeLineCount,
+            "occurrences": hugeOccurrences,
+            "styledFragments": styledFragments,
+            "visibleLines": hugeVisibleLines,
+            "firstVisibleMS": hugeFirstVisibleMS,
+            "baselineFootprintMB": hugeBaselineFootprintMB,
+            "afterFootprintMB": hugeFootprintMB,
+            "deltaFootprintMB": hugeDeltaFootprintMB,
+            // Keep the established keys for downstream readers.
+            "incrementalFootprintMB": hugeDeltaFootprintMB,
+            "footprintMB": hugeFootprintMB,
+            "memoryAssessment":
+                "metric-only: TextKit cache reclamation makes the S7 delta "
+                + "non-attributable; >100 MB absolute baseline predates S7 "
+                + "and is an M7 candidate after attributable measurement",
+        ])
+
+        guard open(referenceFixture, timeout: 30) != nil,
+              waitUntil(timeout: 30, condition: { rendering.referenceAttributeRunCount > 0 })
+        else { finish(error: "M6 reference styling did not render") }
+        pumpRunLoop()
+        let runs = rendering.referenceAttributeRunCount
+        let fragments = rendering.referenceStyledFragmentCount
+        let scanned = rendering.referenceScannedCount
+        var withoutSyntax = readerSettings
+        withoutSyntax.syntaxFormatting = false
+        controller.applyReaderSettings(withoutSyntax)
+        pumpRunLoop()
+        let runsWhenOff = rendering.referenceAttributeRunCount
+        let fragmentsWhenOff = rendering.referenceStyledFragmentCount
+        check("referenceRunsTrackViewport", (1 ..< 350).contains(runs))
+        check("referenceFragmentsTrackViewport", (1 ..< 350).contains(fragments))
+        check("referenceRunsDoNotTrackFile", runs * 100 < 35_000)
+        // 工作量门：输出计数会被 fragment 交集过滤，即使 viewport 门控失效
+        // 也仍是 51。必须另测"实际扫描到多少候选"才能抓住门控回退。
+        check("referenceLookupIsViewportGated", scanned > 0 && scanned * 50 < 35_000)
+        check(
+            "syntaxFormattingOffSuppressesReferenceRuns", runsWhenOff == 0 && fragmentsWhenOff == 0
+        )
+        metrics["referenceAttributeRunCount"] = Double(runs)
+        metrics["referenceStyledFragmentCount"] = Double(fragments)
+        metrics["referenceScannedCount"] = Double(scanned)
+        Self.writeJSON([
+            "step": "references",
+            "totalReferences": 35_000,
+            "referenceAttributeRuns": runs,
+            "referenceStyledFragments": fragments,
+            "referenceScannedCount": scanned,
+            "referenceAttributeRunsWhenOff": runsWhenOff,
+            "referenceStyledFragmentsWhenOff": fragmentsWhenOff,
+        ])
+
+        controller.selfTestNavigate(to: regular, byteOffset: alpha)
+        pumpRunLoop()
+        check(
+            "navigationSetsNativePrimarySelection",
+            textView.primarySelectionRange?.length == "alpha".utf16.count
+        )
+        let sidebar = controller.sidebarController
+        let explicitRow = sidebar.selfTestSelectedOutlineRow
+        reader.selfTestEmitOutlineFollow(at: beta)
+        pumpRunLoop()
+        check(
+            "programmaticNavigationBlocksViewportFollow",
+            explicitRow >= 0 && sidebar.selfTestSelectedOutlineRow == explicitRow
+        )
+        reader.selfTestPostLiveScroll()
+        pumpRunLoop()
+        reader.selfTestEmitOutlineFollow(at: beta)
+        pumpRunLoop()
+        check(
+            "didLiveScrollResumesViewportFollow",
+            sidebar.selfTestSelectedOutlineRow >= 0
+                && sidebar.selfTestSelectedOutlineRow != explicitRow
+        )
+        finish()
+    }
+
+    /// Font weight, the font size menu and the settings window.
+    private func checkReaderSettings(functionOffset: UInt32, _ check: SelfTestChecks) {
+        guard let controller = windowController else { return }
+        let reader = controller.readerController
+        let defaults = ReaderSettings()
+        func functionFont(_ weight: NSFont.Weight) -> String {
+            NSFont.monospacedSystemFont(
+                ofSize: defaults.fontSize + defaults.functionNameDelta, weight: weight
+            ).fontName
+        }
+        controller.applyReaderSettings(defaults)
+        let defaultFont = reader.selfTestFontName(at: functionOffset)
+        var regularWeight = defaults
+        regularWeight.functionDeclarationFontWeight = Double(NSFont.Weight.regular.rawValue)
+        controller.applyReaderSettings(regularWeight)
+        pumpRunLoop()
+        let changedFont = reader.selfTestFontName(at: functionOffset)
+        check(
+            "readerVisualSettingAppliedImmediately",
+            defaultFont
+                == functionFont(NSFont.Weight(rawValue: defaults.functionDeclarationFontWeight))
+                && changedFont == functionFont(.regular)
+                && changedFont != defaultFont
+        )
+
+        let originalSettings = readerSettings
+        var twelvePoints = defaults
+        twelvePoints.fontSize = 12
+        commitReaderSettings(twelvePoints)
+        showSettings(nil)
+        let offscreen = NSPoint(x: -20_000, y: -20_000)
+        settingsWindowController?.window?.setFrameOrigin(offscreen)
+        pumpRunLoop()
+        let increase = selfTestMenuItem("View ▸ Increase Font Size")
+        let decrease = selfTestMenuItem("View ▸ Decrease Font Size")
+        check(
+            "fontMenuUsesExactKeyEquivalents",
+            increase?.selfTestHas("+", .command) == true
+                && decrease?.selfTestHas("-", .command) == true
+        )
+        increaseReaderFontSize(nil)
+        let firstIncrease = readerSettings.fontSize
+        increaseReaderFontSize(nil)
+        pumpRunLoop()
+        check("fontMenuChangesByOnePoint", firstIncrease == 13 && readerSettings.fontSize == 14)
+        check("fontMenuUpdatesFileReaderImmediately", reader.selfTestFontSize(at: 0) == 14)
+        check(
+            "fontMenuUpdatesOpenSettingsImmediately",
+            settingsWindowController?.currentSettings.fontSize == 14
+        )
+        check("fontMenuPersistsUserDefaults", ReaderSettings(defaults: .standard) == readerSettings)
+        func stops(at bound: Double, _ item: NSMenuItem?, _ change: (Any?) -> Void) -> Bool {
+            for _ in 0 ..< 20 { change(nil) }
+            return readerSettings.fontSize == bound && item.map { !validateMenuItem($0) } ?? false
+        }
+        check("fontMenuUpperBoundDisabledAndClamped", stops(at: 24, increase, increaseReaderFontSize))
+        check("fontMenuLowerBoundDisabledAndClamped", stops(at: 10, decrease, decreaseReaderFontSize))
+        settingsWindowController?.close()
+        commitReaderSettings(originalSettings)
+
+        ReaderSettingsWindowController.selfTestEnableAccessibility()
+        let settings = ReaderSettingsWindowController(
+            settings: defaults,
+            exactCoordinator: model.exactCoordinator,
+            onRevoke: { _ in },
+            onChange: { _ in }
+        )
+        settings.window?.setFrameOrigin(offscreen)
+        settings.showWindow(nil)
+        pumpRunLoop()
+        _ = settings.selfTestPressReaderControl("Advanced typography")
+        pumpRunLoop()
+        let geometry = settings.selfTestVisualControlGeometry
+        settings.close()
+        check(
+            "readerVisualControlsVisibleWithGeometry",
+            geometry.frames.count == 4 && geometry.frames.allSatisfy {
+                $0.width > 0 && $0.height > 0 && geometry.visibleFrame.contains($0)
+            }
+        )
+        check("readerVisualControlsDoNotOverlap", geometry.frames.indices.allSatisfy { index in
+            (geometry.frames[..<index] + geometry.existingFrames).allSatisfy {
+                !geometry.frames[index].intersects($0)
+            }
+        })
+    }
+
+    /// Finds the references of `p0` in a file that has thousands of them,
+    /// first through the engine and then in the relations panel.
+    private func checkReferenceScale(
+        _ controller: MainWindowController,
+        regular: URL,
+        _ check: SelfTestChecks,
+        fail: (String) -> Never
+    ) -> [String: Double] {
+        let root = regular.deletingLastPathComponent()
+        let uses = root.appendingPathComponent("a_reference_use.rs")
+        let texts = [root.appendingPathComponent("m6_reference_density.rs"), uses].compactMap {
+            try? String(contentsOf: $0, encoding: .utf8)
+        }
+        guard texts.count == 2 else { fail("M6 reference scale bytes unavailable") }
+        let candidateCount = texts.reduce(0) { $0 + $1.components(separatedBy: "p0").count - 1 }
+        guard case let .ready(session, context) = model.projectState else {
+            fail("M6 reference scale session unavailable")
+        }
+        let files = session.manifest.files
+        guard let file = files.first(where: {
+            (session.paths.resolve($0.pathID) as NSString).lastPathComponent
+                == regular.lastPathComponent
+        }), let symbol = (try? session.definitions(of: "p0", context: context))?
+            .first(where: { $0.0.pathID == file.pathID })?.0
+        else {
+            fail(
+                "regular p0 definition unavailable; files="
+                    + files.map { session.paths.resolve($0.pathID) }.joined(separator: ",")
+            )
+        }
+        guard let declaration = session.contentIndexes
+            .first(where: { $0.key.contentID == file.contentID })?.value
+            .facet(symbol.localIndex)?.nameRange
+        else { fail("regular p0 content index unavailable") }
+
+        let baselineFootprintMB = physicalFootprintMB()
+        var firstBatchMS: Double?
+        var serviceTotalMS: Double?
+        var verifiedCount = 0
+        var isTruncated = false
+        var searchError: String?
+        let searchedAt = ContinuousClock.now
+        Task { @MainActor in
+            do {
+                for try await batch in try session.searchReferences(
+                    ContentSearchQuery(pattern: "p0", caseSensitive: true),
+                    excludingPathID: symbol.pathID,
+                    excludingRange: declaration,
+                    context: context
+                ) {
+                    let count = batch.matchesByPath.values.reduce(0) { $0 + $1.count }
+                    if firstBatchMS == nil, count > 0 { firstBatchMS = milliseconds(since: searchedAt) }
+                    verifiedCount += count
+                    isTruncated = isTruncated || batch.completeness == .truncated
+                }
+            } catch {
+                searchError = error.localizedDescription
+            }
+            serviceTotalMS = milliseconds(since: searchedAt)
+        }
+        guard waitUntil(timeout: 10, condition: { serviceTotalMS != nil }),
+              let serviceTotalMS, searchError == nil
+        else { fail(searchError ?? "reference scale probe timed out") }
+
+        let relations = controller.relationController
+        let reader = controller.readerController
+        func visibleTitles() -> [String] { relations.selfTestVisibleEdgeTitles(inGroup: "References") }
+        let shownAt = ContinuousClock.now
+        controller.selfTestReaderRelation(offset: declaration.lowerBound, direction: .references)
+        let collapsed = check("largeReferencePossibleDefaultCollapsed", waitUntil(timeout: 10) {
+            relations.selfTestPossibleDisclosureTitle == "Show \(verifiedCount) possible matches"
+        } && visibleTitles().isEmpty)
+        let expanded = collapsed && relations.selfTestExpandPossibleMatches()
+            && waitUntil(timeout: 10) { visibleTitles().count == verifiedCount }
+        let resultTotalMS = milliseconds(since: shownAt)
+        let visibleRowCount = visibleTitles().count
+        let footer = model.relationTree.root?.children?.first {
+            $0.kind == .truncated && $0.title.hasSuffix("verified references · partial")
+        }?.title
+        check("largeReferenceCandidateCountMeasured", candidateCount == 18_001)
+        check("largeReferenceVerifiedCountMeasured", verifiedCount == 201)
+        check(
+            "largeReferenceFirstBatchMeasured",
+            firstBatchMS.map { $0 >= 0 && $0 <= serviceTotalMS } == true
+        )
+        check("largeReferenceTotalMeasured", serviceTotalMS >= 0)
+        check("largeReferenceRowsVisible", expanded && visibleRowCount == verifiedCount)
+        check(
+            "largeReferenceServicePartialHonest",
+            isTruncated && footer == "\(verifiedCount) verified references · partial"
+        )
+        check(
+            "largeReferenceResultVisibleWithGeometry",
+            relations.selfTestReferenceGroupVisibleWithGeometry
+        )
+        let afterFootprintMB = physicalFootprintMB()
+        let deltaFootprintMB = afterFootprintMB - baselineFootprintMB
+
+        let origin = reader.currentReadingPosition()?.byteOffset
+        let historyCount = model.navigationHistory.records.count
+        let opened = visibleTitles().first.map { relations.selfTestSelectEdge(titled: $0) } == true
+            && waitUntil { controller.selfTestShows(uses) }
+        let recorded = check(
+            "largeReferenceHistoryRecorded", model.navigationHistory.records.count > historyCount
+        )
+        if opened { controller.goBack(nil) }
+        let wentBack = check("largeReferenceHistoryBack", origin.map { origin in
+            waitUntil { controller.selfTestShows(regular) && model.selectedByteOffset == origin }
+        } ?? false)
+        Self.writeJSON([
+            "step": "reference-scale",
+            "candidateCount": candidateCount,
+            "verifiedCount": verifiedCount,
+            "firstBatchMS": firstBatchMS ?? -1,
+            "serviceTotalMS": serviceTotalMS,
+            "resultTotalMS": resultTotalMS,
+            "visibleRowCount": visibleRowCount,
+            "possibleDefaultCollapsed": collapsed,
+            "serviceTruncated": isTruncated,
+            "footer": footer ?? "",
+            "historyRecorded": recorded,
+            "historyBack": wentBack,
+            "baselineFootprintMB": baselineFootprintMB,
+            "afterFootprintMB": afterFootprintMB,
+            "deltaFootprintMB": deltaFootprintMB,
+            "footprintUnderBudget":
+                baselineFootprintMB >= 0 && afterFootprintMB >= 0
+                    && deltaFootprintMB < SelfTestBudgets.largeReferenceDeltaFootprintMB,
+        ])
+        return [
+            "referenceCandidateCount": Double(candidateCount),
+            "referenceVerifiedCount": Double(verifiedCount),
+            "referenceFirstBatchMS": firstBatchMS ?? -1,
+            "referenceServiceTotalMS": serviceTotalMS,
+            "referenceResultTotalMS": resultTotalMS,
+            "referenceVisibleRowCount": Double(visibleRowCount),
+            "referenceScaleBaselineFootprintMB": baselineFootprintMB,
+            "referenceScaleAfterFootprintMB": afterFootprintMB,
+            "referenceScaleDeltaFootprintMB": deltaFootprintMB,
+        ]
     }
 }
 
@@ -1408,72 +809,35 @@ private func makeTabsSelfTestRepository() throws -> URL {
     ])
 }
 
-private func makeSearchSelfTestDirectory() throws -> URL {
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("CodeInsightSearchSelfTest-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(
-        at: root,
-        withIntermediateDirectories: true
-    )
-    var nextMatch = 0
-    for fileIndex in 0..<11 {
-        let matchCount = fileIndex < 10 ? 182 : 181
-        var source = ""
-        for _ in 0..<matchCount {
-            source += "fn item_\(nextMatch)() { let zzqqmarker = \(nextMatch); }\n"
-            nextMatch += 1
-        }
-        try Data(source.utf8).write(
-            to: root.appendingPathComponent("fixture_\(fileIndex).rs")
-        )
+/// 2,001 matches over 11 files, one more than the panel lists.
+private func writeSearchSelfTestFixture(to root: URL) throws {
+    let matches = (0 ..< 2_001).map { "fn item_\($0)() { let zzqqmarker = \($0); }\n" }
+    let files = (0 ..< 11).map { index in
+        ("fixture_\(index).rs", matches[(index * 182)...].prefix(182).joined())
     }
-    precondition(nextMatch == 2_001)
-    return root
+    try writeSelfTestFiles(Dictionary(uniqueKeysWithValues: files), to: root)
 }
 
-private func makeReadingSelfTestDirectory() throws -> URL {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "CodeInsightReadingFixture-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    do {
-        try FileManager.default.createDirectory(
-            at: root,
-            withIntermediateDirectories: true
-        )
-        try Data("""
+private func writeReadingSelfTestFixture(to root: URL) throws {
+    try writeSelfTestFiles([
+        "Cargo.toml": """
             [package]
             name = "reading-self-test"
             version = "0.1.0"
             edition = "2021"
-            """.utf8).write(to: root.appendingPathComponent("Cargo.toml"))
-        try Data("""
+            """,
+        "regular.rs": """
             fn alpha() {}
             fn beta() { alpha(); }
             fn gamma() { alpha(); beta(); } fn p0() {}
-            """.utf8).write(to: root.appendingPathComponent("regular.rs"))
-        let huge = String(repeating: "needle\n", count: 200)
-            + String(repeating: "\n", count: 99_799)
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("target"),
-            withIntermediateDirectories: true
-        )
-        try Data(huge.utf8).write(
-            to: root.appendingPathComponent("target/huge.rs")
-        )
-        let referenceFixture = URL(
-            fileURLWithPath: FileManager.default.currentDirectoryPath
-        ).appendingPathComponent("Tests/Fixtures/m6_reference_density.rust")
-        try FileManager.default.copyItem(
-            at: referenceFixture,
-            to: root.appendingPathComponent("target/m6_reference_density.rs")
-        )
-        try Data("fn use_reference() { p0(); }\n".utf8).write(
-            to: root.appendingPathComponent("a_reference_use.rs")
-        )
-        return root
-    } catch {
-        try? FileManager.default.removeItem(at: root)
-        throw error
-    }
+            """,
+        "a_reference_use.rs": "fn use_reference() { p0(); }\n",
+        "target/huge.rs": String(repeating: "needle\n", count: 200)
+            + String(repeating: "\n", count: 99_799),
+    ], to: root)
+    try FileManager.default.copyItem(
+        at: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Tests/Fixtures/m6_reference_density.rust"),
+        to: root.appendingPathComponent("target/m6_reference_density.rs")
+    )
 }

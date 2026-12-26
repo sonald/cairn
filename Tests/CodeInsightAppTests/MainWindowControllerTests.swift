@@ -1209,8 +1209,8 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
                 await settleWindow()
                 // Resizing must reveal the existing selection without a new activation.
                 try expectActiveTabVisible()
-                let geometry = first.selfTestTabGeometry
-                #expect(abs(geometry.contentFrame.width - width) <= 1)
+                let geometry = first.readerController.selfTestTabGeometry
+                #expect(abs(first.selfTestContentFrame.width - width) <= 1)
                 #expect((tabScroll.documentView?.frame.width ?? 0) > tabScroll.contentSize.width,
                         "Long tabs overflow inside their scroll view, not the window")
                 #expect(first.selfTestUpperPaneWidths.reader >= 480)

@@ -6,15 +6,15 @@ import CodeInsightReaderUI
 
 @MainActor
 final class EmptyStateView: NSView {
-    private let titleLabel = NSTextField(labelWithString: "Cairn")
-    private let taglineLabel = NSTextField(
+    let titleLabel = NSTextField(labelWithString: "Cairn")
+    let taglineLabel = NSTextField(
         labelWithString: localized("welcome.tagline")
     )
-    private let reasonLabel = NSTextField(
+    let reasonLabel = NSTextField(
         wrappingLabelWithString: ""
     )
-    private let markView = NSImageView()
-    private let openButton = NSButton()
+    let markView = NSImageView()
+    let openButton = NSButton()
     private let chooseFolderButton = NSButton()
     private let recentStack = NSStackView()
     private let columns = NSStackView()
@@ -191,37 +191,6 @@ final class EmptyStateView: NSView {
         guard visiblePaths != self.recentPaths else { return }
         self.recentPaths = visiblePaths
         rebuildRecents()
-    }
-
-    var selfTestTextValues: [String] {
-        [titleLabel.stringValue, taglineLabel.stringValue, reasonLabel.stringValue]
-    }
-
-    var selfTestButtonTitles: [String] {
-        var titles = [openButton.title]
-        if !chooseFolderButton.isHidden { titles.append(chooseFolderButton.title) }
-        return titles
-    }
-
-    var selfTestAttachedToWindow: Bool { window != nil }
-    var selfTestUnhidden: Bool { !isHiddenOrHasHiddenAncestor }
-    var selfTestFrameVisibleInWindow: Bool { selfTestIsVisibleInWindow }
-    var selfTestMarkVisibleInWindow: Bool {
-        markView.selfTestIsVisibleInWindow
-    }
-    var selfTestMarkIs48Square: Bool {
-        abs(markView.frame.width - 48) < 0.01
-            && abs(markView.frame.height - 48) < 0.01
-    }
-    var selfTestMarkUsesCairnDrawing: Bool {
-        markView.accessibilityIdentifier() == "CairnMark"
-    }
-    var selfTestTitleVisibleInWindow: Bool { titleLabel.selfTestIsVisibleInWindow }
-    var selfTestButtonVisibleInWindow: Bool { openButton.selfTestIsVisibleInWindow }
-    var selfTestOpenButtonIsVisibleDefaultAction: Bool {
-        openButton.selfTestIsVisibleInWindow
-            && openButton.keyEquivalent == "\r"
-            && window?.defaultButtonCell === openButton.cell
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {

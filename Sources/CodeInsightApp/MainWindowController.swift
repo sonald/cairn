@@ -1257,32 +1257,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     func selfTestScrollReader(toByteOffset offset: UInt32) {
         readerController.restoreReadingPosition(scrollByteOffset: offset, selectionByteOffset: nil)
     }
-    var selfTestReadingGeometry: (
-        scrollFrame: NSRect,
-        clipFrame: NSRect,
-        contentFrame: NSRect,
-        rulerFrame: NSRect,
-        windowContentFrame: NSRect,
-        hasRuler: Bool,
-        rulerThickness: CGFloat,
-        firstGlyphGap: CGFloat?
-    ) {
-        let geometry = readerController.selfTestReadingGeometry
-        let contentFrame = window?.contentView.map {
-            $0.convert($0.bounds, to: nil)
-        } ?? .zero
-        return (
-            geometry.scrollFrame,
-            geometry.clipFrame,
-            geometry.contentFrame,
-            geometry.rulerFrame,
-            contentFrame,
-            geometry.hasRuler,
-            geometry.rulerThickness,
-            geometry.firstGlyphGap
-        )
-    }
-
     func selfTestNavigate(to file: URL, byteOffset: UInt32) {
         navigate(to: file, byteOffset: byteOffset)
     }
@@ -1291,35 +1265,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         openPreviewLink(url)
     }
 
-    var selfTestTabGeometry: (
-        stripFrame: NSRect,
-        headerFrame: NSRect,
-        controlFrame: NSRect,
-        scopeFrame: NSRect,
-        readerFrame: NSRect,
-        containerFrame: NSRect,
-        contentFrame: NSRect,
-        stripHidden: Bool,
-        scopeHidden: Bool,
-        stripHiddenOrHasHiddenAncestor: Bool
-    ) {
-        let geometry = readerController.selfTestTabGeometry
-        let contentFrame = window?.contentView.map {
-            $0.convert($0.bounds, to: nil)
-        } ?? .zero
-        return (
-            geometry.stripFrame,
-            geometry.headerFrame,
-            geometry.controlFrame,
-            geometry.scopeFrame,
-            geometry.readerFrame,
-            geometry.containerFrame,
-            contentFrame,
-            geometry.stripHidden,
-            geometry.scopeHidden,
-            geometry.stripHiddenOrHasHiddenAncestor
-        )
-    }
     var selectedSidebarFile: URL? { sidebarController.selectedFile }
     var readerHasReadingPosition: Bool {
         readerController.currentReadingPosition() != nil

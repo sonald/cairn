@@ -9,10 +9,7 @@ import os
 /// Explicit native workload capture; never treats missing native evidence as a pass.
 @MainActor
 func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
-    func option(_ name: String) -> String? {
-        guard let index = arguments.firstIndex(of: name), arguments.indices.contains(index + 1) else { return nil }
-        return arguments[index + 1]
-    }
+    func option(_ name: String) -> String? { selfTestArgument(name, in: arguments) }
     let output = URL(fileURLWithPath: option("--output") ?? "/tmp/readonly-workload.json")
     func finish(_ report: [String: Any], code: Int32) -> Never {
         do {
@@ -30,15 +27,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
     guard CGSessionCopyCurrentDictionary() != nil else {
         finish(["status": "blocked", "reason": "No native WindowServer session"], code: 2)
     }
-    let memorySamples = OSAllocatedUnfairLock(initialState: [UInt64]())
-    let memoryTimer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "readonly.memory"))
-    memoryTimer.schedule(deadline: .now(), repeating: .milliseconds(25))
-    let sampleMemory: @Sendable () -> Void = {
-        if let bytes = physicalFootprintBytes() { memorySamples.withLock { $0.append(bytes) } }
-    }
-    memoryTimer.setEventHandler(handler: sampleMemory)
-    memoryTimer.resume()
-    defer { memoryTimer.cancel() }
+    let memory = FootprintSampler()
     ReaderWorkCounters.setEnabled(true)
     ReaderWorkCounters.reset()
     let preparationStart = ContinuousClock.now
@@ -46,20 +35,14 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
         let url = URL(fileURLWithPath: path)
         let data = try Data(contentsOf: url)
         let language: LanguageID = url.pathExtension == "py" ? .python : ["ts", "tsx"].contains(url.pathExtension) ? .typescript : .rust
+        let mode = LanguageMode(language: language, variant: url.pathExtension == "tsx" ? "tsx" : nil)
         let loader = DocumentLoader()
-        let initial = try loader.load(file: url, languageMode: LanguageMode(language: language, variant: url.pathExtension == "tsx" ? "tsx" : nil)).document
-        let pending = OSAllocatedUnfairLock(initialState: Optional<Result<ReaderDocument, ReaderSyntaxError>>.none)
-        loader.loadSyntax(for: initial) { value in pending.withLock { $0 = value } }
-        let deadline = Date(timeIntervalSinceNow: 30)
-        while pending.withLock({ $0 == nil }), Date() < deadline {
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
-        }
-        guard let result = pending.withLock({ $0 }) else {
+        let initial = try loader.load(file: url, languageMode: mode).document
+        guard let result = selfTestSyntax(for: initial, loader: loader, timeout: 30) else {
             finish(["status": "fail", "reason": "Syntax deadline exceeded"], code: 1)
         }
         let document = try result.get()
-        let preparationDuration = preparationStart.duration(to: .now).components
-        let preparationMs = Double(preparationDuration.seconds) * 1000 + Double(preparationDuration.attoseconds) / 1e15
+        let preparationMs = milliseconds(since: preparationStart)
         var settings = ReaderSettings()
         settings.wrapLines = true
         settings.fontSize = 13
@@ -110,37 +93,29 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             let start = ContinuousClock.now
             try operation()
             draw()
-            let duration = start.duration(to: .now).components
+            let operationAndDrawMs = milliseconds(since: start)
             let after = try counters()
             if (name == "stable-scroll" || name == "hover"), reader.usesPreparedDecorations,
                (after["decorationBuildCount"] != before["decorationBuildCount"]
                 || after["drawGlobalRecordVisits"] != before["drawGlobalRecordVisits"]) {
-                throw NSError(domain: "ReadonlyWorkload", code: 3, userInfo: [
-                    NSLocalizedDescriptionKey: "Stable gutter interaction rebuilt or scanned document decorations"
-                ])
+                throw ReadonlyWorkloadFailure(description: "Stable gutter interaction rebuilt or scanned document decorations")
             }
             if ["color-only", "font-only", "color-font-wrap", "identical-settings", "syntax-arrival"].contains(name),
                (after["projectionPlanBuildCount"] != before["projectionPlanBuildCount"]
                 || after["fullTextReplacementCount"] != before["fullTextReplacementCount"]) {
-                throw NSError(domain: "ReadonlyWorkload", code: 4, userInfo: [
-                    NSLocalizedDescriptionKey: "A settings or unchanged-projection syntax update rebuilt characters"
-                ])
+                throw ReadonlyWorkloadFailure(description: "A settings or unchanged-projection syntax update rebuilt characters")
             }
             if ["single-fold", "single-unfold", "overview", "full"].contains(name),
                reader.localProjectionUpdatesEnabled,
                after["fullTextReplacementCount"] != before["fullTextReplacementCount"] {
-                throw NSError(domain: "ReadonlyWorkload", code: 6, userInfo: [
-                    NSLocalizedDescriptionKey: "A local fold transition fell back to full character replacement: \(reader.projectionFallbackReason ?? "unknown")"
-                ])
+                throw ReadonlyWorkloadFailure(description: "A local fold transition fell back to full character replacement: \(reader.projectionFallbackReason ?? "unknown")")
             }
             if ["font-only", "color-font-wrap"].contains(name),
                ProcessInfo.processInfo.environment["CAIRN_READONLY_REFLOW"] != "0",
                let cost = document.cost, ReaderReflowPolicy().requiresViewportOnlyLayout(for: cost) {
                 guard after["applicationFullLayoutCount"] == before["applicationFullLayoutCount"],
                       reader.viewportGeometryCaptureCount == capturesBefore else {
-                    throw NSError(domain: "ReadonlyWorkload", code: 8, userInfo: [
-                        NSLocalizedDescriptionKey: "High-cost reflow performed a synchronous caret capture or full extent enumeration"
-                    ])
+                    throw ReadonlyWorkloadFailure(description: "High-cost reflow performed a synchronous caret capture or full extent enumeration")
                 }
             }
             if name == "color-only" || name == "identical-settings" {
@@ -148,9 +123,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
                       reader.viewportGeometryCaptureCount == capturesBefore,
                       after["paragraphRecordsVisited"] == before["paragraphRecordsVisited"],
                       after["attributeUpdatedUTF16Units"] == before["attributeUpdatedUTF16Units"] else {
-                    throw NSError(domain: "ReadonlyWorkload", code: 5, userInfo: [
-                        NSLocalizedDescriptionKey: "Paint-only or identical settings performed layout/typography work"
-                    ])
+                    throw ReadonlyWorkloadFailure(description: "Paint-only or identical settings performed layout/typography work")
                 }
             }
             let delta = after.map { ($0.key, $0.value - before[$0.key, default: 0]) }
@@ -164,13 +137,13 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
                            "projectedUTF16Length": reader.view.textStorage?.length ?? 0,
                            "viewportGeometryCaptureDelta": reader.viewportGeometryCaptureCount - capturesBefore,
                            "lastViewportRestoreWasLimited": reader.lastViewportRestoreWasLimited,
-                           "lastViewportRestoreLimitation": reader.lastViewportRestoreLimitation as Any? ?? NSNull(),
-                           "lastViewportAnchorErrorPt": reader.lastViewportAnchorErrorPt as Any? ?? NSNull(),
+                           "lastViewportRestoreLimitation": orNull(reader.lastViewportRestoreLimitation),
+                           "lastViewportAnchorErrorPt": orNull(reader.lastViewportAnchorErrorPt),
                            "occurrenceCount": reader.occurrenceCount,
                            "selectedRanges": reader.view.selectedRanges.map { ["location": $0.rangeValue.location, "length": $0.rangeValue.length] },
                            "before": before, "after": after,
                            "delta": Dictionary(uniqueKeysWithValues: delta),
-                           "operationAndDrawMs": Double(duration.seconds) * 1000 + Double(duration.attoseconds) / 1e15])
+                           "operationAndDrawMs": operationAndDrawMs])
             if name == "cold-display" || name == "overview",
                let content = window.contentView,
                let bitmap = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
@@ -183,14 +156,9 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             }
         }
         func waitForIdentifiers() throws {
-            let deadline = Date(timeIntervalSinceNow: 30)
-            while reader.identifierPreparationState == .building, Date() < deadline {
-                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.005))
-            }
+            _ = waitUntil(timeout: 30) { reader.identifierPreparationState != .building }
             guard reader.identifierPreparationState == .ready else {
-                throw NSError(domain: "ReadonlyWorkload", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Identifier preparation did not become ready: \(reader.identifierPreparationState)"
-                ])
+                throw ReadonlyWorkloadFailure(description: "Identifier preparation did not become ready: \(reader.identifierPreparationState)")
             }
         }
         try measure("cold-display") { reader.display(document: document, fileURL: url) }
@@ -205,9 +173,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             let after = ReaderWorkCounters.snapshot()
             guard before.identifierBuildCount == after.identifierBuildCount,
                   before.identifierScannedBytes == after.identifierScannedBytes else {
-                throw NSError(domain: "ReadonlyWorkload", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Prepared identifier interaction scanned or rebuilt source"
-                ])
+                throw ReadonlyWorkloadFailure(description: "Prepared identifier interaction scanned or rebuilt source")
             }
         }
         try measure("stable-scroll") {
@@ -240,9 +206,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             for scenario in ["single-fold", "single-unfold"] {
                 try measure(scenario) {
                     guard reader.toggleFold(atLine: Int(position.line)) else {
-                        throw NSError(domain: "ReadonlyWorkload", code: 7, userInfo: [
-                            NSLocalizedDescriptionKey: "The fixture's visible fold was not toggled"
-                        ])
+                        throw ReadonlyWorkloadFailure(description: "The fixture's visible fold was not toggled")
                     }
                 }
             }
@@ -273,12 +237,12 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             let refreshURL = FileManager.default.temporaryDirectory.appendingPathComponent("readonly-\(UUID().uuidString).\(url.pathExtension)")
             defer { try? FileManager.default.removeItem(at: refreshURL) }
             try data.write(to: refreshURL)
-            let beforeRefresh = try loader.load(file: refreshURL, languageMode: LanguageMode(language: language, variant: url.pathExtension == "tsx" ? "tsx" : nil)).document
+            let beforeRefresh = try loader.load(file: refreshURL, languageMode: mode).document
             reader.display(document: beforeRefresh, fileURL: refreshURL)
             var changed = data
             changed.append(Data("\n".utf8))
             try changed.write(to: refreshURL)
-            let afterRefresh = try loader.load(file: refreshURL, languageMode: LanguageMode(language: language, variant: url.pathExtension == "tsx" ? "tsx" : nil)).document
+            let afterRefresh = try loader.load(file: refreshURL, languageMode: mode).document
             try measure("external-refresh") { reader.display(document: afterRefresh, fileURL: refreshURL) }
             guard reader.displayedBytes == Array(changed) else {
                 finish(["status": "fail", "reason": "Refreshed source mismatch"], code: 1)
@@ -322,6 +286,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
         let font = ReaderFontResolver.shared.resolve(selection: settings.codeFont, mode: settings.codeLigatures,
                                                      size: CGFloat(settings.fontSize)).actualPostScriptName
         try measure("close-reader") { reader.clear(); window.close() }
+        let footprints = memory.stop()
         let documentCost: [String: Any]
         if let cost = document.cost {
             documentCost = ["byteCount": cost.byteCount, "logicalLineCount": cost.logicalLineCount,
@@ -348,7 +313,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
         finish([
             "schemaVersion": 1, "status": blocked ? "blocked" : "pass",
             "notRunScenarios": notRun, "notRunCount": notRun.count, "selectedSuiteRan": suitePassed,
-            "captureOnly": true, "suite": option("--suite") ?? "all", "fixture": path,
+            "captureOnly": true, "suite": suite, "fixture": path,
             "preparationMs": preparationMs, "hoverHitCount": hoverHits,
             "sourceLineCount": document.lineTable.lineStarts.count, "documentCost": documentCost,
             "costAwareReflow": ProcessInfo.processInfo.environment["CAIRN_READONLY_REFLOW"] != "0",
@@ -356,8 +321,8 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             "topologyCompatibility": document.foldTopology?.usesCompatibilityRelations ?? false,
             "topologyCompatibilityRecordVisits": document.foldTopology?.compatibilityRecordVisits ?? 0,
             "foldAssociationRecordVisits": document.foldTopology?.associationRecordVisits ?? 0,
-            "physicalMemorySamplesBytes": memorySamples.withLock { $0 },
-            "peakPhysBytes": memorySamples.withLock { $0.max() } as Any? ?? NSNull(),
+            "physicalMemorySamplesBytes": footprints,
+            "peakPhysBytes": orNull(footprints.max()),
             "memorySampleIntervalMs": 25,
             "processorCount": ProcessInfo.processInfo.processorCount,
             "physicalMemoryBytes": ProcessInfo.processInfo.physicalMemory,
@@ -373,4 +338,8 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
     } catch {
         finish(["schemaVersion": 1, "status": "fail", "reason": String(describing: error)], code: 1)
     }
+}
+
+private struct ReadonlyWorkloadFailure: Error, CustomStringConvertible {
+    let description: String
 }

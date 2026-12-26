@@ -20,744 +20,490 @@ func launchSelfTestIfRequested(
     startedAt: ContinuousClock.Instant,
     arguments: [String]
 ) -> Bool {
-    let runsSelfTest = arguments.contains {
-        $0.hasPrefix("--self-test") || $0.hasPrefix("--fold-perf")
+    let requested = arguments.filter { $0.hasPrefix("--self-test") || $0.hasPrefix("--fold-perf") }
+    guard !requested.isEmpty else { return false }
+    func refuse(_ message: String) -> Never {
+        FileHandle.standardError.write(Data("\(message)\n".utf8))
+        Darwin.exit(2)
     }
-    guard runsSelfTest else { return false }
+    /// What a channel runs on; nil when that channel was not asked for.
+    func target(_ flag: String, _ placeholder: String) -> URL? {
+        guard arguments.contains(flag) else { return nil }
+        guard let path = selfTestArgument(flag, in: arguments) else {
+            refuse("usage: codeinsight-app \(flag) \(placeholder)")
+        }
+        return URL(fileURLWithPath: path)
+    }
+    /// A setting that keeps a channel out of the user's own data.
+    func isolation(_ name: String) -> String {
+        guard let value = ProcessInfo.processInfo.environment[name] else {
+            refuse("codeinsight-app: \(requested.joined(separator: " ")) needs \(name) to be set")
+        }
+        return value
+    }
+
     if arguments.contains("--self-test-readonly") {
         _ = NSApplication.shared
         runReadonlyWorkloadSelfTest(arguments: arguments)
     }
-    let foldPerformanceRequested = arguments.contains("--fold-perf-mode")
-    let foldPerformance = foldPerformanceArguments(arguments)
-    if foldPerformanceRequested, foldPerformance == nil {
-        FileHandle.standardError.write(Data(
-            (
+    if arguments.contains("--fold-perf-mode") {
+        guard let request = FoldPerformanceRequest(arguments: arguments) else {
+            refuse(
                 "usage: codeinsight-app --fold-perf-mode <control|fold> "
-                    + "--fold-perf-fixture <path> --fold-perf-out <json>\n"
-            ).utf8
-        ))
-        Darwin.exit(2)
-    }
-    let wrapPerformanceRequested = arguments.contains("--self-test-wrap")
-    let wrapPerformance = wrapPerformanceRequested
-        ? wrapPerformanceArguments(arguments)
-        : nil
-    if wrapPerformanceRequested, wrapPerformance == nil {
-        let usage = "usage: codeinsight-app --self-test-wrap --fixture <path> --wrap <on|off> --scenario <initial|toggle|resize|reading-set> --output <json> [--code-sha <sha>] [--warmup N] [--samples N] [--font-postscript NAME] [--ligature-mode fontDefault|enabled|disabled]\n"
-        FileHandle.standardError.write(Data(usage.utf8))
-        Darwin.exit(2)
-    }
-    if let index = arguments.firstIndex(of: "--self-test-switch"),
-       arguments.indices.contains(index + 1)
-    {
-        AppDelegate(startedAt: startedAt).runSwitchSelfTest(root: URL(
-            fileURLWithPath: arguments[index + 1],
-            isDirectory: true
-        ))
-    }
-    let pythonSelfTestRoot = arguments.firstIndex(of: "--self-test-python")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-    if arguments.contains("--self-test-python"), pythonSelfTestRoot == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-python <python-git-repo>\n".utf8
-        ))
-        Darwin.exit(2)
-    }
-    let typescriptSelfTestRoot = arguments.firstIndex(of: "--self-test-typescript")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-    if arguments.contains("--self-test-typescript"), typescriptSelfTestRoot == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-typescript <typescript-git-repo>\n".utf8
-        ))
-        Darwin.exit(2)
-    }
-    let mixedSelfTestRoot = arguments.firstIndex(of: "--self-test-mixed")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-    if arguments.contains("--self-test-mixed"), mixedSelfTestRoot == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-mixed <mixed-git-repo>\n".utf8
-        ))
-        Darwin.exit(2)
-    }
-    let nonSourceSelfTestRoot = arguments.firstIndex(of: "--self-test-non-source")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        .map { URL(fileURLWithPath: $0, isDirectory: true).standardizedFileURL }
-    if arguments.contains("--self-test-non-source") {
-        guard let nonSourceSelfTestRoot,
-              let values = try? nonSourceSelfTestRoot.resourceValues(
-                  forKeys: [.isDirectoryKey]
-              ),
-              values.isDirectory == true
-        else {
-            FileHandle.standardError.write(Data(
-                "usage: codeinsight-app --self-test-non-source <fixture-root>\n".utf8
-            ))
-            Darwin.exit(2)
+                    + "--fold-perf-fixture <path> --fold-perf-out <json>"
+            )
         }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        runFoldPerformance(request)
     }
+    if arguments.contains("--self-test-wrap") {
+        guard let request = WrapPerformanceRequest(arguments: arguments) else {
+            refuse("usage: codeinsight-app --self-test-wrap --fixture <path> --wrap <on|off> --scenario <initial|toggle|resize|reading-set> --output <json> [--code-sha <sha>] [--warmup N] [--samples N] [--font-postscript NAME] [--ligature-mode fontDefault|enabled|disabled]")
+        }
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        runWrapPerformance(request)
+    }
+    if let root = target("--self-test-switch", "<git-repo>") {
+        AppDelegate(startedAt: startedAt).runSwitchSelfTest(root: root)
+    }
+
     let app = NSApplication.shared
-    if let foldPerformance {
-        app.setActivationPolicy(.prohibited)
-        runFoldPerformance(
-            mode: foldPerformance.mode,
-            fixture: foldPerformance.fixture,
-            output: foldPerformance.output
-        )
-    }
-    if let wrapPerformance {
-        app.setActivationPolicy(.prohibited)
-        runWrapPerformance(wrapPerformance)
-    }
     app.setActivationPolicy(.regular)
-    let exactRoot = arguments.firstIndex(of: "--self-test-exact")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        .map { URL(fileURLWithPath: $0, isDirectory: true) }
-    let bookmarkSelfTestRoot = arguments.firstIndex(of: "--self-test-bookmarks")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        .map { URL(fileURLWithPath: $0, isDirectory: true) }
-    if arguments.contains("--self-test-bookmarks"), bookmarkSelfTestRoot == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-bookmarks <rust-project-root>\n".utf8
-        ))
-        Darwin.exit(2)
+    func run(_ delegate: AppDelegate, _ selfTest: (AppDelegate) -> Void) -> Bool {
+        app.delegate = delegate
+        withExtendedLifetime(delegate) { selfTest(delegate) }
+        return true
+    }
+    let languageChannels: [(
+        flag: String, placeholder: String, run: @MainActor (AppDelegate, URL) async -> Void
+    )] = [
+        ("--self-test-python", "<python-git-repo>", { await $0.runPythonSelfTest(root: $1) }),
+        ("--self-test-mixed", "<mixed-git-repo>", { await $0.runMixedSelfTest(root: $1) }),
+        ("--self-test-typescript", "<typescript-git-repo>", {
+            await $0.runTypeScriptSelfTest(root: $1)
+        }),
+    ]
+    for channel in languageChannels {
+        guard let root = target(channel.flag, channel.placeholder) else { continue }
+        let storage = selfTestTemporaryURL("CodeInsightLanguageSelfTest")
+        let delegate = AppDelegate(
+            startedAt: startedAt,
+            model: AppModel(sessionURL: storage.appendingPathExtension("json")),
+            recentProjectsStore: RecentProjectsStore(defaults: UserDefaults(suiteName: storage.path)!)
+        )
+        withExtendedLifetime(delegate) {
+            Task { @MainActor in await channel.run(delegate, root) }
+            app.run()
+        }
+        return true
+    }
+    if let sessionURL = target("--self-test-bookmarks-restart", "<session-url>") {
+        runBookmarkSelfTestRestart(sessionURL: sessionURL)
+    }
+    if let root = target("--self-test-exact", "<rust-project-root>") {
+        let state = ExactSelfTestProviderState()
+        let provider = InProcessExactProvider(
+            fixture: exactSelfTestTarget(root: exactSelfTestFixtureRoot(root: root)), state: state
+        )
+        return run(AppDelegate(
+            startedAt: startedAt,
+            model: AppModel(
+                indexService: ExactSelfTestIndexService(),
+                exactCoordinator: ExactCoordinator(
+                    providerFactory: { _ in provider },
+                    snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
+                    sandboxAvailable: { true },
+                    trustRegistry: TrustRegistry(
+                        fileURL: FileManager.default.temporaryDirectory
+                            .appendingPathComponent("CodeInsightExactSelfTest-trust.json")
+                    )
+                )
+            ),
+            exactSelfTestProviderState: state
+        )) { $0.runExactSelfTest(root: root) }
+    }
+    if arguments.contains("--self-test-multiwindow") {
+        // Multi-window acceptance: one process, isolated session
+        // store, isolated defaults, temp trust and cache (§11).
+        let storage = selfTestTemporaryURL("CodeInsightMultiWindowStorage")
+        return run(AppDelegate.production(
+            startedAt: startedAt,
+            sessionURL: storage.appendingPathComponent("session.json"),
+            recentProjectsStore: RecentProjectsStore(
+                defaults: UserDefaults(suiteName: storage.path + "-defaults")!
+            ),
+            sharedTrustRegistry: TrustRegistry(fileURL: storage.appendingPathComponent("trust.json")),
+            sharedCheckoutStore: CheckoutStore(
+                parentURL: storage.appendingPathComponent("checkouts")
+            )
+        )) { $0.runMultiWindowSelfTest() }
+    }
+
+    /// One recent-projects store shared by the model and the delegate: the
+    /// model advances the last-session pointer when a project's snapshot is
+    /// written, and launch reads the same pointer.
+    func delegate(sessionURL: String, defaults: UserDefaults = .standard) -> AppDelegate {
+        let store = RecentProjectsStore(defaults: defaults)
+        return AppDelegate(
+            startedAt: startedAt,
+            model: AppModel(
+                sessionURL: URL(fileURLWithPath: sessionURL), recentProjectsStore: store
+            ),
+            recentProjectsStore: store
+        )
     }
     // The bookmark self-test writes bookmarks and notes; without an
     // isolated store it would write into the user's real one.
-    if bookmarkSelfTestRoot != nil,
-       ProcessInfo.processInfo.environment["CAIRN_BOOKMARK_SESSION_URL"] == nil
-    {
-        FileHandle.standardError.write(Data((
-            "usage: CAIRN_BOOKMARK_SESSION_URL=<session.json> "
-                + "codeinsight-app --self-test-bookmarks <rust-project-root>\n"
-        ).utf8))
-        Darwin.exit(2)
-    }
-    let bookmarkRestartSessionURL = arguments.firstIndex(of: "--self-test-bookmarks-restart")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        .map(URL.init(fileURLWithPath:))
-    if arguments.contains("--self-test-bookmarks-restart"), bookmarkRestartSessionURL == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-bookmarks-restart <session-url>\n".utf8
-        ))
-        Darwin.exit(2)
-    }
-    if let bookmarkRestartSessionURL {
-        runBookmarkSelfTestRestart(sessionURL: bookmarkRestartSessionURL)
+    if let root = target("--self-test-bookmarks", "<rust-project-root>") {
+        return run(delegate(sessionURL: isolation("CAIRN_BOOKMARK_SESSION_URL"))) {
+            $0.runBookmarkSelfTest(root: root)
+        }
     }
     // Two-process reading-session acceptance: the first process builds
     // a real reading state and checkpoints it; the restart process
     // relaunches the same build and verifies the restored scene.
-    // Both need CAIRN_SESSION_SELFTEST_URL and an isolated defaults
-    // suite so no user data is touched.
-    let sessionSelfTestRoot = arguments.firstIndex(of: "--self-test-session")
-        .flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-        .map { URL(fileURLWithPath: $0, isDirectory: true) }
-    if arguments.contains("--self-test-session"), sessionSelfTestRoot == nil {
-        FileHandle.standardError.write(Data(
-            "usage: codeinsight-app --self-test-session <rust-project-root>\n".utf8
-        ))
-        Darwin.exit(2)
-    }
-    let sessionSelfTestRestart = arguments.contains("--self-test-session-restart")
-    let sessionSelfTestActive = sessionSelfTestRoot != nil || sessionSelfTestRestart
-    if sessionSelfTestActive,
-       ProcessInfo.processInfo.environment["CAIRN_SESSION_SELFTEST_URL"] == nil
-        || ProcessInfo.processInfo.environment["CAIRN_SESSION_SELFTEST_DEFAULTS"] == nil
-    {
-        FileHandle.standardError.write(Data((
-            "usage: CAIRN_SESSION_SELFTEST_URL=<session.json> "
-                + "CAIRN_SESSION_SELFTEST_DEFAULTS=<suite> "
-                + "codeinsight-app --self-test-session[-restart]\n"
-        ).utf8))
-        Darwin.exit(2)
-    }
-    let delegate: AppDelegate
-    if let exactRoot {
-        let fixtureRoot = exactSelfTestFixtureRoot(root: exactRoot)
-        let target = exactSelfTestTarget(root: fixtureRoot)
-        let providerState = ExactSelfTestProviderState()
-        let provider = InProcessExactProvider(fixture: target, state: providerState)
-        let coordinator = ExactCoordinator(
-            providerFactory: { _ in provider },
-            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
-            sandboxAvailable: { true },
-            trustRegistry: TrustRegistry(fileURL: FileManager.default
-                .temporaryDirectory
-                .appendingPathComponent("CodeInsightExactSelfTest-trust.json"))
-        )
-        delegate = AppDelegate(
-            startedAt: startedAt,
-            model: AppModel(
-                indexService: ExactSelfTestIndexService(),
-                exactCoordinator: coordinator
-            ),
-            exactSelfTestProviderState: providerState
-        )
-    } else {
-        if pythonSelfTestRoot != nil
-            || typescriptSelfTestRoot != nil
-            || mixedSelfTestRoot != nil
-        {
-            let pythonSelfTestID = UUID().uuidString
-            let pythonRecentStore = RecentProjectsStore(defaults: UserDefaults(
-                suiteName: NSTemporaryDirectory() + "CodeInsightLanguageSelfTest-\(pythonSelfTestID)"
-            )!)
-            delegate = AppDelegate(
-                startedAt: startedAt,
-                model: AppModel(
-                    sessionURL: FileManager.default.temporaryDirectory
-                        .appendingPathComponent(
-                            "CodeInsightLanguageSelfTest-\(pythonSelfTestID).json"
-                        )
-                ),
-                recentProjectsStore: pythonRecentStore
-            )
-        } else if arguments.contains("--self-test-multiwindow") {
-            // Multi-window acceptance: one process, isolated session
-            // store, isolated defaults, temp trust and cache (§11).
-            let storageRoot = FileManager.default.temporaryDirectory
-                .appendingPathComponent(
-                    "CodeInsightMultiWindowStorage-\(UUID().uuidString)",
-                    isDirectory: true
-                )
-            let multiWindowDefaults = UserDefaults(
-                suiteName: NSTemporaryDirectory() + "CodeInsightMultiWindow-\(UUID().uuidString)"
-            )!
-            let multiWindowStore = RecentProjectsStore(
-                defaults: multiWindowDefaults
-            )
-            let multiWindowSessionURL = storageRoot
-                .appendingPathComponent("session.json")
-            delegate = AppDelegate.production(
-                startedAt: startedAt,
-                sessionURL: multiWindowSessionURL,
-                recentProjectsStore: multiWindowStore,
-                sharedTrustRegistry: TrustRegistry(
-                    fileURL: storageRoot.appendingPathComponent("trust.json")
-                ),
-                sharedCheckoutStore: CheckoutStore(
-                    parentURL: storageRoot.appendingPathComponent("checkouts")
-                )
-            )
-        } else {
-            let bookmarkSessionURL = bookmarkSelfTestRoot.flatMap { _ in
-                ProcessInfo.processInfo.environment[
-                    "CAIRN_BOOKMARK_SESSION_URL"
-                ].map(URL.init(fileURLWithPath:))
-            }
-            // One store shared by the model and the delegate: the model
-            // advances the last-session pointer when a project's
-            // snapshot is written, and launch reads the same pointer.
-            let launchRecentStore = RecentProjectsStore()
-            let appModel: AppModel
-            if let sessionSelfTestURL = sessionSelfTestActive
-                ? ProcessInfo.processInfo.environment[
-                    "CAIRN_SESSION_SELFTEST_URL"
-                ].map(URL.init(fileURLWithPath:))
-                : nil,
-               let suiteName = ProcessInfo.processInfo.environment[
-                   "CAIRN_SESSION_SELFTEST_DEFAULTS"
-               ],
-               let isolatedDefaults = UserDefaults(suiteName: suiteName)
-            {
-                let isolatedStore = RecentProjectsStore(
-                    defaults: isolatedDefaults
-                )
-                appModel = AppModel(
-                    sessionURL: sessionSelfTestURL,
-                    recentProjectsStore: isolatedStore
-                )
-                delegate = AppDelegate(
-                    startedAt: startedAt,
-                    model: appModel,
-                    recentProjectsStore: isolatedStore
-                )
-            } else if let bookmarkSessionURL {
-                appModel = AppModel(
-                    sessionURL: bookmarkSessionURL,
-                    recentProjectsStore: launchRecentStore
-                )
-                delegate = AppDelegate(
-                    startedAt: startedAt,
-                    model: appModel,
-                    recentProjectsStore: launchRecentStore
-                )
+    let sessionRoot = target("--self-test-session", "<rust-project-root>")
+    if sessionRoot != nil || arguments.contains("--self-test-session-restart") {
+        let suite = isolation("CAIRN_SESSION_SELFTEST_DEFAULTS")
+        guard let defaults = UserDefaults(suiteName: suite) else {
+            refuse("codeinsight-app: no defaults suite \(suite)")
+        }
+        return run(delegate(
+            sessionURL: isolation("CAIRN_SESSION_SELFTEST_URL"), defaults: defaults
+        )) {
+            if let sessionRoot {
+                $0.runSessionSelfTest(root: sessionRoot)
             } else {
-                delegate = AppDelegate(
-                    startedAt: startedAt,
-                    model: AppModel(),
-                    recentProjectsStore: launchRecentStore
-                )
+                $0.runSessionSelfTestRestart()
             }
         }
     }
-    if let pythonRoot = pythonSelfTestRoot {
-        withExtendedLifetime(delegate) {
-            Task { @MainActor in
-                await delegate.runPythonSelfTest(root: URL(
-                    fileURLWithPath: pythonRoot,
-                    isDirectory: true
-                ))
+
+    let plain = AppDelegate(startedAt: startedAt, model: AppModel())
+    let channelsWithTarget: [(
+        flag: String, placeholder: String, run: (AppDelegate, URL) -> Void
+    )] = [
+        ("--self-test-diff", "<git-repo>", { $0.runDiffSelfTest(root: $1) }),
+        ("--self-test-pin", "<rust-project-root>", { $0.runPinSelfTest(root: $1) }),
+        ("--self-test-history", "<git-repo>", { $0.runHistorySelfTest(root: $1) }),
+        ("--self-test-open", "<file>", { $0.runOpenSelfTest(file: $1) }),
+        ("--self-test-project", "<project-root>", { $0.runProjectSelfTest(root: $1) }),
+        ("--self-test-non-source", "<fixture-root>", { delegate, root in
+            guard (try? root.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true else {
+                refuse("usage: codeinsight-app --self-test-non-source <fixture-root>")
             }
-            app.run()
-        }
-        return true
-    }
-    if let mixedRoot = mixedSelfTestRoot {
-        withExtendedLifetime(delegate) {
-            Task { @MainActor in
-                await delegate.runMixedSelfTest(root: URL(
-                    fileURLWithPath: mixedRoot,
-                    isDirectory: true
-                ))
-            }
-            app.run()
-        }
-        return true
-    }
-    if let typescriptRoot = typescriptSelfTestRoot {
-        withExtendedLifetime(delegate) {
-            Task { @MainActor in
-                await delegate.runTypeScriptSelfTest(root: URL(
-                    fileURLWithPath: typescriptRoot,
-                    isDirectory: true
-                ))
-            }
-            app.run()
-        }
-        return true
-    }
-    app.delegate = delegate
-    withExtendedLifetime(delegate) {
-        if let exactRoot {
-            delegate.runExactSelfTest(root: exactRoot)
-        } else if arguments.contains("--self-test-search") {
-            delegate.runSearchSelfTest()
-        } else if arguments.contains("--self-test-reading") {
-            delegate.runReadingSelfTest()
-        } else if arguments.contains("--self-test-projector") {
-            delegate.runProjectorSelfTest()
-        } else if arguments.contains("--self-test-fold") {
-            delegate.runFoldSelfTest()
-        } else if arguments.contains("--self-test-tabs") {
-            delegate.runTabsSelfTest()
-        } else if let index = arguments.firstIndex(of: "--self-test-diff"),
-                  arguments.indices.contains(index + 1)
-        {
-            delegate.runDiffSelfTest(root: URL(
-                fileURLWithPath: arguments[index + 1],
-                isDirectory: true
-            ))
-        } else if let index = arguments.firstIndex(of: "--self-test-pin"),
-           arguments.indices.contains(index + 1)
-        {
-            delegate.runPinSelfTest(root: URL(
-                fileURLWithPath: arguments[index + 1],
-                isDirectory: true
-            ))
-        } else if let index = arguments.firstIndex(of: "--self-test-history"),
-           arguments.indices.contains(index + 1)
-        {
-            delegate.runHistorySelfTest(root: URL(
-                fileURLWithPath: arguments[index + 1],
-                isDirectory: true
-            ))
-        } else if let index = arguments.firstIndex(of: "--self-test-open"),
-           arguments.indices.contains(index + 1)
-        {
-            delegate.runOpenSelfTest(file: URL(
-                fileURLWithPath: arguments[index + 1]
-            ))
-        } else if let index = arguments.firstIndex(of: "--self-test-project"),
-           arguments.indices.contains(index + 1)
-        {
-            delegate.runProjectSelfTest(root: URL(
-                fileURLWithPath: arguments[index + 1],
-                isDirectory: true
-            ))
-        } else if let bookmarkSelfTestRoot {
-            delegate.runBookmarkSelfTest(root: bookmarkSelfTestRoot)
-        } else if let sessionSelfTestRoot {
-            delegate.runSessionSelfTest(root: sessionSelfTestRoot)
-        } else if sessionSelfTestRestart {
-            delegate.runSessionSelfTestRestart()
-        } else if arguments.contains("--self-test-multiwindow") {
-            delegate.runMultiWindowSelfTest()
-        } else if arguments.contains("--self-test") {
-            delegate.runSelfTest()
-        } else if let nonSourceSelfTestRoot {
-            delegate.runNonSourceSelfTest(root: nonSourceSelfTestRoot)
-        } else {
-            // A self-test argument no channel accepted (unknown name or a
-            // missing value) must not fall through to a normal launch.
-            let requested = arguments.filter {
-                $0.hasPrefix("--self-test") || $0.hasPrefix("--fold-perf")
-            }
-            FileHandle.standardError.write(Data((
-                "codeinsight-app: unrecognised self-test arguments: "
-                    + requested.joined(separator: " ") + "\n"
-            ).utf8))
-            Darwin.exit(2)
+            delegate.runNonSourceSelfTest(root: root.standardizedFileURL)
+        }),
+    ]
+    for channel in channelsWithTarget {
+        if let target = target(channel.flag, channel.placeholder) {
+            return run(plain) { channel.run($0, target) }
         }
     }
-    return true
+    let channels: [String: (AppDelegate) -> Void] = [
+        "--self-test": { $0.runSelfTest() },
+        "--self-test-search": { $0.runSearchSelfTest() },
+        "--self-test-reading": { $0.runReadingSelfTest() },
+        "--self-test-projector": {
+            $0.runReaderTextSelfTest("projector", checks: ReaderTextView.projectorSelfTestChecks())
+        },
+        "--self-test-fold": {
+            $0.runReaderTextSelfTest("fold", checks: ReaderTextView.foldSelfTestChecks())
+        },
+        "--self-test-tabs": { $0.runTabsSelfTest() },
+    ]
+    if let channel = arguments.lazy.compactMap({ channels[$0] }).first { return run(plain, channel) }
+    // A self-test argument no channel accepted must not fall through to a
+    // normal launch.
+    refuse("codeinsight-app: unrecognised self-test arguments: " + requested.joined(separator: " "))
+}
+
+/// The value after `flag`; nil when either is missing.
+func selfTestArgument(_ flag: String, in arguments: [String]) -> String? {
+    guard let index = arguments.firstIndex(of: flag), arguments.indices.contains(index + 1) else {
+        return nil
+    }
+    return arguments[index + 1]
 }
 
 extension AppDelegate {
     func runSelfTest() {
         launch(offscreen: true, measuresIdleFootprint: true)
         let coldStartMS = milliseconds(since: startedAt)
-        guard let windowController, windowController.window?.isVisible == true else {
+        guard let controller = windowController, let window = controller.window, window.isVisible else {
             Self.exitSelfTest(channel: "base", status: 1)
         }
-        windowController.window?.contentView?.layoutSubtreeIfNeeded()
+        let check = SelfTestChecks()
+        let reader = controller.readerController
+        window.contentView?.layoutSubtreeIfNeeded()
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.35))
-        guard let footprint = physicalFootprintBytes() else {
-            Self.exitSelfTest(channel: "base", status: 1)
-        }
-        let idleFootprintMB = Double(footprint) / 1_048_576
-        windowController.prepareTitledWindowForSelfTest()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.05))
-        let layout = enlargedWindowLayout(
-            controller: windowController,
-            statusBarOccupancyHeight: 0
+        let idleFootprintMB = physicalFootprintMB()
+        check(
+            "idleFootprintUnderBudget",
+            idleFootprintMB >= 0 && idleFootprintMB < SelfTestBudgets.idleFootprintMB
         )
-        var themeSettings = readerSettings
-        themeSettings.theme = .dark
-        windowController.applyReaderSettings(themeSettings)
-        let darkChromeMatchesTheme = windowController.window?
-            .effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        themeSettings.theme = .light
-        windowController.applyReaderSettings(themeSettings)
-        let lightChromeMatchesTheme = windowController.window?
-            .effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-        themeSettings.theme = .siClassic
-        windowController.applyReaderSettings(themeSettings)
-        let siClassicChromeStaysLight = windowController.window?
-            .effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua
-        themeSettings.theme = .auto
-        windowController.applyReaderSettings(themeSettings)
-        let autoChromeFollowsSystem = windowController.window?.appearance == nil
-
-        windowController.applyPanelPreset(.reading)
+        controller.prepareTitledWindowForSelfTest()
         pumpRunLoop()
-        let appMenu = NSApplication.shared.mainMenu?.items.first?.submenu
-        let fileMenu = NSApplication.shared.mainMenu?.items
-            .compactMap(\.submenu).first { $0.title == "File" }
-        let goMenu = NSApplication.shared.mainMenu?.items
-            .compactMap(\.submenu).first { $0.title == "Go" }
-        let relationsMenu = NSApplication.shared.mainMenu?.items
-            .compactMap(\.submenu).first { $0.title == "Relations" }
-        let viewMenu = NSApplication.shared.mainMenu?.items
-            .compactMap(\.submenu).first { $0.title == "View" }
-        let foldingMenu = viewMenu?.item(withTitle: "Folding")?.submenu
-        let inspectorMenuItem = relationsMenu?.item(
-            withTitle: "Show Resolution Inspector"
-        )
-        let trailMenuItem = viewMenu?.item(withTitle: "Show Reading Trail")
-        let toggleBookmarkMenuItem = viewMenu?.item(withTitle: "Toggle Bookmark")
-        let showBookmarksMenuItem = viewMenu?.item(withTitle: "Show Bookmarks")
-        let hideBookmarksMenuItem = viewMenu?.item(withTitle: "Hide Bookmarks")
-        let bookmarkPanelShortcutCount = Self.menuItems(
-            in: NSApplication.shared.mainMenu
-        ).filter {
-            $0.keyEquivalent == "b"
-                && $0.keyEquivalentModifierMask == [.command, .option]
-        }.count
-        let fullHeightItem = foldingMenu?.item(withTitle: "Full")
-        let structureHeightItem = foldingMenu?.item(withTitle: "Structure")
-        let overviewHeightItem = foldingMenu?.item(withTitle: "Overview")
-        let paletteCommands = PalettePanel.commandRows(
-            in: NSApplication.shared.mainMenu
-        )
-        let structureActionSent =
-            structureHeightItem.flatMap { item in
-                item.action.map {
-                    NSApplication.shared.sendAction($0, to: item.target, from: item)
-                }
-            } ?? false
-        for item in [fullHeightItem, structureHeightItem, overviewHeightItem]
-            .compactMap({ $0 })
-        {
-            _ = validateMenuItem(item)
+        let geometry = checkEnlargedWindowLayout(controller, statusBarHeight: 0, check)
+
+        var settings = readerSettings
+        func appearance(under theme: ReaderSettings.Theme) -> NSAppearance.Name? {
+            settings.theme = theme
+            controller.applyReaderSettings(settings)
+            return window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
         }
-        let heightHeader = windowController.readerController.selfTestReadingHeightHeader
-        let readingHeightInputsStaySynchronized =
-            structureActionSent
-            && windowController.readingHeightLevel == .structure
-            && heightHeader.level == .structure
-            && structureHeightItem?.state == .on
-            && fullHeightItem?.state == .off
-            && overviewHeightItem?.state == .off
-        useFullReadingHeight(nil)
-        var checks = [
-            "darkChromeMatchesTheme": darkChromeMatchesTheme,
-            "lightChromeMatchesTheme": lightChromeMatchesTheme,
-            "siClassicChromeStaysLight": siClassicChromeStaysLight,
-            "autoChromeFollowsSystem": autoChromeFollowsSystem,
-            "quickOpenUsesCommandP":
-                fileMenu?.item(withTitle: "Quick Open…")?.keyEquivalent == "p"
-                && fileMenu?.item(withTitle: "Quick Open…")?
-                    .keyEquivalentModifierMask == .command,
-            "fileMenuHasOneOpenProjectFirst":
-                fileMenu?.item(withTitle: "Open Project…") == fileMenu?.items.first
-                && fileMenu?.items.contains { $0.title.hasPrefix("Open Python") } == false
-                && fileMenu?.items.contains { $0.title.hasPrefix("Open TypeScript") } == false,
-            "paletteCollectsOpenProject":
-                paletteCommands.contains {
-                    $0.title == "File ▸ Open Project…"
-                },
-            "commandPaletteUsesShiftCommandP":
-                goMenu?.item(withTitle: "Command Palette…")?
-                    .keyEquivalent == "p"
-                && goMenu?.item(withTitle: "Command Palette…")?
-                    .keyEquivalentModifierMask == [.command, .shift],
-            "symbolPaletteUsesCommandT":
-                goMenu?.item(withTitle: "Open Symbol…")?.keyEquivalent == "t"
-                && goMenu?.item(withTitle: "Open Symbol…")?
-                    .keyEquivalentModifierMask == .command,
-            "linePaletteUsesCommandL":
-                goMenu?.item(withTitle: "Go to Line…")?.keyEquivalent == "l"
-                && goMenu?.item(withTitle: "Go to Line…")?
-                    .keyEquivalentModifierMask == .command,
-            "paletteCollectsRuntimeFoldingCommand":
-                paletteCommands.contains {
-                    $0.title == "View ▸ Folding ▸ Overview"
-                        && $0.shortcut == "⌥⌘2"
-                },
-            "paletteExcludesEditingCommands":
-                !paletteCommands.contains {
-                    ["Cut", "Copy", "Paste", "Select All"].contains(
-                        $0.title.components(separatedBy: " ▸ ").last ?? ""
-                    )
-                },
-            "foldingMenuHasExactFiveCommands":
-                foldingMenu?.items.filter { !$0.isSeparatorItem }.map(\.title)
-                == [
-                    "Toggle Fold",
-                    "Full",
-                    "Structure",
-                    "Overview",
-                    "Focus Current Scope",
-                ],
-            "toggleFoldUsesResolvedKey":
-                foldingMenu?.item(withTitle: "Toggle Fold")?.keyEquivalent == "[",
-            "toggleFoldAvoidsPreviousTabShortcut":
-                foldingMenu?.item(withTitle: "Toggle Fold")?
-                .keyEquivalentModifierMask == [.command, .control],
-            "fullHeightUsesPrototypeShortcut":
-                fullHeightItem?.keyEquivalent == "0"
-                && fullHeightItem?.keyEquivalentModifierMask == [.command, .option],
-            "structureHeightUsesPrototypeShortcut":
-                structureHeightItem?.keyEquivalent == "1"
-                && structureHeightItem?.keyEquivalentModifierMask
-                    == [.command, .option],
-            "overviewHeightUsesPrototypeShortcut":
-                overviewHeightItem?.keyEquivalent == "2"
-                && overviewHeightItem?.keyEquivalentModifierMask
-                    == [.command, .option],
-            "focusUsesPrototypeShortcut":
-                foldingMenu?.item(withTitle: "Focus Current Scope")?
-                .keyEquivalent == "f"
-                && foldingMenu?.item(withTitle: "Focus Current Scope")?
-                    .keyEquivalentModifierMask == [.command, .option],
-            "readingHeightInputsStaySynchronized":
-                readingHeightInputsStaySynchronized,
-            "readingHeightHeaderMatchesPrototypeGeometry":
-                heightHeader.labels == ["Full", "Structure", "Overview"]
-                && heightHeader.accessibilityLabel == "Reading height"
-                && abs(heightHeader.frame.height - 32) <= 1
-                && abs(heightHeader.controlFrame.width - 196) <= 1
-                && abs(heightHeader.controlFrame.height - 24) <= 1
-                && heightHeader.frame.contains(heightHeader.controlFrame),
-            // §3.1: without a project the sidebar retires around the brand
-            // empty state instead of showing its placeholders.
-            "sidebarRetiredWithoutProject":
-                windowController.selfTestSidebarPaneCollapsed,
-            "emptyStateCarriesOpenProjectWithoutProject":
-                windowController.readerController.selfTestEmptyStateExists
-                && (windowController.readerController.emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true),
-            "contextRetiredWithoutProject":
-                windowController.selfTestContextPaneCollapsed
-                && !windowController.contextController.selfTestPlaceholderVisible,
-            "contextPlaceholderTextWithoutCandidate":
-                windowController.contextController.selfTestPlaceholderText
-                == "Click a symbol to see its definition here. ⌘-click jumps to it.",
-            "contextReaderHiddenWithoutCandidate":
-                !windowController.contextController.selfTestReaderVisible,
-            "emptyStateExists": windowController.readerController.selfTestEmptyStateExists,
-            "emptyStateHasCairn": (windowController.readerController.emptyStateView?.selfTestTextValues ?? [])
-                .contains("Cairn"),
-            "emptyStateHasOpenProjectButton": (windowController.readerController.emptyStateView?.selfTestButtonTitles ?? []).contains {
-                    $0.contains("Open Project…")
-                },
-            "emptyStateOpenProjectButtonShowsCommandO": (windowController.readerController.emptyStateView?.selfTestButtonVisibleInWindow == true)
-                && (windowController.readerController.emptyStateView?.selfTestButtonTitles ?? []).contains {
-                    $0.contains("⌘O")
-                },
-            "emptyStateOpenProjectButtonIsVisibleDefaultAction": (windowController.readerController.emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true),
-            "emptyStateAttachedToWindow": (windowController.readerController.emptyStateView?.selfTestAttachedToWindow == true),
-            "emptyStateUnhidden": (windowController.readerController.emptyStateView?.selfTestUnhidden == true),
-            "emptyStateFrameVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestFrameVisibleInWindow == true),
-            "emptyStateMarkVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestMarkVisibleInWindow == true),
-            "emptyStateMarkIs48Square": (windowController.readerController.emptyStateView?.selfTestMarkIs48Square == true),
-            "emptyStateMarkUsesCairnDrawing": (windowController.readerController.emptyStateView?.selfTestMarkUsesCairnDrawing == true),
-            "emptyStateNotCoveredByReader": windowController.readerController.emptyStateReplacesReader,
-            "emptyStateTitleVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestTitleVisibleInWindow == true),
-            "emptyStateOpenProjectButtonVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestButtonVisibleInWindow == true),
-            "symbolsToolbarItemExistsAndVisible": windowController
-                .selfTestSymbolsToolbarItemExistsAndVisible,
-            "settingsToolbarItemExistsAndVisible": windowController
-                .selfTestSettingsToolbarItemExistsAndVisible,
-            "profileToolbarItemRegisteredAndHiddenWithoutProject":
-                windowController.selfTestProfileToolbarItemRegisteredAndHidden,
-            "statusBarHiddenWithoutProject":
-                !windowController.selfTestStatusBarVisible,
-            "menuHasAboutCairn": appMenu?.item(withTitle: "About Cairn") != nil,
-            "menuHasQuitCairn": appMenu?.item(withTitle: "Quit Cairn") != nil,
-            "relationsMenuExposesResolutionInspector":
-                inspectorMenuItem?.keyEquivalent == "i"
-                && inspectorMenuItem?.keyEquivalentModifierMask == [.command, .option]
-                && inspectorMenuItem?.action
-                    == #selector(showResolutionInspector(_:))
-                && inspectorMenuItem?.target === self,
-            "viewMenuExposesReadingTrail":
-                trailMenuItem?.keyEquivalent == "t"
-                && trailMenuItem?.keyEquivalentModifierMask
-                    == [.command, .option]
-                && trailMenuItem?.action == #selector(showReadingTrail(_:))
-                && trailMenuItem?.target === self,
-            "bookmarksMenuHasNonConflictingToggleAndPanelCommands":
-                toggleBookmarkMenuItem?.keyEquivalent == "m"
-                && toggleBookmarkMenuItem?.keyEquivalentModifierMask == [.command, .shift]
-                && toggleBookmarkMenuItem?.action == #selector(toggleBookmark(_:))
-                && showBookmarksMenuItem?.keyEquivalent == "b"
-                && showBookmarksMenuItem?.keyEquivalentModifierMask == [.command, .option]
-                && showBookmarksMenuItem?.action == #selector(showBookmarks(_:))
-                && hideBookmarksMenuItem?.action == #selector(closeBookmarks(_:))
-                && bookmarkPanelShortcutCount == 1,
-            "bookmarksToggleIsDisabledWithNamedAccessibilityHelpOutsideReader":
-                toggleBookmarkMenuItem.map {
-                    !validateMenuItem($0)
-                        && $0.toolTip
-                            == "Bookmarks require a current project file in the primary reader."
-                        && $0.accessibilityHelp()
-                            == "Bookmarks require a current project file in the primary reader."
-                } ?? false,
-            "readingTrailBarHiddenWithoutProject":
-                !windowController.selfTestTrailBarVisible,
-            "windowTitleIsCairn": windowController.window?.title == "Cairn",
-        ]
-        windowController.applyPanelPreset(.relations)
+        check("darkChromeMatchesTheme", appearance(under: .dark) == .darkAqua)
+        check("lightChromeMatchesTheme", appearance(under: .light) == .aqua)
+        check("siClassicChromeStaysLight", appearance(under: .siClassic) == .aqua)
+        _ = appearance(under: .auto)
+        check("autoChromeFollowsSystem", window.appearance == nil)
+        controller.applyPanelPreset(.reading)
+        pumpRunLoop()
+
+        checkMenus(controller, check)
+
+        let emptyState = reader.emptyStateView
+        let openButton = emptyState?.openButton
+        let mark = emptyState?.markView
+        func isVisible(_ view: NSView?) -> Bool { view?.selfTestIsVisibleInWindow == true }
+        // §3.1: without a project the sidebar retires around the brand
+        // empty state instead of showing its placeholders.
+        check("sidebarRetiredWithoutProject", controller.selfTestSidebarPaneCollapsed)
+        check("emptyStateExists", emptyState != nil)
+        check(
+            "emptyStateHasCairn",
+            [emptyState?.titleLabel, emptyState?.taglineLabel, emptyState?.reasonLabel]
+                .contains { $0?.stringValue == "Cairn" }
+        )
+        check("emptyStateHasOpenProjectButton", openButton?.title.contains("Open Project…") == true)
+        check(
+            "emptyStateOpenProjectButtonShowsCommandO",
+            isVisible(openButton) && openButton?.title.contains("⌘O") == true
+        )
+        let opensByDefault = isVisible(openButton) && openButton?.keyEquivalent == "\r"
+            && window.defaultButtonCell === openButton?.cell
+        check("emptyStateOpenProjectButtonIsVisibleDefaultAction", opensByDefault)
+        check("emptyStateCarriesOpenProjectWithoutProject", opensByDefault)
+        check("emptyStateAttachedToWindow", emptyState?.window != nil)
+        check("emptyStateUnhidden", emptyState?.isHiddenOrHasHiddenAncestor == false)
+        check("emptyStateFrameVisibleInWindow", isVisible(emptyState))
+        check("emptyStateMarkVisibleInWindow", isVisible(mark))
+        check("emptyStateMarkIs48Square", mark.map {
+            abs($0.frame.width - 48) < 0.01 && abs($0.frame.height - 48) < 0.01
+        } == true)
+        check("emptyStateMarkUsesCairnDrawing", mark?.accessibilityIdentifier() == "CairnMark")
+        check("emptyStateNotCoveredByReader", reader.emptyStateReplacesReader)
+        check("emptyStateTitleVisibleInWindow", isVisible(emptyState?.titleLabel))
+        check("emptyStateOpenProjectButtonVisibleInWindow", isVisible(openButton))
+        let context = controller.contextController
+        check(
+            "contextRetiredWithoutProject",
+            controller.selfTestContextPaneCollapsed && !context.selfTestPlaceholderVisible
+        )
+        check(
+            "contextPlaceholderTextWithoutCandidate",
+            context.selfTestPlaceholderText
+                == "Click a symbol to see its definition here. ⌘-click jumps to it."
+        )
+        check("contextReaderHiddenWithoutCandidate", !context.selfTestReaderVisible)
+        check(
+            "symbolsToolbarItemExistsAndVisible", controller.selfTestSymbolsToolbarItemExistsAndVisible
+        )
+        check(
+            "settingsToolbarItemExistsAndVisible",
+            controller.selfTestSettingsToolbarItemExistsAndVisible
+        )
+        check(
+            "profileToolbarItemRegisteredAndHiddenWithoutProject",
+            controller.selfTestProfileToolbarItemRegisteredAndHidden
+        )
+        check("statusBarHiddenWithoutProject", !controller.selfTestStatusBarVisible)
+        check("readingTrailBarHiddenWithoutProject", !controller.selfTestTrailBarVisible)
+        check("windowTitleIsCairn", window.title == "Cairn")
+        controller.applyPanelPreset(.relations)
         pumpRunLoop()
         // §3.1: the relations pane retires without a project.
-        checks["relationsRetiredWithoutRoot"] =
-            windowController.selfTestRelationsPaneCollapsed
-        checks.merge(layout.checks) { _, new in new }
-        Self.finishSelfTest(
-            coldStartMS: coldStartMS,
-            idleFootprintMB: idleFootprintMB,
-            checks: checks,
-            enlargedWindowGeometry: layout.geometry
-        )
+        check("relationsRetiredWithoutRoot", controller.selfTestRelationsPaneCollapsed)
+
+        let passed = !check.results.values.contains(false)
+        Self.writeJSON((check.results as [String: Any]).merging([
+            "coldStartMS": coldStartMS,
+            "idleFootprintMB": idleFootprintMB,
+            "idleFootprintWindowStyle": "borderless",
+            "toolbarAssertionsWindowStyle": "titled",
+            "enlargedWindowGeometry": geometry,
+            "passed": passed,
+        ]) { _, new in new })
+        Self.exitSelfTest(channel: "base", status: passed ? 0 : 1)
     }
 
-    private static func finishSelfTest(
-        coldStartMS: Double,
-        idleFootprintMB: Double,
-        checks: [String: Bool],
-        enlargedWindowGeometry: [String: Double]
-    ) {
-        do {
-            var checks = checks
-            checks["idleFootprintUnderBudget"] =
-                idleFootprintMB < SelfTestBudgets.idleFootprintMB
-            let passed = checks.values.allSatisfy { $0 }
-            var object: [String: Any] = checks
-            object["coldStartMS"] = coldStartMS
-            object["idleFootprintMB"] = idleFootprintMB
-            object["idleFootprintWindowStyle"] = "borderless"
-            object["toolbarAssertionsWindowStyle"] = "titled"
-            object["enlargedWindowGeometry"] = enlargedWindowGeometry
-            object["passed"] = passed
-            let data = try JSONSerialization.data(
-                withJSONObject: object,
-                options: [.sortedKeys]
-            )
-            FileHandle.standardOutput.write(data)
-            FileHandle.standardOutput.write(Data([0x0A]))
-            exitSelfTest(channel: "base", status: passed ? 0 : 1)
-        } catch {
-            FileHandle.standardError.write(Data("\(error)\n".utf8))
-            exitSelfTest(channel: "base", status: 1)
+    private func checkMenus(_ controller: MainWindowController, _ check: SelfTestChecks) {
+        func has(
+            _ title: String, _ key: String, _ modifiers: NSEvent.ModifierFlags,
+            _ action: Selector? = nil
+        ) -> Bool {
+            selfTestMenuItem(title)?.selfTestHas(key, modifiers, action) == true
         }
-    }
-}
+        let shortcuts: [(check: String, title: String, key: String, modifiers: NSEvent.ModifierFlags)] = [
+            ("quickOpenUsesCommandP", "File ▸ Quick Open…", "p", .command),
+            ("commandPaletteUsesShiftCommandP", "Go ▸ Command Palette…", "p", [.command, .shift]),
+            ("symbolPaletteUsesCommandT", "Go ▸ Open Symbol…", "t", .command),
+            ("linePaletteUsesCommandL", "Go ▸ Go to Line…", "l", .command),
+            ("fullHeightUsesPrototypeShortcut", "View ▸ Folding ▸ Full", "0", [.command, .option]),
+            (
+                "structureHeightUsesPrototypeShortcut", "View ▸ Folding ▸ Structure",
+                "1", [.command, .option]
+            ),
+            (
+                "overviewHeightUsesPrototypeShortcut", "View ▸ Folding ▸ Overview",
+                "2", [.command, .option]
+            ),
+            (
+                "focusUsesPrototypeShortcut", "View ▸ Folding ▸ Focus Current Scope",
+                "f", [.command, .option]
+            ),
+        ]
+        for shortcut in shortcuts {
+            check(shortcut.check, has(shortcut.title, shortcut.key, shortcut.modifiers))
+        }
+        let toggleFold = selfTestMenuItem("View ▸ Folding ▸ Toggle Fold")
+        check("toggleFoldUsesResolvedKey", toggleFold?.keyEquivalent == "[")
+        check(
+            "toggleFoldAvoidsPreviousTabShortcut",
+            toggleFold?.keyEquivalentModifierMask == [.command, .control]
+        )
+        check(
+            "foldingMenuHasExactFiveCommands",
+            selfTestMenuItem("View ▸ Folding")?.submenu?.items
+                .filter { !$0.isSeparatorItem }.map(\.title)
+                == ["Toggle Fold", "Full", "Structure", "Overview", "Focus Current Scope"]
+        )
+        let fileItems = selfTestMenuItem("File")?.submenu?.items ?? []
+        check(
+            "fileMenuHasOneOpenProjectFirst",
+            fileItems.first?.title == "Open Project…" && !fileItems.contains {
+                $0.title.hasPrefix("Open Python") || $0.title.hasPrefix("Open TypeScript")
+            }
+        )
+        check("menuHasAboutCairn", Self.menuItems(in: NSApp.mainMenu).contains {
+            $0.title == "About Cairn"
+        })
+        check("menuHasQuitCairn", Self.menuItems(in: NSApp.mainMenu).contains {
+            $0.title == "Quit Cairn"
+        })
+        check(
+            "relationsMenuExposesResolutionInspector",
+            has(
+                "Relations ▸ Show Resolution Inspector", "i", [.command, .option],
+                #selector(showResolutionInspector(_:))
+            ) && selfTestMenuItem("Relations ▸ Show Resolution Inspector")?.target === self
+        )
+        check(
+            "viewMenuExposesReadingTrail",
+            has(
+                "View ▸ Show Reading Trail", "t", [.command, .option],
+                #selector(showReadingTrail(_:))
+            ) && selfTestMenuItem("View ▸ Show Reading Trail")?.target === self
+        )
+        check(
+            "bookmarksMenuHasNonConflictingToggleAndPanelCommands",
+            has("View ▸ Toggle Bookmark", "m", [.command, .shift], #selector(toggleBookmark(_:)))
+                && has("View ▸ Show Bookmarks", "b", [.command, .option], #selector(showBookmarks(_:)))
+                && selfTestMenuItem("View ▸ Hide Bookmarks")?.action
+                    == #selector(closeBookmarks(_:))
+                && Self.menuItems(in: NSApp.mainMenu)
+                    .filter { $0.selfTestHas("b", [.command, .option]) }.count == 1
+        )
+        let refusal = "Bookmarks require a current project file in the primary reader."
+        check(
+            "bookmarksToggleIsDisabledWithNamedAccessibilityHelpOutsideReader",
+            selfTestMenuItem("View ▸ Toggle Bookmark").map {
+                !validateMenuItem($0) && $0.toolTip == refusal && $0.accessibilityHelp() == refusal
+            } ?? false
+        )
+        let palette = PalettePanel.commandRows(in: NSApp.mainMenu)
+        check("paletteCollectsOpenProject", palette.contains { $0.title == "File ▸ Open Project…" })
+        check("paletteCollectsRuntimeFoldingCommand", palette.contains {
+            $0.title == "View ▸ Folding ▸ Overview" && $0.shortcut == "⌥⌘2"
+        })
+        check("paletteExcludesEditingCommands", !palette.contains {
+            ["Cut", "Copy", "Paste", "Select All"]
+                .contains($0.title.components(separatedBy: " ▸ ").last)
+        })
 
-private func foldPerformanceArguments(
-    _ arguments: [String]
-) -> (mode: String, fixture: URL, output: URL)? {
-    guard let modeIndex = arguments.firstIndex(of: "--fold-perf-mode"),
-          arguments.indices.contains(modeIndex + 1),
-          let fixtureIndex = arguments.firstIndex(of: "--fold-perf-fixture"),
-          arguments.indices.contains(fixtureIndex + 1),
-          let outputIndex = arguments.firstIndex(of: "--fold-perf-out"),
-          arguments.indices.contains(outputIndex + 1)
-    else { return nil }
-    let mode = arguments[modeIndex + 1]
-    guard ["control", "fold"].contains(mode) else { return nil }
-    return (
-        mode,
-        URL(fileURLWithPath: arguments[fixtureIndex + 1]).standardizedFileURL,
-        URL(fileURLWithPath: arguments[outputIndex + 1]).standardizedFileURL
-    )
-}
-
-/// Argument surface for the soft-wrap performance mode (§7.4.1):
-/// `--self-test-wrap --fixture <path> --wrap <on|off>
-///  --scenario <initial|toggle|resize|reading-set> --output <path>`
-/// plus optional `--code-sha`, `--warmup`, and `--samples`.
-private func wrapPerformanceArguments(
-    _ arguments: [String]
-) -> WrapPerformanceRequest? {
-    guard arguments.contains("--self-test-wrap"),
-          let fixtureIndex = arguments.firstIndex(of: "--fixture"),
-          arguments.indices.contains(fixtureIndex + 1),
-          let wrapIndex = arguments.firstIndex(of: "--wrap"),
-          arguments.indices.contains(wrapIndex + 1),
-          ["on", "off"].contains(arguments[wrapIndex + 1]),
-          let scenarioIndex = arguments.firstIndex(of: "--scenario"),
-          arguments.indices.contains(scenarioIndex + 1),
-          ["initial", "toggle", "resize", "reading-set"]
-              .contains(arguments[scenarioIndex + 1]),
-          let outputIndex = arguments.firstIndex(of: "--output"),
-          arguments.indices.contains(outputIndex + 1)
-    else { return nil }
-    func value(after flag: String) -> String? {
-        guard let index = arguments.firstIndex(of: flag),
-              arguments.indices.contains(index + 1)
-        else { return nil }
-        return arguments[index + 1]
+        let heights = ["Full", "Structure", "Overview"].map {
+            selfTestMenuItem("View ▸ Folding ▸ \($0)")
+        }
+        let structureSent = heights[1]?.selfTestSend() == true
+        for item in heights { _ = item.map(validateMenuItem) }
+        let header = controller.readerController.selfTestReadingHeightHeader
+        check(
+            "readingHeightInputsStaySynchronized",
+            structureSent && controller.readingHeightLevel == .structure
+                && header.level == .structure && heights.map { $0?.state } == [.off, .on, .off]
+        )
+        check(
+            "readingHeightHeaderMatchesPrototypeGeometry",
+            header.labels == ["Full", "Structure", "Overview"]
+                && header.accessibilityLabel == "Reading height"
+                && abs(header.frame.height - 32) <= 1
+                && abs(header.controlFrame.width - 196) <= 1
+                && abs(header.controlFrame.height - 24) <= 1
+                && header.frame.contains(header.controlFrame)
+        )
+        useFullReadingHeight(nil)
     }
-    let warmup = value(after: "--warmup").flatMap(Int.init) ?? 5
-    let samples = value(after: "--samples").flatMap(Int.init) ?? 30
-    guard warmup >= 0, samples >= 1, samples <= 200,
-          let ligatureMode = CodeLigatureMode(rawValue: value(after: "--ligature-mode") ?? "fontDefault")
-    else { return nil }
-    return WrapPerformanceRequest(
-        fixture: URL(
-            fileURLWithPath: arguments[fixtureIndex + 1]
-        ).standardizedFileURL,
-        wrapOn: arguments[wrapIndex + 1] == "on",
-        scenario: arguments[scenarioIndex + 1],
-        output: URL(
-            fileURLWithPath: arguments[outputIndex + 1]
-        ).standardizedFileURL,
-        codeSHA: value(after: "--code-sha") ?? "unknown",
-        warmupCount: warmup,
-        sampleCount: samples,
-        fontPostScriptName: value(after: "--font-postscript"),
-        ligatureMode: ligatureMode
-    )
+
+    /// Checks the main window at its enlarged size and returns what was measured.
+    func checkEnlargedWindowLayout(
+        _ controller: MainWindowController, statusBarHeight: CGFloat, _ check: SelfTestChecks
+    ) -> [String: Double] {
+        // Keep the offscreen self-test deterministic when AppKit clamps to the screen.
+        controller.selfTestUseLargeWindow()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.window?.displayIfNeeded()
+        let content = controller.window?.contentView?.bounds ?? .zero
+        let split = controller.selfTestContentSplitFrameInContentView
+        let trail = controller.selfTestTrailBarFrameInContentView
+        let status = controller.selfTestStatusBarFrameInContentView
+        let sidebar = controller.sidebarController.selfTestGeometry
+        let sidebarHeight = sidebar.filesPaneHeight + sidebar.outlinePaneHeight
+        func near(_ first: CGFloat, _ second: CGFloat) -> Bool { abs(first - second) <= 1 }
+        // The trail bar retires on the no-project surface (§3.1); only a
+        // visible bar occupies content height.
+        let trailHeight = controller.selfTestTrailBarVisible ? trail.height : 0
+        check("contentSplitWidthFillsContentView", near(split.width, content.width))
+        check(
+            "contentSplitHeightFillsAvailableContent",
+            near(split.height, content.height - statusBarHeight - trailHeight)
+        )
+        // Without a project the panels are off screen (zero height).
+        check(
+            "sidebarFilesPaneNotCollapsedByPlaceholder",
+            sidebarHeight == 0 || sidebar.filesPaneHeight > sidebar.filePlaceholderHeight * 3
+        )
+        check("sidebarFilesPlaceholderCentered", sidebar.filePlaceholderCenterOffset <= 1)
+        check("sidebarOutlinePlaceholderCentered", sidebar.outlinePlaceholderCenterOffset <= 1)
+        if statusBarHeight > 0 {
+            check("statusBarPinnedToContentBottom", near(status.minY, content.minY))
+            check("statusBarWidthFillsContentView", near(status.width, content.width))
+            check("statusBarHeightIs24", near(status.height, statusBarHeight))
+        }
+        return [
+            "contentHeight": content.height,
+            "contentWidth": content.width,
+            "sidebarAvailablePaneHeight": sidebarHeight,
+            "sidebarFilePlaceholderHeight": sidebar.filePlaceholderHeight,
+            "sidebarFilesPaneHeight": sidebar.filesPaneHeight,
+            "sidebarOutlinePaneHeight": sidebar.outlinePaneHeight,
+            "splitHeight": split.height,
+            "splitMinY": split.minY,
+            "trailBarHeight": trail.height,
+            "splitWidth": split.width,
+            "statusBarHeight": status.height,
+            "statusBarMinY": status.minY,
+            "statusBarOccupancyHeight": statusBarHeight,
+            "statusBarWidth": status.width,
+        ]
+    }
 }

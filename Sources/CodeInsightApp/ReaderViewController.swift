@@ -1928,7 +1928,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    var selfTestEmptyStateExists: Bool { emptyStateView != nil }
     var selfTestReaderDocumentVisibleInWindow: Bool {
         guard let scrollView else { return false }
         return !scrollView.isHiddenOrHasHiddenAncestor

@@ -105,12 +105,47 @@ extension MainWindowController {
             && waitUntil(timeout: timeout) { selfTestShows(file) }
     }
 
+    var selfTestContentFrame: NSRect {
+        window?.contentView.map { $0.convert($0.bounds, to: nil) } ?? .zero
+    }
+
+    func selfTestUseLargeWindow() {
+        let size = NSSize(width: 1_600, height: 1_000)
+        window?.setContentSize(size)
+        window?.contentView?.setFrameSize(size)
+    }
+
     func selfTestShowsExactStatus(_ text: String) -> Bool {
         selfTestExactStatusVisible && selfTestExactStatusText.contains(text)
     }
 
     func selfTestShowsProfile(_ title: String) -> Bool {
         selfTestProfileToolbarItemExistsAndVisible && selfTestProfileTitle == title
+    }
+}
+
+/// The main-menu item at `path`, such as "View ▸ Folding ▸ Full".
+@MainActor
+func selfTestMenuItem(_ path: String) -> NSMenuItem? {
+    var item: NSMenuItem?
+    var menu = NSApplication.shared.mainMenu
+    for title in path.components(separatedBy: " ▸ ") {
+        item = menu?.items.first { $0.title == title || $0.submenu?.title == title }
+        menu = item?.submenu
+    }
+    return item
+}
+
+extension NSMenuItem {
+    func selfTestHas(
+        _ key: String, _ modifiers: NSEvent.ModifierFlags, _ action: Selector? = nil
+    ) -> Bool {
+        keyEquivalent == key && keyEquivalentModifierMask == modifiers
+            && (action == nil || self.action == action)
+    }
+
+    func selfTestSend() -> Bool {
+        action.map { NSApplication.shared.sendAction($0, to: target, from: self) } ?? false
     }
 }
 
@@ -183,6 +218,23 @@ extension AppDelegate {
         exitSelfTest(channel: channel, status: 1)
     }
 
+    /// Reports the checks and exits; an error, or no checks at all, is a failure.
+    static func summarizeSelfTest(
+        _ channel: String,
+        _ check: SelfTestChecks,
+        _ extra: [String: Any] = [:],
+        error: String? = nil
+    ) -> Never {
+        let passed = error == nil
+            && !check.results.isEmpty && !check.results.values.contains(false)
+        var summary = (check.results as [String: Any]).merging(extra) { _, new in new }
+        summary["step"] = "summary"
+        summary["passed"] = passed
+        if let error { summary["error"] = error }
+        writeJSON(summary)
+        exitSelfTest(channel: channel, status: passed ? 0 : 1)
+    }
+
     static func exitSelfTest(
         channel: String,
         status: Int32
@@ -244,6 +296,26 @@ func selfTestTemporaryURL(_ name: String) -> URL {
     )
 }
 
+/// `document` with its syntax; nil when that takes longer than `timeout`.
+@MainActor
+func selfTestSyntax(
+    for document: ReaderDocument, loader: DocumentLoader, timeout: TimeInterval
+) -> Result<ReaderDocument, ReaderSyntaxError>? {
+    let loaded = OSAllocatedUnfairLock(
+        initialState: Result<ReaderDocument, ReaderSyntaxError>?.none
+    )
+    loader.loadSyntax(for: document) { result in loaded.withLock { $0 = result } }
+    _ = waitUntil(timeout: timeout) { loaded.withLock { $0 != nil } }
+    return loaded.withLock { $0 }
+}
+
+/// Where `text` first appears in `file`.
+func selfTestOffset(of text: String, in file: URL) -> UInt32? {
+    (try? Data(contentsOf: file))?.range(of: Data(text.utf8)).flatMap {
+        UInt32(exactly: $0.lowerBound)
+    }
+}
+
 func writeSelfTestFiles(_ files: [String: String], to root: URL) throws {
     for (path, text) in files {
         let file = root.appendingPathComponent(path)
@@ -288,6 +360,11 @@ func physicalFootprintBytes() -> UInt64? {
         }
     }
     return result == KERN_SUCCESS ? info.phys_footprint : nil
+}
+
+/// The footprint in MiB, or -1 when the system does not report it.
+func physicalFootprintMB() -> Double {
+    physicalFootprintBytes().map { Double($0) / 1_048_576 } ?? -1
 }
 
 func milliseconds(since start: ContinuousClock.Instant) -> Double {

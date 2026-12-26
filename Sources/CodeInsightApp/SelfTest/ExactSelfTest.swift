@@ -539,7 +539,7 @@ extension AppDelegate {
             // ~150MB）。用 100MB 空载预算去守这个场景不可归因——沿用 M5 对巨档
             // footprint 的同一裁决：只报数，不设布尔门。
             // 空载内存预算由 --self-test / --self-test-reading 的独立进程守。
-            "footprintMB": orNull(physicalFootprintBytes().map { Double($0) / 1_048_576 }),
+            "footprintMB": physicalFootprintMB(),
         ])
 
         if relationFileVisible, let signatureTraitOffset = target.signatureTraitOffset {

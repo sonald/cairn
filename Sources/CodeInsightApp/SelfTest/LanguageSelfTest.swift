@@ -450,13 +450,9 @@ extension AppDelegate {
         ])
 
         let leftBytesBeforeClear = left.displayedBytes
-        let closeItem = NSApp.mainMenu?.items.compactMap(\.submenu)
-            .first { $0.title == "View" }?.item(withTitle: "Close Comparison")
-        let closeDispatched = if let closeItem, let action = closeItem.action, validateMenuItem(closeItem) {
-            NSApp.sendAction(action, to: closeItem.target, from: closeItem)
-        } else {
-            false
-        }
+        let closeDispatched = selfTestMenuItem("View ▸ Close Comparison").map {
+            validateMenuItem($0) && $0.selfTestSend()
+        } ?? false
         pumpRunLoop()
         report("closeComparison", [
             "actionDispatched": check("closeComparisonMenuActionDispatched", closeDispatched),
