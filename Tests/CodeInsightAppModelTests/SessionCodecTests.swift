@@ -51,32 +51,6 @@ func sessionCodecWritesV2LanguageArrayAndDecodesV1Singleton() throws {
 }
 
 @Test
-func sessionCodecRoundTripsTypeScriptRawValueTwo() throws {
-    let snapshot = SessionCodec.Snapshot(
-        projectRoot: "/tmp/ts-project",
-        language: .typescript,
-        revision: nil,
-        activeTabOrdinal: nil,
-        panelPreset: PanelPresetModel.reading.rawValue,
-        tabs: []
-    )
-    let data = try SessionCodec.encode(
-        snapshot,
-        maximumTabCount: 10,
-        dependencyAllowed: { _ in false }
-    )
-    let object = try #require(
-        JSONSerialization.jsonObject(with: data) as? [String: Any]
-    )
-    #expect(object["languages"] as? [Int] == [2])
-    #expect(try SessionCodec.decode(
-        data,
-        maximumTabCount: 10,
-        dependencyAllowed: { _ in false }
-    ).languages == [.typescript])
-}
-
-@Test
 func sessionCodecRoundTripsCanonicalLanguageArrayWithSortedKeys() throws {
     let snapshot = SessionCodec.Snapshot(
         projectRoot: "/tmp/project",
@@ -227,33 +201,6 @@ func sessionCodecRejectsV2InvalidLanguageArraysAndMixedV1V2Fields() throws {
             )
         })
     }
-}
-
-@Test
-func sessionCodecNeverAddsLanguageOrProfileToTabJSON() throws {
-    let snapshot = SessionCodec.Snapshot(
-        projectRoot: "/tmp/project",
-        languages: [.rust, .python],
-        revision: nil,
-        activeTabOrdinal: nil,
-        panelPreset: PanelPresetModel.reading.rawValue,
-        tabs: [
-            .file(.init(
-                path: "src/lib.rs",
-                anchorContentID: nil,
-                scrollAnchor: nil,
-                selectionAnchor: nil
-            )),
-        ]
-    )
-    let data = try SessionCodec.encode(
-        snapshot,
-        maximumTabCount: 10,
-        dependencyAllowed: { _ in false }
-    )
-    let json = try #require(String(data: data, encoding: .utf8))
-    #expect(!json.contains("languageMode"))
-    #expect(!json.contains("analysisProfileID"))
 }
 
 @Test
@@ -1168,79 +1115,6 @@ func sessionCodecDecodesV2WithoutPreviewOrRankAsPinnedInSavedOrder() throws {
     // v1/v2 data carries no LRU information; the saved order is the rank.
     #expect(a.activationRank == 0)
     #expect(b.activationRank == 1)
-}
-
-/// R3.3: the "类型" cause persists through the session codec.
-@Test
-func typeDefinitionNavigationCauseRoundTrips() throws {
-    let nodeA = UUID()
-    let nodeB = UUID()
-    let jumpA = SessionCodec.Jump(
-        path: "a.rs",
-        contentID: ContentID.sha256(of: [1]),
-        byteOffset: 4,
-        line: 1,
-        column: 5,
-        symbolAnchor: "alpha",
-        revision: "abc123"
-    )
-    let jumpB = SessionCodec.Jump(
-        path: "b.rs",
-        contentID: nil,
-        byteOffset: 9,
-        line: 2,
-        column: 3,
-        symbolAnchor: nil,
-        revision: nil
-    )
-    let snapshot = SessionCodec.Snapshot(
-        projectRoot: "/tmp/project",
-        languages: [.rust],
-        revision: "abc123",
-        activeTabOrdinal: 0,
-        panelPreset: PanelPresetModel.reading.rawValue,
-        tabs: [],
-        navigationHistory: SessionCodec.NavigationState(
-            records: [
-                .init(jump: jumpA, trailNodeID: nodeA),
-                .init(jump: jumpB, trailNodeID: nodeB),
-            ],
-            cursor: 1,
-            forwardRecord: nil
-        ),
-        readingTrail: SessionCodec.TrailState(
-            nodes: [
-                .init(id: nodeA, jump: jumpA),
-                .init(id: nodeB, jump: jumpB),
-            ],
-            edges: [
-                .init(
-                    from: nodeA,
-                    to: nodeB,
-                    cause: "typeDefinition",
-                    frozenInspectorDisplay: nil,
-                    readingSetRole: nil
-                ),
-            ],
-            activeNodeID: nodeB
-        )
-    )
-    let data = try SessionCodec.encode(
-        snapshot,
-        maximumTabCount: 10,
-        dependencyAllowed: { _ in false }
-    )
-    let decoded = try SessionCodec.decode(
-        data,
-        maximumTabCount: 10,
-        dependencyAllowed: { _ in false }
-    )
-    let trail = try #require(decoded.readingTrail)
-    #expect(trail.edges.count == 1)
-    #expect(trail.edges[0].cause == "typeDefinition")
-    // The model-side cause enum round-trips through its persistence key.
-    #expect(NavigationCause.typeDefinition.persistenceKey == "typeDefinition")
-    #expect(NavigationCause(persistenceKey: "typeDefinition") == .typeDefinition)
 }
 
 /// R6.3: the lens tracking mode round-trips through the session codec; the

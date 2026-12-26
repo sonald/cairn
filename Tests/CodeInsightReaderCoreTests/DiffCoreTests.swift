@@ -6,19 +6,6 @@ import os
 import Testing
 
 @Test
-func explicitRustDiffMatchesConvenience() throws {
-    let left = Array("fn item(value: i32) { old(value); }\n".utf8)
-    let right = Array("fn item(value: i64) { new(value); }\n".utf8)
-    let mode = LanguageMode(language: .rust, variant: "artificial-test-mode")
-    let core = DiffCore()
-
-    #expect(try core.compare(left: left, right: right, languageMode: mode)
-        == core.compare(left: left, right: right))
-    #expect(try core.functionChanges(left: left, right: right, languageMode: mode)
-        == core.functionChanges(left: left, right: right))
-}
-
-@Test
 func javascriptComparesAsTSX() throws {
     let left = Array("function main() {\n  return <div />;\n}\nfunction keep() {}\n".utf8)
     let right = Array("function main() {\n  return <span />;\n}\nfunction keep() {}\n".utf8)
@@ -237,44 +224,6 @@ func pythonLineDiffStillTruncatesAtLineBudget() throws {
     #expect(diff.truncated)
     #expect(diff.leftLineCount == 0)
     #expect(diff.rightLineCount == 20_001)
-}
-
-@Test
-func lineDiffMarksAddedRemovedAndChangedLines() {
-    let diff = DiffCore().compare(
-        left: Array("keep\nold\nstable\ndelete\nstable-2\n".utf8),
-        right: Array("keep\nnew\nstable\nstable-2\nadd\n".utf8)
-    )
-
-    #expect(!diff.truncated)
-    #expect(diff.hunks.count == 1)
-    #expect(diff.leftMarkers == [2: .changed, 4: .removed])
-    #expect(diff.rightMarkers == [2: .changed, 5: .added])
-}
-
-@Test
-func lineDiffHandlesEmptyFiles() {
-    let unchanged = DiffCore().compare(left: [], right: [])
-    #expect(unchanged.hunks.isEmpty)
-    #expect(!unchanged.truncated)
-
-    let added = DiffCore().compare(left: [], right: Array("one\n".utf8))
-    #expect(added.rightMarkers == [1: .added])
-}
-
-@Test
-func lineDiffPreservesCRLFAndUnterminatedEOFBytes() {
-    let left = Array("a\r\nb\n".utf8)
-    let right = Array("a\nb".utf8)
-    let diff = DiffCore().compare(left: left, right: right)
-    let changed = diff.hunks.flatMap(\.lines).filter { $0.kind != .context }
-
-    #expect(changed.compactMap(\.leftByteRange).map { Array(left[$0]) } == [
-        Array("a\r\n".utf8), Array("b\n".utf8),
-    ])
-    #expect(changed.compactMap(\.rightByteRange).map { Array(right[$0]) } == [
-        Array("a\n".utf8), Array("b".utf8),
-    ])
 }
 
 @Test

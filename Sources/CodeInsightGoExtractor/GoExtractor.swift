@@ -58,9 +58,6 @@ public struct GoExtractor: LanguageExtractor, Sendable {
         return hits
     }
 
-    /// The grammar handle, so a link failure shows up in the first test.
-    public static var grammarIsAvailable: Bool { tree_sitter_go() != nil }
-
     private static let identifierKinds: Set<String> = [
         "identifier", "type_identifier", "field_identifier", "package_identifier",
     ]

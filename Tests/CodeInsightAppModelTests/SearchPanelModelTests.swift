@@ -162,126 +162,73 @@ func searchPanelKeepsSelectedMatchWhenItsGroupGetsAnEarlierMatch() async throws 
     #expect(model.openSelection()?.byteOffset == 30)
 }
 
+/// Around the display limit, however the matches arrive: the panel shows the
+/// first `displayLimit` and still counts every match and file.
+/// scripts/bench.sh runs this by name and reads the M5_SEARCH_CAP line.
 @MainActor
 @Test
 func searchPanelCapsDisplayedMatchesAndReportsTrueTotal() async throws {
     let fixture = try await SearchPanelFixture()
     defer { fixture.remove() }
-    let model = await searchPanelModel(
-        fixture: fixture,
-        matchCount: 5_001
-    )
+    let limit = SearchPanelModel.displayLimit
+    let totals = [1, limit - 1, limit, limit + 1, 5_001]
+    for seed in 0..<totals.count * 4 {
+        let total = totals[seed % totals.count]
+        // Linear congruential, so a failing seed replays.
+        var state = UInt64(seed)
+        func random(_ bound: Int) -> Int {
+            state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(state >> 33) % bound
+        }
+        let upstreamTruncated = random(2) == 0
+        var batches: [SearchBatch] = []
+        var arrived: [SearchMatch] = []
+        while arrived.count < total {
+            let count = min(1 + random(total), total - arrived.count)
+            // a.rs only, b.rs only, or both; offsets arrive in no order.
+            let share = [0, count, random(count + 1)][random(3)]
+            var byPath: [PathID: [SearchMatch]] = [:]
+            for (path, count) in [(fixture.a, share), (fixture.b, count - share)] where count > 0 {
+                let base = UInt32(arrived.count)
+                let matches = (0..<UInt32(count)).map { searchMatch(path: path, offset: base + $0) }
+                byPath[path] = matches.reversed()
+                arrived += matches
+            }
+            batches.append(SearchBatch(
+                matchesByPath: byPath,
+                isFinal: arrived.count == total,
+                completeness: upstreamTruncated && batches.isEmpty ? .truncated : .complete
+            ))
+        }
+        let model = SearchPanelModel { [batches] _, _, _ in stream(batches: batches) }
+        model.updateProjectState(.ready(fixture.session, fixture.context))
+        model.setQuery("needle")
+        guard await testWaitUntil("seed \(seed): all batches applied", {
+            model.totalMatches == total && !model.isSearching
+        }) else { return }
 
-    #expect(displayedMatches(in: model) == SearchPanelModel.displayLimit)
-    #expect(model.totalMatches == 5_001)
-    #expect(
-        model.displayTruncationMessage
-            == "Showing first 2,000 of 5,001 matches (truncated)"
-    )
-    #expect(model.displayedMatchCount + 1 == SearchPanelModel.displayLimit + 1)
-    print(
-        "M5_SEARCH_CAP "
-            + #"{"displayedMatches":\#(model.displayedMatchCount),"displayedRows":\#(model.displayedMatchCount + 1),"totalMatches":\#(model.totalMatches)}"#
-    )
-}
-
-@MainActor
-@Test
-func searchPanelDoesNotBuildGroupsPastDisplayLimit() async throws {
-    let fixture = try await SearchPanelFixture()
-    defer { fixture.remove() }
-    let batches = [
-        SearchBatch(
-            matchesByPath: [fixture.a: (0..<SearchPanelModel.displayLimit).map {
-                searchMatch(path: fixture.a, offset: UInt32($0))
-            }],
-            isFinal: false,
-            completeness: .complete
-        ),
-        SearchBatch(
-            matchesByPath: [fixture.b: (0..<3).map {
-                searchMatch(path: fixture.b, offset: UInt32($0))
-            }],
-            isFinal: true,
-            completeness: .complete
-        ),
-    ]
-    let model = SearchPanelModel { _, _, _ in stream(batches: batches) }
-    model.updateProjectState(.ready(fixture.session, fixture.context))
-    model.setQuery("needle")
-    #expect(await testWaitUntil("model.totalMatches == SearchPanelModel.displayLimit + 3") {
-        model.totalMatches == SearchPanelModel.displayLimit + 3
-    })
-
-    #expect(model.groups.map(\.path) == ["a.rs"])
-    #expect(model.fileCount == 2)
-    #expect(displayedMatches(in: model) == SearchPanelModel.displayLimit)
-}
-
-@MainActor
-@Test
-func searchPanelDoesNotTruncateBelowDisplayLimit() async throws {
-    let fixture = try await SearchPanelFixture()
-    defer { fixture.remove() }
-    let model = await searchPanelModel(
-        fixture: fixture,
-        matchCount: SearchPanelModel.displayLimit - 1
-    )
-
-    #expect(displayedMatches(in: model) == SearchPanelModel.displayLimit - 1)
-    #expect(model.displayTruncationMessage == nil)
-}
-
-@MainActor
-@Test
-func searchPanelDoesNotTruncateAtDisplayLimit() async throws {
-    let fixture = try await SearchPanelFixture()
-    defer { fixture.remove() }
-    let model = await searchPanelModel(
-        fixture: fixture,
-        matchCount: SearchPanelModel.displayLimit
-    )
-
-    #expect(displayedMatches(in: model) == SearchPanelModel.displayLimit)
-    #expect(model.displayTruncationMessage == nil)
-}
-
-@MainActor
-@Test
-func searchPanelTruncatesAboveDisplayLimit() async throws {
-    let fixture = try await SearchPanelFixture()
-    defer { fixture.remove() }
-    let model = await searchPanelModel(
-        fixture: fixture,
-        matchCount: SearchPanelModel.displayLimit + 1
-    )
-
-    #expect(displayedMatches(in: model) == SearchPanelModel.displayLimit)
-    #expect(
-        model.displayTruncationMessage
-            == "Showing first 2,000 of 2,001 matches (truncated)"
-    )
-}
-
-@MainActor
-@Test
-func searchPanelDistinguishesUpstreamAndDisplayTruncation() async throws {
-    let fixture = try await SearchPanelFixture()
-    defer { fixture.remove() }
-    let upstream = await searchPanelModel(
-        fixture: fixture,
-        matchCount: 10,
-        completeness: .truncated
-    )
-    let display = await searchPanelModel(
-        fixture: fixture,
-        matchCount: SearchPanelModel.displayLimit + 1
-    )
-
-    #expect(upstream.isTruncated)
-    #expect(upstream.displayTruncationMessage == nil)
-    #expect(!display.isTruncated)
-    #expect(display.displayTruncationMessage?.contains("truncated") == true)
+        let shown = arrived.prefix(limit)
+        #expect(model.displayedMatchCount == shown.count, "seed \(seed)")
+        // A file whose matches all fall past the limit gets no group.
+        for (path, name) in [(fixture.a, "a.rs"), (fixture.b, "b.rs")] {
+            #expect(
+                model.groups.filter { $0.path == name }.map { $0.matches.map(\.value.byteRange) }
+                    == [shown.filter { $0.pathID == path }.map(\.byteRange)].filter { !$0.isEmpty },
+                "seed \(seed) \(name)"
+            )
+        }
+        #expect(model.fileCount == Set(arrived.map(\.pathID)).count, "seed \(seed)")
+        // The engine's own truncation and the display limit are separate notices.
+        #expect(model.isTruncated == upstreamTruncated, "seed \(seed)")
+        #expect((model.displayTruncationMessage != nil) == (total > limit), "seed \(seed)")
+        if seed == totals.count - 1 {
+            #expect(model.displayTruncationMessage == "Showing first 2,000 of 5,001 matches (truncated)")
+            print(
+                "M5_SEARCH_CAP "
+                    + #"{"displayedMatches":\#(model.displayedMatchCount),"displayedRows":\#(model.displayedMatchCount + 1),"totalMatches":\#(model.totalMatches)}"#
+            )
+        }
+    }
 }
 
 @MainActor
@@ -771,26 +718,6 @@ private func stream(
         for batch in batches { continuation.yield(batch) }
         continuation.finish()
     }
-}
-
-@MainActor
-private func searchPanelModel(
-    fixture: SearchPanelFixture,
-    matchCount: Int,
-    completeness: Completeness = .complete
-) async -> SearchPanelModel {
-    let matches = (0..<matchCount).map {
-        searchMatch(path: fixture.a, offset: UInt32($0))
-    }
-    let model = SearchPanelModel { _, _, _ in stream(batches: [SearchBatch(
-        matchesByPath: [fixture.a: matches],
-        isFinal: true,
-        completeness: completeness
-    )]) }
-    model.updateProjectState(.ready(fixture.session, fixture.context))
-    model.setQuery("needle")
-    #expect(await testWaitUntil("model.totalMatches == matchCount") { model.totalMatches == matchCount })
-    return model
 }
 
 @MainActor

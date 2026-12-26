@@ -50,6 +50,8 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 以断言实现细节为主的用例（颜色、字体、尺寸、文案和默认值快照，简单透传与枚举转换，已被完整场景覆盖的重复小例子）不保留，视觉效果由原生交互验收判断；输入校验、配置持久化、真实事件路由以及换行、选择、复制、滚动锚点、折叠投影和字体更新的集成回归保留。
 
+能写成规律的小例子合并为一条固定种子的属性测试：Core 的区间、行表和标识表（`CoreBehaviorTests`），阅读设置、行差异、视口裁剪和局部引用（`ReaderCorePropertyTests`），导航历史与轨迹恢复（`NavigationPropertyTests`），LSP 分帧、位置换算和能力协商（`LSPPropertyTests`），搜索显示上限（`searchPanelCapsDisplayedMatchesAndReportsTrueTotal`）。合并前后在同一处代码引入小错误（比较取反、边界加一），原来能发现的必须仍能发现。只检查测试假对象、第三方库本身或只打印测量值的用例不保留。
+
 保留的测试不是仅因名字带 integration 或 native：
 
 - `FoldTopologyTests`、`ReaderProjectionTests`、`ProjectionDeltaTests`、`ReadonlyDisplayMapOracle`、`DecorationComposerTests` 等保护折叠、投影、坐标和样式合成不变量；已有生成输入和独立参照实现继续使用。

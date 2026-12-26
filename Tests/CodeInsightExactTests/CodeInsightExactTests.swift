@@ -1573,62 +1573,6 @@ func pyrightSessionRestartsOnceThenExhaustsAndIsUnavailable() throws {
 }
 
 @Test
-func frameDecoderReadsSingleFrame() throws {
-    var decoder = LSPFrameDecoder()
-    let messages = try decoder.append(
-        LSPFraming.encode([
-            "jsonrpc": "2.0", "id": 1, "result": true,
-        ]))
-
-    #expect(messages.count == 1)
-    #expect(messages[0]["result"] as? Bool == true)
-}
-
-@Test
-func frameDecoderRetainsSplitFrame() throws {
-    let frame = try LSPFraming.encode([
-        "jsonrpc": "2.0", "id": 1, "result": "split",
-    ])
-    var decoder = LSPFrameDecoder()
-
-    #expect(try decoder.append(frame.prefix(9)).isEmpty)
-    #expect(try decoder.append(frame.dropFirst(9).prefix(17)).isEmpty)
-    let messages = try decoder.append(frame.dropFirst(26))
-
-    #expect(messages.count == 1)
-    #expect(messages[0]["result"] as? String == "split")
-}
-
-@Test
-func frameDecoderReadsCoalescedFrames() throws {
-    let first = try LSPFraming.encode([
-        "jsonrpc": "2.0", "id": 1, "result": 1,
-    ])
-    let second = try LSPFraming.encode([
-        "jsonrpc": "2.0", "id": 2, "result": 2,
-    ])
-    var decoder = LSPFrameDecoder()
-
-    let messages = try decoder.append(first + second)
-
-    #expect(messages.count == 2)
-    #expect((messages[0]["result"] as? NSNumber)?.intValue == 1)
-    #expect((messages[1]["result"] as? NSNumber)?.intValue == 2)
-}
-
-@Test
-func frameDecoderCountsUTF8Bytes() throws {
-    let body = Data(#"{"jsonrpc":"2.0","result":"你好😀"}"#.utf8)
-    var frame = Data("Content-Length: \(body.count)\r\n\r\n".utf8)
-    frame.append(body)
-    var decoder = LSPFrameDecoder()
-
-    let messages = try decoder.append(frame)
-
-    #expect(messages[0]["result"] as? String == "你好😀")
-}
-
-@Test
 func lspClientReportsClosedWritePipeWithoutTerminatingProcess() throws {
     let clientToServer = Pipe()
     let serverToClient = Pipe()
@@ -1965,29 +1909,6 @@ func lspClientCloseRacesBothStreamEOFWithoutHanging() throws {
     client.close(grace: 0.05)
     client.close(grace: 0.05)
     #expect(!client.isRunning)
-}
-
-@Test
-func byteAndLSPUTF16PositionsRoundTrip() throws {
-    let bytes = Array("a你😀z\n汉🙂b".utf8)
-    let map = try #require(LSPPositionMap(utf8: bytes))
-    let positions = [
-        (0, LSPPosition(line: 0, character: 0)),
-        (1, LSPPosition(line: 0, character: 1)),
-        (4, LSPPosition(line: 0, character: 2)),
-        (8, LSPPosition(line: 0, character: 4)),
-        (10, LSPPosition(line: 1, character: 0)),
-        (13, LSPPosition(line: 1, character: 1)),
-        (17, LSPPosition(line: 1, character: 3)),
-        (18, LSPPosition(line: 1, character: 4)),
-    ]
-
-    for (byteOffset, position) in positions {
-        #expect(map.position(forByteOffset: byteOffset) == position)
-        #expect(map.byteOffset(for: position) == byteOffset)
-    }
-    #expect(map.position(forByteOffset: 2) == nil)
-    #expect(map.byteOffset(for: LSPPosition(line: 0, character: 3)) == nil)
 }
 
 @Test
@@ -3176,62 +3097,6 @@ func typeScriptLanguageServerSkipsHoverWithoutProvider() throws {
 }
 
 @Test
-func rustAnalyzerNegotiatesReferenceOptionsProvider() throws {
-    try withFakeRustAnalyzerSession(
-        referencesProvider: [String: Any]()
-    ) { session in
-        #expect(session.negotiatedCapabilities.contains(.references))
-    }
-}
-
-@Test
-func rustAnalyzerDoesNotNegotiateMissingReferenceProvider() throws {
-    try withFakeRustAnalyzerSession(referencesProvider: nil) { session in
-        #expect(!session.negotiatedCapabilities.contains(.references))
-    }
-}
-
-@Test
-func rustAnalyzerNegotiatesImplementationBooleanProvider() throws {
-    try withFakeRustAnalyzerSession(
-        implementationProvider: true,
-        implementationResult: NSNull()
-    ) { session in
-        #expect(session.negotiatedCapabilities.contains(.implementations))
-    }
-}
-
-@Test
-func rustAnalyzerNegotiatesImplementationObjectProvider() throws {
-    try withFakeRustAnalyzerSession(
-        implementationProvider: [String: Any](),
-        implementationResult: NSNull()
-    ) { session in
-        #expect(session.negotiatedCapabilities.contains(.implementations))
-    }
-}
-
-@Test
-func rustAnalyzerDoesNotNegotiateMissingImplementationProvider() throws {
-    try withFakeRustAnalyzerSession(
-        implementationProvider: nil,
-        implementationResult: NSNull()
-    ) { session in
-        #expect(!session.negotiatedCapabilities.contains(.implementations))
-    }
-}
-
-@Test
-func rustAnalyzerDoesNotNegotiateFalseImplementationProvider() throws {
-    try withFakeRustAnalyzerSession(
-        implementationProvider: false,
-        implementationResult: NSNull()
-    ) { session in
-        #expect(!session.negotiatedCapabilities.contains(.implementations))
-    }
-}
-
-@Test
 func rustAnalyzerParsesIncomingCallHierarchyRelation() throws {
     let root = try temporaryCallHierarchyFixture()
     defer { try? FileManager.default.removeItem(at: root) }
@@ -3359,29 +3224,6 @@ func rustAnalyzerTreatsEmptyCallHierarchyPrepareAsEmpty() throws {
             byteOffset: 0
         ))
         #expect(items.isEmpty)
-    }
-}
-
-@Test
-func rustAnalyzerNegotiatesCallHierarchyBooleanProvider() throws {
-    try withFakeRustAnalyzerSession(callHierarchyProvider: true) { session in
-        #expect(session.negotiatedCapabilities.contains(.callHierarchy))
-    }
-}
-
-@Test
-func rustAnalyzerNegotiatesCallHierarchyObjectProvider() throws {
-    try withFakeRustAnalyzerSession(
-        callHierarchyProvider: [String: Any]()
-    ) { session in
-        #expect(session.negotiatedCapabilities.contains(.callHierarchy))
-    }
-}
-
-@Test
-func rustAnalyzerDoesNotNegotiateMissingCallHierarchyProvider() throws {
-    try withFakeRustAnalyzerSession(callHierarchyProvider: nil) { session in
-        #expect(!session.negotiatedCapabilities.contains(.callHierarchy))
     }
 }
 
@@ -6015,17 +5857,6 @@ struct DirectorySnapshot: Snapshot {
 }
 
 // MARK: P2 — typeDefinition capability and method
-
-@Test
-func rustAnalyzerNegotiatesTypeDefinition() throws {
-    try withFakeRustAnalyzerSession(typeDefinitionProvider: true) { session in
-        #expect(session.negotiatedCapabilities.contains(.typeDefinition))
-    }
-    // Servers that do not advertise it keep the capability off.
-    try withFakeRustAnalyzerSession { session in
-        #expect(!session.negotiatedCapabilities.contains(.typeDefinition))
-    }
-}
 
 @Test
 func exactTypeDefinitionSendsTypeDefinitionMethod() throws {

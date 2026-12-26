@@ -3,27 +3,6 @@ import Foundation
 import Testing
 
 @Test
-func readerLigatureSettingsDefaultAndRoundTrip() throws {
-    let suite = NSTemporaryDirectory() + "ReaderLigatureSettingsTests.\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-    let original = ReaderSettings(defaults: defaults)
-    #expect(original.codeFont == .systemMonospaced)
-    #expect(original.codeLigatures == .fontDefault)
-
-    for mode in CodeLigatureMode.allCases {
-        for font in [CodeFontSelection.systemMonospaced, .postScriptName("MissingFont-Regular")] {
-            let settings = ReaderSettings(fontSize: 17, codeFont: font, codeLigatures: mode)
-            settings.save(to: defaults)
-            #expect(ReaderSettings(defaults: defaults) == settings)
-        }
-    }
-    ReaderSettings().save(to: defaults)
-    #expect(defaults.string(forKey: "reader.codeFont.kind") == "systemMonospaced")
-    #expect(defaults.object(forKey: "reader.codeFont.postScriptName") == nil)
-}
-
-@Test
 func readerLigatureSettingsRejectMalformedStoredValues() throws {
     let suite = NSTemporaryDirectory() + "ReaderLigatureSettingsTests.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
