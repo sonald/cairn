@@ -172,6 +172,17 @@ extension AppDelegate {
         }
     }
 
+    static func failSelfTest(
+        _ channel: String,
+        _ error: String,
+        _ extra: [String: Any] = [:]
+    ) -> Never {
+        writeJSON(extra.merging([
+            "channel": channel, "passed": false, "error": error,
+        ]) { _, new in new })
+        exitSelfTest(channel: channel, status: 1)
+    }
+
     static func exitSelfTest(
         channel: String,
         status: Int32
