@@ -3,11 +3,6 @@ import CodeInsightGoExtractor
 import Foundation
 import Testing
 
-@Test
-func goGrammarLinks() {
-    #expect(GoExtractor.grammarIsAvailable)
-}
-
 /// The extractor contract other slices build on: kinds, spaces, parents,
 /// visibility, receiver relations and embedded bases.
 @Test

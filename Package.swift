@@ -388,8 +388,7 @@ let package = Package(
                 "CodeInsightRustExtractor",
                 "CodeInsightPythonExtractor",
                 "CodeInsightGoExtractor",
-            ],
-            exclude: ["Fixtures"]
+            ]
         ),
         .testTarget(
             name: "CodeInsightReaderUITests",

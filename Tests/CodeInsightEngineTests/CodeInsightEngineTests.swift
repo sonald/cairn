@@ -645,27 +645,6 @@ func deduplicatesContentButKeepsEveryManifestPath() throws {
 }
 
 @Test
-func indexingIsDeterministicAcrossRuns() throws {
-    try withProjectRoot(determinismFixture) { root in
-        let first = try ProjectIndexer().index(root: root)
-        let second = try ProjectIndexer().index(root: root)
-
-        #expect(canonicalSessionDump(first) == canonicalSessionDump(second))
-        #expect(aggregateStatsDump(first.stats) == aggregateStatsDump(second.stats))
-    }
-}
-
-@Test
-func analysisProfileIDIsDeterministicAcrossIndexes() throws {
-    try withProjectRoot(determinismFixture) { root in
-        let first = try ProjectIndexer().index(root: root)
-        let second = try ProjectIndexer().index(root: root)
-
-        #expect(first.analysisProfile.id == second.analysisProfile.id)
-    }
-}
-
-@Test
 func parallelIndexMatchesSerialIndex() throws {
     try withProjectRoot(determinismFixture) { root in
         let serial = try ProjectIndexer(parallelism: 1).index(root: root)

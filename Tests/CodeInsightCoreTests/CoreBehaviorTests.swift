@@ -2,250 +2,15 @@ import CodeInsightCore
 import Foundation
 import Testing
 
-@Test
-func internerIsIdempotentAndTyped() {
-    let names = Interner<NameID>()
-    let paths = Interner<PathID>()
-    let strings = Interner<StringID>()
-
-    let firstName = names.intern("main")
-    let repeatedName = names.intern("main")
-    let path = paths.intern("main")
-    let string = strings.intern("main")
-
-    #expect(firstName == repeatedName)
-    #expect(names.resolve(firstName) == "main")
-    #expect(paths.resolve(path) == "main")
-    #expect(strings.resolve(string) == "main")
-    #expect(firstName.rawValue == path.rawValue)
-    #expect(path.rawValue == string.rawValue)
-}
-
-@Test
-func contentIDUsesSHA256() {
-    let bytes = Array("same".utf8)
-    let first = ContentID.sha256(of: bytes)
-    let second = ContentID.sha256(of: Data(bytes))
-    let different = ContentID.sha256(of: Array("different".utf8))
-
-    #expect(first == second)
-    #expect(first != different)
-    #expect(first.algorithm == 1)
-    #expect(first.bytes.count == 32)
-}
-
-@Test
-func languageModeUsesStableIdentityAndOneRustPathClassifier() throws {
-    #expect([
-        LanguageID.rust.rawValue,
-        LanguageID.python.rawValue,
-        LanguageID.typescript.rawValue,
-        LanguageID.javascript.rawValue,
-    ] == [0, 1, 2, 3])
-
-    let composed = LanguageMode(language: .typescript, variant: "caf\u{e9}")
-    let decomposed = LanguageMode(language: .typescript, variant: "cafe\u{301}")
-    #expect(composed == decomposed)
-    #expect(decomposed.variant == "caf\u{e9}")
-
-    #expect(LanguageMode.classify(path: "src/lib.py", language: .python)
-        == LanguageMode(language: .python))
-    #expect(LanguageMode.classify(path: "src/lib.rs", language: .rust)
-        == LanguageMode(language: .rust))
-    #expect(LanguageMode.classify(path: "src/LIB.RS", language: .rust) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.pyi", language: .python) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.pyw", language: .python) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.PY", language: .python) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.py", language: .rust) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.rs", language: .python) == nil)
-
-    let encoded = try JSONEncoder().encode(decomposed)
-    #expect(try JSONDecoder().decode(LanguageMode.self, from: encoded) == composed)
-}
-
-@Test
-func typescriptClassifierMatchesF1bMatrixAndKeepsTsTsxKeysDistinct() throws {
-    func mode(_ path: String, _ expected: LanguageMode?) {
-        #expect(LanguageMode.classify(path: path, language: .typescript) == expected)
+private struct SplitMix64: RandomNumberGenerator {
+    var state: UInt64
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
-
-    mode("src/lib.ts", LanguageMode(language: .typescript))
-    mode("src/lib.tsx", LanguageMode(language: .typescript, variant: "tsx"))
-    mode("src/lib.d.ts", nil)
-    mode("src/lib.mts", nil)
-    mode("src/lib.cts", nil)
-    mode("src/lib.d.mts", nil)
-    mode("src/lib.d.cts", nil)
-    mode("src/lib.js", nil)
-    mode("src/lib.jsx", nil)
-    mode("src/lib.TS", nil)
-    mode("src/lib.Tsx", nil)
-    mode("src/lib.tSX", nil)
-    mode("src/lib.d.TS", nil)
-
-    let bytes = Array("export const value = 1\n".utf8)
-    let contentID = ContentID.sha256(of: bytes)
-    let tsKey = ContentIndexKey(
-        contentID: contentID,
-        languageMode: LanguageMode(language: .typescript),
-        grammarVersion: 1,
-        extractorVersion: 1
-    )
-    let tsxKey = ContentIndexKey(
-        contentID: contentID,
-        languageMode: LanguageMode(language: .typescript, variant: "tsx"),
-        grammarVersion: 1,
-        extractorVersion: 1
-    )
-    #expect(tsKey != tsxKey)
-
-    let encoded = try JSONEncoder().encode(tsxKey)
-    #expect(try JSONDecoder().decode(ContentIndexKey.self, from: encoded) == tsxKey)
-}
-
-@Test
-func languageArrayClassifierMatchesSelectedLanguageUnionMatrix() {
-    let selected = [
-        LanguageID.rust,
-        LanguageID.python,
-        LanguageID.typescript,
-    ]
-
-    #expect(LanguageMode.classify(path: "src/lib.rs", languages: selected)
-        == LanguageMode(language: .rust))
-    #expect(LanguageMode.classify(path: "src/lib.py", languages: selected)
-        == LanguageMode(language: .python))
-    #expect(LanguageMode.classify(path: "src/lib.ts", languages: selected)
-        == LanguageMode(language: .typescript))
-    #expect(LanguageMode.classify(path: "src/lib.tsx", languages: selected)
-        == LanguageMode(language: .typescript, variant: "tsx"))
-    #expect(LanguageMode.classify(path: "src/lib.d.ts", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.mts", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.cts", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.js", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.jsx", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.pyi", languages: selected) == nil)
-    #expect(LanguageMode.classify(path: "src/lib.pyw", languages: selected) == nil)
-}
-
-@Test
-func pythonDeclarationKindsUseFixedTailRawsAndRoundTrip() throws {
-    let rawKinds: [(DeclarationKind, UInt8)] = [
-        (.rustFn, 0),
-        (.rustStruct, 1),
-        (.rustEnum, 2),
-        (.rustTrait, 3),
-        (.rustImpl, 4),
-        (.rustMod, 5),
-        (.rustConst, 6),
-        (.rustStatic, 7),
-        (.rustTypeAlias, 8),
-        (.rustMethod, 9),
-        (.rustField, 10),
-        (.pythonFunction, 11),
-        (.pythonClass, 12),
-    ]
-
-    for (kind, expected) in rawKinds {
-        #expect(kind.rawValue == expected)
-        #expect(DeclarationKind(rawValue: expected) == kind)
-        let encoded = try JSONEncoder().encode(kind)
-        #expect(try JSONDecoder().decode(DeclarationKind.self, from: encoded) == kind)
-    }
-}
-
-@Test
-func cacheKeyIsIsolatedByContentIDAndLanguageMode() throws {
-    let defID = ContentID.sha256(of: Array("def f(): pass".utf8))
-    let fnID = ContentID.sha256(of: Array("fn main() {}".utf8))
-    let rustKey = ContentIndexKey(
-        contentID: defID,
-        languageMode: LanguageMode(language: .rust),
-        grammarVersion: 1,
-        extractorVersion: 1
-    )
-    let pythonKey = ContentIndexKey(
-        contentID: defID,
-        languageMode: LanguageMode(language: .python),
-        grammarVersion: 1,
-        extractorVersion: 1
-    )
-    let otherPythonKey = ContentIndexKey(
-        contentID: fnID,
-        languageMode: LanguageMode(language: .python),
-        grammarVersion: 1,
-        extractorVersion: 1
-    )
-
-    #expect(rustKey != pythonKey)
-    #expect(pythonKey != otherPythonKey)
-    #expect(rustKey != otherPythonKey)
-
-    let encoded = try JSONEncoder().encode(pythonKey)
-    #expect(try JSONDecoder().decode(ContentIndexKey.self, from: encoded) == pythonKey)
-}
-
-@Test
-func byteRangeUsesHalfOpenBounds() {
-    let range = ByteRange(lowerBound: 4, upperBound: 8)
-
-    #expect(range.length == 4)
-    #expect(range.contains(4))
-    #expect(range.contains(7))
-    #expect(!range.contains(8))
-    #expect(range.overlaps(ByteRange(lowerBound: 7, upperBound: 9)))
-    #expect(!range.overlaps(ByteRange(lowerBound: 8, upperBound: 10)))
-    #expect(!range.overlaps(ByteRange(lowerBound: 6, upperBound: 6)))
-    #expect(!ByteRange(lowerBound: 6, upperBound: 6).contains(6))
-}
-
-@Test
-func lineTableHandlesLFAndCRLF() throws {
-    let lf = LineTable(bytes: Array("a\nb".utf8))
-    let crlf = LineTable(bytes: Array("a\r\nb".utf8))
-
-    #expect(lf.lineStarts == [0, 2])
-    #expect(crlf.lineStarts == [0, 3])
-    #expect(try #require(crlf.lineColumn(at: 2)).line == 1)
-    #expect(try #require(crlf.lineColumn(at: 2)).column == 3)
-    #expect(try #require(crlf.lineColumn(at: 3)).line == 2)
-    #expect(try #require(crlf.lineColumn(at: 3)).column == 1)
-}
-
-@Test
-func lineTableHandlesEmptyAndUnterminatedFiles() throws {
-    let empty = LineTable(bytes: [])
-    let unterminated = LineTable(bytes: Array("abc".utf8))
-
-    #expect(empty.lineStarts == [0])
-    #expect(empty.byteOffset(line: 1, column: 1) == 0)
-    #expect(try #require(unterminated.lineColumn(at: 3)).line == 1)
-    #expect(try #require(unterminated.lineColumn(at: 3)).column == 4)
-    #expect(unterminated.byteOffset(line: 1, column: 4) == 3)
-    #expect(unterminated.byteOffset(line: 0, column: 1) == nil)
-    #expect(unterminated.byteOffset(line: 1, column: 5) == nil)
-}
-
-@Test
-func literalSearchUsesSharedASCIIFoldAndLeftmostNonoverlappingRanges() throws {
-    let bytes = Array("AaAa éÉ".utf8)
-
-    #expect(asciiFold(Character("A").asciiValue!) == Character("a").asciiValue!)
-    #expect(asciiFold(0xC3) == 0xC3)
-    #expect(try literalRanges(
-        Array("aa".utf8),
-        in: bytes,
-        caseSensitive: false
-    ) == [
-        ByteRange(lowerBound: 0, upperBound: 2),
-        ByteRange(lowerBound: 2, upperBound: 4),
-    ])
-    #expect(try literalRanges(
-        Array("aa".utf8),
-        in: bytes,
-        caseSensitive: true
-    ).isEmpty)
-    #expect(try literalRanges([], in: bytes, caseSensitive: false).isEmpty)
 }
 
 @Test
@@ -263,18 +28,106 @@ func literalSearchCancellationThrowsInsteadOfPublishingPartialRanges() async {
     }
 }
 
+/// Every small range against the plain set of offsets it covers.
 @Test
-func lineTableUsesUTF8ByteColumnsAndRoundTrips() throws {
-    let table = LineTable(bytes: Array("é\nz".utf8))
-
-    #expect(table.lineStarts == [0, 3])
-    #expect(try #require(table.lineColumn(at: 2)).column == 3)
-
-    for offset: UInt32 in 0...4 {
-        let coordinate = try #require(table.lineColumn(at: offset))
-        #expect(table.byteOffset(
-            line: coordinate.line,
-            column: coordinate.column
-        ) == offset)
+func byteRangeMatchesTheSetOfOffsetsItCovers() {
+    let ranges = (UInt32(0)...6).flatMap { lower in
+        (lower...6).map { ByteRange(lowerBound: lower, upperBound: $0) }
     }
+    for range in ranges {
+        let covered = Set(range.lowerBound..<range.upperBound)
+        #expect(Int(range.length) == covered.count)
+        for offset in UInt32(0)...7 {
+            #expect(range.contains(offset) == covered.contains(offset), "\(range) \(offset)")
+        }
+        for other in ranges {
+            let otherCovered = other.lowerBound..<other.upperBound
+            #expect(
+                range.overlaps(other) == !covered.isDisjoint(with: otherCovered),
+                "\(range) \(other)"
+            )
+        }
+    }
+}
+
+/// Lines counted one byte at a time instead of by binary search.
+@Test
+func lineTableMatchesAByteByByteWalk() {
+    for seed in UInt64(0)..<300 {
+        var rng = SplitMix64(state: seed)
+        let alphabet: [UInt8] = [0x0A, 0x0D, 0x61, 0xE6, 0xBA]
+        let bytes = (0..<Int.random(in: 0...40, using: &rng)).map { _ in alphabet.randomElement(using: &rng)! }
+        let table = LineTable(bytes: bytes)
+
+        var starts: [UInt32] = [0]
+        var positions: [[UInt32]: UInt32] = [:]
+        var line: UInt32 = 1
+        var column: UInt32 = 1
+        for offset in 0...bytes.count {
+            let found = table.lineColumn(at: UInt32(offset))
+            #expect(found?.line == line && found?.column == column, "seed \(seed) offset \(offset)")
+            positions[[line, column]] = UInt32(offset)
+            guard offset < bytes.count else { break }
+            if bytes[offset] == 0x0A {
+                starts.append(UInt32(offset + 1))
+                line += 1
+                column = 1
+            } else {
+                column += 1
+            }
+        }
+        #expect(table.lineStarts == starts, "seed \(seed)")
+        #expect(table.lineColumn(at: UInt32(bytes.count + 1)) == nil, "seed \(seed)")
+        // Every other line and column, zero and past-the-end included, has no offset.
+        for line in Array(0...line + 1) + [.max] {
+            for column in Array(0...UInt32(bytes.count + 2)) + [.max] {
+                #expect(
+                    table.byteOffset(line: line, column: column) == positions[[line, column]],
+                    "seed \(seed) \(line):\(column)"
+                )
+            }
+        }
+    }
+}
+
+@Test
+func internerNumbersDistinctStringsInFirstSeenOrder() {
+    for seed in UInt64(0)..<50 {
+        var rng = SplitMix64(state: seed)
+        let interner = Interner<NameID>()
+        var firstSeen: [String] = []
+        for _ in 0..<200 {
+            let string = String((0..<Int.random(in: 0...3, using: &rng)).map { _ in "ab源".randomElement(using: &rng)! })
+            if !firstSeen.contains(string) { firstSeen.append(string) }
+            let id = interner.intern(string)
+            #expect(Int(id.rawValue) == firstSeen.firstIndex(of: string), "seed \(seed) \(string)")
+            #expect(interner.resolve(id) == string, "seed \(seed)")
+        }
+        #expect(interner.values == firstSeen, "seed \(seed)")
+    }
+}
+
+/// These numbers are on disk in index caches and saved sessions, so a case
+/// may be added but never renumbered. SHA-256 of "abc" is the FIPS 180-2 example.
+@Test
+func persistedIdentifiersKeepTheirValues() {
+    let languages: [LanguageID] = [.rust, .python, .typescript, .javascript, .go, .swift]
+    #expect(languages.map(\.rawValue) == Array(0...5))
+    let kinds: [DeclarationKind] = [
+        .rustFn, .rustStruct, .rustEnum, .rustTrait, .rustImpl, .rustMod, .rustConst,
+        .rustStatic, .rustTypeAlias, .rustMethod, .rustField,
+        .pythonFunction, .pythonClass, .typescriptFunction, .typescriptClass,
+        .typescriptInterface, .typescriptTypeAlias, .typescriptEnum, .rustEnumVariant,
+        .rustMacro, .pythonVariable, .goFunction, .goMethod, .goStruct, .goInterface,
+        .goType, .goConst, .goVar, .goField, .typescriptEnumMember,
+        .swiftFunction, .swiftStruct, .swiftEnum, .swiftClass, .swiftProtocol,
+        .swiftExtension, .swiftProperty, .swiftTypeAlias, .swiftEnumCase,
+    ]
+    #expect(kinds.map(\.rawValue) == Array(0..<UInt8(kinds.count)))
+
+    let id = ContentID.sha256(of: Array("abc".utf8))
+    #expect(id.algorithm == 1)
+    #expect(id.bytes.map { String(format: "%02x", $0) }.joined()
+        == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+    #expect(id == ContentID.sha256(of: Data("abc".utf8)))
 }

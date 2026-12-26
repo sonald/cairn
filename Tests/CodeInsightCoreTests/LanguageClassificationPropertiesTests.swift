@@ -78,5 +78,12 @@ func languageClassificationMatchesOriginalOnGeneratedPaths() {
                 "seed C1A551F1ED05, sample \(sample), path: \(path), language: \(language)"
             )
         }
+        // A project with several languages takes the one that claims the path.
+        let selected = languages.filter { _ in pick(["", "x"]).isEmpty }
+        #expect(
+            LanguageMode.classify(path: path, languages: selected)
+                == selected.lazy.compactMap { originalClassification(path: path, language: $0) }.first,
+            "seed C1A551F1ED05, sample \(sample), path: \(path), languages: \(selected)"
+        )
     }
 }

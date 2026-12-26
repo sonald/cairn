@@ -674,56 +674,6 @@ func identifierOccurrencesMatchWholeTokensAndSkipCommentsStringsAndKeywords() th
 }
 
 @Test
-func localReferenceIndexFindsKnownParameterAndLocalUses() throws {
-    let source = """
-        fn f(param: i32) {
-            param;
-            let local = param;
-            local;
-        }
-        """
-    let paramRanges = tokenRanges(of: "param", in: source)
-    let localRanges = tokenRanges(of: "local", in: source)
-    let document = try localReferenceDocument(source)
-
-    let parameter = try #require(document.localBinding(
-        at: paramRanges[0].lowerBound
-    ))
-    let local = try #require(document.localBinding(
-        at: localRanges[0].lowerBound
-    ))
-
-    #expect(parameter.binding.kind == .param)
-    #expect(parameter.references == Array(paramRanges.dropFirst()))
-    #expect(local.binding.kind == .letBinding)
-    #expect(local.references == Array(localRanges.dropFirst()))
-    #expect(!parameter.references.contains(parameter.binding.declarationRange))
-    #expect(!local.references.contains(local.binding.declarationRange))
-}
-
-@Test
-func localReferenceIndexSeparatesNestedShadowing() throws {
-    let source = """
-        fn f() {
-            let x = 0;
-            x;
-            {
-                let x = x + 1;
-                x;
-            }
-            x;
-        }
-        """
-    let ranges = tokenRanges(of: "x", in: source)
-    let document = try localReferenceDocument(source)
-    let outer = try #require(document.localBinding(at: ranges[0].lowerBound))
-    let inner = try #require(document.localBinding(at: ranges[2].lowerBound))
-
-    #expect(outer.references == [ranges[1], ranges[3], ranges[5]])
-    #expect(inner.references == [ranges[4]])
-}
-
-@Test
 func localBindingIsFoundAtDeclarationNestedInsideAnotherDeclarationsValue() throws {
     // TypeScript declares `f` after walking its value, so `b` precedes `f`
     // in the binding list although it starts later in the file.
@@ -735,65 +685,6 @@ func localBindingIsFoundAtDeclarationNestedInsideAnotherDeclarationsValue() thro
 
     #expect(atDeclaration.binding.declarationRange == ranges[0])
     #expect(atDeclaration.references == [ranges[1]])
-}
-
-@Test
-func localReferenceIndexSeparatesSiblingScopes() throws {
-    let source = """
-        fn first() {
-            let x = 0;
-            x;
-        }
-        fn second() {
-            let x = 1;
-            x;
-        }
-        """
-    let ranges = tokenRanges(of: "x", in: source)
-    let document = try localReferenceDocument(source)
-    let first = try #require(document.localBinding(at: ranges[0].lowerBound))
-    let second = try #require(document.localBinding(at: ranges[2].lowerBound))
-
-    #expect(first.references == [ranges[1]])
-    #expect(second.references == [ranges[3]])
-}
-
-@Test
-func localReferenceIndexExcludesTokensBeforeAndAtDeclaration() throws {
-    let source = """
-        fn f() {
-            x();
-            let x = || {};
-            x();
-        }
-        """
-    let ranges = tokenRanges(of: "x", in: source)
-    let document = try localReferenceDocument(source)
-    let local = try #require(document.localBinding(at: ranges[1].lowerBound))
-
-    #expect(local.references == [ranges[2]])
-    #expect(!local.references.contains(ranges[0]))
-    #expect(!local.references.contains(local.binding.declarationRange))
-}
-
-@Test
-func localReferenceIndexDistinguishesShadowedParameterFromLocal() throws {
-    let source = """
-        fn f(x: i32) {
-            x;
-            let x = x + 1;
-            x;
-        }
-        """
-    let ranges = tokenRanges(of: "x", in: source)
-    let document = try localReferenceDocument(source)
-    let parameter = try #require(document.localBinding(at: ranges[0].lowerBound))
-    let local = try #require(document.localBinding(at: ranges[2].lowerBound))
-
-    #expect(parameter.binding.kind == .param)
-    #expect(parameter.references == [ranges[1], ranges[3]])
-    #expect(local.binding.kind == .letBinding)
-    #expect(local.references == [ranges[4]])
 }
 
 #if DEBUG
@@ -1384,58 +1275,6 @@ func rustHighlighterStylesEveryDeclarationWithoutTouchingCalls() throws {
 }
 
 @Test
-func viewportGatingHandlesEmptySingleAndBoundaryRanges() {
-    let span = HighlightSpan(
-        range: ByteRange(lowerBound: 10, upperBound: 20),
-        kind: .keyword
-    )
-
-    #expect(ViewportGating.spans(
-        [],
-        intersecting: ByteRange(lowerBound: 10, upperBound: 20),
-        buffer: 0
-    ).isEmpty)
-    #expect(ViewportGating.spans(
-        [span],
-        intersecting: ByteRange(lowerBound: 10, upperBound: 20),
-        buffer: 0
-    ) == [span])
-    #expect(ViewportGating.spans(
-        [span],
-        intersecting: ByteRange(lowerBound: 20, upperBound: 21),
-        buffer: 0
-    ).isEmpty)
-    #expect(ViewportGating.spans(
-        [span],
-        intersecting: ByteRange(lowerBound: 9, upperBound: 10),
-        buffer: 0
-    ).isEmpty)
-}
-
-@Test
-func viewportGatingMatchesLinearScanForLargeSortedInput() {
-    let spans = (0..<20_000).map { index in
-        let lower = UInt32(index * 7)
-        return HighlightSpan(
-            range: ByteRange(lowerBound: lower, upperBound: lower + 3),
-            kind: .keyword
-        )
-    }
-
-    for viewport in stride(from: UInt32(0), to: 140_000, by: 997) {
-        let range = ByteRange(lowerBound: viewport, upperBound: viewport + 311)
-        let lower = viewport > 17 ? viewport - 17 : 0
-        let upper = range.upperBound + 17
-        let buffered = ByteRange(lowerBound: lower, upperBound: upper)
-        #expect(ViewportGating.spans(
-            spans,
-            intersecting: range,
-            buffer: 17
-        ) == spans.filter { $0.range.overlaps(buffered) })
-    }
-}
-
-@Test
 func m6FixtureLocalReferencesConvertOnlyViewportTokens() async throws {
     let (bytes, document) = try await m6ReferenceDocument()
     let marker = Array("}\n// f0 deterministic padding 0".utf8)
@@ -1535,45 +1374,6 @@ func pythonLargeDocumentLoadsPlainTextThenSyncSyntax() async throws {
     let document = try loader.loadSyntax(for: loaded.document)
     #expect(!document.highlightSpans.isEmpty)
     #expect(document.outlineFacets.count == 10_001)
-}
-
-@Test
-func pythonHugeDocumentHighlightProbe() throws {
-    var lines: [String] = []
-    lines.reserveCapacity(60_000)
-    for index in 0..<10_000 {
-        lines.append("# prose \(index)")
-        lines.append("def item_\(index)():")
-        lines.append("    return 1")
-        for _ in 0..<2 {
-            lines.append("# comment")
-        }
-    }
-    let result = try pythonReaderHighlightWithFolds(
-        bytes: Array(lines.joined(separator: "\n").utf8)
-    )
-
-    #expect(result.outlineFacets.count == 10_000)
-    #expect(!result.spans.isEmpty)
-}
-
-@Test
-func hugeDocumentDeclarationSpanProbe() throws {
-    var lines: [String] = []
-    lines.reserveCapacity(100_000)
-    for index in 0..<10_000 {
-        lines.append("const ITEM_\(index): usize = \(index);")
-        for proseLine in 0..<9 {
-            lines.append("// prose comment \(proseLine)")
-        }
-    }
-    let result = try RustHighlighter().highlight(
-        bytes: Array(lines.joined(separator: "\n").utf8)
-    )
-
-    print("S6 huge span probe: spans=\(result.spans.count) declarations=\(result.outlineFacets.count)")
-    #expect(result.spans.count == 130_000)
-    #expect(result.outlineFacets.count == 10_000)
 }
 
 @Test

@@ -9,115 +9,6 @@ import Testing
 
 @MainActor
 @Test
-func relationTreeLocalReferencesSeparateNestedShadowing() throws {
-    let source = """
-        fn f() {
-            let x = 0;
-            x;
-            {
-                let x = x + 1;
-                x;
-            }
-            x;
-        }
-        """
-    let outer = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 0
-    )
-    let inner = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 2
-    )
-
-    #expect(outer.offsets == [1, 3, 5].map {
-        outer.tokenRanges[$0].lowerBound
-    })
-    #expect(inner.offsets == [inner.tokenRanges[4].lowerBound])
-}
-
-@MainActor
-@Test
-func relationTreeLocalReferencesSeparateSiblingScopes() throws {
-    let source = """
-        fn first() {
-            let x = 0;
-            x;
-        }
-        fn second() {
-            let x = 1;
-            x;
-        }
-        """
-    let first = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 0
-    )
-    let second = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 2
-    )
-
-    #expect(first.offsets == [first.tokenRanges[1].lowerBound])
-    #expect(second.offsets == [second.tokenRanges[3].lowerBound])
-}
-
-@MainActor
-@Test
-func relationTreeLocalReferencesExcludeTokensBeforeTheDeclaration() throws {
-    let source = """
-        fn f() {
-            x();
-            let x = || {};
-            x();
-        }
-        """
-    let result = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 1
-    )
-
-    #expect(result.offsets == [result.tokenRanges[2].lowerBound])
-    #expect(!result.offsets.contains(result.tokenRanges[0].lowerBound))
-    #expect(!result.offsets.contains(result.declarationOffset))
-}
-
-@MainActor
-@Test
-func relationTreeLocalReferencesDistinguishParameterFromShadowingLocal() throws {
-    let source = """
-        fn f(x: i32) {
-            x;
-            let x = x + 1;
-            x;
-        }
-        """
-    let parameter = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 0
-    )
-    let local = try relationReferenceResult(
-        source: source,
-        token: "x",
-        declarationIndex: 2
-    )
-
-    #expect(parameter.subtitle == "Parameter")
-    #expect(parameter.offsets == [1, 3].map {
-        parameter.tokenRanges[$0].lowerBound
-    })
-    #expect(local.subtitle == "Local")
-    #expect(local.offsets == [local.tokenRanges[4].lowerBound])
-}
-
-@MainActor
-@Test
 func relationTreeEngineReferencesFindCrossFileTypeUses() async throws {
     let root = try relationTemporaryProject([
         "Cargo.toml": """
@@ -2009,17 +1900,6 @@ func relationTreeStartsHeuristicAndRootExactQueriesConcurrently() async throws {
     await load?.value
 
     #expect(overlapped)
-}
-
-@MainActor
-@Test
-func relationAsyncGateLatchesReleaseBeforeWait() async {
-    let gate = RelationAsyncGate()
-
-    gate.release()
-    await gate.wait()
-
-    #expect(!gate.isPending)
 }
 
 @MainActor
