@@ -197,22 +197,29 @@ enum SelfTestBudgets {
     static let snapshotFirstPaintMS = 1_000.0
 }
 
-private func selfTestGit(_ root: URL, _ arguments: String...) throws {
+/// Runs Git in `root` and returns what it printed.
+@discardableResult
+func selfTestGit(_ root: URL, _ arguments: String...) throws -> String {
     let process = Process()
     let output = Pipe()
+    let errors = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
     process.arguments = arguments
     process.currentDirectoryURL = root
     process.standardOutput = output
-    process.standardError = output
+    process.standardError = errors
     try process.run()
+    func text(_ pipe: Pipe) -> String {
+        String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    let printed = text(output)
+    let failure = text(errors)
     process.waitUntilExit()
     guard process.terminationStatus == 0 else {
-        throw SelfTestGitError(errorDescription: String(
-            data: output.fileHandleForReading.readDataToEndOfFile(),
-            encoding: .utf8
-        ) ?? "git failed")
+        throw SelfTestGitError(errorDescription: "git \(arguments.joined(separator: " ")): \(failure)")
     }
+    return printed
 }
 
 struct SelfTestGitError: LocalizedError {
@@ -317,50 +324,40 @@ func cachedBitmap(of view: NSView?) -> NSBitmapImageRep? {
     return bitmap
 }
 
+typealias SelfTestPNG = (path: String, width: Int, height: Int, visiblePixels: Bool)
+
 @MainActor
-func cachedPNG(of view: NSView?, path: String) -> (
-    path: String, width: Int, height: Int, visiblePixels: Bool
-)? {
-    guard let bitmap = cachedBitmap(of: view) else { return nil }
-    guard let data = bitmap.representation(using: .png, properties: [:]) else {
-        return nil
-    }
-    do {
-        try data.write(to: URL(fileURLWithPath: path))
-        return (
-            path,
-            bitmap.pixelsWide,
-            bitmap.pixelsHigh,
-            bookmarkBitmapHasVisiblePixels(bitmap)
-        )
-    } catch {
-        return nil
-    }
+func cachedPNG(of view: NSView?, path: String) -> SelfTestPNG? {
+    writePNG(cachedBitmap(of: view), path: path)
+}
+
+func writePNG(_ bitmap: NSBitmapImageRep?, path: String) -> SelfTestPNG? {
+    let file = URL(fileURLWithPath: path)
+    try? FileManager.default.createDirectory(
+        at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+    )
+    try? FileManager.default.removeItem(at: file)
+    guard let bitmap,
+          let data = bitmap.representation(using: .png, properties: [:]),
+          (try? data.write(to: file)) != nil
+    else { return nil }
+    return (path, bitmap.pixelsWide, bitmap.pixelsHigh, bookmarkBitmapHasVisiblePixels(bitmap))
 }
 
 func bookmarkBitmapHasVisiblePixels(_ bitmap: NSBitmapImageRep) -> Bool {
     guard bitmap.pixelsWide > 0, bitmap.pixelsHigh > 0 else { return false }
     let stepX = max(1, bitmap.pixelsWide / 64)
     let stepY = max(1, bitmap.pixelsHigh / 64)
-    var reference: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat)?
+    var reference: [CGFloat]?
     for y in stride(from: 0, to: bitmap.pixelsHigh, by: stepY) {
         for x in stride(from: 0, to: bitmap.pixelsWide, by: stepX) {
             guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)
             else { continue }
-            let sample = (
-                red: color.redComponent,
-                green: color.greenComponent,
-                blue: color.blueComponent,
-                alpha: color.alphaComponent
-            )
+            let sample = [
+                color.redComponent, color.greenComponent, color.blueComponent, color.alphaComponent,
+            ]
             if let reference {
-                let delta = max(
-                    abs(sample.red - reference.red),
-                    abs(sample.green - reference.green),
-                    abs(sample.blue - reference.blue),
-                    abs(sample.alpha - reference.alpha)
-                )
-                if delta >= 0.05 { return true }
+                if zip(sample, reference).contains(where: { abs($0 - $1) >= 0.05 }) { return true }
             } else {
                 reference = sample
             }

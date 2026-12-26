@@ -1567,7 +1567,6 @@ extension AppDelegate {
         let directory = ProcessInfo.processInfo.environment[
             "CAIRN_BOOKMARK_CAPTURE_DIR"
         ] ?? "/tmp/cairn-bookmark-captures"
-        try? FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
         let path = "\(directory)/\(label).png"
         let panelPNG = "\(directory)/\(label)-panel.png"
         guard let panelWindow,
