@@ -21,13 +21,7 @@ struct AIScriptTests {
             try made.commit("Start")
             try made.write("src/limit.rs", "pub fn retry_limit() -> u32 {\n    tries(3)\n}\n")
             try made.commit("Allow three tries\n\nTwo were too few.\n\nSigned-off-by: Dev <dev@example.com>")
-            let worktree = try WorktreeSnapshot(repositoryURL: made.root)
-            let prepared = try ProjectIndexer().prepareSnapshots(worktree, into: ProjectIndexStore(), languages: [.rust])
-            let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
-                (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
-            }
-            snapshot = AISnapshot(root: made.root, revision: nil, id: nil, files: worktree.listFiles().map(\.path),
-                                  source: nil, sessions: sessions, text: worktree)
+            snapshot = try made.indexed()
             snapshot.script = script
         }
 
@@ -175,12 +169,7 @@ struct AIScriptTests {
     @Test func outlineListsDeclarationsUnderTheirParents() async throws {
         let project = try Project()
         try project.made.write("src/shapes.rs", "struct Square {\n    side: u32,\n}\n\nimpl Square {\n    fn area(&self) -> u32 {\n        self.side\n    }\n}\n")
-        let worktree = try WorktreeSnapshot(repositoryURL: project.made.root)
-        let prepared = try ProjectIndexer().prepareSnapshots(worktree, into: ProjectIndexStore(), languages: [.rust])
-        let sessions = try prepared.flatMap { try ProjectIndexer().completeSnapshot($0) }.map { session in
-            (session, QueryContext(snapshotID: session.snapshotID, analysisProfileID: session.analysisProfile.id, generation: 1))
-        }
-        let snapshot = AISnapshot(root: project.made.root, revision: nil, id: nil, files: ["src/shapes.rs"], source: nil, sessions: sessions)
+        let snapshot = try project.made.indexed()
         let ran = await AITools.run(AIToolCall(callID: "1", name: "outline", arguments: Data(#"{"path":"src/shapes.rs"}"#.utf8)),
                                     step: 1, in: snapshot)
         #expect(ran.output == """

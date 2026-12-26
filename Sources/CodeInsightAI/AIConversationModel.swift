@@ -30,6 +30,8 @@ public final class AIConversationModel {
         /// The commit the code was read at when it is not the conversation's
         /// snapshot: Compare's right side.
         public let revision: String?
+        /// Read in the working tree before the version the conversation is about.
+        public internal(set) var isFromEarlierTree = false
 
         public init(path: String, startLine: Int, endLine: Int, text: String, revision: String? = nil) {
             self.path = path
@@ -45,15 +47,24 @@ public final class AIConversationModel {
             while body.last?.isNewline == true { body = body.dropLast() }
             let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
             let kept = lines.prefix(AITools.maxSelectionLines).joined(separator: "\n")
+            let origin = revision.map { "commit \($0)" } ?? (isFromEarlierTree ? "an earlier state of the working tree" : nil)
             let more = lines.count > AITools.maxSelectionLines
-                ? "\n(selection cut at \(AITools.maxSelectionLines) lines\(revision == nil ? "; read the file for the rest" : ""))"
+                ? "\n(selection cut at \(AITools.maxSelectionLines) lines\(origin == nil ? "; read the file for the rest" : ""))"
                 : ""
             let range = startLine == endLine ? "line \(startLine)" : "lines \(startLine)-\(endLine)"
-            let version = revision.map {
-                " as of commit \($0). This is not the snapshot your tools read, where the file may differ or be missing; "
-                    + "these line numbers hold only at \($0)"
+            let version = origin.map {
+                " as of \($0). This is not the snapshot your tools read, where the file may differ or be missing; "
+                    + "these line numbers hold only there"
             } ?? ""
             return "The user selected \(path) \(range)\(version):\n```\n\(kept)\n```\(more)"
+        }
+
+        /// For a question about another version than `snapshot`, where the code was read.
+        func read(in snapshot: AISnapshot) -> Self {
+            guard revision == nil, !isFromEarlierTree else { return self }
+            var copy = Self(path: path, startLine: startLine, endLine: endLine, text: text, revision: snapshot.revision)
+            copy.isFromEarlierTree = snapshot.revision == nil
+            return copy
         }
     }
 
@@ -109,6 +120,8 @@ public final class AIConversationModel {
         public let id: Int
         public let question: String
         public let selection: Selection?
+        /// What the reader showed then, for asking it again.
+        var reader: ReaderContext?
         /// What the tools read for this question; its citations open there.
         public internal(set) var snapshot: AISnapshot
         /// The model knows nothing of the turns before this one.
@@ -122,6 +135,13 @@ public final class AIConversationModel {
         public let startedAt: Date
         public internal(set) var elapsed: TimeInterval?
         public internal(set) var outputTokens: Int?
+        /// The code the finished answer cites; nil where it may cite past versions.
+        var cited: AICitedCode?
+        /// How that code reads in the version compared last.
+        public internal(set) var difference: AICitedCode.Difference?
+
+        /// Whether the answer may cite past versions, which have other files and lines than the snapshot.
+        var readsPast: Bool { steps.contains(where: \.readChanges) }
 
         /// For keeping the answer: outside its conversation `@1` means nothing.
         public var answerWithSources: String {
@@ -154,6 +174,8 @@ public final class AIConversationModel {
     @ObservationIgnored private var unchecked: (answer: String, outputTokens: Int)?
     /// The user's words and code of this question, which citations may repeat.
     @ObservationIgnored private var quoted = ""
+    /// The comparison of the answers with the version showing, and that version.
+    @ObservationIgnored private var comparing: (id: SnapshotID, task: Task<Void, Never>)?
     @ObservationIgnored private let access: AIAccess
     @ObservationIgnored let run: AIRun
     /// Web search for a new conversation, nil while it is off.
@@ -203,7 +225,7 @@ public final class AIConversationModel {
                 turns[index].snapshot = turns[index].snapshot.withoutIndex()
             }
         }
-        turns.append(Turn(id: turns.count, question: question, selection: selection, snapshot: snapshot!,
+        turns.append(Turn(id: turns.count, question: question, selection: selection, reader: reader, snapshot: snapshot!,
                           startsConversation: starts, startedAt: Date()))
         unchecked = nil
         quoted = question + "\n" + (selection?.text ?? "")
@@ -213,6 +235,32 @@ public final class AIConversationModel {
             + (Self.languageNote(for: question).map { "\n\n" + $0 } ?? "")
         if let selection { snapshot!.web?.hasRead(selection.text) }
         run.ask(text, in: snapshot!, system: systemPrompt(), config: access.helperConfig)
+    }
+
+    /// Asks the question of `turn` again, in a new conversation about `snapshot`: with the code
+    /// and the place it was asked about, said to be of the version they are from.
+    public func askAgain(_ turn: Turn, snapshot: @autoclosure () -> AISnapshot?) {
+        ask(turn.question, about: turn.selection?.read(in: turn.snapshot), newConversation: true, reader: turn.reader, snapshot: snapshot())
+    }
+
+    /// Looks in `snapshot`, the version showing now, for the code the answers about other versions
+    /// cite; what differs is then in each turn. Does nothing for answers already compared with it.
+    public func compareAnswers(with id: SnapshotID, _ snapshot: @autoclosure () -> AISnapshot?) {
+        guard comparing?.id != id else { return }
+        comparing?.task.cancel()
+        comparing = nil
+        let due = turns.filter { $0.cited != nil && $0.snapshot.id != id && $0.difference?.snapshot != id }
+        guard !due.isEmpty, let snapshot = snapshot() else { return }
+        comparing = (id, Task { [weak self] in
+            let found = await Self.differences(of: due, in: snapshot, id: id)
+            guard let self, !Task.isCancelled else { return }
+            comparing = nil
+            for (turn, difference) in zip(due, found) { turns[turn.id].difference = difference }
+        })
+    }
+
+    nonisolated private static func differences(of turns: [Turn], in snapshot: AISnapshot, id: SnapshotID) async -> [AICitedCode.Difference] {
+        turns.compactMap { Task.isCancelled ? nil : $0.cited?.difference(in: snapshot, id: id) }
     }
 
     private func confirm(search query: String) async -> AIWeb.Answer {
@@ -261,6 +309,8 @@ public final class AIConversationModel {
     public func reset() {
         cancel()
         run.reset()
+        comparing?.task.cancel()
+        comparing = nil
         turns = []
         snapshot = nil
     }
@@ -291,9 +341,7 @@ public final class AIConversationModel {
             if unchecked != nil, turns[last].state != .answering { return keepUnchecked() }
             if unchecked == nil, correctCitations(ofTurn: last, outputTokens: outputTokens) { return }
             unchecked = nil
-            turns[last].state = .done
-            turns[last].outputTokens = outputTokens
-            turns[last].elapsed = Date().timeIntervalSince(turns[last].startedAt)
+            finish(turn: last, outputTokens: outputTokens)
         case .submitted:
             break  // Asking has no terminal tool.
         case .failed(let message):
@@ -308,8 +356,7 @@ public final class AIConversationModel {
     /// Returns whether it was asked.
     private func correctCitations(ofTurn index: Int, outputTokens: Int) -> Bool {
         let turn = turns[index]
-        // Past versions have other files and lines than the snapshot.
-        guard !turn.answer.isEmpty, !turn.steps.contains(where: \.readChanges) else { return false }
+        guard !turn.answer.isEmpty, !turn.readsPast else { return false }
         let problems = AIAnswerCheck.problems(in: turn.answer, snapshot: turn.snapshot, quoted: quoted)
         guard !problems.isEmpty else { return false }
         unchecked = (turn.answer, outputTokens)
@@ -324,10 +371,17 @@ public final class AIConversationModel {
         guard let last = turns.indices.last, let kept = unchecked else { return }
         unchecked = nil
         turns[last].answer = kept.answer
-        turns[last].outputTokens = kept.outputTokens
         turns[last].runningStep = nil
-        turns[last].state = .done
-        turns[last].elapsed = Date().timeIntervalSince(turns[last].startedAt)
+        finish(turn: last, outputTokens: kept.outputTokens)
+    }
+
+    private func finish(turn index: Int, outputTokens: Int) {
+        turns[index].state = .done
+        turns[index].outputTokens = outputTokens
+        turns[index].elapsed = Date().timeIntervalSince(turns[index].startedAt)
+        // Kept now: the index goes when a conversation about another version starts, and a
+        // working tree does not wait.
+        if !turns[index].readsPast { turns[index].cited = AICitedCode(in: turns[index].answer, turns[index].snapshot) }
     }
 
     private func systemPrompt() -> String {

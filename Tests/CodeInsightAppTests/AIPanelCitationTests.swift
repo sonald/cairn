@@ -1,6 +1,7 @@
 import AppKit
 @testable import CodeInsightAI
 import CodeInsightAppModel
+import CodeInsightCore
 import CodeInsightReaderCore
 import Testing
 import WebKit
@@ -69,4 +70,35 @@ func guideQuestionsNameTheirFileAndNoOther() throws {
     try #require(guides.guide != nil)
     controller.userContentController(WKUserContentController(), didReceive: Click())
     #expect(asked.count == 1)
+}
+
+/// Under an answer whose code reads differently in the version showing: what
+/// differs, and its question again. A question that follows another means
+/// little on its own, so it is not offered.
+@MainActor
+@Test
+func anAnswerWhoseCodeDiffersSaysSoAndOffersItsQuestionAgain() throws {
+    let view = AITurnView(theme: ReaderTheme(settings: ReaderSettings()))
+    var asked = 0
+    view.onAskAgain = { asked += 1 }
+    func shown<T: NSControl>(_ type: T.Type, _ text: (T) -> String) -> [T] {
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return all(view).compactMap { $0 as? T }.filter { text($0).contains("5823243") && !$0.isHiddenOrHasHiddenAncestor }
+    }
+    var difference = AICitedCode.Difference(snapshot: SnapshotID(rawValue: UUID()))
+    view.show(difference, in: "5823243", canAskAgain: true)
+    #expect(shown(NSTextField.self, \.stringValue).isEmpty && shown(NSButton.self, \.title).isEmpty)
+
+    difference.changed = ["one", "two", "three", "four", "five", "six"]
+    difference.missing = ["gone"]
+    view.show(difference, in: "5823243", canAskAgain: true)
+    let text = try #require(shown(NSTextField.self, \.stringValue).first).stringValue
+    #expect(text.contains("four") && !text.contains("five") && text.contains("2") && text.contains("gone"))
+    try #require(shown(NSButton.self, \.title).first).performClick(nil)
+    #expect(asked == 1)
+
+    view.show(difference, in: "5823243", canAskAgain: false)
+    #expect(shown(NSTextField.self, \.stringValue).count == 1 && shown(NSButton.self, \.title).isEmpty)
+    view.show(nil, in: "5823243", canAskAgain: true)
+    #expect(shown(NSTextField.self, \.stringValue).isEmpty)
 }
