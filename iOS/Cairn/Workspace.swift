@@ -240,7 +240,7 @@ final class Workspace {
         let rules = ProjectPathRules(lines: state.rules.components(separatedBy: .newlines))
         loading = Task { [weak self, root] in
             do {
-                let captureTask = Task.detached(priority: .userInitiated) { () -> (any Snapshot, [String], [String: ContentID]) in
+                let capture = try await detachedValue { () -> (any Snapshot, [String], [String: ContentID]) in
                     let source: any Snapshot
                     if let remoteSource { source = remoteSource }
                     else if let previous { source = try previous.reload(pathRules: rules) }
@@ -252,9 +252,6 @@ final class Workspace {
                     let files = source.listFiles().filter { $0.fileMode.isRegularFile }
                     return (source, files.map(\.path).sorted(), Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0.contentID) }))
                 }
-                let capture = try await withTaskCancellationHandler {
-                    try await captureTask.value
-                } onCancel: { captureTask.cancel() }
                 guard !Task.isCancelled, let self else { return }
                 self.files = capture.1
                 self.fileIDs = capture.2
@@ -276,15 +273,12 @@ final class Workspace {
                 }
                 save()
                 indexing = true
-                let work = Task.detached(priority: .utility) {
+                let result = try await detachedValue(priority: .utility) {
                     let indexer = capture.0 is SFTPSnapshot ? ProjectIndexer() : ProjectIndexer(persistingProjectAt: root)
                     let store = ProjectIndexStore(sourceBytes: SourceByteCache(budgetBytes: 48 << 20))
                     let prepared = try indexer.prepareSnapshots(capture.0, into: store, languages: capture.0.languages)
                     return try prepared.flatMap(indexer.completeSnapshot)
                 }
-                let result = try await withTaskCancellationHandler {
-                    try await work.value
-                } onCancel: { work.cancel() }
                 guard !Task.isCancelled else { return }
                 sessions = result.map { session in
                     guard session.analysisProfile.language == .rust,

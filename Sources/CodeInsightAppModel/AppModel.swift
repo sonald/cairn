@@ -177,17 +177,6 @@ public final class ProjectIndexService: IndexService, @unchecked Sendable {
     }
 }
 
-private func detachedValue<Value: Sendable>(
-    _ operation: @escaping @Sendable () throws -> Value
-) async throws -> Value {
-    let task = Task.detached(priority: .userInitiated, operation: operation)
-    return try await withTaskCancellationHandler {
-        try await task.value
-    } onCancel: {
-        task.cancel()
-    }
-}
-
 /// What the split reference pane shows.
 public struct ReferencePaneState: Equatable, Sendable {
     public var file: URL

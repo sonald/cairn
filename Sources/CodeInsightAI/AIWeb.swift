@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CodeInsightReaderCore
 import Foundation
 
@@ -202,36 +203,17 @@ public final class AIWeb: @unchecked Sendable {
 }
 
 /// A search waiting for the user, who sees the very words that would be sent.
-public final class AIWebRequest: @unchecked Sendable {
+public final class AIWebRequest: Sendable {
     public let query: String
-    private let lock = NSLock()
-    private var answer: AIWeb.Answer?
-    private var waiting: CheckedContinuation<AIWeb.Answer, Never>?
+    private let answer = Promise<AIWeb.Answer>()
 
     init(query: String) { self.query = query }
 
     /// The first answer counts.
-    public func decide(_ answer: AIWeb.Answer) {
-        lock.withLock { () -> CheckedContinuation<AIWeb.Answer, Never>? in
-            guard self.answer == nil else { return nil }
-            self.answer = answer
-            defer { waiting = nil }
-            return waiting
-        }?.resume(returning: answer)
-    }
+    public func decide(_ answer: AIWeb.Answer) { self.answer.resolve(answer) }
 
     /// Stopping the question declines.
-    func wait() async -> AIWeb.Answer {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let known = lock.withLock {
-                    if answer == nil { waiting = continuation }
-                    return answer
-                }
-                if let known { continuation.resume(returning: known) }
-            }
-        } onCancel: {
-            decide(.decline)
-        }
+    func wait(isolation: isolated (any Actor)? = #isolation) async -> AIWeb.Answer {
+        await answer.value(cancelled: .decline)
     }
 }

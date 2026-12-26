@@ -185,21 +185,21 @@ struct RemoteView: View {
         let fingerprint = UserDefaults.standard.string(forKey: trustID)
         let rules = ProjectPathRules(lines: exclusions.components(separatedBy: .newlines))
         work = Task {
-            let task = Task.detached(priority: .userInitiated) { [host, user, password, privateKey, root] in
-                try SFTPSnapshot.capture(host: host, port: number, user: user, password: password,
-                                         privateKey: privateKey, fingerprint: fingerprint, root: root, rules: rules)
-            }
-            let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
-            guard !Task.isCancelled else { return }
-            work = nil
-            switch result {
-            case .success(let snapshot):
+            do {
+                let snapshot = try await detachedValue { [host, user, password, privateKey, root] in
+                    try SFTPSnapshot.capture(host: host, port: number, user: user, password: password,
+                                             privateKey: privateKey, fingerprint: fingerprint, root: root, rules: rules)
+                }
+                guard !Task.isCancelled else { return }
+                work = nil
                 let entry = Destination(host: host, port: number, user: user, root: root, rules: exclusions)
                 recent = [entry] + recent.filter { $0.id != entry.id }
                 password = ""
                 privateKey = nil
                 connect(snapshot)
-            case .failure(let error):
+            } catch {
+                guard !Task.isCancelled else { return }
+                work = nil
                 switch error as? SFTPSnapshot.Failure {
                 case .verify(let hash): key = hash
                 case .changedKey:

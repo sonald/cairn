@@ -363,9 +363,8 @@ public final class AIJourneyModel {
         verification?.cancel()
         isVerifying = true
         if !submitting { isStale = false }
-        let worker = Task.detached { candidate.verified(in: snapshot) }
         verification = Task { [weak self] in
-            let valid = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            let valid = (try? await detachedValue(priority: nil) { candidate.verified(in: snapshot) }) == true
             guard let self, !Task.isCancelled else { return }
             self.isVerifying = false
             if submitting {

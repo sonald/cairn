@@ -222,11 +222,10 @@ private struct ArchaeologyReader: View {
             historyPreview = nil
             guard replay, !events.isEmpty else { return }
             let item = events[current]
-            let work = Task.detached(priority: .utility) { [root, mode, bytes] in
-                try? ArchaeologyEvidence.find(root: root, revision: item.sha, path: item.path,
+            let result = try? await detachedValue(priority: .utility) { [root, mode, bytes] in
+                try ArchaeologyEvidence.find(root: root, revision: item.sha, path: item.path,
                     source: item.source, mode: mode, captured: item.sha.isEmpty ? bytes : nil, selectedLine: item.line)
             }
-            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
             if !Task.isCancelled { historyHits = result ?? [] }
         }
         .task(id: lastChange?.commit?.fullSHA) {
@@ -275,12 +274,11 @@ private struct ArchaeologyReader: View {
         failure = nil
         loading = true
         defer { if !Task.isCancelled { loading = false } }
-        let work = Task.detached(priority: .userInitiated) { [root, revision, path, bytes, line, mode] in
-            try Archaeology.trace(root: root, revision: revision, path: path, bytes: bytes,
-                                  line: line, mode: mode, limit: limit, scope: scope)
-        }
         do {
-            let result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            let result = try await detachedValue { [root, revision, path, bytes, line, mode] in
+                try Archaeology.trace(root: root, revision: revision, path: path, bytes: bytes,
+                                      line: line, mode: mode, limit: limit, scope: scope)
+            }
             guard !Task.isCancelled else { return }
             index = 0
             pinned = nil
@@ -299,7 +297,7 @@ private struct ArchaeologyReader: View {
 
     private func annotate() async {
         guard let event = events.first else { return }
-        let work = Task.detached(priority: .utility) { [root, mode, bytes, blame] in
+        let data = try? await detachedValue(priority: .utility) { [root, mode, bytes, blame] in
             let hits = (try? ArchaeologyEvidence.find(
                 root: root, revision: event.sha, path: event.path, source: event.source, mode: mode, captured: bytes, selectedLine: event.line
             )) ?? []
@@ -308,8 +306,7 @@ private struct ArchaeologyReader: View {
                 revision: event.sha.isEmpty ? nil : event.sha, workingTreeBytes: bytes)
             return (hits, lines ?? [])
         }
-        let data = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
-        if !Task.isCancelled { (hits, blame) = data }
+        if let data, !Task.isCancelled { (hits, blame) = data }
     }
 
     private func contents(_ event: Event, width: CGFloat) -> some View {

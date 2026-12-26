@@ -121,9 +121,8 @@ final class CodeTextView: UITextView, UITextViewDelegate, UIGestureRecognizerDel
                 lastVisible = nil
                 indexing?.cancel()
                 if map == nil, doc.languageMode.language != .javascript, doc.analysisKey.phase != .plain {
-                    let worker = Task.detached(priority: .userInitiated) { try? IdentifierIndex(document: doc) }
                     indexing = Task { [weak self] in
-                        let index = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                        let index = try? await detachedValue { try IdentifierIndex(document: doc) }
                         guard !Task.isCancelled, let self, document === doc else { return }
                         identifiers = index
                         paintColors()

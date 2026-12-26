@@ -1119,23 +1119,17 @@ enum AITools {
     /// `work`, or nil after `seconds`. The work is not awaited past that:
     /// a language server or a blame cannot be interrupted midway.
     static func withTimeout<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T?) async -> T?? {
-        let stream = AsyncStream<T??> { continuation in
-            let worker = Task {
-                continuation.yield(.some(await work()))
-                continuation.finish()
-            }
-            let timer = Task {
-                try? await Task.sleep(for: .seconds(seconds))
-                continuation.yield(.none)
-                continuation.finish()
-            }
-            continuation.onTermination = { _ in
-                worker.cancel()
-                timer.cancel()
-            }
+        let answer = Promise<T??>()
+        let worker = Task { answer.resolve(.some(await work())) }
+        let timer = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            answer.resolve(.none)
         }
-        for await value in stream { return value }
-        return .none
+        defer {
+            worker.cancel()
+            timer.cancel()
+        }
+        return await answer.value(cancelled: .some(.none))
     }
 
     /// An absolute location outside the project, without the user's home

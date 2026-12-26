@@ -163,7 +163,7 @@ public final class CompareModel {
               change.kind == .removed, functionChanges.contains(change)
         else { return nil }
         let generation = diffGeneration
-        let work = Task.detached(priority: .userInitiated) {
+        let result = try? await detachedValue {
             var matches: [Candidate] = []
             var partial = false
             let core = DiffCore()
@@ -206,11 +206,6 @@ public final class CompareModel {
                 }
             }
             return (matches, partial)
-        }
-        let result = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
         }
         guard generation == diffGeneration, !Task.isCancelled else { return nil }
         return result

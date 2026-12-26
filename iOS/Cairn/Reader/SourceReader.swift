@@ -291,7 +291,7 @@ struct SourceReader: View {
             source = nil
             overview = nil
             folds = []
-            let worker = Task.detached(priority: .userInitiated) { [path, text] in
+            let document = try? await detachedValue { [path, text] in
                 let bytes = Array(text.utf8)
                 let format = TextFormat.detect(fileName: (path as NSString).lastPathComponent,
                                                firstLine: String(text.prefix(256).prefix { !$0.isNewline }))
@@ -303,16 +303,14 @@ struct SourceReader: View {
                 }
                 return TextFormat.previewDocument(bytes: bytes, format: format)
             }
-            let document = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled else { return }
+            guard let document, !Task.isCancelled else { return }
             source = document
             // The loader intentionally returns plain text for large files. Install it before parsing.
             guard document.analysisKey.phase == .plain,
                   FileTier(lineCount: document.lineTable.lineStarts.count) == .large else { return }
-            let parser = Task.detached(priority: .utility) {
-                try? DocumentLoader().loadSyntax(for: document, shouldCancel: { Task.isCancelled })
+            let styled = try? await detachedValue(priority: .utility) {
+                try DocumentLoader().loadSyntax(for: document, shouldCancel: { Task.isCancelled })
             }
-            let styled = await withTaskCancellationHandler { await parser.value } onCancel: { parser.cancel() }
             if !Task.isCancelled, let styled {
                 source = styled
                 folds = ReadingPlan.baselineFoldIDs(for: level, in: styled.foldRegions)
