@@ -4286,7 +4286,7 @@ extension MainWindowController: ProjectSymbolsPanelHost {
     func revealProjectSymbolFile(path: String) {
         guard let root = model.fileTree?.root else { return }
         setPanelVisible(.files, true)
-        _ = selectFileInSidebar(root.appendingPathComponent(path))
+        _ = sidebarController.selectFile(root.appendingPathComponent(path))
     }
 
     func currentSymbolLocation() -> (path: String, offset: UInt32)? {

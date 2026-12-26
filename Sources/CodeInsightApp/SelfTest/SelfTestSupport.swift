@@ -95,13 +95,13 @@ extension MainWindowController {
     }
 
     func selfTestShows(_ file: URL) -> Bool {
-        displayedReaderFile?.standardizedFileURL == file.standardizedFileURL
+        readerController.displayedFile?.standardizedFileURL == file.standardizedFileURL
     }
 
     /// Selects `file` in the sidebar once it is listed and waits for its text.
     @discardableResult
     func selfTestOpen(_ file: URL, timeout: TimeInterval = 5) -> Bool {
-        waitUntil(timeout: timeout) { selectFileInSidebar(file) }
+        waitUntil(timeout: timeout) { sidebarController.selectFile(file) }
             && waitUntil(timeout: timeout) { selfTestShows(file) }
     }
 
@@ -116,11 +116,11 @@ extension MainWindowController {
     }
 
     func selfTestShowsExactStatus(_ text: String) -> Bool {
-        selfTestExactStatusVisible && selfTestExactStatusText.contains(text)
+        selfTestExactStatusVisible && exactLabel.stringValue.contains(text)
     }
 
     func selfTestShowsProfile(_ title: String) -> Bool {
-        selfTestProfileToolbarItemExistsAndVisible && selfTestProfileTitle == title
+        selfTestShowsToolbarItem(.profile) && profileButton.title == title
     }
 }
 

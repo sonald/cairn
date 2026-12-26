@@ -369,6 +369,8 @@ private final class ReadingSetExcerptView: NSView {
             if move != 0 { button.toolTip = move < 0 ? localized("readingSet.up") : localized("readingSet.down") }
             return button
         }
+        // A long commit in the provenance gives way before the row does.
+        for chip in [badge, caveat, provenance] { chip.resists(compression: .defaultHigh) }
         let insets = NSEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
         let header = NSStackView(
             .horizontal, [roleLabel, symbolLabel, pathLabel, spacer, badge, caveat, provenance],

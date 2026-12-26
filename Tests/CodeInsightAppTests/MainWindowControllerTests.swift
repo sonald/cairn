@@ -1244,7 +1244,7 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     first.window?.setContentSize(NSSize(width: 1600, height: 900))
     first.render()
     #expect(!first.isPanelShown(.context))
-    first.toggleRelations()
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     // Dragging the zone dividers records the widths the next window uses.
     let outer = first.selfTestOuterSplit
     outer.setPosition(250, ofDividerAt: 0)
@@ -1254,8 +1254,8 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     first.render()
     let width = first.selfTestRelationsPaneWidth
     #expect(width > 628, "A wide window must permit the inspector's side-by-side mode")
-    first.toggleRelations()
-    first.toggleRelations()
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     #expect(abs(first.selfTestRelationsPaneWidth - width) <= 1, "Reopening keeps the dragged width")
     #expect(abs((first.selfTestZoneWidths[.left] ?? 0) - 250) <= 1)
     first.model.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
@@ -1607,7 +1607,7 @@ func movedPanelsSurviveWindowRebuildAndPresetsOnlyChangeVisibility() async throw
     #expect(first.selfTestShownPanels[.right] == [])
     #expect(first.selfTestZoneWidths[.right] == 0)
     #expect(abs((first.selfTestZoneWidths[.left] ?? 0) - 240) <= 1)
-    first.toggleRelations()
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     #expect(first.selfTestShownPanels[.right] == [.relations])
     first.movePanel(.relations, to: .left)
     #expect(first.selfTestShownPanels[.left] == [.files, .outline, .relations])
@@ -1694,7 +1694,7 @@ func firstDocsPanelShowUnhidesItAndRecordsItsHeight() async throws {
     controller.render()
     #expect(controller.panelLayout.hidden.contains(.docs))
     #expect(controller.panelLayout.heights[.docs] == 0)
-    controller.toggleRelations()
+    controller.setPanelVisible(.relations, !controller.isPanelShown(.relations))
     controller.revealDocsPanel()
     #expect(controller.selfTestShownPanels[.right] == [.relations, .docs])
     let shown = controller.selfTestPanelHeights
@@ -1744,7 +1744,7 @@ func panelChangesAfterAClickDoNotRecordGeometry() async throws {
     let current = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
     try #require(current != nil && NSApp.currentEvent?.type == .leftMouseUp)
     let before = controller.panelLayout
-    controller.toggleRelations()
+    controller.setPanelVisible(.relations, !controller.isPanelShown(.relations))
     controller.movePanel(.relations, to: .left)
     controller.render()
     controller.movePanel(.relations, to: .right)
@@ -1838,7 +1838,7 @@ func olderWindowSessionSaveKeepsAnotherWindowsLayoutChange() async throws {
     let stale = try await makeController()
     let changed = try await makeController()
     defer { changed.close() }
-    changed.toggleRelations()
+    changed.setPanelVisible(.relations, !changed.isPanelShown(.relations))
     #expect(!PanelLayout.decode(defaults.data(forKey: "Cairn.panelLayout.v2")).hidden.contains(.relations))
     #expect(stale.panelLayout.hidden.contains(.relations), "The older window keeps its own copy")
     stale.scheduleSessionCheckpointForApplicationLifecycle()

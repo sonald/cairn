@@ -108,6 +108,8 @@ public enum KeyBinding: Hashable, Codable, Sendable {
 /// Stable command identifier, e.g. `navigate.back` (K-R1.1).
 public struct CommandID: Hashable, Sendable {
     public let rawValue: String
+
+    public init(rawValue: String) { self.rawValue = rawValue }
 }
 
 extension CommandID: Codable {
