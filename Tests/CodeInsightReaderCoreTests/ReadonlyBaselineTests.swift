@@ -52,9 +52,9 @@ func readonlyProjectionOraclePreservesUnicodeMappingAndCopy() throws {
         highlightSpans: [], outlineFacets: [], foldRegions: [fold]
     )
     for ids: Set<FoldID> in [[], [fold.id]] {
-        let actual = try #require(DisplayMap(document: document, renderedFoldIDs: ids))
+        let actual = try #require(ReaderProjection(document: document, renderedFoldIDs: ids))
         let oracle = try #require(ReadonlyDisplayMapOracle(document: document, renderedFoldIDs: ids))
-        #expect(actual.projectedString == oracle.projectedString)
+        #expect(actual.materialize() == oracle.projectedString)
         #expect(actual.projectedUTF16Length == oracle.projectedUTF16Length)
         for byte in 0...bytes.count {
             switch (actual.displayPosition(ofByte: UInt32(byte)), oracle.displayPosition(ofByte: UInt32(byte))) {

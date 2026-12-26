@@ -17,10 +17,10 @@ private func readonlyProjectionDocument(_ text: String, bodies: [ByteRange]) -> 
 
 private func readonlyProjectionCheckOracle(_ document: ReaderDocument, ids: Set<FoldID>) throws {
     let projection = try #require(ReaderProjection(document: document, renderedFoldIDs: ids))
-    let map = try #require(DisplayMap(document: document, renderedFoldIDs: ids))
+    let map = try #require(ReaderProjection(document: document, renderedFoldIDs: ids))
     let oracle = try #require(ReadonlyDisplayMapOracle(document: document, renderedFoldIDs: ids))
     #expect(projection.materialize() == oracle.projectedString)
-    #expect(map.projectedString == oracle.projectedString)
+    #expect(map.materialize() == oracle.projectedString)
     #expect(projection.projectedUTF16Length == oracle.projectedUTF16Length)
     #expect(projection.renderedFoldIDs == oracle.renderedFoldIDs)
     #expect(projection.foldPlaceholders.map(\.id) == oracle.foldPlaceholders.map(\.id))
@@ -67,7 +67,7 @@ func readonlyProjectionConstructionDoesNotMaterializeEvenWithoutFolds() throws {
         let document = readonlyProjectionDocument(source, bodies: [])
         let before = ReaderWorkCounters.snapshot()
         let projection = try #require(ReaderProjection(document: document, renderedFoldIDs: []))
-        let map = try #require(DisplayMap(document: document, renderedFoldIDs: []))
+        let map = try #require(ReaderProjection(document: document, renderedFoldIDs: []))
         #expect(projection.segments == [.source(range: ByteRange(lowerBound: 0, upperBound: UInt32(document.bytes.count)),
                                                utf16Length: source.utf16.count)])
         #expect(projection.displayUTF16Starts == [0])

@@ -83,18 +83,8 @@ public final class OutlinePanelModel {
 
     @discardableResult
     public func highlight(at byteOffset: UInt32) -> Int? {
-        var lower = 0
-        var upper = nodes.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if nodes[middle].range.lowerBound <= byteOffset {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-
-        var candidate = lower > 0 ? lower - 1 : nil
+        let next = nodes.sortedIndex { $0.range.lowerBound > byteOffset }
+        var candidate = next > 0 ? next - 1 : nil
         while let index = candidate {
             if nodes[index].range.contains(byteOffset) {
                 selectedIndex = index

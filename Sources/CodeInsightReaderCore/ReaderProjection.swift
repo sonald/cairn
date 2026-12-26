@@ -51,12 +51,9 @@ package struct ReaderProjection: Sendable {
               displayBoundaryIsValid(range.location),
               displayBoundaryIsValid(range.location + range.length) else { return nil }
         guard range.length > 0 else { return [] }
-        var low = 0, high = folds.count
-        while low < high {
-            let middle = (low + high) / 2
+        var low = folds.sortedIndex {
             ReaderWorkCounters.record(\.projectionPlaceholderRecordsVisited)
-            if folds[middle].placeholderOffset < range.location { low = middle + 1 }
-            else { high = middle }
+            return $0.placeholderOffset >= range.location
         }
         var result: [(id: FoldID, offset: Int)] = []
         let upper = range.location + range.length
@@ -141,13 +138,7 @@ package struct ReaderProjection: Sendable {
         guard upper <= projectedUTF16Length,
               displayBoundaryIsValid(range.location), displayBoundaryIsValid(upper) else { return nil }
         guard range.length > 0 else { return "" }
-        var low = 0, high = displayUTF16Starts.count
-        while low < high {
-            let middle = (low + high) / 2
-            if displayUTF16Starts[middle] <= range.location { low = middle + 1 }
-            else { high = middle }
-        }
-        var index = max(0, low - 1)
+        var index = max(0, displayUTF16Starts.sortedIndex { $0 > range.location } - 1)
         var result = ""
         while index < segments.count, displayUTF16Starts[index] < upper {
             let start = displayUTF16Starts[index]
@@ -192,7 +183,7 @@ package struct ReaderProjection: Sendable {
         var visible: [NSRange] = []
         var hidden: [FoldID] = []
         var cursor = byteRange.lowerBound
-        var index = firstFold(endingAfterByte: byteRange.lowerBound)
+        var index = foldCount(endingAtOrBeforeByte: byteRange.lowerBound)
         while index < folds.count,
               folds[index].bodyRange.lowerBound < byteRange.upperBound
         {
@@ -253,7 +244,7 @@ package struct ReaderProjection: Sendable {
 
         var result: [ByteRange] = []
         var cursor = range.location
-        var index = firstFold(placeholderEndingAfter: range.location)
+        var index = foldCount(placeholderEndingAtOrBefore: range.location)
         while index < folds.count, folds[index].placeholderOffset < upper {
             let fold = folds[index]
             if cursor < fold.placeholderOffset {
@@ -319,73 +310,24 @@ package struct ReaderProjection: Sendable {
     }
 
     private func fold(containingByte byteOffset: UInt32) -> FoldEntry? {
-        var low = 0
-        var high = folds.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if folds[middle].bodyRange.lowerBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        guard low > 0, folds[low - 1].bodyRange.contains(byteOffset) else {
-            return nil
-        }
-        return folds[low - 1]
+        let next = folds.sortedIndex { $0.bodyRange.lowerBound > byteOffset }
+        guard next > 0, folds[next - 1].bodyRange.contains(byteOffset) else { return nil }
+        return folds[next - 1]
     }
 
     private func fold(atPlaceholder displayOffset: Int) -> FoldEntry? {
-        var low = 0
-        var high = folds.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if folds[middle].placeholderOffset < displayOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        guard low < folds.count,
-              folds[low].placeholderOffset == displayOffset
-        else { return nil }
-        return folds[low]
+        let index = folds.sortedIndex { $0.placeholderOffset >= displayOffset }
+        guard index < folds.count, folds[index].placeholderOffset == displayOffset else { return nil }
+        return folds[index]
     }
 
+    /// How many folds end at or before a byte, which is also the index of the first one that ends after it.
     private func foldCount(endingAtOrBeforeByte byteOffset: UInt32) -> Int {
-        var low = 0
-        var high = folds.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if folds[middle].bodyRange.upperBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        return low
-    }
-
-    private func firstFold(endingAfterByte byteOffset: UInt32) -> Int {
-        foldCount(endingAtOrBeforeByte: byteOffset)
+        folds.sortedIndex { $0.bodyRange.upperBound > byteOffset }
     }
 
     private func foldCount(placeholderEndingAtOrBefore displayOffset: Int) -> Int {
-        var low = 0
-        var high = folds.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if folds[middle].placeholderOffset + 1 <= displayOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        return low
-    }
-
-    private func firstFold(placeholderEndingAfter displayOffset: Int) -> Int {
-        foldCount(placeholderEndingAtOrBefore: displayOffset)
+        folds.sortedIndex { $0.placeholderOffset + 1 > displayOffset }
     }
 
     private func append(_ range: ByteRange, to result: inout [ByteRange]) {

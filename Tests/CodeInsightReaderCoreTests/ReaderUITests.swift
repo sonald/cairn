@@ -244,7 +244,7 @@ func typeScriptReaderGenericTransportRendersOutlineFoldAndLocalRefs() throws {
     let fold = try #require(document.foldRegions.first { $0.kind == .declaration })
     #expect(reader.toggleFold(id: fold.id))
     window.displayIfNeeded()
-    #expect(reader.renderedFoldIDsForTesting.contains(fold.id))
+    #expect(reader.renderedFoldIDs.contains(fold.id))
     #expect(reader.view.string.contains("Button"))
     withExtendedLifetime(window) {}
 }
@@ -912,7 +912,7 @@ func wrapToggleRoundTripsUnicodeAndFoldedContent() throws {
     #expect(wrapQuarterAnchorByte(reader) == anchor)
     #expect(reader.view.selectedRanges.compactMap(\.rangeValue) == rangesBefore)
     // The fold stays folded across pure reflows (D3.2).
-    #expect(reader.renderedFoldIDsForTesting.contains(fold.id))
+    #expect(reader.renderedFoldIDs.contains(fold.id))
     withExtendedLifetime(window) {}
 }
 
@@ -1053,7 +1053,7 @@ func wrapFoldHandleHitTestingUsesOnlyTheFirstVisualRow() throws {
     #expect(reader.foldGutterHoveredFoldID == fold.id)
     // Click on the first row toggles the fold.
     reader.clickFoldHandle(at: hitPoint, in: ruler, modifiers: [])
-    #expect(reader.renderedFoldIDsForTesting.contains(fold.id))
+    #expect(reader.renderedFoldIDs.contains(fold.id))
     _ = reader.toggleFold(id: fold.id)
 
     // Continuation row (one row below the first): no hover, no click.
@@ -1062,7 +1062,7 @@ func wrapFoldHandleHitTestingUsesOnlyTheFirstVisualRow() throws {
     reader.setFoldGutterHoverForTesting(missPoint)
     #expect(reader.foldGutterHoveredFoldID == nil)
     reader.clickFoldHandle(at: missPoint, in: ruler, modifiers: [])
-    #expect(!reader.renderedFoldIDsForTesting.contains(fold.id))
+    #expect(!reader.renderedFoldIDs.contains(fold.id))
     scrollView.contentView.scroll(to: .zero)
     wrapSettle(reader)
     ruler.cacheDisplay(in: ruler.bounds, to: rulerRep)
@@ -1570,27 +1570,27 @@ func foldReducerRendersOnlyMaximalRegionsAndScopesOverridesByFileAndContent() th
     reader.display(document: oldDocument, fileURL: oldURL)
 
     #expect(reader.toggleFold(id: inner.id))
-    #expect(reader.renderedFoldIDsForTesting == [inner.id])
+    #expect(reader.renderedFoldIDs == [inner.id])
     #expect(reader.toggleFold(id: outer.id))
-    #expect(reader.logicalFoldIDsForTesting == [outer.id, inner.id])
-    #expect(reader.renderedFoldIDsForTesting == [outer.id])
+    #expect(reader.logicalFoldIDs == [outer.id, inner.id])
+    #expect(reader.renderedFoldIDs == [outer.id])
     #expect(reader.toggleFold(id: outer.id))
-    #expect(reader.logicalFoldIDsForTesting == [inner.id])
-    #expect(reader.renderedFoldIDsForTesting == [inner.id])
+    #expect(reader.logicalFoldIDs == [inner.id])
+    #expect(reader.renderedFoldIDs == [inner.id])
 
     let newBytes = Array((source + "\nfn added() {\n    work();\n    work();\n}\n").utf8)
     let newDocument = try DocumentLoader(source: { _ in newBytes })
         .load(file: oldURL)
         .document
     reader.display(document: newDocument, fileURL: oldURL)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
     reader.display(document: oldDocument, fileURL: oldURL)
-    #expect(reader.logicalFoldIDsForTesting == [inner.id])
+    #expect(reader.logicalFoldIDs == [inner.id])
     reader.display(
         document: oldDocument,
         fileURL: URL(fileURLWithPath: "/different-file.rs")
     )
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor
@@ -1601,13 +1601,13 @@ func readingHeightLevelsUseTheSpecifiedKindsAndSkipSmallRegions() throws {
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/levels.rs"))
 
     #expect(reader.readingHeightLevel == .full)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
-    #expect(reader.renderedFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
+    #expect(reader.renderedFoldIDs.isEmpty)
 
     #expect(reader.setReadingHeightLevel(.structure))
     #expect(reader.readingHeightLevel == .structure)
     #expect(
-        reader.logicalFoldIDsForTesting
+        reader.logicalFoldIDs
             == Set([
                 regions.declaration.id,
                 regions.imports.id,
@@ -1615,16 +1615,16 @@ func readingHeightLevelsUseTheSpecifiedKindsAndSkipSmallRegions() throws {
                 regions.comment.id,
                 regions.topLevelDeclaration.id,
             ]))
-    #expect(reader.renderedFoldIDsForTesting == reader.logicalFoldIDsForTesting)
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.smallDeclaration.id))
+    #expect(reader.renderedFoldIDs == reader.logicalFoldIDs)
+    #expect(!reader.logicalFoldIDs.contains(regions.smallDeclaration.id))
     for manualOnly in [regions.block, regions.attributes] {
-        #expect(!reader.logicalFoldIDsForTesting.contains(manualOnly.id))
+        #expect(!reader.logicalFoldIDs.contains(manualOnly.id))
     }
 
     #expect(reader.setReadingHeightLevel(.overview))
     #expect(reader.readingHeightLevel == .overview)
     #expect(
-        reader.logicalFoldIDsForTesting
+        reader.logicalFoldIDs
             == Set([
                 regions.container.id,
                 regions.declaration.id,
@@ -1634,7 +1634,7 @@ func readingHeightLevelsUseTheSpecifiedKindsAndSkipSmallRegions() throws {
                 regions.topLevelDeclaration.id,
             ]))
     #expect(
-        reader.renderedFoldIDsForTesting
+        reader.renderedFoldIDs
             == Set([
                 regions.container.id,
                 regions.imports.id,
@@ -1654,23 +1654,23 @@ func manualFoldsArbitrateInBothDirectionsAndLevelSwitchClearsEveryPair() throws 
 
     reader.display(document: document, fileURL: fileA)
     #expect(reader.toggleFold(id: regions.block.id))
-    #expect(reader.renderedFoldIDsForTesting.contains(regions.block.id))
+    #expect(reader.renderedFoldIDs.contains(regions.block.id))
     reader.display(document: document, fileURL: fileB)
     #expect(reader.toggleFold(id: regions.comment.id))
-    #expect(reader.renderedFoldIDsForTesting.contains(regions.comment.id))
+    #expect(reader.renderedFoldIDs.contains(regions.comment.id))
 
     #expect(reader.setReadingHeightLevel(.overview))
-    #expect(reader.renderedFoldIDsForTesting.contains(regions.topLevelDeclaration.id))
+    #expect(reader.renderedFoldIDs.contains(regions.topLevelDeclaration.id))
     #expect(reader.toggleFold(id: regions.topLevelDeclaration.id))
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.topLevelDeclaration.id))
-    #expect(!reader.renderedFoldIDsForTesting.contains(regions.topLevelDeclaration.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.topLevelDeclaration.id))
+    #expect(!reader.renderedFoldIDs.contains(regions.topLevelDeclaration.id))
 
     #expect(reader.setReadingHeightLevel(.full))
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
     reader.display(document: document, fileURL: fileA)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
     reader.display(document: document, fileURL: fileB)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor
@@ -1689,7 +1689,7 @@ func navigationUnfoldsManualAndBaselineAncestorsWithoutCrossingDirections() asyn
             == (forcedFolded: true, forcedUnfolded: false)
     )
     reader.reveal(byteOffset: regions.block.bodyRange.lowerBound + 1)
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.block.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.block.id))
     #expect(
         reader.foldOverrideMembershipForTesting(regions.block.id)
             == (forcedFolded: false, forcedUnfolded: false)
@@ -1698,15 +1698,15 @@ func navigationUnfoldsManualAndBaselineAncestorsWithoutCrossingDirections() asyn
 
     #expect(reader.setReadingHeightLevel(.overview))
     let nestedOffset = regions.declaration.bodyRange.lowerBound + 1
-    #expect(reader.logicalFoldIDsForTesting.contains(regions.container.id))
-    #expect(reader.logicalFoldIDsForTesting.contains(regions.declaration.id))
+    #expect(reader.logicalFoldIDs.contains(regions.container.id))
+    #expect(reader.logicalFoldIDs.contains(regions.declaration.id))
     await reader.waitForIdentifierPreparation()
     let markerStarted = ContinuousClock.now
     var lastPoll = markerStarted
     var mainActorWasStarved = false
     _ = reader.activate(atByteOffset: nestedOffset)
     for region in [regions.container, regions.declaration] {
-        #expect(!reader.logicalFoldIDsForTesting.contains(region.id))
+        #expect(!reader.logicalFoldIDs.contains(region.id))
         #expect(
             reader.foldOverrideMembershipForTesting(region.id)
                 == (forcedFolded: false, forcedUnfolded: true)
@@ -1714,7 +1714,7 @@ func navigationUnfoldsManualAndBaselineAncestorsWithoutCrossingDirections() asyn
     }
     #expect(reader.foldOverridesAreDisjointForTesting)
     #expect(
-        reader.renderedFoldIDsForTesting
+        reader.renderedFoldIDs
             == Set([
                 regions.imports.id,
                 regions.cfgTest.id,
@@ -1722,14 +1722,14 @@ func navigationUnfoldsManualAndBaselineAncestorsWithoutCrossingDirections() asyn
                 regions.topLevelDeclaration.id,
             ]))
     #expect(
-        reader.navigationLandingLineForTesting
+        reader.navigationLandingLine
             == Int(try #require(
                 document.lineTable.lineColumn(at: nestedOffset)
             ).line)
     )
     // Hang fuse only; the timing budget is the expectation below.
     let landingDeadline = markerStarted + .seconds(120)
-    while reader.navigationLandingLineForTesting != nil, ContinuousClock.now < landingDeadline {
+    while reader.navigationLandingLine != nil, ContinuousClock.now < landingDeadline {
         try await Task.sleep(for: .milliseconds(10))
         let now = ContinuousClock.now
         if lastPoll.duration(to: now) > .milliseconds(250) {
@@ -1737,7 +1737,7 @@ func navigationUnfoldsManualAndBaselineAncestorsWithoutCrossingDirections() asyn
         }
         lastPoll = now
     }
-    #expect(reader.navigationLandingLineForTesting == nil)
+    #expect(reader.navigationLandingLine == nil)
     if !mainActorWasStarved {
         #expect(markerStarted.duration(to: ContinuousClock.now) < .seconds(3))
     }
@@ -1752,9 +1752,9 @@ func focusSelectsTheSmallestFacetAtItsHeaderAndClosingBrace() throws {
 
     #expect(reader.focusCurrentScope(at: 20))
     #expect(reader.isFocusMode)
-    #expect(reader.focusedFoldIDForTesting == regions.declaration.id)
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.container.id))
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.declaration.id))
+    #expect(reader.focusState?.focusedFoldID == regions.declaration.id)
+    #expect(!reader.logicalFoldIDs.contains(regions.container.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.declaration.id))
     for outside in [
         regions.imports,
         regions.cfgTest,
@@ -1763,13 +1763,13 @@ func focusSelectsTheSmallestFacetAtItsHeaderAndClosingBrace() throws {
         regions.attributes,
         regions.topLevelDeclaration,
     ] {
-        #expect(reader.logicalFoldIDsForTesting.contains(outside.id))
+        #expect(reader.logicalFoldIDs.contains(outside.id))
     }
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.smallDeclaration.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.smallDeclaration.id))
     #expect(reader.exitFocusMode())
 
     #expect(reader.focusCurrentScope(at: 79))
-    #expect(reader.focusedFoldIDForTesting == regions.declaration.id)
+    #expect(reader.focusState?.focusedFoldID == regions.declaration.id)
 }
 
 @MainActor
@@ -1857,7 +1857,7 @@ func focusIsIndependentAndEscapeRestoresHeightAndOverridesExactly() async throws
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/focus-restore.rs"))
     #expect(reader.setReadingHeightLevel(.structure))
     #expect(reader.toggleFold(id: regions.topLevelDeclaration.id))
-    let savedLogical = reader.logicalFoldIDsForTesting
+    let savedLogical = reader.logicalFoldIDs
     let savedOverride = reader.foldOverrideMembershipForTesting(
         regions.topLevelDeclaration.id
     )
@@ -1872,7 +1872,7 @@ func focusIsIndependentAndEscapeRestoresHeightAndOverridesExactly() async throws
     #expect(!reader.isFocusMode)
     #expect(reader.occurrenceCount == savedOccurrenceCount)
     #expect(reader.readingHeightLevel == .structure)
-    #expect(reader.logicalFoldIDsForTesting == savedLogical)
+    #expect(reader.logicalFoldIDs == savedLogical)
     #expect(
         reader.foldOverrideMembershipForTesting(regions.topLevelDeclaration.id)
             == savedOverride
@@ -1889,13 +1889,13 @@ func focusTreatsCfgTestAsAContainerAndNoScopeDoesNotFold() throws {
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/focus-cfg.rs"))
 
     #expect(reader.focusCurrentScope(at: 295))
-    #expect(reader.focusedFoldIDForTesting == regions.cfgTest.id)
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.cfgTest.id))
+    #expect(reader.focusState?.focusedFoldID == regions.cfgTest.id)
+    #expect(!reader.logicalFoldIDs.contains(regions.cfgTest.id))
     #expect(reader.exitFocusMode())
 
     #expect(!reader.focusCurrentScope(at: 260))
     #expect(!reader.isFocusMode)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor
@@ -1908,18 +1908,18 @@ func focusFollowsExplicitCrossFileNavigationButNotLiveScroll() throws {
 
     reader.didLiveScrollWhileFocused()
     #expect(reader.isFocusMode)
-    #expect(!reader.focusFollowsExplicitNavigationForTesting)
+    #expect(reader.focusState?.followsExplicitNavigation == false)
 
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/focus-b.rs"))
     #expect(reader.followFocusForExplicitNavigation(to: 475))
     #expect(reader.isFocusMode)
-    #expect(reader.focusFollowsExplicitNavigationForTesting)
-    #expect(reader.focusedFoldIDForTesting == regions.topLevelDeclaration.id)
+    #expect(reader.focusState?.followsExplicitNavigation == true)
+    #expect(reader.focusState?.focusedFoldID == regions.topLevelDeclaration.id)
 
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/focus-c.rs"))
     #expect(!reader.followFocusForExplicitNavigation(to: 260))
     #expect(!reader.isFocusMode)
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 
     #expect(reader.focusCurrentScope(at: 20))
     reader.clear()
@@ -1946,9 +1946,9 @@ func focusUsesTheExplicitLandingPointAfterDeferredSyntaxLoads() throws {
     reader.updateSyntax(document: document, focusByteOffset: 475)
 
     #expect(reader.isFocusMode)
-    #expect(reader.focusedFoldIDForTesting == regions.topLevelDeclaration.id)
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.topLevelDeclaration.id))
-    #expect(reader.logicalFoldIDsForTesting.contains(regions.declaration.id))
+    #expect(reader.focusState?.focusedFoldID == regions.topLevelDeclaration.id)
+    #expect(!reader.logicalFoldIDs.contains(regions.topLevelDeclaration.id))
+    #expect(reader.logicalFoldIDs.contains(regions.declaration.id))
 }
 
 @MainActor
@@ -1958,20 +1958,20 @@ func findKeepsHiddenMatchesInTheLogicalCountAndRevealsTheirFoldChain() throws {
     let reader = ReaderTextView()
     reader.display(document: document, fileURL: URL(fileURLWithPath: "/find-fold.rs"))
     #expect(reader.setReadingHeightLevel(.overview))
-    #expect(reader.logicalFoldIDsForTesting.contains(regions.container.id))
-    #expect(reader.logicalFoldIDsForTesting.contains(regions.declaration.id))
+    #expect(reader.logicalFoldIDs.contains(regions.container.id))
+    #expect(reader.logicalFoldIDs.contains(regions.declaration.id))
 
     let hiddenMatch = ByteRange(lowerBound: 40, upperBound: 41)
     reader.setFindMatches([hiddenMatch], selectedIndex: 0)
     #expect(reader.findMatchCount == 1)
     #expect(reader.occurrenceCount == 1)
     #expect(
-        reader.foldExposureTextForTesting(regions.container.id)
+        reader.foldAttachments[regions.container.id]?.visualExposureText
             == " · 1 match"
     )
     #expect(reader.revealFindMatch(at: 0))
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.container.id))
-    #expect(!reader.logicalFoldIDsForTesting.contains(regions.declaration.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.container.id))
+    #expect(!reader.logicalFoldIDs.contains(regions.declaration.id))
     #expect(reader.selectedFindMatchIndex == 0)
 }
 
@@ -1993,9 +1993,9 @@ func foldedDiffIsExposedByTheChipAndMergedHeaderGutterMarker() throws {
 
     #expect(reader.diffMarkerCounts[.added] == 1)
     #expect(
-        reader.foldExposureTextForTesting(regions.container.id) == " · diff"
+        reader.foldAttachments[regions.container.id]?.visualExposureText == " · diff"
     )
-    #expect(reader.foldedDiffMarkersForTesting[headerLine]?.rawValue
+    #expect(reader.foldedDiffByLine[headerLine]?.rawValue
         == DiffCore.MarkerKind.added.rawValue)
 }
 
@@ -2033,7 +2033,7 @@ func foldedCurrentSymbolOccurrencesAreExposedByTheChip() async throws {
 
     #expect(reader.symbolOccurrenceByteOffset == UInt32(selected.location))
     #expect(
-        reader.foldExposureTextForTesting(fold.id) == " · 3 occurrences"
+        reader.foldAttachments[fold.id]?.visualExposureText == " · 3 occurrences"
     )
 }
 
@@ -2067,9 +2067,9 @@ func optionFoldHandleRecursivelyTogglesSiblingRegions() throws {
     reader.display(document: document)
 
     #expect(reader.toggleFold(atLine: Int(line), recursiveSiblings: true))
-    #expect(reader.logicalFoldIDsForTesting == Set(siblings.map(\.id)))
+    #expect(reader.logicalFoldIDs == Set(siblings.map(\.id)))
     #expect(reader.toggleFold(atLine: Int(line), recursiveSiblings: true))
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor
@@ -2096,9 +2096,9 @@ func foldingKeepsRulerWhenLineNumbersAndDiffAreOff() throws {
     )).line
 
     #expect(scrollView.hasVerticalRuler)
-    #expect(reader.visibleFoldHandleLinesForTesting.contains(Int(line)))
+    #expect(reader.visibleFoldsByLine[Int(line)] != nil)
     #expect(reader.toggleFold(atLine: Int(line)))
-    #expect(reader.renderedFoldIDsForTesting.contains(fold.id))
+    #expect(reader.renderedFoldIDs.contains(fold.id))
 
     let smallBytes = Array("fn x() {\n    a();\n}\n".utf8)
     let smallFold = FoldRegion(
@@ -2123,7 +2123,7 @@ func foldingKeepsRulerWhenLineNumbersAndDiffAreOff() throws {
     reader.display(document: smallDocument)
     reader.apply(settings: ReaderSettings(lineNumbers: false))
     #expect(!scrollView.hasVerticalRuler)
-    #expect(reader.visibleFoldHandleLinesForTesting.isEmpty)
+    #expect(reader.visibleFoldsByLine.isEmpty)
     withExtendedLifetime(window) {}
 }
 
@@ -2163,27 +2163,27 @@ func foldMutationRestoresIndependentSelectionAndViewportLatentAnchors() async th
     #expect(second.bodyRange.contains(viewportByte))
 
     #expect(reader.toggleFold(id: first.id))
-    #expect(reader.latentSelectionAnchorForTesting?.0 == selectionByte)
-    #expect(reader.latentSelectionAnchorForTesting?.1 == first.id)
-    #expect(reader.latentViewportAnchorForTesting == nil)
+    #expect(reader.latentSelectionAnchor?.byteOffset == selectionByte)
+    #expect(reader.latentSelectionAnchor?.foldID == first.id)
+    #expect(reader.latentViewportAnchor == nil)
 
     #expect(reader.toggleFold(id: second.id))
-    #expect(reader.latentSelectionAnchorForTesting?.1 == first.id)
-    #expect(reader.latentViewportAnchorForTesting?.0 == viewportByte)
-    #expect(reader.latentViewportAnchorForTesting?.1 == second.id)
+    #expect(reader.latentSelectionAnchor?.foldID == first.id)
+    #expect(reader.latentViewportAnchor?.byteOffset == viewportByte)
+    #expect(reader.latentViewportAnchor?.foldID == second.id)
     reader.view.textLayoutManager?.textViewportLayoutController.layoutViewport()
     window.displayIfNeeded()
     #expect(!renderedColors(in: reader).isEmpty)
 
     #expect(reader.toggleFold(id: first.id))
-    #expect(reader.latentSelectionAnchorForTesting == nil)
-    #expect(reader.latentViewportAnchorForTesting?.1 == second.id)
+    #expect(reader.latentSelectionAnchor == nil)
+    #expect(reader.latentViewportAnchor?.foldID == second.id)
     #expect(reader.byteOffset(
         forCharacterIndex: reader.view.selectedRange().location
     ) == selectionByte)
 
     #expect(reader.toggleFold(id: second.id))
-    #expect(reader.latentViewportAnchorForTesting == nil)
+    #expect(reader.latentViewportAnchor == nil)
     #expect(reader.firstVisibleByteOffset() == viewportByte)
     withExtendedLifetime(window) {}
 }

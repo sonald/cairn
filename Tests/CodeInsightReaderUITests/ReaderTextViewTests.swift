@@ -32,11 +32,11 @@ func displayMapRoundTripsVisibleAndHiddenSourceWithoutSplittingScalars() throws 
         referencesByBinding: highlighted.referencesByBinding
     )
     let fold = try #require(highlighted.folds.first { $0.kind == .declaration })
-    let map = try #require(DisplayMap(
+    let map = try #require(ReaderProjection(
         document: document,
         renderedFoldIDs: [fold.id]
     ))
-    let placeholder = (map.projectedString as NSString).range(of: "\u{FFFC}")
+    let placeholder = (map.materialize() as NSString).range(of: "\u{FFFC}")
     let before = UInt32(source.utf8.distance(
         from: source.utf8.startIndex,
         to: try #require(source.utf8.firstIndex(of: UInt8(ascii: "f")))
@@ -74,7 +74,7 @@ func displayMapRoundTripsVisibleAndHiddenSourceWithoutSplittingScalars() throws 
     #expect(visible.allSatisfy { !$0.overlaps(fold.bodyRange) })
 
     let emojiUTF16 = (source as NSString).range(of: "😀")
-    let identity = try #require(DisplayMap(document: document, renderedFoldIDs: []))
+    let identity = try #require(ReaderProjection(document: document, renderedFoldIDs: []))
     #expect(identity.sourcePosition(ofDisplay: emojiUTF16.location + 1) == nil)
     #expect(identity.sourceRanges(forDisplay: NSRange(
         location: emojiUTF16.location,
@@ -115,20 +115,20 @@ func identityDisplayMapMatchesEveryExistingCoordinateFamily() throws {
         localBindings: highlighted.bindings,
         referencesByBinding: highlighted.referencesByBinding
     )
-    let map = try #require(DisplayMap(document: document, renderedFoldIDs: []))
+    let map = try #require(ReaderProjection(document: document, renderedFoldIDs: []))
     let legacy = document.byteUTF16Map
 
-    #expect(map.projectedString == source)
+    #expect(map.materialize() == source)
     #expect(map.projectedUTF16Length == legacy.utf16Count)
     for byte in 0...bytes.count {
         let old = legacy.utf16Offset(forByte: byte)
         let new = map.displayPosition(ofByte: UInt32(byte))
-        #expect(new == old.map(DisplayPosition.visible))
+        #expect(new == old.map(ReaderProjection.DisplayPosition.visible))
     }
     for display in 0...legacy.utf16Count {
         let old = legacy.byteOffset(forUTF16: display).flatMap(UInt32.init(exactly:))
         let new = map.sourcePosition(ofDisplay: display)
-        #expect(new == old.map(SourcePosition.source))
+        #expect(new == old.map(ReaderProjection.SourcePosition.source))
     }
 
     var coordinateRanges = highlighted.spans.map(\.range)
@@ -289,18 +289,18 @@ func bookmarkMarkersAggregateLabelsProjectFoldedLinesAndClearWithDocument() thro
 
     reader.setBookmarkMarkers([2: ["zeta", "alpha"], 3: ["beta"]])
 
-    #expect(reader.bookmarkMarkerAccessibilityLabelForTesting
+    #expect(reader.bookmarkAccessibilityLabel
         == "Bookmarks: line 2: alpha, zeta; line 3: beta")
     #expect(scrollView.verticalRulerView?.accessibilityLabel()
         == "Bookmarks: line 2: alpha, zeta; line 3: beta")
     _ = reader.toggleFold(id: fold.id)
 
-    #expect(reader.bookmarkMarkerLabelsForTesting == [1: ["alpha", "beta", "zeta"]])
-    #expect(reader.bookmarkMarkerAccessibilityLabelForTesting
+    #expect(reader.visibleBookmarksByLine == [1: ["alpha", "beta", "zeta"]])
+    #expect(reader.bookmarkAccessibilityLabel
         == "Bookmarks: line 1: alpha, beta, zeta")
 
     reader.clear()
-    #expect(reader.bookmarkMarkerLabelsForTesting.isEmpty)
+    #expect(reader.visibleBookmarksByLine.isEmpty)
     #expect(scrollView.verticalRulerView?.accessibilityLabel() == nil)
 }
 
@@ -316,7 +316,7 @@ func bookmarkMarkersDoNotCreateAGutterWhenLineNumbersAreDisabled() throws {
     reader.setBookmarkMarkers([1: ["entry"]])
 
     #expect(!scrollView.hasVerticalRuler)
-    #expect(reader.bookmarkMarkerLabelsForTesting == [1: ["entry"]])
+    #expect(reader.visibleBookmarksByLine == [1: ["entry"]])
 }
 
 @MainActor
@@ -485,17 +485,17 @@ func foldGutterHoverIdentifiesTheHoveredFoldRow() throws {
         ).y
     )
     reader.setFoldGutterHoverForTesting(headerPoint)
-    #expect(reader.foldGutterIsHovered)
+    #expect(reader.foldGutterHoveredFoldID != nil)
     #expect(reader.foldGutterHoveredFoldID != nil)
 
     // A point in the fold column but NOT on any fold header row (above the
     // first row) produces no hover.
     reader.setFoldGutterHoverForTesting(NSPoint(x: foldX, y: 1))
-    #expect(!reader.foldGutterIsHovered)
+    #expect(reader.foldGutterHoveredFoldID == nil)
     #expect(reader.foldGutterHoveredFoldID == nil)
 
     reader.setFoldGutterHoverForTesting(nil)
-    #expect(!reader.foldGutterIsHovered)
+    #expect(reader.foldGutterHoveredFoldID == nil)
 }
 
 @MainActor
@@ -555,8 +555,8 @@ private func highlightedDocument() throws -> ReaderDocument {
     )
 }
 
-private func identityDisplayMap(bytes: [UInt8]) throws -> DisplayMap {
-    try #require(DisplayMap(
+private func identityDisplayMap(bytes: [UInt8]) throws -> ReaderProjection {
+    try #require(ReaderProjection(
         document: ReaderDocument(bytes: bytes),
         renderedFoldIDs: []
     ))

@@ -167,7 +167,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         panel.appearance = parent.effectiveAppearance
         if !unchangedContent { applyContent() }
         let size = layoutSize()
-        panel.setFrame(placement(for: size, anchor: anchor, within: parent.frame), display: true)
+        panel.setFrame(Self.placement(for: size, anchor: anchor, within: parent.frame), display: true)
         layoutSubviews(size: size)
         // Only new content starts at the top; a relayout (the footer's link
         // preview) keeps what the reader scrolled to.
@@ -207,10 +207,6 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    private func placement(for size: NSSize, anchor: NSRect, within bounds: NSRect) -> NSRect {
-        Self.placement(for: size, anchor: anchor, within: bounds)
-    }
-
     // MARK: - Content
 
     private func applyContent() {
@@ -234,10 +230,9 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         externalLinks: [(title: String, url: URL)] = []
     ) -> NSAttributedString {
         let output = NSMutableAttributedString()
-        let pad = paddingBlock(top: 9, bottom: 0)
         if let location = doc.location {
             let style = NSMutableParagraphStyle()
-            style.textBlocks = [pad]
+            style.textBlocks = [paddingBlock(top: 9, bottom: 0)]
             style.lineBreakMode = .byCharWrapping
             output.append(NSAttributedString(string: location + "\n", attributes: [
                 .font: ReaderFontResolver.shared.resolve(theme: theme, size: 11).font,
@@ -246,17 +241,11 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
             ]))
         }
         if let signature = doc.signature {
-            let band = NSTextBlock()
-            band.setValue(100, type: .percentageValueType, for: .width)
+            let band = paddingBlock(top: 8, bottom: 9)
             band.backgroundColor = theme.chromeColor.withAlphaComponent(0.72)
-            band.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
-            band.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
+            band.set(.border, 1, .minY, .maxY)
             band.setBorderColor(theme.chromeDividerColor)
-            band.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .minX)
-            band.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-            band.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minY)
-            band.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxY)
-            band.setWidth(doc.location == nil ? 0 : 7, type: .absoluteValueType, for: .margin, edge: .minY)
+            band.set(.margin, doc.location == nil ? 0 : 7, .minY)
             let style = NSMutableParagraphStyle()
             style.textBlocks = [band]
             // Break long one-line signatures (typescript-language-server's)
@@ -346,12 +335,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     /// One shared block per section so consecutive paragraphs pad as one.
     private static func paddingBlock(top: CGFloat, bottom: CGFloat) -> NSTextBlock {
-        let block = NSTextBlock()
-        block.setValue(100, type: .percentageValueType, for: .width)
-        block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-        block.setWidth(top, type: .absoluteValueType, for: .padding, edge: .minY)
-        block.setWidth(bottom, type: .absoluteValueType, for: .padding, edge: .maxY)
+        let block = NSTextBlock.fullWidth()
+        block.set(.padding, horizontalPadding, .minX, .maxX)
+        block.set(.padding, top, .minY)
+        block.set(.padding, bottom, .maxY)
         return block
     }
 
@@ -410,10 +397,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     // MARK: - Layout
 
-    private var footerHeight: CGFloat {
+    private func footerHeight(cardWidth: CGFloat) -> CGFloat {
         guard !footer.isHidden else { return 0 }
         return footer.sizeThatFits(NSSize(
-            width: panel.frame.width - 2 * Self.horizontalPadding,
+            width: cardWidth - 2 * Self.horizontalPadding,
             height: .greatestFiniteMagnitude
         )).height + 12
     }
@@ -421,10 +408,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     private func layoutSize() -> NSSize {
         let width = preferredWidth()
         footer.preferredMaxLayoutWidth = width - 2 * Self.horizontalPadding
-        let footerSize = footer.isHidden ? 0 : footer.sizeThatFits(NSSize(
-            width: width - 2 * Self.horizontalPadding,
-            height: .greatestFiniteMagnitude
-        )).height + 12
+        let footerSize = footerHeight(cardWidth: width)
         textView.frame.size.width = width
         textView.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         var contentHeight: CGFloat = 0
@@ -443,7 +427,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     }
 
     private func layoutSubviews(size: NSSize) {
-        let footerSize = footer.isHidden ? 0 : footerHeight
+        let footerSize = footerHeight(cardWidth: panel.frame.width)
         let hasContent = textView.textStorage?.length ?? 0 > 0
         scrollView.isHidden = !hasContent
         footerDivider.isHidden = footer.isHidden || !hasContent
@@ -488,8 +472,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     // MARK: - NSTextViewDelegate
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
-        guard let url else { return false }
+        guard let url = linkURL(link) else { return false }
         onOpenLink?(url)
         return true
     }
@@ -517,6 +500,10 @@ public func symbolDocNoteText(_ note: SymbolDoc.Note) -> String {
     }
 }
 
+private func linkURL(_ value: Any) -> URL? {
+    (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+}
+
 private final class CardPanel: NSPanel {
     var escape: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -531,15 +518,7 @@ private final class TrackingView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        self.area = area
+        track(&area, [.mouseEnteredAndExited, .activeAlways])
     }
 
     override func mouseEntered(with event: NSEvent) { entered?() }
@@ -561,43 +540,34 @@ private final class CardTextView: NSTextView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let linkArea { removeTrackingArea(linkArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        linkArea = area
+        track(&linkArea, [.mouseMoved, .mouseEnteredAndExited, .activeAlways])
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let index = characterIndexForInsertion(at: point)
-        var link: URL?
+        var hovered: URL?
         if let storage = textStorage, index < storage.length,
            let manager = layoutManager, let container = textContainer
         {
             let glyph = manager.glyphIndexForCharacter(at: index)
             let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
             if rect.insetBy(dx: -1, dy: -1).contains(point) {
-                let value = storage.attribute(.link, at: index, effectiveRange: nil)
-                link = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+                hovered = storage.attribute(.link, at: index, effectiveRange: nil).flatMap(linkURL)
             }
         }
-        if link != lastLink {
-            lastLink = link
-            hoveredLink?(link)
-        }
+        report(hovered)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        if lastLink != nil {
-            lastLink = nil
-            hoveredLink?(nil)
-        }
+        report(nil)
+    }
+
+    private func report(_ link: URL?) {
+        guard link != lastLink else { return }
+        lastLink = link
+        hoveredLink?(link)
     }
 }

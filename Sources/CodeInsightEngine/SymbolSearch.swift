@@ -163,17 +163,7 @@ public struct SymbolSearchIndex: Sendable {
     }
 
     private func lowerBound(for query: String) -> Int {
-        var lower = 0
-        var upper = entriesSortedByNormalized.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if entriesSortedByNormalized[middle].normalized.text < query {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-        return lower
+        entriesSortedByNormalized.sortedIndex { $0.normalized.text >= query }
     }
 
     private static func trigrams(_ characters: [Character]) -> [String] {

@@ -143,10 +143,10 @@ final class OverviewRulerView: NSView {
         }
         let viewport = reader.overviewViewport()
         if let visible = viewport.lines {
-            let top = y(forLine: visible.lowerBound, lineCount: content.lineCount)
-            let bottom = y(forLine: visible.upperBound, lineCount: content.lineCount)
+            var rect = band(visible, x: 1, width: bounds.width - 1)
+            rect.size.height = max(6, rect.height)
             theme.foregroundColor.withAlphaComponent(0.1).setFill()
-            NSRect(x: 1, y: top, width: bounds.width - 1, height: max(6, bottom - top)).fill(using: .sourceOver)
+            rect.fill(using: .sourceOver)
         }
         // Wider kinds first so narrow columns stay visible on top of them.
         for entry in rows.sorted(by: { Self.layer($0.kind) < Self.layer($1.kind) }) {
@@ -164,7 +164,7 @@ final class OverviewRulerView: NSView {
         }
         if let caret = viewport.caret {
             theme.foregroundColor.withAlphaComponent(0.7).setFill()
-            NSRect(x: 1, y: y(forLine: caret, lineCount: content.lineCount), width: bounds.width - 1, height: 1).fill(using: .sourceOver)
+            NSRect(x: 1, y: y(forLine: caret, lineCount: lineCount), width: bounds.width - 1, height: 1).fill(using: .sourceOver)
         }
     }
 
@@ -211,22 +211,16 @@ final class OverviewRulerView: NSView {
 
     // MARK: Interaction
 
-    private func nearestMark(to point: NSPoint) -> OverviewContent.Mark? {
+    /// The marks of the closest marked pixel row within reach of `point`.
+    private func nearestMarks(to point: NSPoint) -> [OverviewContent.Mark] {
         let row = Int(point.y)
-        for distance in 0...3 {
-            for candidate in [row - distance, row + distance] {
-                if let marks = markRows[candidate] {
-                    return marks.min { Self.layer($0.kind) > Self.layer($1.kind) }
-                }
-            }
-        }
-        return nil
+        return (0...3).lazy.flatMap { [row - $0, row + $0] }.compactMap { self.markRows[$0] }.first ?? []
     }
 
     override func mouseDown(with event: NSEvent) {
         hidePreview()
         let point = convert(event.locationInWindow, from: nil)
-        if let mark = nearestMark(to: point) {
+        if let mark = nearestMarks(to: point).min(by: { Self.layer($0.kind) > Self.layer($1.kind) }) {
             reader?.reveal(byteOffset: mark.byteOffset)
         } else {
             scroll(to: point)
@@ -287,9 +281,8 @@ final class OverviewRulerView: NSView {
         let lineCount = reader.overviewContent().content.lineCount
         let line = min(lineCount - 1, max(0, Int(point.y / bounds.height * CGFloat(lineCount))))
         var labels: [String] = []
-        for mark in nearestMarks(to: point) where !labels.contains(mark.label) {
+        for mark in nearestMarks(to: point) where !labels.contains(mark.label) && labels.count < 3 {
             labels.append(mark.label)
-            if labels.count == 3 { break }
         }
         guard let content = reader.overviewPreview(atDisplayLine: line, marks: labels) else { return }
         let width = min(480, max(260, host.bounds.width * 0.6))
@@ -299,16 +292,6 @@ final class OverviewRulerView: NSView {
         let local = NSRect(x: -6 - size.width, y: top, width: size.width, height: size.height)
         preview.frame = convert(local, to: host)
         if preview.superview == nil { host.addSubview(preview, positioned: .above, relativeTo: self) }
-    }
-
-    private func nearestMarks(to point: NSPoint) -> [OverviewContent.Mark] {
-        let row = Int(point.y)
-        for distance in 0...3 {
-            for candidate in [row - distance, row + distance] {
-                if let marks = markRows[candidate] { return marks }
-            }
-        }
-        return []
     }
 }
 
