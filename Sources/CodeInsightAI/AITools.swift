@@ -384,6 +384,7 @@ enum AITools {
     static let maxOutline = 300
     static let maxListed = 200
     static let maxRelations = 30
+    static let maxDirectories = 40
     static let maxCandidates = 10
     /// A language with more units than this is described by their number: the
     /// overview goes out with every round, and the names of a monorepo's
@@ -429,7 +430,7 @@ enum AITools {
             ],
             [
                 "name": "search",
-                "description": "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count and the first match per file, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.",
+                "description": "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count, the first match per file and the directories of the files left out, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.",
                 "schema": object([
                     "query": described("string", "Text to find, or a regular expression with regex."),
                     "regex": described("boolean", "Treat query as a regular expression; ^ and $ match at line ends."),
@@ -1034,10 +1035,26 @@ enum AITools {
                 let first = firsts[path].map { "  · \($0.line)\t" + ($0.symbol.map { "[\($0)] " } ?? "") + String($0.text.prefix(120)) } ?? ""
                 lines.append("  \(path)  \(count)" + first)
             }
-            if perFile.count > maxRelations { lines.append("  … \(perFile.count - maxRelations) more files") }
+            if files.count > maxRelations {
+                lines.append("  … \(files.count - maxRelations) more files: " + directories(of: files.dropFirst(maxRelations).map(\.key)))
+            }
             lines.append("help: narrow it with a more specific query, regex: true, or path: \"some/dir\"")
         }
         return Outcome(output: lines.joined(separator: "\n"), count: total)
+    }
+
+    /// How many of `paths` each directory has, as deep as fits. A list cut to the files with the most
+    /// matches can leave out the only one that answers; this still says where to look.
+    static func directories(of paths: [String]) -> String {
+        let parents = paths.map { $0.split(separator: "/").dropLast() }
+        var counts: [String: Int] = [:]
+        for depth in 1...max(1, parents.map(\.count).max() ?? 1) {
+            let deeper = Dictionary(parents.map { ($0.isEmpty ? "." : $0.prefix(depth).joined(separator: "/"), 1) }, uniquingKeysWith: +)
+            guard depth == 1 || deeper.count <= maxDirectories else { break }
+            counts = deeper
+        }
+        let shown = counts.sorted { $0.key < $1.key }.prefix(maxDirectories).map { "\($0.key)/ \($0.value)" }
+        return shown.joined(separator: ", ") + (counts.count > shown.count ? ", … \(counts.count - shown.count) more directories" : "")
     }
 
     /// A directory prefix, or a glob when the filter has glob characters.
