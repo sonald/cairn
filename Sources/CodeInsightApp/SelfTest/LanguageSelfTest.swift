@@ -450,9 +450,8 @@ extension AppDelegate {
         ])
 
         let leftBytesBeforeClear = left.displayedBytes
-        let closeDispatched = selfTestMenuItem("View ▸ Close Comparison").map {
-            validateMenuItem($0) && $0.selfTestSend()
-        } ?? false
+        let closeItem = selfTestMenuItem("View ▸ Close Comparison")
+        let closeDispatched = closeItem.map { validateMenuItem($0) && $0.selfTestSend() } ?? false
         pumpRunLoop()
         report("closeComparison", [
             "actionDispatched": check("closeComparisonMenuActionDispatched", closeDispatched),
