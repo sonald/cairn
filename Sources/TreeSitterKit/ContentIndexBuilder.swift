@@ -5,8 +5,9 @@ package func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
     CodeInsightCore.ByteRange(lowerBound: node.byteRange.lowerBound, upperBound: node.byteRange.upperBound)
 }
 
-package func text(_ node: Node, in bytes: [UInt8]) -> String? {
-    let range = node.byteRange
+package func text(_ node: Node, in bytes: [UInt8]) -> String? { text(coreRange(node), in: bytes) }
+
+private func text(_ range: CodeInsightCore.ByteRange, in bytes: [UInt8]) -> String? {
     guard range.lowerBound <= range.upperBound, range.upperBound <= bytes.count else { return nil }
     return String(bytes: bytes[Int(range.lowerBound)..<Int(range.upperBound)], encoding: .utf8)
 }
@@ -42,7 +43,7 @@ package func spells(_ node: Node, _ name: [UInt8], in bytes: [UInt8]) -> Bool {
 }
 
 /// The records of one file's index, and the scopes, regions and declarations
-/// the walk is inside. Python, TypeScript and Go subclass it with their walk.
+/// the walk is inside. Each language subclasses it with its walk.
 open class ContentIndexBuilder {
     package let bytes: [UInt8]
     package let names: Interner<NameID>
@@ -52,7 +53,7 @@ open class ContentIndexBuilder {
     package var implRelations: [ImplRelation] = []
     package private(set) var regions: [ExecutableRegionRecord] = []
     private var scopes: [ScopeRecord] = []
-    private var bindings: [BindingRecord] = []
+    package private(set) var bindings: [BindingRecord] = []
     private var supertypes: [SupertypeRelation] = []
     private var calls: [UnresolvedCall] = []
     private var imports: [ImportBinding] = []
@@ -62,6 +63,8 @@ open class ContentIndexBuilder {
     package private(set) var regionStack: [ExecutableRegionID] = []
     /// The facets whose bodies the walk is inside.
     package var facetStack: [UInt32] = []
+    /// Where in the file the walked tree starts: a macro's body is parsed alone.
+    package var offset: UInt32 = 0
 
     package init(bytes: [UInt8], interner: ExtractionInterners) {
         self.bytes = bytes
@@ -74,7 +77,11 @@ open class ContentIndexBuilder {
         let module = pushScope(root, kind: .module, parent: nil)
         pushRegion(root, kind: .moduleInitializer, scope: module, facet: nil)
         walk()
-        return ContentIndex(
+        return makeIndex(key: key, root: root)
+    }
+
+    package func makeIndex(key: ContentIndexKey, root: Node) -> ContentIndex {
+        ContentIndex(
             key: key,
             scopes: scopes,
             bindings: bindings,
@@ -90,9 +97,12 @@ open class ContentIndexBuilder {
         )
     }
 
-    package func text(_ node: Node) -> String? {
-        TreeSitterKit.text(node, in: bytes)
+    package func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
+        let range = node.byteRange
+        return CodeInsightCore.ByteRange(lowerBound: range.lowerBound + offset, upperBound: range.upperBound + offset)
     }
+
+    package func text(_ node: Node) -> String? { TreeSitterKit.text(coreRange(node), in: bytes) }
 
     // MARK: Scopes and regions
 
@@ -144,18 +154,18 @@ open class ContentIndexBuilder {
     ) -> UInt32? {
         guard let nameString = text(name) else { return nil }
         let index = UInt32(symbols.count)
-        let whole = range.byteRange
+        let whole = coreRange(range), bodyRange = body.map(coreRange)
         symbols.append(DeclarationFacet(
             symbolGroupID: SymbolGroupID(rawValue: index),
             space: space,
             kind: kind,
             nameID: names.intern(nameString),
-            range: coreRange(range),
+            range: whole,
             nameRange: coreRange(name),
             parentFacetIndex: parent,
             signatureFingerprint: hasFingerprint
-                ? fingerprint(whole.lowerBound, body?.byteRange.lowerBound ?? whole.upperBound) : nil,
-            bodyFingerprint: body.flatMap { fingerprint($0.byteRange.lowerBound, $0.byteRange.upperBound) },
+                ? fingerprint(whole.lowerBound, bodyRange?.lowerBound ?? whole.upperBound) : nil,
+            bodyFingerprint: bodyRange.flatMap { fingerprint($0.lowerBound, $0.upperBound) },
             typeRef: typeRef,
             visibility: visibility
         ))
@@ -223,7 +233,8 @@ open class ContentIndexBuilder {
         imported: String? = nil,
         local: String? = nil,
         kind: ImportKind,
-        flags: ImportFlags = []
+        flags: ImportFlags = [],
+        scope: ScopeID? = nil
     ) {
         imports.append(ImportBinding(
             moduleSpecifier: strings.intern(specifier),
@@ -231,7 +242,7 @@ open class ContentIndexBuilder {
             localName: local.map(names.intern),
             kind: kind,
             flags: flags,
-            scopeID: scope,
+            scopeID: scope ?? self.scope,
             range: coreRange(node)
         ))
     }
