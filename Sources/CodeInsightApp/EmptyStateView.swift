@@ -178,7 +178,7 @@ final class EmptyStateView: NSView {
         recentStack.isHidden = recentPaths.isEmpty
         guard !recentPaths.isEmpty else { return }
 
-        recentStack.addArrangedSubview(.label(
+        recentStack.addArrangedSubview(NSTextField.label(
             localized("welcome.recent"), size: 10.5, weight: .semibold, color: theme.chromeSecondaryColor
         ))
         for (index, path) in recentPaths.enumerated() {

@@ -25,10 +25,10 @@ extension AppDelegate {
         controller.openProject(root: root)
         check(
             "filesLoadingPlaceholderVisibleDuringIndexing",
-            sidebar.selfTestFilesPlaceholderVisible
-                && sidebar.selfTestFilesPlaceholderText == "Loading files…"
+            sidebar.filePlaceholder.selfTestIsVisibleInWindow
+                && sidebar.filePlaceholderLabel.stringValue == "Loading files…"
         )
-        check("filesSpinnerVisibleDuringIndexing", sidebar.selfTestFilesLoadingIndicatorVisible)
+        check("filesSpinnerVisibleDuringIndexing", sidebar.fileLoadingIndicator.selfTestIsVisibleInWindow)
         var indexStatusText = ""
         func waitWhileIndexing(until condition: () -> Bool) {
             _ = waitUntil(timeout: 30) {
@@ -63,12 +63,12 @@ extension AppDelegate {
         check("indexStatusHiddenAfterFullReady", waitUntil { !controller.selfTestIndexStatusVisible })
         check(
             "filesPlaceholderHiddenAfterReady",
-            !sidebar.selfTestFilesPlaceholderVisible && sidebar.selfTestFilesContentVisible
+            !sidebar.filePlaceholder.selfTestIsVisibleInWindow && sidebar.fileScrollView.selfTestIsVisibleInWindow
         )
         check(
             "outlinePlaceholderVisibleWithoutFile",
-            sidebar.selfTestOutlinePlaceholderVisible
-                && sidebar.selfTestOutlinePlaceholderText == "No file open"
+            sidebar.outlinePlaceholder.selfTestIsVisibleInWindow
+                && sidebar.outlinePlaceholder.stringValue == "No file open"
         )
 
         let loader = DocumentLoader()
@@ -86,13 +86,13 @@ extension AppDelegate {
            opens(file)
         {
             check("outlineNoSymbolsPlaceholderVisible", waitUntil {
-                sidebar.selfTestOutlinePlaceholderVisible
-                    && sidebar.selfTestOutlinePlaceholderText == "No symbols in this file"
+                sidebar.outlinePlaceholder.selfTestIsVisibleInWindow
+                    && sidebar.outlinePlaceholder.stringValue == "No symbols in this file"
             })
         }
         let outlined = firstFile { !$0.document.outlineFacets.isEmpty }
         check("outlinePlaceholderHiddenWithContent", outlined.map(opens) == true && waitUntil {
-            !sidebar.selfTestOutlinePlaceholderVisible && sidebar.selfTestOutlineContentVisible
+            !sidebar.outlinePlaceholder.selfTestIsVisibleInWindow && sidebar.symbolScrollView.selfTestIsVisibleInWindow
         })
         let geometry = checkEnlargedWindowLayout(controller, statusBarHeight: 24, check)
         let branchName = currentBranchName(repositoryURL: root)

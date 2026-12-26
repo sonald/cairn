@@ -30,7 +30,7 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     private let divider = NSView()
     let popover = NSPopover()
     private let tableView = NSTableView()
-    private let detailDocument = ReadingTrailDocumentView()
+    private let detailDocument = FlippedView()
     let detailText = NSTextField(wrappingLabelWithString: "")
     private let restoreButton = NSButton()
     let readingSetButton = NSButton()
@@ -264,8 +264,8 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     /// `document` in a scroll view under a two-part heading.
     private func pane(_ document: NSView, title: String, detail: String) -> NSView {
         let header = NSStackView(.horizontal, [
-            .label(title, size: 10, weight: .bold, color: .secondaryLabelColor),
-            .label(detail, size: 9, weight: .semibold, color: .tertiaryLabelColor),
+            NSTextField.label(title, size: 10, weight: .bold, color: .secondaryLabelColor),
+            NSTextField.label(detail, size: 9, weight: .semibold, color: .tertiaryLabelColor),
         ], alignment: .centerY, insets: .init(top: 0, left: 12, bottom: 0, right: 12))
         header.distribution = .equalSpacing
         let scroll = NSScrollView()
@@ -589,11 +589,6 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         }
     }
 
-}
-
-@MainActor
-private final class ReadingTrailDocumentView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 @MainActor

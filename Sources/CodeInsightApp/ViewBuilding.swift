@@ -53,6 +53,11 @@ extension NSView {
     }
 }
 
+/// Lays its content out from the top, as a scroll view's document needs.
+final class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
 extension NSStackView {
     convenience init(
         _ orientation: NSUserInterfaceLayoutOrientation, _ views: [NSView], spacing: CGFloat? = nil,

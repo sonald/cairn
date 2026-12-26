@@ -1677,7 +1677,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         let message = functionSummaryStatus
             ?? (displayedFunctionChanges.isEmpty ? localized("main.no.function.changes") : nil)
         if let message {
-            functionSummaryStack.addArrangedSubview(.label(message, color: readerTheme.chromeSecondaryColor))
+            functionSummaryStack.addArrangedSubview(NSTextField.label(message, color: readerTheme.chromeSecondaryColor))
             return
         }
         for (index, change) in displayedFunctionChanges.enumerated() {
@@ -2569,7 +2569,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    private func finishSyntax(_ result: Result<ReaderDocument, any Error>, for file: URL) {
+    private func finishSyntax(_ result: Result<ReaderDocument, ReaderSyntaxError>, for file: URL) {
         syntaxLoadPending = false
         if case .success(let document) = result {
             displayedDocument = document
@@ -3075,7 +3075,7 @@ extension ReaderViewController {
         spinner.controlSize = .small
         spinner.startAnimation(nil)
         scoringIndicator.addArrangedSubview(spinner)
-        scoringIndicator.addArrangedSubview(.label(
+        scoringIndicator.addArrangedSubview(NSTextField.label(
             localized("main.overview.refining"), size: NSFont.smallSystemFontSize, color: .secondaryLabelColor
         ))
         readerArea.place(scoringIndicator, top: 8, trailing: 24)

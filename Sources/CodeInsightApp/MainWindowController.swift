@@ -12,22 +12,6 @@ import PDFKit
 import WebKit
 import UniformTypeIdentifiers
 
-enum ProvenanceBadgeStyle: Equatable {
-    case exact
-    case strong
-    case possible
-    case fallback
-}
-
-func provenanceBadgeStyle(for certainty: Certainty?) -> ProvenanceBadgeStyle {
-    switch certainty {
-    case .exact: .exact
-    case .strong: .strong
-    case .possible: .possible
-    default: .fallback
-    }
-}
-
 /// The app-wide key binding table (K-R3.7). Every surface — menus, toolbar
 /// menu representations, reader gestures, the key monitor — reads this one
 /// table; the default scheme stands in when no delegate is installed (tests).

@@ -63,7 +63,9 @@ extension AppDelegate {
         }
         check(
             "sidebarHasOpenInNewTab",
-            controller.sidebarController.selfTestFileContextMenuHasOpenInNewTab
+            controller.sidebarController.fileOutlineView.menu?.items.contains {
+                $0.action == #selector(SidebarViewController.openFileInNewTab(_:))
+            } == true
         )
         check("commandShiftReturnOpensNewTab", has(
             selfTestMenuItem("File ▸ Open in New Tab"),
@@ -547,12 +549,12 @@ extension AppDelegate {
             textView.primarySelectionRange?.length == "alpha".utf16.count
         )
         let sidebar = controller.sidebarController
-        let explicitRow = sidebar.selfTestSelectedOutlineRow
+        let explicitRow = sidebar.symbolOutlineView.selectedRow
         reader.onOutlineFollowPositionChange?(beta)
         pumpRunLoop()
         check(
             "programmaticNavigationBlocksViewportFollow",
-            explicitRow >= 0 && sidebar.selfTestSelectedOutlineRow == explicitRow
+            explicitRow >= 0 && sidebar.symbolOutlineView.selectedRow == explicitRow
         )
         reader.selfTestPostLiveScroll()
         pumpRunLoop()
@@ -560,8 +562,8 @@ extension AppDelegate {
         pumpRunLoop()
         check(
             "didLiveScrollResumesViewportFollow",
-            sidebar.selfTestSelectedOutlineRow >= 0
-                && sidebar.selfTestSelectedOutlineRow != explicitRow
+            sidebar.symbolOutlineView.selectedRow >= 0
+                && sidebar.symbolOutlineView.selectedRow != explicitRow
         )
         finish()
     }

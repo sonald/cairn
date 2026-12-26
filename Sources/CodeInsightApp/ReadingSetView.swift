@@ -4,11 +4,6 @@ import CodeInsightReaderCore
 import CodeInsightReaderUI
 
 @MainActor
-private final class ReadingSetDocumentView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-@MainActor
 final class ReadingSetView: NSView {
     var onEdit: ((Int, Int?) -> Void)?
     var onOpen: ((Int) -> Void)?
@@ -17,7 +12,7 @@ final class ReadingSetView: NSView {
     var onScroll: ((Double) -> Void)?
 
     private let scrollView = NSScrollView()
-    private let documentView = ReadingSetDocumentView()
+    private let documentView = FlippedView()
     private let content = NSStackView(.vertical, [], spacing: 14, alignment: .width)
     private let titleLabel = NSTextField(labelWithString: "")
     private let subtitleLabel = NSTextField.label(size: 11)
@@ -304,7 +299,7 @@ private final class ReadingSetExcerptView: NSView {
     private let caveat = ReadingSetChipView()
     private let provenance = ReadingSetChipView()
     let codeScroll = NSScrollView()
-    let codeDocument = ReadingSetDocumentView()
+    let codeDocument = FlippedView()
     private let lineNumbers = ReadingSetGutterView()
     let codeView = NSTextView(usingTextLayoutManager: true)
     private let openButton = NSButton()

@@ -25,7 +25,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     private var theme = ReaderTheme(settings: ReaderSettings())
     private let header = NSStackView()
-    private let snapshotLabel = NSTextField(labelWithString: "")
+    private let snapshotLabel = NSTextField.label(size: 11, truncating: .byTruncatingTail)
     private let newButton = NSButton()
     /// Shown while questions use a ChatGPT plan, as OpenAI's guidelines ask.
     private let usageButton = NSButton()
@@ -51,117 +51,63 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = NSView()
-        root.wantsLayer = true
-
-        snapshotLabel.font = .systemFont(ofSize: 11)
-        snapshotLabel.lineBreakMode = .byTruncatingTail
-        snapshotLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        newButton.title = localized("ai.new")
-        newButton.bezelStyle = .recessed
-        newButton.controlSize = .small
-        newButton.font = .systemFont(ofSize: 11)
-        newButton.target = self
-        newButton.action = #selector(newConversation(_:))
-        newButton.setAccessibilityLabel(localized("ai.new"))
-        usageButton.title = localized("settings.chatgpt.usage")
-        usageButton.isBordered = false
-        usageButton.font = .systemFont(ofSize: 11)
+        snapshotLabel.resists(compression: .defaultLow)
+        newButton.configure(
+            title: localized("ai.new"), label: localized("ai.new"), size: 11, bezel: .recessed, small: true,
+            target: self, action: #selector(newConversation(_:))
+        )
+        usageButton.configure(
+            title: localized("settings.chatgpt.usage"), size: 11, bordered: false,
+            target: self, action: #selector(manageUsage(_:))
+        )
         usageButton.contentTintColor = .linkColor
-        usageButton.target = self
-        usageButton.action = #selector(manageUsage(_:))
         usageButton.toolTip = ChatGPTAccount.usageURL.absoluteString
         let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
+        spacer.resists(hugging: .init(1))
         header.setViews([snapshotLabel, spacer, usageButton, newButton], in: .leading)
-        header.orientation = .horizontal
         header.spacing = 6
         header.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
-        header.wantsLayer = true
-
         turnsStack.orientation = .vertical
         turnsStack.alignment = .leading
         turnsStack.spacing = 18
         turnsStack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 16, right: 12)
         placeholder.font = .systemFont(ofSize: 12)
         placeholder.alignment = .left
-        placeholderButton.bezelStyle = .rounded
-        placeholderButton.controlSize = .small
-        placeholderButton.title = localized("ai.openSettings")
-        placeholderButton.target = self
-        placeholderButton.action = #selector(showSettings(_:))
+        placeholderButton.configure(
+            title: localized("ai.openSettings"), bezel: .rounded, small: true,
+            target: self, action: #selector(showSettings(_:))
+        )
         let document = FlippedView()
         document.translatesAutoresizingMaskIntoConstraints = false
-        turnsStack.translatesAutoresizingMaskIntoConstraints = false
-        document.addSubview(turnsStack)
-        scrollView.documentView = document
-        scrollView.hasVerticalScroller = true
-        scrollView.drawsBackground = false
+        document.fill(with: turnsStack)
+        scrollView.show(document)
         scrollView.automaticallyAdjustsContentInsets = false
-        NSLayoutConstraint.activate([
-            turnsStack.leadingAnchor.constraint(equalTo: document.leadingAnchor),
-            turnsStack.trailingAnchor.constraint(equalTo: document.trailingAnchor),
-            turnsStack.topAnchor.constraint(equalTo: document.topAnchor),
-            turnsStack.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-        ])
+        document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor).isActive = true
 
         input.delegate = self
-        input.isRichText = false
         input.allowsUndo = true
-        input.font = .systemFont(ofSize: 13)
         input.textContainerInset = NSSize(width: 4, height: 6)
-        input.isVerticallyResizable = true
-        input.autoresizingMask = [.width]
-        input.textContainer?.widthTracksTextView = true
         input.onSubmit = { [weak self] in self?.send(nil) }
-        input.setAccessibilityLabel(localized("ai.input"))
         input.placeholder = localized("ai.input.placeholder")
-        inputScroll.documentView = input
-        inputScroll.hasVerticalScroller = true
-        inputScroll.autohidesScrollers = true
-        inputScroll.borderType = .noBorder
-        inputScroll.drawsBackground = false
-        inputScroll.translatesAutoresizingMaskIntoConstraints = false
+        input.fill(inputScroll)
         inputBox.wantsLayer = true
         inputBox.layer?.cornerRadius = 7
         inputBox.layer?.borderWidth = 1
-        inputBox.addSubview(inputScroll)
-        NSLayoutConstraint.activate([
-            inputScroll.leadingAnchor.constraint(equalTo: inputBox.leadingAnchor, constant: 1),
-            inputScroll.trailingAnchor.constraint(equalTo: inputBox.trailingAnchor, constant: -1),
-            inputScroll.topAnchor.constraint(equalTo: inputBox.topAnchor, constant: 1),
-            inputScroll.bottomAnchor.constraint(equalTo: inputBox.bottomAnchor, constant: -1),
-        ])
-        sendButton.bezelStyle = .regularSquare
-        sendButton.isBordered = false
+        inputBox.fill(with: inputScroll, inset: 1)
+        sendButton.configure(bezel: .regularSquare, bordered: false, target: self, action: #selector(send(_:)))
         sendButton.imageScaling = .scaleProportionallyUpOrDown
-        sendButton.target = self
-        sendButton.action = #selector(send(_:))
-        let inputRow = NSStackView(views: [inputBox, sendButton])
-        inputRow.orientation = .horizontal
-        inputRow.alignment = .bottom
-        inputRow.spacing = 6
-        inputRow.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
-
-        let column = NSStackView(views: [header, scrollView, inputRow])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 0
-        column.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(column)
-        for view in [header, scrollView, inputRow] {
-            view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        }
+        sendButton.fix(width: 26, height: 26)
+        let rows = [header, scrollView, NSStackView(
+            .horizontal, [inputBox, sendButton], spacing: 6, alignment: .bottom,
+            insets: NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
+        )]
+        let column = NSStackView(.vertical, rows, spacing: 0, alignment: .leading)
+        column.stretch(rows)
+        let root = NSView()
+        root.fill(with: column)
         NSLayoutConstraint.activate([
-            column.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            column.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            column.topAnchor.constraint(equalTo: root.topAnchor),
-            column.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             inputScroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
             inputScroll.heightAnchor.constraint(lessThanOrEqualToConstant: 110),
-            sendButton.widthAnchor.constraint(equalToConstant: 26),
-            sendButton.heightAnchor.constraint(equalToConstant: 26),
         ])
         scrollView.setContentHuggingPriority(.init(1), for: .vertical)
         let preferredInput = inputScroll.heightAnchor.constraint(equalToConstant: 34)
@@ -199,14 +145,13 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     private func applyTheme() {
         view.appearance = cairnAppearance(for: theme.variant)
-        view.layer?.backgroundColor = theme.backgroundColor.cgColor
-        header.layer?.backgroundColor = theme.chromeColor.cgColor
+        view.paint(theme.backgroundColor)
+        header.paint(theme.chromeColor)
         snapshotLabel.textColor = theme.chromeSecondaryColor
         placeholder.textColor = theme.chromeSecondaryColor
         input.textColor = theme.foregroundColor
         input.insertionPointColor = theme.foregroundColor
         input.backgroundColor = .clear
-        input.drawsBackground = false
         inputBox.layer?.borderColor = theme.chromeTertiaryColor.cgColor
         for view in turnViews { view.theme = theme }
     }
@@ -218,16 +163,14 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     // MARK: Model
 
     private func observe() {
-        withObservationTracking {
+        observing {
             _ = conversation.turns
             _ = conversation.pendingSearch
             _ = appModel.projectRoot
             _ = appModel.fileTree
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.scheduleUpdate()
-                self?.observe()
-            }
+        } changed: { [weak self] in
+            self?.scheduleUpdate()
+            self?.observe()
         }
     }
 
@@ -293,29 +236,18 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     }
 
     private func updatePlaceholder(isEmpty: Bool) {
-        let blocker = conversation.blocker(project: appModel.projectRoot)
         // A ready, empty panel says nothing: the question field is enough.
-        let text: String?
-        var showsSettings = false
-        switch blocker {
-        case .noProject: text = localized("ai.empty.noProject")
-        case .needsSettings, .needsKey:
-            text = localized("ai.empty.needsSettings")
-            showsSettings = true
-        case .helperMissing: text = localized("ai.helper.missing")
-        case nil: text = nil
+        let (text, showsSettings): (String?, Bool) = switch conversation.blocker(project: appModel.projectRoot) {
+        case .noProject: (localized("ai.empty.noProject"), false)
+        case .needsSettings, .needsKey: (localized("ai.empty.needsSettings"), true)
+        case .helperMissing: (localized("ai.helper.missing"), false)
+        case nil: (nil, false)
         }
-        if isEmpty, let text {
-            placeholder.stringValue = text
-            if placeholder.superview == nil { turnsStack.insertArrangedSubview(placeholder, at: 0) }
-            if showsSettings, placeholderButton.superview == nil {
-                turnsStack.insertArrangedSubview(placeholderButton, at: 1)
-            } else if !showsSettings {
-                placeholderButton.removeFromSuperview()
-            }
-        } else {
-            placeholder.removeFromSuperview()
-            placeholderButton.removeFromSuperview()
+        placeholder.stringValue = text ?? ""
+        let shown: [NSView] = !isEmpty || text == nil ? [] : showsSettings ? [placeholder, placeholderButton] : [placeholder]
+        for view in [placeholder, placeholderButton] where !shown.contains(view) { view.removeFromSuperview() }
+        for (index, view) in shown.enumerated() where view.superview == nil {
+            turnsStack.insertArrangedSubview(view, at: index)
         }
     }
 
@@ -323,11 +255,9 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         let running = conversation.isRunning
         let name = running ? "stop.circle.fill" : "arrow.up.circle.fill"
         let label = localized(running ? "ai.stop" : "ai.send")
-        sendButton.image = NSImage(systemSymbolName: name, accessibilityDescription: label)?
-            .withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
+        sendButton.configure(help: label)
+        sendButton.image = NSImage(symbol: name, label)?.withSymbolConfiguration(.init(pointSize: 20, weight: .regular))
         sendButton.contentTintColor = theme.accentColor
-        sendButton.toolTip = label
-        sendButton.setAccessibilityLabel(label)
     }
 
     private var isScrolledToBottom: Bool {
@@ -424,20 +354,14 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
     /// The link's text and address both come from the model, and an address
     /// can carry code it read: show it whole, and open it only on a click.
     private func confirmOpening(_ url: URL) {
-        guard let window = view.window else { return }
-        let alert = Self.linkAlert(url)
-        alert.beginSheetModal(for: window) { response in
-            if response == .alertFirstButtonReturn { NSWorkspace.shared.open(url) }
-        }
+        Self.linkAlert(url).ask(in: view.window) { NSWorkspace.shared.open(url) }
     }
 
     static func linkAlert(_ url: URL) -> NSAlert {
-        let alert = NSAlert()
-        alert.messageText = localizedFormat("ai.link.confirm", url.host() ?? "")
-        alert.informativeText = url.absoluteString
-        alert.addButton(withTitle: localized("ai.link.open"))
-        alert.addButton(withTitle: localized("ai.link.cancel"))
-        return alert
+        NSAlert(
+            localizedFormat("ai.link.confirm", url.host() ?? ""), detail: url.absoluteString,
+            buttons: localized("ai.link.open"), localized("ai.link.cancel")
+        )
     }
 
     /// Models also cite as Markdown links: `[a.py:12](a.py:12)`,
@@ -471,7 +395,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private let question = NSTextField(wrappingLabelWithString: "")
     /// Above the first question of a conversation that follows another.
     private let divider = NSStackView()
-    private let dividerLabel = NSTextField(labelWithString: "")
+    private let dividerLabel = NSTextField.label(size: 11)
     /// The selection a question was asked about; opens it.
     private let selection = NSButton()
     private var shownSelection: AIConversationModel.Selection?
@@ -503,19 +427,15 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         spacing = 8
         question.font = .systemFont(ofSize: 13, weight: .semibold)
         question.isSelectable = true
-        activity.isBordered = false
+        activity.configure(bordered: false, target: self, action: #selector(toggleSteps))
         activity.imagePosition = .imageLeading
         activity.imageHugsTitle = true
-        activity.target = self
-        activity.action = #selector(toggleSteps)
         spinner.style = .spinning
         spinner.controlSize = .mini
         spinner.isDisplayedWhenStopped = false
-        activityRow.orientation = .horizontal
         activityRow.spacing = 4
-        activityRow.addArrangedSubview(activity)
-        activityRow.addArrangedSubview(spinner)
-        activity.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        activityRow.setViews([activity, spinner], in: .leading)
+        activity.resists(compression: .defaultLow)
         steps.orientation = .vertical
         steps.alignment = .leading
         steps.spacing = 2
@@ -529,9 +449,8 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         let answers = NSStackView(views: [
             ("ai.web.search", #selector(searchOnce)), ("ai.web.searchAll", #selector(searchAll)), ("ai.web.decline", #selector(declineSearch)),
         ].map { key, action in
-            let button = NSButton(title: localized(key), target: self, action: action)
-            button.bezelStyle = .rounded
-            button.controlSize = .small
+            let button = NSButton()
+            button.configure(title: localized(key), bezel: .rounded, small: true, target: self, action: action)
             return button
         })
         answers.spacing = 6
@@ -539,9 +458,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         searchBox.alignment = .leading
         searchBox.spacing = 6
         searchBox.setViews([searchTitle, searchWords, answers], in: .top)
-        for label in [searchTitle, searchWords] {
-            label.widthAnchor.constraint(equalTo: searchBox.widthAnchor).isActive = true
-        }
+        searchBox.stretch([searchTitle, searchWords])
         status.font = .systemFont(ofSize: 11)
         answer.isEditable = false
         answer.isSelectable = true
@@ -553,30 +470,21 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         answer.delegate = self
         answer.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         answer.setAccessibilityLabel(localized("ai.answer"))
-        selection.isBordered = false
+        selection.configure(bordered: false, target: self, action: #selector(openSelection))
         selection.alignment = .left
-        selection.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        selection.target = self
-        selection.action = #selector(openSelection)
-        selection.toolTip = localized("ai.card.open")
-        collect.title = localized("readingSet.add")
-        collect.target = self
-        collect.action = #selector(collectAnswer)
-        collect.controlSize = .small
-        dividerLabel.font = .systemFont(ofSize: 11)
-        dividerLabel.setContentHuggingPriority(.required, for: .horizontal)
+        collect.configure(
+            title: localized("readingSet.add"), small: true, target: self, action: #selector(collectAnswer)
+        )
+        dividerLabel.resists(hugging: .required)
         let line = NSBox()
         line.boxType = .separator
         line.heightAnchor.constraint(equalToConstant: 1).isActive = true
-        divider.orientation = .horizontal
         // The separator has no width of its own; only .fill stretches it.
         divider.distribution = .fill
-        divider.addArrangedSubview(dividerLabel)
-        divider.addArrangedSubview(line)
-        for view in [divider, selection, question, activityRow, steps, searchBox, answer, status, collect] as [NSView] {
-            addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
-        }
+        divider.setViews([dividerLabel, line], in: .leading)
+        let parts = [divider, selection, question, activityRow, steps, searchBox, answer, status, collect] as [NSView]
+        setViews(parts, in: .top)
+        stretch(parts)
         setCustomSpacing(4, after: activityRow)
     }
 
@@ -594,8 +502,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     }
 
     private func updateActivityImage() {
-        let name = expanded ? "chevron.down" : "chevron.right"
-        activity.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+        activity.image = NSImage(symbol: expanded ? "chevron.down" : "chevron.right")?
             .withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
         activity.contentTintColor = theme.chromeSecondaryColor
         activity.setAccessibilityValue(localized(expanded ? "ai.steps.expanded" : "ai.steps.collapsed"))
@@ -650,30 +557,20 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         answer.isHidden = turn.answer.isEmpty
         status.stringValue = Self.statusText(turn)
         // With steps, the reading line carries the progress and the summary.
-        status.isHidden = !turn.steps.isEmpty && {
-            switch turn.state {
-            case .working, .done: return true
-            default: return false
-            }
-        }()
-        if case .failed = turn.state {
-            status.textColor = .systemOrange
-        } else {
-            status.textColor = theme.chromeTertiaryColor
-        }
+        status.isHidden = !turn.steps.isEmpty && [.working, .done].contains(turn.state)
+        status.textColor = if case .failed = turn.state { .systemOrange } else { theme.chromeTertiaryColor }
     }
 
     private func showActivity(_ turn: AIConversationModel.Turn) {
         activityRow.isHidden = turn.steps.isEmpty && turn.runningStep == nil
         guard !activityRow.isHidden else { return }
-        let working = { if case .working = turn.state { return true } else { return false } }()
-        let title: String
-        if working, let running = turn.runningStep {
-            title = localizedFormat("ai.steps.current", turn.steps.count + 1, Self.describe(running, running: true))
+        let working = turn.state == .working
+        let title = if working, let running = turn.runningStep {
+            localizedFormat("ai.steps.current", turn.steps.count + 1, Self.describe(running, running: true))
         } else if working, let last = turn.steps.last {
-            title = localizedFormat("ai.steps.current", turn.steps.count, Self.describe(last))
+            localizedFormat("ai.steps.current", turn.steps.count, Self.describe(last))
         } else {
-            title = Self.summary(turn)
+            Self.summary(turn)
         }
         activity.attributedTitle = NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: 11),
@@ -686,7 +583,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         guard turn.steps != shownSteps || turn.evidence != shownEvidence else { return }
         shownSteps = turn.steps
         shownEvidence = turn.evidence
-        steps.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        steps.removeAll()
         for (index, step) in turn.steps.enumerated() {
             let row = AIStepRow(step: step, number: index + 1,
                                 evidence: turn.evidence.first { $0.step == index + 1 }, theme: theme)
@@ -698,7 +595,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
             text.textColor = theme.chromeSecondaryColor
             text.isSelectable = true
             steps.addArrangedSubview(text)
-            text.widthAnchor.constraint(equalTo: steps.widthAnchor, constant: -steps.edgeInsets.left).isActive = true
+            steps.stretch([text], inset: steps.edgeInsets.left)
             row.details = text
             row.isOpen = openScripts.contains(index)
             row.onToggle = { [weak self] in self?.openScripts.formSymmetricDifference([index]) }
@@ -827,7 +724,7 @@ private final class AIStepRow: NSButton {
         isBordered = false
         alignment = .left
         lineBreakMode = .byTruncatingMiddle
-        setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        resists(compression: .defaultLow)
         let text: String
         if let evidence {
             let range = evidence.startLine == evidence.endLine
@@ -900,6 +797,18 @@ final class AIInputTextView: NSTextView {
     var onHeightChange: ((CGFloat) -> Void)?
     var placeholder = "" { didSet { needsDisplay = true } }
 
+    /// Sets the field up as wide as `scroll`, which shows it.
+    func fill(_ scroll: NSScrollView) {
+        font = .systemFont(ofSize: 13)
+        isRichText = false
+        drawsBackground = false
+        isVerticallyResizable = true
+        autoresizingMask = [.width]
+        textContainer?.widthTracksTextView = true
+        setAccessibilityLabel(localized("ai.input"))
+        scroll.show(self, autohides: true)
+    }
+
     override func doCommand(by selector: Selector) {
         let modifiers = NSApp.currentEvent?.modifierFlags ?? []
         if selector == #selector(insertNewline(_:)), !modifiers.contains(.shift), !modifiers.contains(.option) {
@@ -931,10 +840,6 @@ final class AIInputTextView: NSTextView {
             .foregroundColor: NSColor.placeholderTextColor,
         ])
     }
-}
-
-private final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
 }
 
 /// The inline box for asking about a selection: quick questions, a field
@@ -971,41 +876,27 @@ final class AIAskPopover: NSViewController {
 
     override func loadView() {
         let chips = NSStackView(views: ["ai.chip.explain", "ai.chip.callers", "ai.chip.why"].map { key in
-            let chip = NSButton(title: localized(key), target: self, action: #selector(askChip(_:)))
-            chip.bezelStyle = .push
-            chip.controlSize = .small
+            let chip = NSButton()
+            chip.configure(
+                title: localized(key), bezel: .push, small: true, target: self, action: #selector(askChip(_:))
+            )
             return chip
         })
         chips.spacing = 6
-        input.font = .systemFont(ofSize: 13)
         input.placeholder = localized("ai.selection.placeholder")
-        input.drawsBackground = false
-        input.isRichText = false
         input.textContainerInset = NSSize(width: 2, height: 4)
-        input.setAccessibilityLabel(localized("ai.input"))
         input.onSubmit = { [weak self] in self?.submit() }
         input.onCancel = { [weak self] in self?.view.window?.performClose(nil) }
         let scroll = NSScrollView()
-        scroll.documentView = input
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        input.autoresizingMask = [.width]
-        input.isVerticallyResizable = true
-        input.textContainer?.widthTracksTextView = true
-        let hint = NSTextField(labelWithString: localized("ai.selection.hint"))
-        hint.font = .systemFont(ofSize: 11)
-        hint.textColor = .secondaryLabelColor
-        let column = NSStackView(views: [chips, scroll, hint])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 8
-        column.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        NSLayoutConstraint.activate([
-            column.widthAnchor.constraint(equalToConstant: 380),
-            scroll.widthAnchor.constraint(equalTo: column.widthAnchor, constant: -24),
-            scroll.heightAnchor.constraint(equalToConstant: 54),
-        ])
+        input.fill(scroll)
+        scroll.fix(height: 54)
+        let hint = NSTextField.label(localized("ai.selection.hint"), size: 11, color: .secondaryLabelColor)
+        let column = NSStackView(
+            .vertical, [chips, scroll, hint], spacing: 8, alignment: .leading,
+            insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
+        )
+        column.stretch([scroll], inset: 24)
+        column.fix(width: 380)
         view = column
     }
 

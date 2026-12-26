@@ -294,8 +294,8 @@ final class CommitPickerPopover: NSViewController,
 
     private func worktreeCell() -> NSView {
         rowCell(checkmarked: selectedRevision() == nil, [
-            .label(localized("panel.commit.worktree"), size: 13, weight: .semibold, color: theme.foregroundColor),
-            .label(localized("panel.commit.onDisk"), size: 11, color: theme.chromeSecondaryColor),
+            NSTextField.label(localized("panel.commit.worktree"), size: 13, weight: .semibold, color: theme.foregroundColor),
+            NSTextField.label(localized("panel.commit.onDisk"), size: 11, color: theme.chromeSecondaryColor),
         ], spacing: 1, historical: false)
     }
 

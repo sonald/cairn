@@ -1687,11 +1687,6 @@ final class RelationChipView: NSStackView {
 }
 
 @MainActor
-private final class InspectorDocumentView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-@MainActor
 private final class ResolutionInspectorView: NSView {
     var onClose: (() -> Void)?
     var onOpenFormerCandidate: (() -> Void)?
@@ -1701,7 +1696,7 @@ private final class ResolutionInspectorView: NSView {
     private let captureChip = RelationChipView()
     private let closeButton = NSButton()
     private let scrollView = NSScrollView()
-    private let documentView = InspectorDocumentView()
+    private let documentView = FlippedView()
     private let content = NSStackView()
     private let nodeTitle = NSTextField(labelWithString: "")
     /// Certainty beside the title; only a live node carries one.
