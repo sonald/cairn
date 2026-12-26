@@ -653,7 +653,7 @@ extension AppDelegate {
             "emptyStateMarkVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestMarkVisibleInWindow == true),
             "emptyStateMarkIs48Square": (windowController.readerController.emptyStateView?.selfTestMarkIs48Square == true),
             "emptyStateMarkUsesCairnDrawing": (windowController.readerController.emptyStateView?.selfTestMarkUsesCairnDrawing == true),
-            "emptyStateNotCoveredByReader": (windowController.readerController.emptyStateView?.superview === readerArea && scrollView?.isHidden == true),
+            "emptyStateNotCoveredByReader": windowController.readerController.emptyStateReplacesReader,
             "emptyStateTitleVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestTitleVisibleInWindow == true),
             "emptyStateOpenProjectButtonVisibleInWindow": (windowController.readerController.emptyStateView?.selfTestButtonVisibleInWindow == true),
             "symbolsToolbarItemExistsAndVisible": windowController

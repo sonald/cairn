@@ -704,7 +704,7 @@ public final class ReaderTextView {
         if let offset = occurrenceSelectionByteOffset, let name = index.name(at: offset) { return name }
         // Read the live selection: accessibility and programmatic moves
         // never pass through the mouse/keyboard hooks that track the caret.
-        guard let offset = byteOffset(forCharacterIndex: view.selectedRange().location) ?? caretByteOffset
+        guard let offset = selectedByteOffset ?? caretByteOffset
         else { return nil }
         return index.name(at: offset) ?? (offset > 0 ? index.name(at: offset - 1) : nil)
     }
@@ -846,7 +846,7 @@ public final class ReaderTextView {
     /// Moves the caret to the partner of the bracket beside it.
     @discardableResult
     public func jumpToMatchingBracket() -> Bool {
-        if let live = byteOffset(forCharacterIndex: view.selectedRange().location), live != caretByteOffset {
+        if let live = selectedByteOffset, live != caretByteOffset {
             caretByteOffset = live
             refreshBracketMatch()
         }
@@ -3670,6 +3670,11 @@ public final class ReaderTextView {
         )
         guard !rect.isEmpty else { return nil }
         return ReaderHoverTarget(byteRange: range, screenRect: rect)
+    }
+
+    /// Where the caret or the start of the selection is.
+    public var selectedByteOffset: UInt32? {
+        byteOffset(forCharacterIndex: view.selectedRange().location)
     }
 
     public func byteOffset(forCharacterIndex index: Int) -> UInt32? {

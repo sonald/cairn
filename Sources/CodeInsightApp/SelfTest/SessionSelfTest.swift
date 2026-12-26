@@ -752,7 +752,7 @@ extension AppDelegate {
             scrollByteOffset: UInt32(lineStart), selectionByteOffset: selection
         )
         guard waitUntil(timeout: 10, condition: {
-            (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) == selection
+            controller.readerController.textView.selectedByteOffset == selection
                 && controller.readerController.currentReadingPosition()?.byteOffset != nil
         }) else { Self.exitSelfTest(channel: channel, status: 1) }
 
@@ -762,7 +762,7 @@ extension AppDelegate {
             "tabPaths": tabs.map { $0.fileURL?.lastPathComponent ?? "" },
             "activeIndex": model.tabStrip.activeIndex ?? -1,
             "scrollAnchor": controller.readerController.currentReadingPosition()?.byteOffset ?? UInt32.max,
-            "selectionAnchor": (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? UInt32.max,
+            "selectionAnchor": controller.readerController.textView.selectedByteOffset ?? UInt32.max,
             "trailNodeIDs": model.readingTrail.orderedNodes().map { $0.id.rawValue.uuidString },
             "trailEdges": model.readingTrail.edges.map { [$0.from.rawValue.uuidString, $0.to.rawValue.uuidString] },
             "trailActiveID": model.readingTrail.activeNodeID?.rawValue.uuidString ?? "",
@@ -1014,7 +1014,7 @@ extension AppDelegate {
             expectedPaths.indices.contains(expectedActive)
                 && controller.displayedReaderFile?.lastPathComponent == expectedPaths[expectedActive]
                 && Int(controller.readerController.currentReadingPosition()?.byteOffset ?? .max) == (expected["scrollAnchor"] as? Int ?? -1)
-                && Int((controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? .max) == (expected["selectionAnchor"] as? Int ?? -1)
+                && Int(controller.readerController.textView.selectedByteOffset ?? .max) == (expected["selectionAnchor"] as? Int ?? -1)
         })
         guard readerReady else {
             Self.writeJSON([
@@ -1039,7 +1039,7 @@ extension AppDelegate {
             "scrollAnchor": Int(controller.readerController.currentReadingPosition()?.byteOffset ?? .max)
                 == (expected["scrollAnchor"] as? Int ?? -1),
             "selectionAnchor": Int(
-                (controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) ?? .max
+                controller.readerController.textView.selectedByteOffset ?? .max
             ) == (expected["selectionAnchor"] as? Int ?? -1),
             "trailNodes": trailNodes == (expected["trailNodeIDs"] as? [String] ?? []),
             "trailEdges": trailEdges == (expected["trailEdges"] as? [[String]] ?? []),

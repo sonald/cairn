@@ -2250,7 +2250,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
         let byteOffset = isShowingSkeleton
             ? skeletonCaretSourceLine().flatMap { sourceLineStart($0, skippingIndent: true) }
-            : textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)
+            : textView.selectedByteOffset
         guard let byteOffset, textView.focusCurrentScope(at: byteOffset) else {
             onNotice?(localized("main.no.enclosing.scope.to.focus"))
             return false
@@ -2278,9 +2278,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var foldTargetAtSelection: (ReaderTextView, Int)? {
         guard !isShowingSkeleton else { return nil }
         let reader = previewReader ?? textView
-        guard let byteOffset = reader.byteOffset(
-                forCharacterIndex: reader.view.selectedRange().location
-            ),
+        guard let byteOffset = reader.selectedByteOffset,
             let line = reader.displayedLineTable?.lineColumn(at: byteOffset)?.line
         else { return nil }
         return (reader, Int(line))
@@ -2584,6 +2582,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     var selfTestPlainTextDrawCount: Int {
         ((previewView as? NSScrollView)?.documentView as? PlainTextPreviewView)?.backgroundDrawCount ?? 0
     }
+    var emptyStateReplacesReader: Bool { emptyStateView?.superview === readerArea && scrollView?.isHidden == true }
     var selfTestReadingSetSurface: NSView { readingSetView }
     var selfTestSyntaxLoadPending: Bool { syntaxLoadPending }
     func selfTestActivate(at byteOffset: UInt32) -> Int {
@@ -3406,9 +3405,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             // no content-size change, so the next restore clamped to the top.
             view.layoutSubtreeIfNeeded()
             textView.display(document: loaded.document, fileURL: file)
-            renderScopeHeader(at: textView.byteOffset(
-                forCharacterIndex: textView.view.selectedRange().location
-            ))
+            renderScopeHeader(at: textView.selectedByteOffset)
             if rerunFind { scheduleFind(immediate: true) }
             onOutlineChange?(loaded.document.outlineFacets)
             textView.view.textLayoutManager?
@@ -3434,10 +3431,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                                 document: document,
                                 focusByteOffset: focusOffset
                             )
-                            self.renderScopeHeader(at: self.textView.byteOffset(
-                                forCharacterIndex:
-                                    self.textView.view.selectedRange().location
-                            ))
+                            self.renderScopeHeader(at: self.textView.selectedByteOffset)
                             if wasFocused,
                                let focusOffset,
                                self.textView.isFocusMode
@@ -4124,7 +4118,7 @@ extension ReaderViewController {
         if let reader = skeletonReader, view.window?.firstResponder === reader.view {
             view.window?.makeFirstResponder(textView.view)
         }
-        renderScopeHeader(at: textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location))
+        renderScopeHeader(at: textView.selectedByteOffset)
         if let anchor {
             view.layoutSubtreeIfNeeded()
             textView.restore(scrollByteOffset: anchor.byteOffset, selectionByteOffset: nil, topInset: -anchor.offsetIntoLine)
@@ -4245,7 +4239,7 @@ extension ReaderViewController {
 
     private func skeletonCaretSourceLine() -> Int? {
         guard let reader = skeletonReader else { return nil }
-        return reader.byteOffset(forCharacterIndex: reader.view.selectedRange().location)
+        return reader.selectedByteOffset
             .flatMap(skeletonSourceLine(at:))
     }
 

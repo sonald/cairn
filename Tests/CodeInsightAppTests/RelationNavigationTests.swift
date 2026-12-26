@@ -1017,7 +1017,7 @@ func sessionRestoreRemembersPresetAndDistinctViewportAndSelectionAnchors() async
         fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL
             && fixture.controller.selfTestTabCount == 1
             && fixture.controller.readerController.currentReadingPosition()?.byteOffset == scroll
-            && (fixture.controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) == selection
+            && fixture.controller.readerController.textView.selectedByteOffset == selection
     })
     #expect(fixture.model.selectedFile?.standardizedFileURL == file.standardizedFileURL)
 
@@ -1027,7 +1027,7 @@ func sessionRestoreRemembersPresetAndDistinctViewportAndSelectionAnchors() async
     #expect(fixture.controller.selfTestTabCount == 1)
     #expect(fixture.controller.selfTestActiveTabIndex == 0)
     #expect(fixture.controller.readerController.currentReadingPosition()?.byteOffset == scroll)
-    #expect((fixture.controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) == selection)
+    #expect(fixture.controller.readerController.textView.selectedByteOffset == selection)
 }
 
 @MainActor
@@ -2440,7 +2440,7 @@ func projectSearchRefreshKeepsReaderSelectionSeparateFromViewport() async throws
     try await refresh("refresh and query complete")
     #expect(model.selectedFile?.standardizedFileURL == conn.standardizedFileURL)
     #expect(model.selectedByteOffset == selectedOffset)
-    #expect((controller.readerController.textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)) == selectedOffset)
+    #expect(controller.readerController.textView.selectedByteOffset == selectedOffset)
     #expect(controller.readerController.currentReadingPosition()?.byteOffset == viewportOffset)
     #expect(abs(clip.bounds.minY - viewportY) <= 0.5, "clip \(clip.bounds.minY) was \(viewportY)")
     #expect(model.projectSearch.openSelection()?.path == "conn.rs")
