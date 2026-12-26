@@ -418,17 +418,8 @@ final class IndexCache: @unchecked Sendable {
         let root = ProcessInfo.processInfo.environment["CODEINSIGHT_INDEX_CACHE_ROOT"]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? testProcessRoot
-            ?? FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first?.appendingPathComponent("CodeInsight/index-cache", isDirectory: true)
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appendingPathComponent(
-                    "Library/Application Support/CodeInsight/index-cache",
-                    isDirectory: true
-                )
-        return root
-            .appendingPathComponent("\(digest).sqlite3")
+            ?? URL.applicationSupportDirectory.appendingPathComponent("CodeInsight/index-cache", isDirectory: true)
+        return root.appendingPathComponent("\(digest).sqlite3")
     }
 }
 

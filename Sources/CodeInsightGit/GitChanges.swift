@@ -2,8 +2,8 @@ import CLibGit2
 import Foundation
 
 /// What commits did: the log, by path or by message, and the files that
-/// differ between two versions. Like `GitBlame`, each call opens its own
-/// repository handle and runs on the caller's thread.
+/// differ between two versions. Like `GitBlame`, each call runs on the
+/// caller's thread.
 public enum GitChanges {
     public struct Log: Sendable {
         public let commits: [CommitInfo]
@@ -63,14 +63,12 @@ public enum GitChanges {
         repositoryURL: URL, revision: String?, path: String? = nil, matching: String? = nil,
         limit: Int, scanLimit: Int = 20_000
     ) throws -> Log {
-        try withRepository(repositoryURL) { repository in
-            guard let head = try GitBlame.commit(revision ?? "HEAD", in: repository, unbornIsNil: revision == nil) else {
-                return Log(commits: [], scanned: 0, hasMore: false)
-            }
+        try LibGit2.withRepository(repositoryURL) { repository in
+            guard let head = try revision.map({ try LibGit2.commit($0, in: repository) })
+                ?? LibGit2.head(in: repository)
+            else { return Log(commits: [], scanned: 0, hasMore: false) }
             defer { git_commit_free(head) }
-            var opened: OpaquePointer?
-            try check(git_revwalk_new(&opened, repository), "git_revwalk_new")
-            guard let walk = opened else { return Log(commits: [], scanned: 0, hasMore: false) }
+            let walk = try LibGit2.made("git_revwalk_new") { git_revwalk_new(&$0, repository) }
             defer { git_revwalk_free(walk) }
             try check(git_revwalk_sorting(walk, GIT_SORT_TIME.rawValue), "git_revwalk_sorting")
             try check(git_revwalk_push(walk, git_commit_id(head)), "git_revwalk_push")
@@ -87,16 +85,12 @@ public enum GitChanges {
                     return Log(commits: commits, scanned: scanned, hasMore: true)
                 }
                 scanned += 1
-                var found: OpaquePointer?
-                try check(git_commit_lookup(&found, repository, &oid), "git_commit_lookup")
-                guard let commit = found else { continue }
+                let commit = try LibGit2.made("git_commit_lookup") { git_commit_lookup(&$0, repository, &oid) }
                 defer { git_commit_free(commit) }
-                if let matching {
-                    let message = git_commit_message(commit).map(String.init(cString:)) ?? ""
-                    guard message.range(of: matching, options: .caseInsensitive) != nil else { continue }
-                }
+                if let matching, LibGit2.string(git_commit_message(commit))
+                    .range(of: matching, options: .caseInsensitive) == nil { continue }
                 if let path, try !changed(path, commit: commit) { continue }
-                commits.append(try GitBlame.info(of: &oid, in: repository))
+                commits.append(CommitInfo(authored: commit))
             }
         }
     }
@@ -108,27 +102,19 @@ public enum GitChanges {
         repositoryURL: URL, base: String?, target: Target,
         fileLimit: Int, lineLimit: Int, textOf wantsText: (_ path: String, _ oldPath: String?) -> Bool
     ) throws -> Comparison {
-        try withRepository(repositoryURL) { repository in
+        try LibGit2.withRepository(repositoryURL) { repository in
             var after: OpaquePointer?
-            if case .commit(let revision) = target {
-                after = try GitBlame.commit(revision, in: repository, unbornIsNil: false)
-            }
+            if case .commit(let revision) = target { after = try LibGit2.commit(revision, in: repository) }
             defer { git_commit_free(after) }
-            var before: OpaquePointer?
-            if let base {
-                before = try GitBlame.commit(base, in: repository, unbornIsNil: false)
-            } else if let after {
-                if git_commit_parentcount(after) > 0 { try check(git_commit_parent(&before, after, 0), "git_commit_parent") }
-            } else {
-                before = try GitBlame.commit("HEAD", in: repository, unbornIsNil: true)
-            }
+            let before = try base.map { try LibGit2.commit($0, in: repository) }
+                ?? (after.map { try LibGit2.parent(of: $0) } ?? LibGit2.head(in: repository))
             defer { git_commit_free(before) }
             let (files, count) = try difference(
                 in: repository, from: before, to: after, fileLimit: fileLimit, lineLimit: lineLimit, wantsText)
             return Comparison(
-                target: try after.map { try GitBlame.info(of: git_commit_id($0), in: repository) },
+                target: after.map(CommitInfo.init(authored:)),
                 message: after.flatMap { git_commit_message($0) }.map(String.init(cString:)),
-                base: try before.map { try GitBlame.info(of: git_commit_id($0), in: repository) },
+                base: before.map(CommitInfo.init(authored:)),
                 isMerge: base == nil && after.map { git_commit_parentcount($0) > 1 } ?? false,
                 files: files, fileCount: count)
         }
@@ -138,26 +124,23 @@ public enum GitChanges {
         in repository: OpaquePointer, from before: OpaquePointer?, to after: OpaquePointer?,
         fileLimit: Int, lineLimit: Int, _ wantsText: (String, String?) -> Bool
     ) throws -> (files: [File], count: Int) {
-        var old: OpaquePointer?
-        if let before { try check(git_commit_tree(&old, before), "git_commit_tree") }
+        let old = try before.map(LibGit2.tree)
         defer { git_tree_free(old) }
+        let new = try after.map(LibGit2.tree)
+        defer { git_tree_free(new) }
         var options = git_diff_options()
         try check(git_diff_options_init(&options, UInt32(GIT_DIFF_OPTIONS_VERSION)), "git_diff_options_init")
         // A submodule is another repository.
         options.flags = GIT_DIFF_IGNORE_SUBMODULES.rawValue
-        var made: OpaquePointer?
-        if let after {
-            var new: OpaquePointer?
-            try check(git_commit_tree(&new, after), "git_commit_tree")
-            defer { git_tree_free(new) }
-            try check(git_diff_tree_to_tree(&made, repository, old, new, &options), "git_diff_tree_to_tree")
-        } else {
+        if new == nil {
             options.flags |= GIT_DIFF_INCLUDE_UNTRACKED.rawValue | GIT_DIFF_RECURSE_UNTRACKED_DIRS.rawValue
                 | GIT_DIFF_SHOW_UNTRACKED_CONTENT.rawValue
-            try check(git_diff_tree_to_workdir_with_index(&made, repository, old, &options),
-                      "git_diff_tree_to_workdir_with_index")
         }
-        guard let diff = made else { return ([], 0) }
+        let diff = try LibGit2.made("git_diff") {
+            new == nil
+                ? git_diff_tree_to_workdir_with_index(&$0, repository, old, &options)
+                : git_diff_tree_to_tree(&$0, repository, old, new, &options)
+        }
         defer { git_diff_free(diff) }
         var similar = git_diff_find_options()
         try check(git_diff_find_options_init(&similar, UInt32(GIT_DIFF_FIND_OPTIONS_VERSION)), "git_diff_find_options_init")
@@ -222,40 +205,17 @@ public enum GitChanges {
 
     /// Whether the commit's `path` differs from that of every parent.
     private static func changed(_ path: String, commit: OpaquePointer) throws -> Bool {
-        let current = try entry(path, commit: commit)
-        let parents = git_commit_parentcount(commit)
-        guard parents > 0 else { return current != nil }
-        for index in 0..<parents {
-            var parent: OpaquePointer?
-            try check(git_commit_parent(&parent, commit, index), "git_commit_parent")
+        func name(in commit: OpaquePointer) throws -> GitOID? {
+            guard var entry = try LibGit2.entry(at: path, of: commit) else { return nil }
+            return oidString(&entry.oid)
+        }
+        let current = try name(in: commit)
+        var index: UInt32 = 0
+        while let parent = try LibGit2.parent(of: commit, at: index) {
             defer { git_commit_free(parent) }
-            if let parent, try entry(path, commit: parent) == current { return false }
+            if try name(in: parent) == current { return false }
+            index += 1
         }
-        return true
-    }
-
-    private static func entry(_ path: String, commit: OpaquePointer) throws -> GitOID? {
-        var tree: OpaquePointer?
-        try check(git_commit_tree(&tree, commit), "git_commit_tree")
-        defer { git_tree_free(tree) }
-        var entry: OpaquePointer?
-        let code = git_tree_entry_bypath(&entry, tree, path)
-        if code == GIT_ENOTFOUND.rawValue { return nil }
-        try check(code, "git_tree_entry_bypath")
-        defer { git_tree_entry_free(entry) }
-        return git_tree_entry_id(entry).map { oidString($0) }
-    }
-
-    private static func withRepository<T>(_ url: URL, _ work: (OpaquePointer) throws -> T) throws -> T {
-        try GitBlame.initialized.get()
-        var opened: OpaquePointer?
-        try url.withUnsafeFileSystemRepresentation { path in
-            try check(git_repository_open(&opened, path), "git_repository_open")
-        }
-        guard let repository = opened else {
-            throw GitError.git(operation: "git_repository_open", code: -1, message: "returned no repository")
-        }
-        defer { git_repository_free(repository) }
-        return try work(repository)
+        return index > 0 || current != nil
     }
 }

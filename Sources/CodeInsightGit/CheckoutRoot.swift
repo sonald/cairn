@@ -107,15 +107,9 @@ public final class CheckoutRoot: @unchecked Sendable {
         self.url = url
         sourceRepositoryURL = source.standardizedFileURL
         let objectsPath = try LibGit2Executor.sync {
-            let userRepository = try GitRepository(url: source)
-            guard let commondir = git_repository_commondir(userRepository.raw) else {
-                throw GitError.git(
-                    operation: "git_repository_commondir",
-                    code: -1,
-                    message: "returned no common directory"
-                )
-            }
-            return URL(fileURLWithPath: String(cString: commondir), isDirectory: true)
+            let repository = try LibGit2.open(source)
+            defer { git_repository_free(repository) }
+            return URL(fileURLWithPath: LibGit2.string(git_repository_commondir(repository)), isDirectory: true)
                 .appendingPathComponent("objects", isDirectory: true)
                 .standardizedFileURL.path
         }
@@ -124,55 +118,27 @@ public final class CheckoutRoot: @unchecked Sendable {
             throw CheckoutError.sourceObjectsUnavailable(objectsPath)
         }
 
-        let gitDirectory: URL = try LibGit2Executor.sync {
-            var repository: OpaquePointer?
-            try url.withUnsafeFileSystemRepresentation { path in
-                try check(git_repository_init(&repository, path, 0), "git_repository_init")
-            }
-            guard let repository else {
-                throw GitError.git(
-                    operation: "git_repository_init",
-                    code: -1,
-                    message: "returned no repository"
-                )
+        let gitDirectory = try LibGit2Executor.sync {
+            let repository = try url.withUnsafeFileSystemRepresentation { path in
+                try LibGit2.made("git_repository_init") { git_repository_init(&$0, path, 0) }
             }
             defer { git_repository_free(repository) }
-
-            var config: OpaquePointer?
-            try check(git_repository_config(&config, repository), "git_repository_config")
-            guard let config else {
-                throw GitError.git(
-                    operation: "git_repository_config",
-                    code: -1,
-                    message: "returned no config"
-                )
-            }
+            let config = try LibGit2.made("git_repository_config") { git_repository_config(&$0, repository) }
             defer { git_config_free(config) }
-            try check(git_config_set_bool(config, "core.autocrlf", 0), "git_config_set_bool")
-            try check(git_config_set_bool(config, "core.symlinks", 0), "git_config_set_bool")
-
-            guard let path = git_repository_path(repository) else {
-                throw GitError.git(
-                    operation: "git_repository_path",
-                    code: -1,
-                    message: "returned no path"
-                )
+            for key in ["core.autocrlf", "core.symlinks"] {
+                try check(git_config_set_bool(config, key, 0), "git_config_set_bool")
             }
-            return URL(fileURLWithPath: String(cString: path), isDirectory: true)
+            return URL(fileURLWithPath: LibGit2.string(git_repository_path(repository)), isDirectory: true)
         }
 
         // Alternates and attributes are plain files; libgit2 reads both on
         // the next open, so the repository is reopened afterwards.
-        let objectsInfo = gitDirectory.appendingPathComponent("objects/info", isDirectory: true)
-        try FileManager.default.createDirectory(at: objectsInfo, withIntermediateDirectories: true)
-        try Data((objectsPath + "\n").utf8).write(
-            to: objectsInfo.appendingPathComponent("alternates")
-        )
-        let info = gitDirectory.appendingPathComponent("info", isDirectory: true)
-        try FileManager.default.createDirectory(at: info, withIntermediateDirectories: true)
-        try Data("* -text -eol -filter -ident\n".utf8).write(
-            to: info.appendingPathComponent("attributes")
-        )
+        for (file, text) in [("objects/info/alternates", objectsPath), ("info/attributes", "* -text -eol -filter -ident")] {
+            let file = gitDirectory.appendingPathComponent(file)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data((text + "\n").utf8).write(to: file)
+        }
         repository = try GitRepository(url: url)
         let path = Self.lockPath(for: url)
         let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o644)
@@ -236,46 +202,10 @@ public final class CheckoutRoot: @unchecked Sendable {
             throw CheckoutError.sourceObjectsUnavailable(sourceObjectsPath)
         }
         var wanted: [String: URL] = [:]
-        let specialPaths: [(path: String, fileMode: FileMode)] = try LibGit2Executor.sync {
-            var object: OpaquePointer?
-            try commit.hex.withCString { spec in
-                try check(
-                    git_revparse_single(&object, repository.raw, spec),
-                    "git_revparse_single"
-                )
-            }
-            guard let object else {
-                throw GitError.git(
-                    operation: "git_revparse_single",
-                    code: -1,
-                    message: "returned no object"
-                )
-            }
-            defer { git_object_free(object) }
-            var peeled: OpaquePointer?
-            try check(git_object_peel(&peeled, object, GIT_OBJECT_COMMIT), "git_object_peel(commit)")
-            guard let peeled, let oid = git_object_id(peeled) else {
-                throw GitError.git(
-                    operation: "git_object_peel(commit)",
-                    code: -1,
-                    message: "returned no commit"
-                )
-            }
-            defer { git_object_free(peeled) }
-
-            var entries: [TreeEntry] = []
-            var tree: OpaquePointer?
-            try check(git_commit_tree(&tree, peeled), "git_commit_tree")
-            if let tree {
-                defer { git_tree_free(tree) }
-                let collector = TreeWalkCollector()
-                let payload = Unmanaged.passUnretained(collector).toOpaque()
-                try check(
-                    git_tree_walk(tree, GIT_TREEWALK_PRE, collectTreeEntry, payload),
-                    "git_tree_walk"
-                )
-                entries = collector.entries
-            }
+        let specialPaths = try LibGit2Executor.sync {
+            let commit = try LibGit2.commit(commit.hex, in: repository.raw)
+            defer { git_commit_free(commit) }
+            let entries = try LibGit2.files(of: commit)
             // Every tracked path and its ancestors.
             var tracked = Set<String>()
             for entry in entries {
@@ -302,21 +232,17 @@ public final class CheckoutRoot: @unchecked Sendable {
                 "git_checkout_options_init"
             )
             options.checkout_strategy = GIT_CHECKOUT_FORCE.rawValue
-            try check(git_checkout_tree(repository.raw, peeled, &options), "git_checkout_tree")
+            try check(git_checkout_tree(repository.raw, commit, &options), "git_checkout_tree")
             try check(
-                git_repository_set_head_detached(repository.raw, oid),
+                git_repository_set_head_detached(repository.raw, git_commit_id(commit)),
                 "git_repository_set_head_detached"
             )
-            return entries
-                .filter { $0.fileMode == .symlink || $0.fileMode == .gitlink }
-                .map { ($0.path, $0.fileMode) }
+            return entries.filter { $0.mode != .regular }.map(\.path)
         }
         // FORCE recreates missing baseline entries, so this runs after
         // every checkout: with core.symlinks off a link lands as a plain
         // file holding its target, and a gitlink as an empty directory.
-        for entry in specialPaths {
-            let path = fileURL(entry.path)
-            guard FileManager.default.fileExists(atPath: path.path) else { continue }
+        for path in specialPaths.map(fileURL) where FileManager.default.fileExists(atPath: path.path) {
             try FileManager.default.removeItem(at: path)
             try removeEmptyParents(of: path)
         }
@@ -324,39 +250,27 @@ public final class CheckoutRoot: @unchecked Sendable {
             where installedLinks[path] == nil
         {
             let link = fileURL(path)
-            guard isRealDirectory(link.deletingLastPathComponent()),
-                  !occupied(link)
-            else { continue }
+            guard isRealDirectory(link.deletingLastPathComponent()), Self.kind(of: link) == nil else { continue }
             try FileManager.default.createSymbolicLink(
-                atPath: link.path,
-                withDestinationPath: destination.path
-            )
+                atPath: link.path, withDestinationPath: destination.path)
             installedLinks[path] = destination
         }
     }
 
     private func fileURL(_ relative: String) -> URL {
-        relative.split(separator: "/").reduce(url) {
-            $0.appendingPathComponent(String($1))
-        }
+        relative.split(separator: "/").reduce(url) { $0.appendingPathComponent(String($1)) }
     }
 
     /// Removes the link itself, never what it points at, and the
     /// directories its removal emptied.
     private func unlinkBorrowed(_ path: String) throws {
         let link = fileURL(path)
-        var status = stat()
-        guard lstat(link.path, &status) == 0,
-              status.st_mode & S_IFMT == S_IFLNK
-        else {
-            installedLinks[path] = nil
-            return
-        }
-        guard unlink(link.path) == 0 else {
+        let isLink = Self.kind(of: link) == S_IFLNK
+        guard !isLink || unlink(link.path) == 0 else {
             throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: link.path])
         }
         installedLinks[path] = nil
-        try removeEmptyParents(of: link)
+        if isLink { try removeEmptyParents(of: link) }
     }
 
     /// Like checkout's own removals, drops the directories that became empty.
@@ -370,9 +284,10 @@ public final class CheckoutRoot: @unchecked Sendable {
         }
     }
 
-    private func occupied(_ file: URL) -> Bool {
+    /// The file type of what is at `url`, a link not followed; nil for nothing.
+    private static func kind(of url: URL) -> mode_t? {
         var status = stat()
-        return lstat(file.path, &status) == 0
+        return lstat(url.path, &status) == 0 ? status.st_mode & S_IFMT : nil
     }
 
     /// True for a directory reached from the checkout root without passing
@@ -380,10 +295,7 @@ public final class CheckoutRoot: @unchecked Sendable {
     private func isRealDirectory(_ directory: URL) -> Bool {
         var current = directory.standardizedFileURL
         while current != url {
-            var status = stat()
-            guard lstat(current.path, &status) == 0,
-                  status.st_mode & S_IFMT == S_IFDIR
-            else { return false }
+            guard Self.kind(of: current) == S_IFDIR else { return false }
             current = current.deletingLastPathComponent().standardizedFileURL
         }
         return true
@@ -431,15 +343,7 @@ public final class CheckoutStore: @unchecked Sendable {
     }
 
     public static var defaultParentURL: URL {
-        let applicationSupport = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? URL.homeDirectory
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        return applicationSupport.appendingPathComponent(
-            "CodeInsight/checkouts",
-            isDirectory: true
-        )
+        URL.applicationSupportDirectory.appendingPathComponent("CodeInsight/checkouts", isDirectory: true)
     }
 
     public func directory(for owner: UUID) -> URL {
@@ -481,23 +385,12 @@ public final class CheckoutStore: @unchecked Sendable {
         try roots.removeValue(forKey: owner)?.removeUnderManagementLock()
     }
 
-    public var liveDirectoryCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        pruneReleasedRootsLocked()
-        return roots.count
-    }
+    public var liveDirectoryCount: Int { liveDirectories().count }
 
     public func liveDirectories() -> [URL] {
-        lock.lock()
-        defer { lock.unlock() }
-        pruneReleasedRootsLocked()
-        return roots.values.map(\.url).sorted { $0.path < $1.path }
-    }
-
-    private func pruneReleasedRootsLocked() {
-        roots = roots.filter { _, root in
-            root.operationLock.withLock { root.holdsDirectory }
+        lock.withLock {
+            roots = roots.filter { _, root in root.operationLock.withLock { root.holdsDirectory } }
+            return roots.values.map(\.url).sorted { $0.path < $1.path }
         }
     }
 
@@ -528,10 +421,8 @@ public final class CheckoutStore: @unchecked Sendable {
 
     private func children() throws -> [URL] {
         do {
-            return try FileManager.default.contentsOfDirectory(
-                at: parentURL,
-                includingPropertiesForKeys: nil
-            ).map(\.standardizedFileURL)
+            return try FileManager.default.contentsOfDirectory(at: parentURL, includingPropertiesForKeys: nil)
+                .map(\.standardizedFileURL)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             return []
         }
@@ -540,10 +431,8 @@ public final class CheckoutStore: @unchecked Sendable {
     /// Bytes on disk under the parent, for the settings page.
     public func totalSize() -> UInt64 {
         let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey]
-        guard let enumerator = FileManager.default.enumerator(
-            at: parentURL,
-            includingPropertiesForKeys: keys
-        ) else { return 0 }
+        guard let enumerator = FileManager.default.enumerator(at: parentURL, includingPropertiesForKeys: keys)
+        else { return 0 }
         var result: UInt64 = 0
         for case let file as URL in enumerator {
             guard let values = try? file.resourceValues(forKeys: Set(keys)),
@@ -559,21 +448,9 @@ public final class CheckoutStore: @unchecked Sendable {
     /// True while an application-level clear is stopping sessions and
     /// deleting directories; coordinators refuse new prepares meanwhile so
     /// no fresh session can claim a directory mid-deletion.
-    public var isUnderMaintenance: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return maintenanceDepth > 0
-    }
+    public var isUnderMaintenance: Bool { lock.withLock { maintenanceDepth > 0 } }
 
-    public func beginMaintenance() {
-        lock.lock()
-        defer { lock.unlock() }
-        maintenanceDepth += 1
-    }
+    public func beginMaintenance() { lock.withLock { maintenanceDepth += 1 } }
 
-    public func endMaintenance() {
-        lock.lock()
-        defer { lock.unlock() }
-        maintenanceDepth = max(0, maintenanceDepth - 1)
-    }
+    public func endMaintenance() { lock.withLock { maintenanceDepth = max(0, maintenanceDepth - 1) } }
 }

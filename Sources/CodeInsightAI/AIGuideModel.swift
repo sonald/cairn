@@ -100,7 +100,7 @@ public final class AIGuideModel {
     }
 
     nonisolated public static var defaultDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        URL.applicationSupportDirectory
             .appendingPathComponent("Cairn", isDirectory: true)
             .appendingPathComponent(Bundle.main.bundleIdentifier ?? "dev.cairn.Cairn", isDirectory: true)
             .appendingPathComponent("guides", isDirectory: true)

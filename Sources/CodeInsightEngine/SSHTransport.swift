@@ -2,6 +2,7 @@
 import CProcessGuard
 import CZstd
 import CodeInsightCore
+import CodeInsightGit
 import Darwin
 import Foundation
 import zlib
@@ -317,7 +318,7 @@ public final class SSHTransport: @unchecked Sendable {
 
     /// Size, SHA-256 and whether the file starts like a Git LFS pointer,
     /// computed remotely; nil for a file that cannot be read.
-    func hash(_ files: [String]) throws -> [(size: UInt64, contentID: ContentID, isLFSPointer: Bool)?] {
+    func hash(_ files: [String]) throws -> [FileFacts?] {
         lock.withLock { lastHashedPaths = files }
         return try batch("H", files) { channel in
             let line = String(decoding: try channel.readLine(idle: timeout), as: UTF8.self)
@@ -326,7 +327,9 @@ public final class SSHTransport: @unchecked Sendable {
             guard fields.count == 4, fields[0] == "ok", let size = UInt64(fields[1]),
                   let digest = Self.bytes(hex: fields[2]), digest.count == 32
             else { throw Failure.remote("unexpected hash answer") }
-            return (size, ContentID(algorithm: 1, bytes: digest), fields[3] == "1")
+            return FileFacts(
+                contentID: ContentID(algorithm: 1, bytes: digest), size: size,
+                fileMode: fields[3] == "1" ? .lfsPointer : .regular)
         }
     }
 

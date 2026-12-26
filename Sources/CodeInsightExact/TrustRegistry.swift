@@ -110,17 +110,7 @@ public actor TrustRegistry {
     }
 
     private static var defaultFileURL: URL {
-        let root =
-            FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        return root.appendingPathComponent(
-            "CodeInsight/trust.json",
-            isDirectory: false
-        )
+        URL.applicationSupportDirectory.appendingPathComponent("CodeInsight/trust.json", isDirectory: false)
     }
 }
 

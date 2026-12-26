@@ -19,18 +19,11 @@ struct SFTPSnapshot: Snapshot {
     let hostFingerprint: String
     let pathRules: ProjectPathRules
 
-    private struct File: Sendable {
-        let id: ContentID
-        let mode: FileMode
-        let size: UInt64
-        let mtime: UInt?
-    }
-
     // Credentials stay in this closure, never in the saved server settings.
     private let connect: @Sendable () throws -> SSHConnection
     private let cache: SourceByteCache
-    private var files: [String: File] = [:]
-    private(set) var configurationPaths: [String] = []
+    /// Stamped with the modification time.
+    private var manifest = FileManifest<UInt?>()
     private(set) var ruleExcludedPaths: [String] = []
     private(set) var unreadablePaths: [String] = []
 
@@ -69,21 +62,18 @@ struct SFTPSnapshot: Snapshot {
         try connect().openLSP(script, fields: fields)
     }
 
-    func listFiles() -> [(path: String, contentID: ContentID, fileMode: FileMode)] {
-        files.map { ($0.key, $0.value.id, $0.value.mode) }.sorted { $0.0 < $1.0 }
-    }
+    func listFiles() -> [(path: String, contentID: ContentID, fileMode: FileMode)] { manifest.list() }
 
-    func fileSize(path: String) throws -> UInt64 {
-        guard let file = files[path] else { throw GitError.missingPath(path) }
-        return file.size
-    }
+    var configurationPaths: [String] { manifest.configurationPaths }
+
+    func fileSize(path: String) throws -> UInt64 { try manifest.file(at: path).facts.size }
 
     func readBytes(path: String) throws -> [UInt8] {
-        guard let file = files[path] else { throw GitError.missingPath(path) }
-        if let cached = cache.cachedBytes(file.id) { return cached }
-        guard let bytes = try readFile(path), ContentID.sha256(of: bytes) == file.id
+        let id = try manifest.file(at: path).facts.contentID
+        if let cached = cache.cachedBytes(id) { return cached }
+        guard let bytes = try readFile(path), ContentID.sha256(of: bytes) == id
         else { throw GitError.changedSinceCapture(path) }
-        cache.insert(bytes, for: file.id)
+        cache.insert(bytes, for: id)
         return bytes
     }
 
@@ -137,11 +127,12 @@ struct SFTPSnapshot: Snapshot {
     }
 
     private func inspect(_ sftp: OpaquePointer, path: String, attrs: LIBSSH2_SFTP_ATTRIBUTES,
-                         previous: File?, indexInput: Bool) throws -> File? {
+                         previous: (facts: FileFacts, stamp: UInt?)?,
+                         indexInput: Bool) throws -> (facts: FileFacts, stamp: UInt?)? {
         let stamp = attrs.flags & UInt(LIBSSH2_SFTP_ATTR_ACMODTIME) == 0 ? nil : attrs.mtime
         let size = attrs.flags & UInt(LIBSSH2_SFTP_ATTR_SIZE) == 0 ? nil : attrs.filesize
-        if let previous, let stamp, stamp == previous.mtime, size == previous.size,
-           !indexInput || cache.cachedBytes(previous.id) != nil { return previous }
+        if let previous, let stamp, stamp == previous.stamp, size == previous.facts.size,
+           !indexInput || cache.cachedBytes(previous.facts.contentID) != nil { return previous }
 
         guard let handle = Self.open(sftp, remoteRoot + "/" + path, directory: false) else { return nil }
         defer { libssh2_sftp_close_handle(handle) }
@@ -159,8 +150,7 @@ struct SFTPSnapshot: Snapshot {
         }
         let id = ContentID(algorithm: 1, bytes: Array(digest.finalize()))
         if indexInput && count == content.count { cache.insert(content, for: id) }
-        return File(id: id, mode: prefix == lfsPointerPrefix ? .lfsPointer : .regular,
-                    size: count, mtime: count == size ? stamp : nil)
+        return (FileFacts(contentID: id, size: count, fileMode: .holding(prefix)), count == size ? stamp : nil)
     }
 
     private mutating func walk(previous: SFTPSnapshot?) throws {
@@ -200,19 +190,16 @@ struct SFTPSnapshot: Snapshot {
                         pending.append(relative)
                         continue
                     }
-                    let config = configurationLanguage(for: name) != nil
-                    let indexInput = config || LanguageMode.classify(path: relative) != nil
+                    let indexInput = configurationLanguage(for: name) != nil || LanguageMode.classify(path: relative) != nil
                     guard let file = try inspect(sftp, path: relative, attrs: attrs,
-                                                 previous: previous?.files[relative], indexInput: indexInput) else {
+                                                 previous: previous?.manifest.files[relative], indexInput: indexInput) else {
                         unreadablePaths.append(relative)
                         continue
                     }
-                    if config { configurationPaths.append(relative) }
-                    files[relative] = file
+                    manifest.files[relative] = file
                 }
             }
         }
-        configurationPaths.sort()
         ruleExcludedPaths.sort()
         unreadablePaths.sort()
     }

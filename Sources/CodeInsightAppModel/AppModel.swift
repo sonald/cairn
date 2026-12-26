@@ -575,10 +575,7 @@ public final class AppModel {
 
     package static var defaultSessionURL: URL {
         let bundleIdentifier = Bundle.main.bundleIdentifier ?? "dev.cairn.Cairn"
-        return FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        )[0]
+        return URL.applicationSupportDirectory
             .appendingPathComponent("Cairn", isDirectory: true)
             .appendingPathComponent(bundleIdentifier, isDirectory: true)
             .appendingPathComponent("session.json")
