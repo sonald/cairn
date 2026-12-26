@@ -446,7 +446,6 @@ func recentOpenWithSavedSnapshotRestoresTabsInsteadOfOpeningFresh() async throws
     let store = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: stateRoot.appendingPathComponent("session.json"),
-        recentProjectsStore: store,
         indexService: ExactSelfTestIndexService()
     )
     // §7.3: the model reports checkpoint writes; the app layer owns the

@@ -424,7 +424,7 @@ private final class ReadingSetExcerptView: NSView {
             localizedFormat("readingSet.excerptAX", localizedReadingSetText(excerpt.role), excerpt.symbol, excerpt.path, Int64(excerpt.line))
         )
         setAccessibilityValue(
-            "\(localized("readingSet." + excerpt.inspector.badge.rawValue.lowercased())), \(provenanceText(excerpt))"
+            "\(localized("readingSet." + excerpt.inspector.badge.rawValue)), \(provenanceText(excerpt))"
         )
         apply(settings: settings)
     }

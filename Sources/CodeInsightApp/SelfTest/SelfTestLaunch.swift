@@ -147,8 +147,7 @@ func launchSelfTestIfRequested(
         return AppDelegate(
             startedAt: startedAt,
             model: AppModel(
-                sessionURL: URL(fileURLWithPath: sessionURL), recentProjectsStore: store
-            ),
+                sessionURL: URL(fileURLWithPath: sessionURL)),
             recentProjectsStore: store
         )
     }

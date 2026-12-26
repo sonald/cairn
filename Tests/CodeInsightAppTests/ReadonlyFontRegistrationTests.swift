@@ -45,7 +45,7 @@ struct ReadonlyFontRegistrationTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let recent = RecentProjectsStore(defaults: defaults)
-        let model = AppModel(sessionURL: root.appendingPathComponent("session.json"), recentProjectsStore: recent)
+        let model = AppModel(sessionURL: root.appendingPathComponent("session.json"))
         let delegate = AppDelegate(startedAt: .now, model: model, recentProjectsStore: recent,
                                    windowSessionURL: root.appendingPathComponent("session.json"),
                                    sharedTrustRegistry: TrustRegistry(fileURL: root.appendingPathComponent("trust.json")),

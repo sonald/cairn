@@ -451,11 +451,11 @@ extension AppDelegate {
             "activeIndex": model.tabStrip.activeIndex ?? -1,
             "scrollAnchor": Int(reader.currentReadingPosition()?.byteOffset ?? .max),
             "selectionAnchor": Int(reader.textView.selectedByteOffset ?? .max),
-            "trailNodeIDs": model.readingTrail.orderedNodes().map(\.id.rawValue.uuidString),
+            "trailNodeIDs": model.readingTrail.orderedNodes().map(\.id.uuidString),
             "trailEdges": model.readingTrail.edges.map {
-                [$0.from.rawValue.uuidString, $0.to.rawValue.uuidString]
+                [$0.from.uuidString, $0.to.uuidString]
             },
-            "trailActiveID": model.readingTrail.activeNodeID?.rawValue.uuidString ?? "",
+            "trailActiveID": model.readingTrail.activeNodeID?.uuidString ?? "",
             "historyCursor": model.navigationHistory.cursor,
             "historyRecords": model.navigationHistory.records.count,
             "canGoBack": model.navigationHistory.canGoBack,

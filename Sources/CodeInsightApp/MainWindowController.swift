@@ -2365,7 +2365,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private var profileTitle: String? {
-        guard let profile = model.activeAnalysisProfileDisplay,
+        guard let profile = model.activeAnalysisProfile,
               let trustMode = model.exactCoordinator.trustMode
         else { return nil }
         var parts = [profile.language.displayName, profile.projectUnitName]
@@ -2427,7 +2427,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     private func makeProfileMenu() -> NSMenu {
         let menu = NSMenu(title: localized("main.profile"))
-        guard let profile = model.activeAnalysisProfileDisplay,
+        guard let profile = model.activeAnalysisProfile,
               let trustMode = model.exactCoordinator.trustMode
         else { return menu }
         let trust = Self.displayName(for: trustMode)
@@ -2605,7 +2605,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 localizedFormat("main.limitations", limitationMeaning),
             ]
             // Only Rust and TypeScript sessions carry a feature selection.
-            if ![.python, .go].contains(model.activeAnalysisProfileDisplay?.language) {
+            if ![.python, .go].contains(model.activeAnalysisProfile?.language) {
                 lines.append(
                     localizedFormat("main.features", Self.displayName(for: attribution.featureSelection))
                 )

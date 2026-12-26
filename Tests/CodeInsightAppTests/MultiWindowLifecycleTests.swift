@@ -70,7 +70,6 @@ private func lifecycleAppDelegate(
         startedAt: .now,
         model: AppModel(
             sessionURL: sessionURL,
-            recentProjectsStore: store,
             indexService: ExactSelfTestIndexService()
         ),
         recentProjectsStore: store,

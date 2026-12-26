@@ -635,7 +635,7 @@ func delayedSessionCheckpointNeverMixesSnapshotGenerations() async throws {
         dependencyAllowed: { _ in false }
     )
     #expect(pendingTopology.revision == nil)
-    #expect(pendingTopology.language == .rust)
+    #expect(pendingTopology.languages.first == .rust)
     #expect(pendingTopology.tabs.count == 1)
 
     await service.releaseCached("C")
@@ -649,7 +649,7 @@ func delayedSessionCheckpointNeverMixesSnapshotGenerations() async throws {
         dependencyAllowed: { _ in false }
     )
     #expect(committed.revision == "C")
-    #expect(committed.language == .rust)
+    #expect(committed.languages.first == .rust)
     #expect(committed.panelPreset == PanelPresetModel.compare.rawValue)
     #expect(committed.tabs.count == 1)
 }
@@ -731,7 +731,7 @@ func restoredTrailNodeReplaysByItsSavedRevisionAndWorktreeRecordSwitchesBack()
     // runtime SnapshotID (as a decoded snapshot carries them).
     let commitNode = TrailNodeID()
     let worktreeNode = TrailNodeID()
-    let commitJump = SessionCodec.Jump(
+    let commitJump = JumpRecord(
         path: "main.rs",
         contentID: nil,
         byteOffset: 0,
@@ -740,7 +740,7 @@ func restoredTrailNodeReplaysByItsSavedRevisionAndWorktreeRecordSwitchesBack()
         symbolAnchor: "committed",
         revision: revision
     )
-    let worktreeJump = SessionCodec.Jump(
+    let worktreeJump = JumpRecord(
         path: "main.rs",
         contentID: nil,
         byteOffset: 0,
@@ -765,19 +765,19 @@ func restoredTrailNodeReplaysByItsSavedRevisionAndWorktreeRecordSwitchesBack()
         ],
         readingTrail: SessionCodec.TrailState(
             nodes: [
-                .init(id: commitNode.rawValue, jump: commitJump),
-                .init(id: worktreeNode.rawValue, jump: worktreeJump),
+                .init(id: commitNode, jump: commitJump),
+                .init(id: worktreeNode, jump: worktreeJump),
             ],
             edges: [
                 .init(
-                    from: commitNode.rawValue,
-                    to: worktreeNode.rawValue,
+                    from: commitNode,
+                    to: worktreeNode,
                     cause: "relation",
                     frozenInspectorDisplay: nil,
                     readingSetRole: nil
                 ),
             ],
-            activeNodeID: worktreeNode.rawValue
+            activeNodeID: worktreeNode
         )
     )
     #expect(await model.restoreSession(snapshot))
@@ -829,8 +829,8 @@ func replayingAnUnavailableSavedRevisionKeepsTheCurrentView() async throws {
         readingTrail: SessionCodec.TrailState(
             nodes: [
                 .init(
-                    id: ghostNode.rawValue,
-                    jump: SessionCodec.Jump(
+                    id: ghostNode,
+                    jump: JumpRecord(
                         path: "main.rs",
                         contentID: nil,
                         byteOffset: 0,
@@ -842,7 +842,7 @@ func replayingAnUnavailableSavedRevisionKeepsTheCurrentView() async throws {
                 ),
             ],
             edges: [],
-            activeNodeID: ghostNode.rawValue
+            activeNodeID: ghostNode
         )
     )
     #expect(await model.restoreSession(snapshot))

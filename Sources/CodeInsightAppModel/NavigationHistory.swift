@@ -129,8 +129,7 @@ public func narrativeClauses(
     let trace = explanation.primaryTrace
     var clauses: [NarrativeClause] = []
     let candidate: CandidateObservation? = switch trace {
-    case .candidateOnly(let candidate), .conflict(let candidate, _): candidate
-    case .corroborated(let candidate, _): candidate
+    case .candidateOnly(let candidate), .conflict(let candidate, _), .corroborated(let candidate, _): candidate
     case .verificationOnly: nil
     }
     if let candidate {
@@ -180,11 +179,7 @@ public func narrativeClauses(
     return clauses
 }
 
-public func renderLocalized(_ clause: NarrativeClause) -> String {
-    renderLocalized(clause, language: nil)
-}
-
-package func renderLocalized(_ clause: NarrativeClause, language: String?) -> String {
+package func renderLocalized(_ clause: NarrativeClause, language: String? = nil) -> String {
     switch clause {
     case .sourceEvidence(let evidence):
         return evidence.map { item in
@@ -325,30 +320,8 @@ public final class ResolutionExplanationStore {
 public struct NavigationExplanation: Sendable {
     public let explanationID: ResolutionExplanationID
     public let observedAtNavigation: ResolutionExplanationSnapshot
-    package let frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?
-    package let readingSetRole: String?
-
-    public init(
-        explanationID: ResolutionExplanationID,
-        observedAtNavigation: ResolutionExplanationSnapshot
-    ) {
-        self.explanationID = explanationID
-        self.observedAtNavigation = observedAtNavigation
-        frozenInspectorDisplay = nil
-        readingSetRole = nil
-    }
-
-    package init(
-        explanationID: ResolutionExplanationID,
-        observedAtNavigation: ResolutionExplanationSnapshot,
-        frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay,
-        readingSetRole: String
-    ) {
-        self.explanationID = explanationID
-        self.observedAtNavigation = observedAtNavigation
-        self.frozenInspectorDisplay = frozenInspectorDisplay
-        self.readingSetRole = readingSetRole
-    }
+    package var frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay? = nil
+    package var readingSetRole: String? = nil
 }
 
 public enum TargetComparison: Equatable, Sendable {
@@ -381,8 +354,7 @@ public struct SourceDestination: Sendable {
     }
 }
 
-/// The raw value is what a persisted trail edge stores; SessionCodec's
-/// accepted-cause set must stay in sync with these names.
+/// The raw value is what a persisted trail edge stores.
 public enum NavigationCause: String, Sendable {
     case fileSelection
     case outline
@@ -456,15 +428,22 @@ public struct OutlineFollowArbitration: Sendable {
     }
 }
 
-public struct JumpRecord: Equatable, Sendable {
+public struct JumpRecord: Codable, Equatable, Sendable {
     public let path: String
     public let contentID: ContentID?
     public let byteOffset: UInt32
     public let line: UInt32
     public let column: UInt32
     public let symbolAnchor: String?
-    public let snapshotID: SnapshotID?
+    public private(set) var snapshotID: SnapshotID?
+    /// Full commit SHA, or nil for the worktree.
     public let revision: String?
+
+    /// `snapshotID` is of this run only: a saved jump carries the revision,
+    /// and binds again when it is replayed.
+    private enum CodingKeys: CodingKey {
+        case path, contentID, byteOffset, line, column, symbolAnchor, revision
+    }
 
     public init(
         path: String,
@@ -473,7 +452,7 @@ public struct JumpRecord: Equatable, Sendable {
         line: UInt32,
         column: UInt32,
         symbolAnchor: String?,
-        snapshotID: SnapshotID?,
+        snapshotID: SnapshotID? = nil,
         revision: String? = nil
     ) {
         self.path = path
@@ -487,11 +466,9 @@ public struct JumpRecord: Equatable, Sendable {
     }
 }
 
-public struct TrailNodeID: Hashable, Sendable {
-    public var rawValue: UUID = UUID()
-}
+public typealias TrailNodeID = UUID
 
-public struct NavigationRecord: Equatable, Sendable {
+public struct NavigationRecord: Codable, Equatable, Sendable {
     public let jump: JumpRecord
     public let trailNodeID: TrailNodeID?
 
@@ -501,8 +478,8 @@ public struct NavigationRecord: Equatable, Sendable {
     }
 }
 
-public struct TrailNode: Sendable {
-    public var id: TrailNodeID = TrailNodeID()
+public struct TrailNode: Codable, Sendable {
+    public var id = TrailNodeID()
     public var jump: JumpRecord
 }
 
@@ -510,44 +487,10 @@ public struct TrailEdge: Sendable {
     public let from: TrailNodeID
     public let to: TrailNodeID
     public let cause: NavigationCause
-    public let observedAtNavigation: ResolutionExplanationSnapshot?
-    public let currentExplanationID: ResolutionExplanationID?
-    package let frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?
-    package let readingSetRole: String?
-
-    public init(
-        from: TrailNodeID,
-        to: TrailNodeID,
-        cause: NavigationCause,
-        observedAtNavigation: ResolutionExplanationSnapshot? = nil,
-        currentExplanationID: ResolutionExplanationID? = nil
-    ) {
-        self.from = from
-        self.to = to
-        self.cause = cause
-        self.observedAtNavigation = observedAtNavigation
-        self.currentExplanationID = currentExplanationID
-        frozenInspectorDisplay = nil
-        readingSetRole = nil
-    }
-
-    package init(
-        from: TrailNodeID,
-        to: TrailNodeID,
-        cause: NavigationCause,
-        observedAtNavigation: ResolutionExplanationSnapshot?,
-        currentExplanationID: ResolutionExplanationID?,
-        frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?,
-        readingSetRole: String?
-    ) {
-        self.from = from
-        self.to = to
-        self.cause = cause
-        self.observedAtNavigation = observedAtNavigation
-        self.currentExplanationID = currentExplanationID
-        self.frozenInspectorDisplay = frozenInspectorDisplay
-        self.readingSetRole = readingSetRole
-    }
+    public var observedAtNavigation: ResolutionExplanationSnapshot? = nil
+    public var currentExplanationID: ResolutionExplanationID? = nil
+    package var frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay? = nil
+    package var readingSetRole: String? = nil
 }
 
 @MainActor
@@ -561,7 +504,7 @@ public final class ReadingTrail {
 
     /// Upper bound shared by the runtime and the on-disk snapshot so a
     /// trail cannot balloon in memory and only "lose" data at restart.
-    public static let nodeLimit = 500
+    nonisolated static let nodeLimit = 500
 
     public init() {}
 
@@ -623,50 +566,55 @@ public final class ReadingTrail {
 
     /// Batch restore: rebuilds the graph without synthesizing navigation
     /// events, preserving node identity (UUIDs), edge order, and the
-    /// active node. Caller-provided data is trusted to satisfy the trail
+    /// active node. The saved trail is trusted to satisfy the trail
     /// invariants (the session codec validates them on decode).
-    public func restore(
-        nodes restoredNodes: [TrailNode],
-        edges restoredEdges: [TrailEdge],
-        activeNodeID restoredActiveNodeID: TrailNodeID?
-    ) {
+    package func restore(_ saved: SessionCodec.TrailState) {
         reset()
-        for node in restoredNodes.prefix(Self.nodeLimit) {
+        for node in saved.nodes.prefix(Self.nodeLimit) {
             guard nodes[node.id] == nil else { continue }
             nodes[node.id] = node
             nodeOrder.append(node.id)
         }
         let known = Set(nodeOrder)
-        edges = restoredEdges.filter { known.contains($0.from) && known.contains($0.to) }
-        activeNodeID = restoredActiveNodeID.flatMap {
-            known.contains($0) ? $0 : nil
+        edges = saved.edges.compactMap { edge in
+            guard known.contains(edge.from), known.contains(edge.to),
+                  let cause = NavigationCause(rawValue: edge.cause)
+            else { return nil }
+            return TrailEdge(
+                from: edge.from, to: edge.to, cause: cause,
+                frozenInspectorDisplay: edge.frozenInspectorDisplay, readingSetRole: edge.readingSetRole
+            )
         }
+        restore(saved.activeNodeID)
     }
 
-    /// Keeps the active node and its ancestor chain up to the limit, then
-    /// the most recent navigation nodes; when the chain alone exceeds the
-    /// limit, the nodes nearest the active end survive and the earliest
-    /// survivor becomes a truncated root.
+    /// The nodes a trail keeps at its limit: the active node and its
+    /// ancestor chain, then the most recent navigation nodes; when the chain
+    /// alone exceeds the limit, the nodes nearest the active end survive and
+    /// the earliest survivor becomes a truncated root.
+    nonisolated static func kept(
+        _ order: [TrailNodeID],
+        active: TrailNodeID?,
+        parent: (TrailNodeID) -> TrailNodeID?
+    ) -> Set<TrailNodeID> {
+        let known = Set(order)
+        guard known.count > nodeLimit else { return known }
+        var kept = Set<TrailNodeID>()
+        var cursor = active
+        while let current = cursor, kept.count < nodeLimit {
+            if known.contains(current) { kept.insert(current) }
+            cursor = parent(current)
+        }
+        for id in order.reversed() where kept.count < nodeLimit { kept.insert(id) }
+        return kept
+    }
+
     private func trimToNodeLimit() {
         guard nodeOrder.count > Self.nodeLimit else { return }
-        var keepOrder: [TrailNodeID] = []
-        var seen = Set<TrailNodeID>()
-        var cursor = activeNodeID
-        while let current = cursor, keepOrder.count < Self.nodeLimit {
-            if nodes[current] != nil, seen.insert(current).inserted {
-                keepOrder.append(current)
-            }
-            cursor = edges.last(where: { $0.to == current })?.from
-        }
-        for id in nodeOrder.reversed() where keepOrder.count < Self.nodeLimit {
-            if seen.insert(id).inserted { keepOrder.append(id) }
-        }
-        let keep = Set(keepOrder)
+        let keep = Self.kept(nodeOrder, active: activeNodeID) { id in edges.last { $0.to == id }?.from }
         nodes = nodes.filter { keep.contains($0.key) }
         nodeOrder = nodeOrder.filter { keep.contains($0) }
-        edges = edges.filter {
-            keep.contains($0.from) && keep.contains($0.to)
-        }
+        edges = edges.filter { keep.contains($0.from) && keep.contains($0.to) }
     }
 
     private func appendNode(_ jump: JumpRecord) -> TrailNodeID {
@@ -679,42 +627,35 @@ public final class ReadingTrail {
 
 @MainActor
 public final class NavigationHistory {
+    /// The whole navigation state, as a session saves it.
+    public struct State: Codable, Sendable {
+        public var records: [NavigationRecord] = []
+        /// In 0...records.count.
+        public var cursor = 0
+        public var forwardRecord: NavigationRecord?
+    }
+
     public private(set) var navigationRecords: [NavigationRecord] = []
     public var records: [JumpRecord] { navigationRecords.map(\.jump) }
     public private(set) var cursor = 0
 
-    private static let limit = 200
+    nonisolated static let limit = 200
     private var forwardRecord: NavigationRecord?
 
     public init() {}
 
-    /// A batch export of the full navigation state, including the private
-    /// forward record, for persistence.
-    public func exportState() -> (
-        records: [NavigationRecord],
-        cursor: Int,
-        forwardRecord: NavigationRecord?
-    ) {
-        (navigationRecords, cursor, forwardRecord)
+    /// The private forward record included, for persistence.
+    public func exportState() -> State {
+        State(records: navigationRecords, cursor: cursor, forwardRecord: forwardRecord)
     }
 
-    /// Batch restore: installs records, cursor, and forward record
-    /// verbatim without replaying pushes (which would truncate the
-    /// forward branch or deduplicate entries). The cursor's legal range
-    /// is 0...records.count.
-    public func restore(
-        records restoredRecords: [NavigationRecord],
-        cursor restoredCursor: Int,
-        forwardRecord restoredForwardRecord: NavigationRecord?
-    ) {
-        navigationRecords = Array(
-            restoredRecords.suffix(Self.limit)
-        )
-        cursor = min(
-            max(restoredCursor, 0),
-            navigationRecords.count
-        )
-        forwardRecord = restoredForwardRecord
+    /// Installs records, cursor, and forward record verbatim without
+    /// replaying pushes, which would truncate the forward branch or
+    /// deduplicate entries.
+    public func restore(_ state: State) {
+        navigationRecords = state.records.suffix(Self.limit)
+        cursor = min(max(state.cursor, 0), navigationRecords.count)
+        forwardRecord = state.forwardRecord
     }
 
     public var canGoBack: Bool {
@@ -754,10 +695,6 @@ public final class NavigationHistory {
         cursor = records.count
     }
 
-    public func goBack(from current: JumpRecord) -> JumpRecord? {
-        goBack(from: NavigationRecord(jump: current))?.jump
-    }
-
     /// `current` is nil when the reader shows no source position (a reading
     /// set): it still goes back, and Forward keeps what it had.
     public func goBack(from current: NavigationRecord?) -> NavigationRecord? {
@@ -769,11 +706,7 @@ public final class NavigationHistory {
         return navigationRecords[cursor]
     }
 
-    public func goForward() -> JumpRecord? {
-        goForwardRecord()?.jump
-    }
-
-    public func goForwardRecord() -> NavigationRecord? {
+    public func goForward() -> NavigationRecord? {
         guard canGoForward else { return nil }
         if cursor + 1 < records.count {
             cursor += 1

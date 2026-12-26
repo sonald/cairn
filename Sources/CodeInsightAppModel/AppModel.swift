@@ -14,8 +14,8 @@ public enum SnapshotPhase: Int, Sendable {
 }
 
 public struct SnapshotCoverage: Equatable, Sendable {
-    public let filesIndexed: Int
-    public let filesTotal: Int
+    public var filesIndexed = 0
+    public var filesTotal = 0
 
     public func statusText(for phase: SnapshotPhase?) -> String? {
         guard let phase, phase != .fullReady else { return nil }
@@ -225,15 +225,12 @@ public struct FileTreeModel: Sendable {
     /// The tree lists every file; languages only decide which files are indexed.
     public init(root: URL, pathRules: ProjectPathRules = ProjectPathRules()) throws {
         let root = root.standardizedFileURL
-        self.root = root
         let walked = try ProjectTreeWalk.regularFiles(under: root, rules: pathRules)
-        let paths = walked.files.map {
-            ProjectTreeWalk.relativePath(of: $0, under: root).split(separator: "/").map(String.init)
-        }
-        children = Self.children(from: paths, under: self.root)
-        fileCount = Self.fileCount(in: children)
-        ruleExcludedPaths = walked.ruleExcluded
-        unreadablePaths = []
+        self.init(
+            root: root,
+            snapshotPaths: walked.files.map { ProjectTreeWalk.relativePath(of: $0, under: root) },
+            ruleExcludedPaths: walked.ruleExcluded
+        )
     }
 
     public init(
@@ -328,7 +325,7 @@ public final class AppModel {
     package private(set) var projectLanguages: [LanguageID] = []
     private var workspaceSessions: [AnalysisProfileID: EngineSession] = [:]
     public private(set) var snapshotPhase: SnapshotPhase?
-    public private(set) var coverage = SnapshotCoverage(filesIndexed: 0, filesTotal: 0)
+    public private(set) var coverage = SnapshotCoverage()
     public var currentRevision: String? { commitPicker.currentRevision }
     public private(set) var currentSnapshotID: SnapshotID?
     public private(set) var fileTree: FileTreeModel?
@@ -409,20 +406,9 @@ public final class AppModel {
     public private(set) var remoteDisconnectedNotice: String?
     @ObservationIgnored private var remoteTransport: SSHTransport?
 
-    public var activeAnalysisProfileDisplay: (
-        language: LanguageID,
-        projectUnitName: String,
-        featureSelection: FeatureSelection,
-        edition: String?
-    )? {
+    public var activeAnalysisProfile: AnalysisProfile? {
         guard case let .ready(session, _) = projectState else { return nil }
-        let profile = session.analysisProfile
-        return (
-            profile.language,
-            profile.projectUnitName,
-            profile.featureSelection,
-            profile.edition
-        )
+        return session.analysisProfile
     }
 
     package var querySessions: [(EngineSession, QueryContext)] {
@@ -448,11 +434,11 @@ public final class AppModel {
     }
 
     public var currentFeatureSelection: FeatureSelection? {
-        activeAnalysisProfileDisplay?.featureSelection
+        activeAnalysisProfile?.featureSelection
     }
 
     public var availableFeatureSelections: [FeatureSelection] {
-        guard activeAnalysisProfileDisplay?.language == .rust else {
+        guard activeAnalysisProfile?.language == .rust else {
             return [.defaultFeatures]
         }
         return FeatureSelection.allCases
@@ -483,16 +469,8 @@ public final class AppModel {
     /// model only reports the fact, it never writes the global pointer.
     @ObservationIgnored package var onSessionCheckpointWritten: (@MainActor (String) -> Void)?
     package private(set) var projectRoot: URL?
-    private var lastInstalledProjectRoot: URL?
-    private var lastInstalledRevision: String?
-    private var lastInstalledGeneration: UInt64?
-    package var lastInstalledWorkspace: (
-        projectRoot: URL?,
-        revision: String?,
-        generation: UInt64?
-    ) {
-        (lastInstalledProjectRoot, lastInstalledRevision, lastInstalledGeneration)
-    }
+    /// The latest fully indexed state, which a session checkpoint may save.
+    package private(set) var lastInstalledWorkspace: (projectRoot: URL?, revision: String?, generation: UInt64?)
     @ObservationIgnored private var snapshotDestinations: [
         SnapshotID: SnapshotDestination
     ] = [:]
@@ -503,7 +481,11 @@ public final class AppModel {
     )?
     package var hasPendingReplay: Bool { pendingReplay != nil }
 
-    public init(
+    /// `sessionURL` names where this model saves its reading session, path
+    /// rules and bookmarks; without it nothing is saved.
+    package init(
+        sessionURL: URL? = nil,
+        sharedBookmarkStore: SharedBookmarkStore? = nil,
         indexService: any IndexService = ProjectIndexService(),
         contextWindow: ContextWindowModel = ContextWindowModel(),
         exactCoordinator: ExactCoordinator = ExactCoordinator(),
@@ -574,45 +556,20 @@ public final class AppModel {
                 )
             }
         }
-    }
-
-    package convenience init(
-        sessionURL: URL,
-        recentProjectsStore: RecentProjectsStore? = nil,
-        sharedBookmarkStore: SharedBookmarkStore? = nil,
-        indexService: any IndexService = ProjectIndexService(),
-        contextWindow: ContextWindowModel = ContextWindowModel(),
-        exactCoordinator: ExactCoordinator = ExactCoordinator(),
-        commitPicker: CommitPickerModel = CommitPickerModel(),
-        compare: CompareModel = CompareModel(),
-        navigationSink: @MainActor @escaping (URL, UInt32?) -> Void = { _, _ in }
-    ) {
-        self.init(
-            indexService: indexService,
-            contextWindow: contextWindow,
-            exactCoordinator: exactCoordinator,
-            commitPicker: commitPicker,
-            compare: compare,
-            navigationSink: navigationSink
-        )
-        self.sessionStore = SessionCheckpointStore(
-            legacyURL: sessionURL.standardizedFileURL,
+        guard let sessionURL = sessionURL?.standardizedFileURL else { return }
+        let directory = sessionURL.deletingLastPathComponent()
+        sessionStore = SessionCheckpointStore(
+            legacyURL: sessionURL,
             // See `TabStripModel.install`: old sessions may hold only Reading Sets.
             maximumTabCount: tabStrip.maximumCount + 1
         )
-        self.pathRulesStore = ProjectPathRulesStore(
-            directory: sessionURL.standardizedFileURL.deletingLastPathComponent()
-                .appendingPathComponent("rules", isDirectory: true)
-        )
+        pathRulesStore = ProjectPathRulesStore(directory: directory.appendingPathComponent("rules", isDirectory: true))
         // One shared records authority per process when the application
         // provides it; otherwise this model owns a private one (tests,
         // single-window paths) (§8.1).
-        self.bookmarkModel = BookmarkModel(
-            sharedStore: sharedBookmarkStore ?? SharedBookmarkStore(
-                fileURL: sessionURL.standardizedFileURL
-                    .deletingLastPathComponent()
-                    .appendingPathComponent("bookmarks.json")
-            )
+        bookmarkModel = BookmarkModel(
+            sharedStore: sharedBookmarkStore
+                ?? SharedBookmarkStore(fileURL: directory.appendingPathComponent("bookmarks.json"))
         )
     }
 
@@ -633,7 +590,7 @@ public final class AppModel {
             sessionCheckpointDirtyAt = .now
         }
         sessionCheckpointTask?.cancel()
-        let checkpointGeneration = lastInstalledGeneration
+        let checkpointGeneration = lastInstalledWorkspace.generation
         let checkpointLanguages = projectLanguages
         let debounceDeadline = ContinuousClock.now + .milliseconds(250)
         let dirtyDeadline = (sessionCheckpointDirtyAt ?? .now) + .seconds(2)
@@ -644,7 +601,7 @@ public final class AppModel {
             )
             guard !Task.isCancelled,
                   let self,
-                  lastInstalledGeneration == checkpointGeneration,
+                  lastInstalledWorkspace.generation == checkpointGeneration,
                   projectLanguages == checkpointLanguages
             else { return }
             sessionCheckpointDirtyAt = nil
@@ -722,17 +679,11 @@ public final class AppModel {
               let sessionStore
         else { return }
         cancelPendingSessionCheckpoint()
-        tabStrip.reset()
-        navigationGeneration &+= 1
-        navigationHistory.reset()
-        readingTrail.reset()
+        resetReading()
         highlightedNames.removeAll()
         projectSearch.clearSession()
         referencePane = nil
-        resolutionExplanations.removeAll()
         relationTree.updateProjectState(projectState)
-        selectedFile = nil
-        selectedByteOffset = nil
         activeNavigationRequest = nil
         sessionStore.clear(projectRoot: root)
         // The empty snapshot is now the last valid state for this project.
@@ -745,9 +696,9 @@ public final class AppModel {
         allowsPendingTopology: Bool
     ) -> SessionCodec.Snapshot? {
         guard let root = projectRoot,
-              lastInstalledProjectRoot?.standardizedFileURL
+              lastInstalledWorkspace.projectRoot?.standardizedFileURL
                 == root.standardizedFileURL,
-              allowsPendingTopology || lastInstalledGeneration == generation
+              allowsPendingTopology || lastInstalledWorkspace.generation == generation
         else { return nil }
         let languages = projectLanguages
         guard !languages.isEmpty else { return nil }
@@ -756,12 +707,8 @@ public final class AppModel {
         // Relative LRU order: rank tabs by their activation recency so the
         // restored strip evicts in the same order without ever persisting
         // the runtime activation clock.
-        let rankedIndices = tabStrip.tabs.indices.sorted {
+        let byActivation = tabStrip.tabs.indices.sorted {
             tabStrip.tabs[$0].lastActivated < tabStrip.tabs[$1].lastActivated
-        }
-        var ranks: [Int] = Array(repeating: 0, count: tabStrip.tabs.count)
-        for (rank, index) in rankedIndices.enumerated() {
-            ranks[index] = rank
         }
         for (index, tab) in tabStrip.tabs.enumerated() {
             switch tab.content {
@@ -782,7 +729,7 @@ public final class AppModel {
                     scrollAnchor: tab.scrollAnchor,
                     selectionAnchor: tab.selectionAnchor,
                     isPreview: tab.isPreview,
-                    activationRank: ranks[index]
+                    activationRank: byActivation.firstIndex(of: index)
                 )))
             case .readingSet(let title, let excerpts):
                 entries.append(.readingSet(.init(
@@ -792,21 +739,19 @@ public final class AppModel {
                     skippedReasons: tab.readingSetSkippedReasons,
                     collectionID: tab.collectionID,
                     collectionNote: tab.collectionNote,
-                    activationRank: ranks[index]
+                    activationRank: byActivation.firstIndex(of: index)
                 )))
             }
         }
         return SessionCodec.Snapshot(
             projectRoot: root.path,
             languages: languages,
-            revision: lastInstalledRevision,
+            revision: lastInstalledWorkspace.revision,
             activeTabOrdinal: tabStrip.activeIndex,
             panelPreset: panelPreset.rawValue,
             tabs: entries,
-            navigationHistory: Self.persistedNavigation(
-                navigationHistory.exportState()
-            ),
-            readingTrail: Self.persistedTrail(readingTrail),
+            navigationHistory: navigationHistory.exportState(),
+            readingTrail: SessionCodec.TrailState(readingTrail),
             // R6.3: the tracking mode survives per window; the pin does not.
             contextTracking: contextWindow.tracking.rawValue,
             highlights: highlightedNames.entries,
@@ -820,133 +765,78 @@ public final class AppModel {
         )
     }
 
-    /// Converts a runtime jump for the disk: the process-local SnapshotID
-    /// is dropped; the revision (nil = worktree) carries the version
-    /// identity instead.
-    nonisolated package static func persistedJump(
-        _ record: JumpRecord
-    ) -> SessionCodec.Jump {
-        SessionCodec.Jump(
-            path: record.path,
-            contentID: record.contentID,
-            byteOffset: record.byteOffset,
-            line: record.line,
-            column: record.column,
-            symbolAnchor: record.symbolAnchor,
-            revision: record.revision
-        )
+    /// Drops what the reader has open in this project: tabs, selection,
+    /// history and trail.
+    private func resetReading() {
+        tabStrip.reset()
+        selectedFile = nil
+        selectedByteOffset = nil
+        navigationGeneration &+= 1
+        navigationHistory.reset()
+        readingTrail.reset()
+        resolutionExplanations.removeAll()
     }
 
-    nonisolated package static func runtimeJump(
-        _ jump: SessionCodec.Jump
-    ) -> JumpRecord {
-        JumpRecord(
-            path: jump.path,
-            contentID: jump.contentID,
-            byteOffset: jump.byteOffset,
-            line: jump.line,
-            column: jump.column,
-            symbolAnchor: jump.symbolAnchor,
-            snapshotID: nil,
-            revision: jump.revision
-        )
+    private func cancelWorkspaceTasks() {
+        snapshotTask?.cancel()
+        compareSnapshotTask?.cancel()
+        replayTask?.cancel()
+        snapshotTask = nil
+        compareSnapshotTask = nil
+        replayTask = nil
     }
 
-    nonisolated package static func persistedNavigation(
-        _ state: (
-            records: [NavigationRecord],
-            cursor: Int,
-            forwardRecord: NavigationRecord?
-        )
-    ) -> SessionCodec.NavigationState {
-        func persisted(_ record: NavigationRecord) -> SessionCodec.NavigationState.Record {
-            SessionCodec.NavigationState.Record(
-                jump: persistedJump(record.jump),
-                trailNodeID: record.trailNodeID?.rawValue
-            )
-        }
-        return SessionCodec.NavigationState(
-            records: state.records.map(persisted),
-            cursor: state.cursor,
-            forwardRecord: state.forwardRecord.map(persisted)
-        )
+    /// Every open, refresh and switch starts a generation: results of an
+    /// earlier one can no longer publish.
+    private func beginGeneration(invalidatesExact: Bool = true) {
+        generation &+= 1
+        bookmarkModel.workspaceDidChange(to: generation)
+        if invalidatesExact { exactCoordinator.invalidate(generation: generation) }
     }
 
-    package static func persistedTrail(
-        _ trail: ReadingTrail
-    ) -> SessionCodec.TrailState {
-        SessionCodec.TrailState(
-            nodes: trail.orderedNodes().map { node in
-                SessionCodec.TrailState.Node(
-                    id: node.id.rawValue,
-                    jump: persistedJump(node.jump)
-                )
-            },
-            edges: trail.edges.map { edge in
-                SessionCodec.TrailState.Edge(
-                    from: edge.from.rawValue,
-                    to: edge.to.rawValue,
-                    cause: edge.cause.rawValue,
-                    frozenInspectorDisplay: edge.frozenInspectorDisplay,
-                    readingSetRole: edge.readingSetRole
-                )
-            },
-            activeNodeID: trail.activeNodeID?.rawValue
-        )
+    /// The current generation's index is complete: checkpoints may save it.
+    private func markInstalled() {
+        lastInstalledWorkspace = (projectRoot, currentRevision, generation)
     }
 
-    /// Installs the saved navigation state verbatim: no push or
-    /// recordNavigation calls that could duplicate nodes or truncate the
-    /// forward branch. Runtime jumps keep snapshotID nil — this run
-    /// rebinds them when they are replayed.
-    private func installRestoredNavigation(
-        from snapshot: SessionCodec.Snapshot
-    ) {
-        if let trailState = snapshot.readingTrail {
-            let nodes = trailState.nodes.map { node in
-                TrailNode(
-                    id: TrailNodeID(rawValue: node.id),
-                    jump: Self.runtimeJump(node.jump)
-                )
-            }
-            let edges: [TrailEdge] = trailState.edges.compactMap { edge in
-                guard let cause = NavigationCause(rawValue: edge.cause)
-                else { return nil }
-                return TrailEdge(
-                    from: TrailNodeID(rawValue: edge.from),
-                    to: TrailNodeID(rawValue: edge.to),
-                    cause: cause,
-                    observedAtNavigation: nil,
-                    currentExplanationID: nil,
-                    frozenInspectorDisplay: edge.frozenInspectorDisplay,
-                    readingSetRole: edge.readingSetRole
-                )
-            }
-            readingTrail.restore(
-                nodes: nodes,
-                edges: edges,
-                activeNodeID: trailState.activeNodeID.map(TrailNodeID.init(rawValue:))
-            )
-        }
-        if let historyState = snapshot.navigationHistory {
-            func restored(_ record: SessionCodec.NavigationState.Record) -> NavigationRecord {
-                NavigationRecord(
-                    jump: Self.runtimeJump(record.jump),
-                    trailNodeID: record.trailNodeID.map(TrailNodeID.init(rawValue:))
-                )
-            }
-            navigationHistory.restore(
-                records: historyState.records.map(restored),
-                cursor: historyState.cursor,
-                forwardRecord: historyState.forwardRecord.map(restored)
-            )
-        }
-    }
-
-    /// Shared open lifecycle for both entry points: cancels in-flight
-    /// workspace work, advances the workspace generation, and resets
-    /// per-project state. Snapshot switches and index refreshes keep their
+    /// Shared by an open and a close: stops the work in flight, advances the
+    /// generation, and drops the project state; `publish` moves on to the
+    /// next one in between. Snapshot switches and index refreshes keep their
     /// own narrower scopes (tabs, trail, and history survive those).
+    private func resetWorkspace(closing: Bool, publish: () -> Void) {
+        cancelWorkspaceTasks()
+        semanticValidationTask?.cancel()
+        semanticValidationTask = nil
+        compare.clear()
+        // A close shuts the Exact provider down itself.
+        beginGeneration(invalidatesExact: !closing)
+        remoteDisconnectedNotice = nil
+        projectLanguages = []
+        workspaceSessions.removeAll(keepingCapacity: true)
+        commitPicker.setCurrentRevision(nil)
+        currentSnapshotID = nil
+        projectSearch.setTextSnapshot(nil)
+        snapshotDestinations.removeAll(keepingCapacity: true)
+        pendingReplay = nil
+        documentSource = nil
+        publish()
+        snapshotPhase = nil
+        coverage = SnapshotCoverage()
+        fileTree = nil
+        resetReading()
+        replayNotice = nil
+        staleIndexNotice = nil
+        projectFailureReason = nil
+        sessionRestoreWritesSuspended = false
+        endIndexRefresh()
+    }
+
+    private func closeRemote() {
+        indexService.closeRemoteConnection()
+        remoteTransport = nil
+        exactCoordinator.remoteWorktree = nil
+    }
+
     /// Explicit project teardown for a closing window (§7.1): cancels
     /// every task this model owns, invalidates late installs by advancing
     /// the generation, resets the in-memory project state, and waits for
@@ -954,114 +844,44 @@ public final class AppModel {
     /// references. Idempotent; never touches global caches or other
     /// windows' state.
     public func closeProject() async {
-        snapshotTask?.cancel()
-        compareSnapshotTask?.cancel()
-        replayTask?.cancel()
-        semanticValidationTask?.cancel()
-        sessionCheckpointTask?.cancel()
-        snapshotTask = nil
-        compareSnapshotTask = nil
-        replayTask = nil
-        semanticValidationTask = nil
-        sessionCheckpointTask = nil
+        cancelPendingSessionCheckpoint()
         sessionCheckpointDirtyAt = nil
-        compare.clear()
-        generation &+= 1
-        bookmarkModel.workspaceDidChange(to: generation)
-        workspaceSessions.removeAll(keepingCapacity: true)
-        commitPicker.setCurrentRevision(nil)
-        currentSnapshotID = nil
-        projectSearch.setTextSnapshot(nil)
-        snapshotDestinations.removeAll(keepingCapacity: true)
-        pendingReplay = nil
-        documentSource = nil
-        indexService.closeRemoteConnection()
-        remoteTransport = nil
-        exactCoordinator.remoteWorktree = nil
-        remoteOrigin = nil
-        remoteDisconnectedNotice = nil
-        // A closing window bypasses the transition state machine: its
-        // surfaces are closing with it, and no late callback may publish a
-        // ready/failed state back onto this model (§7.1).
-        projectState = .empty
-        projectSearch.clearSession()
-        projectSearch.updateProjectState(.empty)
-        contextWindow.updateProjectState(.empty, root: nil, contentSource: nil)
-        relationTree.updateProjectState(.empty)
-        projectRoot = nil
-        projectLanguages = []
-        snapshotPhase = nil
-        coverage = SnapshotCoverage(filesIndexed: 0, filesTotal: 0)
-        fileTree = nil
-        selectedFile = nil
-        selectedByteOffset = nil
+        resetWorkspace(closing: true) {
+            closeRemote()
+            remoteOrigin = nil
+            // A closing window bypasses the transition state machine: its
+            // surfaces are closing with it, and no late callback may publish a
+            // ready/failed state back onto this model (§7.1).
+            projectState = .empty
+            projectSearch.clearSession()
+            projectSearch.updateProjectState(.empty)
+            contextWindow.updateProjectState(.empty, root: nil, contentSource: nil)
+            relationTree.updateProjectState(.empty)
+            projectRoot = nil
+        }
         activeNavigationRequest = nil
-        navigationGeneration &+= 1
-        navigationHistory.reset()
-        readingTrail.reset()
-        resolutionExplanations.removeAll()
-        replayNotice = nil
-        staleIndexNotice = nil
-        projectFailureReason = nil
-        sessionRestoreWritesSuspended = false
-        endIndexRefresh()
-        tabStrip.reset()
         restoredDependencyFiles.removeAll()
         contextWindow.cancelExactUpgrade()
         await exactCoordinator.shutdownAndWait()
     }
 
-    private func beginWorkspaceOpen(root: URL) -> UInt64 {
-        snapshotTask?.cancel()
-        compareSnapshotTask?.cancel()
-        replayTask?.cancel()
-        semanticValidationTask?.cancel()
-        compare.clear()
-        generation &+= 1
-        let openGeneration = generation
-        bookmarkModel.workspaceDidChange(to: openGeneration)
-        exactCoordinator.invalidate(generation: openGeneration)
-        if projectRoot != root {
-            projectSearch.clearSession()
-            restoredDependencyFiles.removeAll()
-            highlightedNames.removeAll()
-            referencePane = nil
-            cancelDependencyFetch()
-            indexService.closeRemoteConnection()
-            remoteTransport = nil
-            exactCoordinator.remoteWorktree = nil
+    private func beginWorkspaceOpen(root: URL) {
+        resetWorkspace(closing: false) {
+            if projectRoot != root {
+                projectSearch.clearSession()
+                restoredDependencyFiles.removeAll()
+                highlightedNames.removeAll()
+                referencePane = nil
+                cancelDependencyFetch()
+                closeRemote()
+            }
+            projectRoot = root
+            remoteOrigin = RemoteOrigin(placeholder: root)
+            pathRules = pathRulesStore?.load(forProject: root) ?? ProjectPathRules()
+            indexService.setPathRules(pathRules)
+            commitPicker.load(repositoryURL: root)
+            transition(to: .indexing(root: root, startedAt: .now))
         }
-        projectRoot = root
-        remoteOrigin = RemoteOrigin(placeholder: root)
-        remoteDisconnectedNotice = nil
-        projectLanguages = []
-        pathRules = pathRulesStore?.load(forProject: root) ?? ProjectPathRules()
-        indexService.setPathRules(pathRules)
-        workspaceSessions.removeAll(keepingCapacity: true)
-        commitPicker.setCurrentRevision(nil)
-        commitPicker.load(repositoryURL: root)
-        currentSnapshotID = nil
-        projectSearch.setTextSnapshot(nil)
-        snapshotDestinations.removeAll(keepingCapacity: true)
-        pendingReplay = nil
-        documentSource = nil
-        transition(to: .indexing(root: root, startedAt: .now))
-        snapshotPhase = nil
-        coverage = SnapshotCoverage(filesIndexed: 0, filesTotal: 0)
-        fileTree = nil
-        selectedFile = nil
-        selectedByteOffset = nil
-        navigationGeneration &+= 1
-        navigationHistory.reset()
-        readingTrail.reset()
-        resolutionExplanations.removeAll()
-        replayNotice = nil
-        staleIndexNotice = nil
-        projectFailureReason = nil
-        sessionRestoreWritesSuspended = false
-        endIndexRefresh()
-        tabStrip.reset()
-        return openGeneration
     }
 
     /// Opens `root` with the languages its worktree contains. The returned
@@ -1070,13 +890,13 @@ public final class AppModel {
     @discardableResult
     public func openProject(root: URL) -> Task<Void, Never> {
         let root = root.standardizedFileURL
-        let openGeneration = beginWorkspaceOpen(root: root)
+        beginWorkspaceOpen(root: root)
         // The staged capture/prepare/complete chain is shared with snapshot
         // switches and index refreshes; storing it in snapshotTask lets a
         // newer open cancel an in-flight one instead of abandoning it.
         let task = snapshotLoadTask(
             revision: nil,
-            generation: openGeneration,
+            generation: generation,
             root: root
         ) { [weak self] generation, root, error in
             self?.failWorkspace(generation: generation, root: root, error: error)
@@ -1178,73 +998,49 @@ public final class AppModel {
         // partial strip. Armed after the open (which resets it, with no await
         // in between); a failed, cancelled, or refresh/switch-interrupted
         // restore stays protected until the user acts or a new open.
-        let worktreeTask = openProject(root: root)
-        sessionRestoreWritesSuspended = true
+        func openWorktree() -> Task<Void, Never> {
+            defer { sessionRestoreWritesSuspended = true }
+            return openProject(root: root)
+        }
+        // False when another open, switch or refresh has taken over.
+        func finishes(_ task: Task<Void, Never>?) async -> Bool {
+            let started = generation
+            await task?.value
+            return canPublishWorkspaceResult(generation: started, root: root)
+        }
+        let worktree = openWorktree()
         // Opening another project drops the previous one's highlights and
         // reference pane; these are the restored project's own.
         highlightedNames = HighlightedNames(restoring: snapshot.highlights)
         referencePane = snapshot.referencePane.map {
             ReferencePaneState(file: root.appendingPathComponent($0.path), byteOffset: $0.byteOffset)
         }
-        let worktreeGeneration = generation
-        await worktreeTask.value
-        guard canPublishWorkspaceResult(
-                  generation: worktreeGeneration,
-                  root: root
-              ),
-              snapshotPhase == .fullReady
-        else { return false }
+        guard await finishes(worktree), snapshotPhase == .fullReady else { return false }
 
         var revisionUnavailable = false
         if let revision = snapshot.revision {
+            let worktreeGeneration = generation
             let revisionExists = await Task.detached {
                 (try? CommitSnapshot(
                     repositoryURL: root,
                     revision: revision
                 )) != nil
             }.value
-            guard canPublishWorkspaceResult(
-                generation: worktreeGeneration,
-                root: root
-            )
-            else { return false }
+            guard canPublishWorkspaceResult(generation: worktreeGeneration, root: root) else { return false }
             if revisionExists {
                 switchSnapshot(revision: revision)
-                let revisionGeneration = generation
-                let revisionTask = snapshotTask
-                await revisionTask?.value
-                guard canPublishWorkspaceResult(
-                    generation: revisionGeneration,
-                    root: root
-                )
-                else { return false }
-                if snapshotPhase != .fullReady {
-                    revisionUnavailable = true
-                    let fallbackTask = openProject(root: root)
-                    sessionRestoreWritesSuspended = true
-                    let fallbackGeneration = generation
-                    await fallbackTask.value
-                    guard canPublishWorkspaceResult(
-                              generation: fallbackGeneration,
-                              root: root
-                          ),
-                          snapshotPhase == .fullReady
-                    else { return false }
-                }
-            } else {
-                revisionUnavailable = true
+                guard await finishes(snapshotTask) else { return false }
+            }
+            revisionUnavailable = !revisionExists || snapshotPhase != .fullReady
+            if revisionExists, revisionUnavailable {
+                guard await finishes(openWorktree()), snapshotPhase == .fullReady else { return false }
             }
         }
 
         let restoreGeneration = generation
         let source = documentSource
         projectSearch.restoreHistory(snapshot.queryHistory, lastQuery: snapshot.lastQuery)
-        var oldToNew: [Int: (
-            index: Int,
-            scrollFallback: ReplayFallbackKind?,
-            selectionFallback: ReplayFallbackKind?
-        )] = [:]
-        var successfulOrdinals: [Int] = []
+        var restored: [Int: (index: Int, place: RestoredPlace)] = [:]
         // The strip installs as one batch: no per-tab open side effects
         // (preview replacement, dedup activation, LRU eviction), with the
         // saved preview flag and relative activation ranks reinstated.
@@ -1257,77 +1053,43 @@ public final class AppModel {
                 tabStrip.endRestoredBatch(activating: nil)
             }
         }
-        for (oldOrdinal, entry) in snapshot.tabs.enumerated() {
-            guard canPublishWorkspaceResult(
-                generation: restoreGeneration,
-                root: root)
-            else { return false }
+        for (ordinal, entry) in snapshot.tabs.enumerated() {
+            guard canPublishWorkspaceResult(generation: restoreGeneration, root: root) else { return false }
+            var place = RestoredPlace()
+            let index: Int?
             switch entry {
             case .file(let saved):
                 let dependency = exactLocationIsInDependency(saved.path)
-                let file = dependency
+                guard let file = dependency
                     ? URL(fileURLWithPath: saved.path).standardizedFileURL
-                    : root.appendingPathComponent(saved.path).standardizedFileURL
-                guard dependency || (
-                    file.pathComponents.starts(with: root.pathComponents)
-                        && file.pathComponents.count > root.pathComponents.count
-                ) else { continue }
+                    : safeProjectFile(saved.path, under: root)
+                else { continue }
                 if dependency { restoredDependencyFiles.insert(file) }
-                if !dependency,
-                   let selectionPath = fileTree?.selectionPath(for: file),
-                   let node = selectionPath.last,
-                   !node.isDirectory,
-                   languageMode(for: file) == nil
-                {
-                    guard let newIndex = tabStrip.installRestoredFileTab(
-                        file,
-                        isPreview: saved.isPreview,
-                        activationRank: saved.activationRank,
-                        anchorContentID: nil,
-                        scrollAnchor: nil,
-                        selectionAnchor: nil
-                    ) else { continue }
-                    oldToNew[oldOrdinal] = (newIndex, nil, nil)
-                    successfulOrdinals.append(oldOrdinal)
+                if let languageMode = languageMode(for: file) {
+                    await sessionFileResolutionWillBegin?(file)
+                    let resolved = await Self.resolveSessionFile(
+                        saved,
+                        file: file,
+                        source: dependency ? dependencySource : source,
+                        revision: currentRevision,
+                        languageMode: languageMode
+                    )
+                    guard canPublishWorkspaceResult(generation: restoreGeneration, root: root) else { return false }
+                    guard self.languageMode(for: file) == languageMode, let resolved else { continue }
+                    place = resolved
+                } else if dependency || fileTree?.selectionPath(for: file)?.last?.isDirectory != false {
                     continue
                 }
-                guard let languageMode = languageMode(for: file) else {
-                    continue
-                }
-                await sessionFileResolutionWillBegin?(file)
-                let resolved = await Self.resolveSessionFile(
-                    saved,
-                    file: file,
-                    source: dependency ? dependencySource : source,
-                    revision: currentRevision,
-                    languageMode: languageMode
-                )
-                let canPublish = canPublishWorkspaceResult(
-                    generation: restoreGeneration,
-                    root: root)
-                guard canPublish,
-                      self.languageMode(for: file) == languageMode,
-                      let resolved
-                else {
-                    if !canPublish { return false }
-                    continue
-                }
-                guard let newIndex = tabStrip.installRestoredFileTab(
+                index = tabStrip.installRestoredFileTab(
                     file,
                     isPreview: saved.isPreview,
                     activationRank: saved.activationRank,
-                    anchorContentID: resolved.contentID,
-                    scrollAnchor: resolved.scrollAnchor,
-                    selectionAnchor: resolved.selectionAnchor
-                ) else { continue }
-                oldToNew[oldOrdinal] = (
-                    newIndex,
-                    resolved.scrollFallback,
-                    resolved.selectionFallback
+                    anchorContentID: place.contentID,
+                    scrollAnchor: place.scroll,
+                    selectionAnchor: place.selection
                 )
-                successfulOrdinals.append(oldOrdinal)
             case .readingSet(let saved):
-                guard let newIndex = tabStrip.installRestoredReadingSetTab(
+                index = tabStrip.installRestoredReadingSetTab(
                     title: saved.title,
                     excerpts: saved.excerpts,
                     skippedReasons: saved.skippedReasons,
@@ -1335,23 +1097,16 @@ public final class AppModel {
                     collectionNote: saved.collectionNote,
                     scrollOffset: saved.scrollOffset,
                     activationRank: saved.activationRank
-                ) else { continue }
-                oldToNew[oldOrdinal] = (newIndex, nil, nil)
-                successfulOrdinals.append(oldOrdinal)
+                )
             }
+            if let index { restored[ordinal] = (index, place) }
         }
-        guard canPublishWorkspaceResult(
-            generation: restoreGeneration,
-            root: root)
-        else { return false }
+        guard canPublishWorkspaceResult(generation: restoreGeneration, root: root) else { return false }
 
-        let selected = snapshot.activeTabOrdinal.flatMap { oldToNew[$0] }
-            ?? successfulOrdinals.first.flatMap { oldToNew[$0] }
+        let active = snapshot.activeTabOrdinal.flatMap { restored[$0] }
+        let selected = active ?? restored.min { $0.key < $1.key }?.value
         var notices: [String] = []
-        if let savedActive = snapshot.activeTabOrdinal,
-           oldToNew[savedActive] == nil,
-           selected != nil
-        {
+        if snapshot.activeTabOrdinal != nil, active == nil, selected != nil {
             notices.append(
                 localized("model.app.activeTab")
             )
@@ -1361,8 +1116,8 @@ public final class AppModel {
         }
         if let selected {
             for (anchor, fallback) in [
-                (localized("model.app.selection"), selected.selectionFallback),
-                (localized("model.app.scroll"), selected.scrollFallback),
+                (localized("model.app.selection"), selected.place.selectionFallback),
+                (localized("model.app.scroll"), selected.place.scrollFallback),
             ] {
                 if let fallback,
                    let notice = Self.replayNotice(
@@ -1383,8 +1138,10 @@ public final class AppModel {
         if let selected { activateTab(selected.index) }
         // Navigation state (history + trail) installs after the tabs so
         // the committed first snapshot captures the complete reading
-        // state, not a half-restored one.
-        installRestoredNavigation(from: snapshot)
+        // state, not a half-restored one. It installs verbatim: pushing the
+        // records again could duplicate nodes or truncate the forward branch.
+        if let trail = snapshot.readingTrail { readingTrail.restore(trail) }
+        if let history = snapshot.navigationHistory { navigationHistory.restore(history) }
         // The restored state is complete: release write protection and
         // commit the first full snapshot for this project so the disk
         // reflects what was restored, not what the previous session left.
@@ -1400,48 +1157,42 @@ public final class AppModel {
         return true
     }
 
+    /// Where a restored file tab reads now, and what each anchor fell back to.
+    private struct RestoredPlace: Sendable {
+        var contentID: ContentID?
+        var scroll: SessionCodec.Anchor?
+        var selection: SessionCodec.Anchor?
+        var scrollFallback: ReplayFallbackKind?
+        var selectionFallback: ReplayFallbackKind?
+    }
+
     nonisolated private static func resolveSessionFile(
         _ saved: SessionCodec.FileTab,
         file: URL,
         source: DocumentLoader.ContentSource?,
         revision: String?,
         languageMode: LanguageMode
-    ) async -> (
-        contentID: ContentID,
-        scrollAnchor: SessionCodec.Anchor?,
-        selectionAnchor: SessionCodec.Anchor?,
-        scrollFallback: ReplayFallbackKind?,
-        selectionFallback: ReplayFallbackKind?
-    )? {
+    ) async -> RestoredPlace? {
         try? await detachedValue {
-            let loader = source.map(DocumentLoader.init(source:))
-                ?? DocumentLoader()
-            let loaded = try loader.load(
-                file: file,
-                languageMode: languageMode
-            )
+            let (document, tier) = try documentLoader(reading: source).load(file: file, languageMode: languageMode)
             func resolve(
                 _ anchor: SessionCodec.Anchor?
             ) -> (SessionCodec.Anchor?, ReplayFallbackKind?) {
                 guard let anchor else { return (nil, nil) }
-                let record = JumpRecord(
-                    path: file.path,
-                    contentID: saved.anchorContentID,
-                    byteOffset: anchor.byteOffset,
-                    line: anchor.line,
-                    column: anchor.column,
-                    symbolAnchor: anchor.symbolAnchor,
-                    snapshotID: nil,
-                    revision: revision
-                )
                 let replayed = replayOffset(
-                    record,
-                    document: loaded.document,
-                    tier: loaded.tier
+                    JumpRecord(
+                        path: file.path,
+                        contentID: saved.anchorContentID,
+                        byteOffset: anchor.byteOffset,
+                        line: anchor.line,
+                        column: anchor.column,
+                        symbolAnchor: anchor.symbolAnchor,
+                        revision: revision
+                    ),
+                    document: document,
+                    tier: tier
                 )
-                let coordinate = loaded.document.lineTable.lineColumn(
-                    at: replayed.offset
-                )
+                let coordinate = document.lineTable.lineColumn(at: replayed.offset)
                 return (
                     SessionCodec.Anchor(
                         byteOffset: replayed.offset,
@@ -1452,15 +1203,10 @@ public final class AppModel {
                     replayed.fallback
                 )
             }
-            let scroll = resolve(saved.scrollAnchor)
-            let selection = resolve(saved.selectionAnchor)
-            return (
-                loaded.document.contentID,
-                scroll.0,
-                selection.0,
-                scroll.1,
-                selection.1
-            )
+            var place = RestoredPlace(contentID: document.contentID)
+            (place.scroll, place.scrollFallback) = resolve(saved.scrollAnchor)
+            (place.selection, place.selectionFallback) = resolve(saved.selectionAnchor)
+            return place
         }
     }
 
@@ -1570,14 +1316,7 @@ public final class AppModel {
         let oldProfileID = session.analysisProfile.id
         workspaceSessions[oldProfileID] = nil
         workspaceSessions[reprofiled.analysisProfile.id] = reprofiled
-        guard transition(to: .ready(
-            reprofiled,
-            QueryContext(
-                snapshotID: reprofiled.snapshotID,
-                analysisProfileID: reprofiled.analysisProfile.id,
-                generation: profileGeneration
-            )
-        )) else {
+        guard transition(to: ready(reprofiled)) else {
             assertionFailure("Illegal project state transition while reprofiling")
             return
         }
@@ -1587,39 +1326,31 @@ public final class AppModel {
                 direction: activeRelation.1
             )
         }
-        lastInstalledRevision = currentRevision
-        lastInstalledProjectRoot = projectRoot
-        lastInstalledGeneration = profileGeneration
+        markInstalled()
         prepareExact(generation: profileGeneration)
     }
 
-    public func switchToCommit(
-        _ revision: String,
-        leaving current: JumpRecord? = nil
-    ) {
+    public func switchToCommit(_ revision: String, leaving current: JumpRecord? = nil) {
+        switchDestination(revision, leaving: current)
+    }
+
+    public func switchToWorktree(leaving current: JumpRecord? = nil) {
+        switchDestination(nil, leaving: current)
+    }
+
+    private func switchDestination(_ revision: String?, leaving current: JumpRecord?) {
         pendingReplay = nil
         if selectedFile != nil, let current {
-            let record = NavigationRecord(
-                jump: current,
-                trailNodeID: readingTrail.activeNodeID
-            )
+            let record = visit(current)
             navigationHistory.push(record)
             pendingReplay = (record, false, false)
         }
         switchSnapshot(revision: revision)
     }
 
-    public func switchToWorktree(leaving current: JumpRecord? = nil) {
-        pendingReplay = nil
-        if selectedFile != nil, let current {
-            let record = NavigationRecord(
-                jump: current,
-                trailNodeID: readingTrail.activeNodeID
-            )
-            navigationHistory.push(record)
-            pendingReplay = (record, false, false)
-        }
-        switchSnapshot(revision: nil)
+    /// `jump` as a visit of the trail node the reader is at.
+    private func visit(_ jump: JumpRecord) -> NavigationRecord {
+        NavigationRecord(jump: jump, trailNodeID: readingTrail.activeNodeID)
     }
 
     /// State captured before a refresh so a failed refresh can restore the
@@ -1667,7 +1398,7 @@ public final class AppModel {
         snapshotTask?.cancel()
         replayTask?.cancel()
         semanticValidationTask?.cancel()
-        generation &+= 1
+        beginGeneration()
         let refreshGeneration = generation
         // The compared commit does not change under a refresh, so an installed
         // comparison stays and only its diff is redone. One still loading, or
@@ -1679,12 +1410,7 @@ public final class AppModel {
         isRefreshingIndex = true
         indexRefreshNotice = nil
         if refreshRestoreState == nil {
-            let readySession: EngineSession?
-            if case let .ready(session, _) = projectState {
-                readySession = session
-            } else {
-                readySession = nil
-            }
+            let readySession: EngineSession? = if case let .ready(session, _) = projectState { session } else { nil }
             refreshRestoreState = (
                 projectLanguages,
                 workspaceSessions,
@@ -1699,24 +1425,15 @@ public final class AppModel {
                 staleIndexNotice
             )
         }
-        bookmarkModel.workspaceDidChange(to: refreshGeneration)
-        exactCoordinator.invalidate(generation: refreshGeneration)
         workspaceSessions.removeAll(keepingCapacity: true)
         snapshotPhase = nil
-        coverage = SnapshotCoverage(filesIndexed: 0, filesTotal: 0)
+        coverage = SnapshotCoverage()
         publishProjectState(.indexing(root: root, startedAt: .now), root: root)
         pendingReplay = nil
         if selectedFile != nil, let current {
             // Position restore rides the existing replay fallback chain; a
             // refresh, unlike a destination switch, adds no history entry.
-            pendingReplay = (
-                NavigationRecord(
-                    jump: current,
-                    trailNodeID: readingTrail.activeNodeID
-                ),
-                false,
-                false
-            )
+            pendingReplay = (visit(current), false, false)
         }
         snapshotTask = snapshotLoadTask(
             revision: currentRevision,
@@ -1741,9 +1458,7 @@ public final class AppModel {
         guard canPublishWorkspaceResult(
             generation: generation,
             root: root) else { return }
-        isRefreshingIndex = false
-        indexRefreshNotice = nil
-        refreshRestoreState = nil
+        endIndexRefresh()
         staleIndexNotice = nil
         projectFailureReason = nil
     }
@@ -1776,20 +1491,11 @@ public final class AppModel {
         updateCompareFile()
         staleIndexNotice = restore.staleNotice
         if let session = restore.readySession {
-            publishProjectState(.ready(
-                session,
-                QueryContext(
-                    snapshotID: session.snapshotID,
-                    analysisProfileID: session.analysisProfile.id,
-                    generation: generation
-                )
-            ), root: root)
+            publishProjectState(ready(session), root: root)
             // Only a fully indexed state counts as installed, as at the
             // other install sites; a restored first paint stays unsaved.
             if restore.phase == .fullReady {
-                lastInstalledRevision = currentRevision
-                lastInstalledProjectRoot = root
-                lastInstalledGeneration = generation
+                markInstalled()
             }
             prepareExact(generation: generation)
         } else if restore.languages.isEmpty {
@@ -1856,20 +1562,13 @@ public final class AppModel {
         )
     }
 
-    public func navigate(
-        _ request: NavigationRequest,
-        leaving current: JumpRecord? = nil
-    ) {
-        navigate(request, leaving: current, stillWanted: { true }, completion: { _ in })
-    }
-
     /// A panel can withdraw its request while a remote validation is in flight.
     /// nil means superseded, false means the destination could not be verified.
     package func navigate(
         _ request: NavigationRequest,
         leaving current: JumpRecord? = nil,
-        stillWanted: @escaping @MainActor () -> Bool,
-        completion: @escaping @MainActor (Bool?) -> Void
+        stillWanted: @escaping @MainActor () -> Bool = { true },
+        completion: @escaping @MainActor (Bool?) -> Void = { _ in }
     ) {
         // Index-derived positions carry the content identity of the bytes
         // that produced them. The shared entry verifies the destination
@@ -1896,7 +1595,7 @@ public final class AppModel {
                 commitNavigation(request, leaving: current)
                 completion(true)
             } else {
-                markStaleIndexNavigation(to: file)
+                markStaleIndexContent()
                 completion(false)
             }
             return
@@ -1939,7 +1638,7 @@ public final class AppModel {
             if verified {
                 self.commitNavigation(request, leaving: current)
             } else {
-                self.markStaleIndexNavigation(to: file)
+                self.markStaleIndexContent()
             }
         }
     }
@@ -2000,10 +1699,6 @@ public final class AppModel {
     /// The reader took over at the previewed place: browsing after this
     /// records it like any other departure.
     package func endBrowsing() { browseLanding = nil }
-
-    private func markStaleIndexNavigation(to file: URL) {
-        markStaleIndexContent()
-    }
 
     package func markStaleIndexContent() {
         staleIndexNotice = localized("model.app.fileChanged")
@@ -2115,50 +1810,41 @@ public final class AppModel {
     }
 
     package func bookmarkEligibility() -> BookmarkEligibility {
-        guard let root = projectRoot, tabStrip.activeTab != nil else {
-            return .unavailable(.empty)
+        do {
+            _ = try bookmarkPlace()
+            return .eligible
+        } catch {
+            return .unavailable(error)
         }
-        guard let file = tabStrip.activeTab?.fileURL else {
-            return .unavailable(.readingSet)
-        }
-        guard compare.rightRevision == nil else {
-            return .unavailable(.comparison)
-        }
+    }
+
+    /// The position a bookmark made now would mark.
+    private func bookmarkPlace() throws(BookmarkEligibility.Reason) -> (
+        path: String, document: ReaderDocument, byteOffset: UInt32, anchor: BookmarkRecord.SnapshotAnchor
+    ) {
+        guard let root = projectRoot, let tab = tabStrip.activeTab else { throw .empty }
+        guard let file = tab.fileURL else { throw .readingSet }
+        guard compare.rightRevision == nil else { throw .comparison }
         guard selectedFile?.standardizedFileURL == file.standardizedFileURL,
               let document = tabStrip.activeDocument
-        else { return .unavailable(.readerNotReady) }
-        guard let path = Self.relativePath(of: file, under: root) else {
-            return .unavailable(.dependency)
-        }
+        else { throw .readerNotReady }
+        guard let path = Self.relativePath(of: file, under: root) else { throw .dependency }
         // Bookmarks anchor to captured snapshot source; files Cairn reads but
         // does not analyse (JavaScript) have none.
-        guard LanguageMode.classify(path: path, languages: projectLanguages) != nil else {
-            return .unavailable(.unanalyzed)
-        }
-        guard let byteOffset = tabStrip.activeTab?.selectionByteOffset ?? selectedByteOffset,
+        guard LanguageMode.classify(path: path, languages: projectLanguages) != nil else { throw .unanalyzed }
+        guard let byteOffset = tab.selectionByteOffset ?? selectedByteOffset,
               document.byteUTF16Map.utf16Offset(forByte: Int(byteOffset)) != nil
-        else {
-            return .unavailable(.noSelection)
-        }
-        guard currentBookmarkAnchor() != nil,
-              let captured = capturedProjectSource(at: path),
-              captured.contentID == document.contentID
-        else { return .unavailable(.capturedSourceMismatch) }
-        return .eligible
+        else { throw .noSelection }
+        guard let anchor = currentBookmarkAnchor(),
+              capturedProjectSource(at: path)?.contentID == document.contentID
+        else { throw .capturedSourceMismatch }
+        return (path, document, byteOffset, anchor)
     }
 
     package func captureCurrentBookmark() -> BookmarkRecord? {
-        guard bookmarkEligibility() == .eligible,
-              let root = projectRoot,
-              let file = tabStrip.activeTab?.fileURL,
-              let path = Self.relativePath(of: file, under: root),
-              let document = tabStrip.activeDocument,
-              let byteOffset = tabStrip.activeTab?.selectionByteOffset ?? selectedByteOffset,
-              document.byteUTF16Map.utf16Offset(forByte: Int(byteOffset)) != nil,
-              let line = document.lineTable.lineColumn(at: byteOffset)?.line,
-              let anchor = currentBookmarkAnchor(),
-              let captured = capturedProjectSource(at: path),
-              captured.contentID == document.contentID
+        guard let root = projectRoot,
+              let (path, document, byteOffset, anchor) = try? bookmarkPlace(),
+              let line = document.lineTable.lineColumn(at: byteOffset)?.line
         else { return nil }
         bookmarkModel.clearAttempt()
         let facet = document.outlineFacets
@@ -2227,11 +1913,9 @@ public final class AppModel {
         _ record: BookmarkRecord,
         line: UInt32
     ) -> (file: URL, byteOffset: UInt32, line: UInt32)? {
-        guard let captured = capturedBookmarkDocument(for: record) else { return nil }
-        guard let target = bookmarkModel.lineTarget(
-            in: captured.document,
-            requestedLine: line
-        ) else { return nil }
+        guard let captured = capturedBookmarkDocument(for: record),
+              let target = bookmarkModel.lineTarget(in: captured.document, requestedLine: line)
+        else { return nil }
         return (captured.file, target.byteOffset, target.line)
     }
 
@@ -2278,17 +1962,14 @@ public final class AppModel {
         _ record: BookmarkRecord,
         leaving original: JumpRecord?
     ) {
+        func reject(_ message: String?) {
+            guard let message else { return }
+            bookmarkModel.beginAttempt(for: record, workspaceGeneration: generation, message: message)
+        }
         guard let root = projectRoot,
               root.path == record.projectPath,
               let anchor = currentBookmarkAnchor()
-        else {
-            bookmarkModel.beginAttempt(
-                for: record,
-                workspaceGeneration: generation,
-                message: localized("model.app.bookmarkMismatch")
-            )
-            return
-        }
+        else { return reject(localized("model.app.bookmarkMismatch")) }
         guard anchor == record.snapshot else {
             openStrictBookmarkAcrossSnapshots(
                 record,
@@ -2298,47 +1979,14 @@ public final class AppModel {
             return
         }
         let status = bookmarkStatus(for: record)
-        guard status == .exactContent else {
-            if let message = status.attemptMessage {
-                bookmarkModel.beginAttempt(
-                    for: record,
-                    workspaceGeneration: generation,
-                    message: message
-                )
-            }
-            return
-        }
+        guard status == .exactContent else { return reject(status.attemptMessage) }
         guard let source = capturedDocumentSource(for: root),
               let file = safeProjectFile(record.path, under: root)
-        else {
-            bookmarkModel.beginAttempt(
-                for: record,
-                workspaceGeneration: generation,
-                message: localized("model.app.bookmarkUnavailable")
-            )
-            return
-        }
-        let targetOffset: UInt32
-        do {
-            let bytes = try source(file)
-            guard ContentID.sha256(of: Data(bytes)) == record.contentID,
-                  let offset = record.resolvedOffset(in: bytes) else {
-                bookmarkModel.beginAttempt(
-                    for: record,
-                    workspaceGeneration: generation,
-                    message: localized("model.app.bookmarkContentMismatch")
-                )
-                return
-            }
-            targetOffset = offset
-        } catch {
-            bookmarkModel.beginAttempt(
-                for: record,
-                workspaceGeneration: generation,
-                message: localized("model.app.bookmarkFileAbsent")
-            )
-            return
-        }
+        else { return reject(localized("model.app.bookmarkUnavailable")) }
+        guard let bytes = try? source(file) else { return reject(localized("model.app.bookmarkFileAbsent")) }
+        guard ContentID.sha256(of: bytes) == record.contentID,
+              let targetOffset = record.resolvedOffset(in: bytes)
+        else { return reject(localized("model.app.bookmarkContentMismatch")) }
         // A commit already reads these bytes, and so does a local file that is
         // unchanged since indexing (a remote one is not awaited here). Otherwise
         // hold this one file at its captured bytes: the others keep reading as
@@ -2367,32 +2015,23 @@ public final class AppModel {
     ) {
         let workspaceGeneration = generation
         let languages = projectLanguages
-        guard !languages.isEmpty else {
-            bookmarkModel.beginAttempt(
-                for: record,
-                workspaceGeneration: workspaceGeneration,
-                message: localized("model.app.bookmarkCaptureFailed")
-            )
-            return
-        }
-        let revision: String? = switch record.snapshot {
-        case .worktree: nil
-        case let .commit(fullOID): fullOID
+        // What a missing or changed file means for this kind of snapshot.
+        let (revision, changed): (String?, BookmarkStatus) = switch record.snapshot {
+        case .worktree: (nil, .drifted)
+        case let .commit(fullOID): (fullOID, .fileAbsent)
         }
         let indexService = indexService
         bookmarkModel.beginStrictJump(
             for: record,
             workspaceGeneration: workspaceGeneration
         ) { [weak self, indexService] attemptGeneration in
-            guard let self,
-                  self.canPublishWorkspaceResult(
-                      generation: workspaceGeneration,
-                      root: root),
-                  self.bookmarkModel.isCurrentJump(
-                      attemptGeneration,
-                      workspaceGeneration: workspaceGeneration
-                  )
-            else { return nil }
+            guard let self else { return nil }
+            @MainActor func isCurrent() -> Bool {
+                self.canPublishWorkspaceResult(generation: workspaceGeneration, root: root)
+                    && self.bookmarkModel.isCurrentJump(attemptGeneration, workspaceGeneration: workspaceGeneration)
+            }
+            guard isCurrent() else { return nil }
+            guard !languages.isEmpty else { return localized("model.app.bookmarkCaptureFailed") }
 
             let snapshot: any Snapshot
             do {
@@ -2402,59 +2041,23 @@ public final class AppModel {
             } catch is CancellationError {
                 return nil
             } catch {
-                return switch record.snapshot {
-                case .worktree: localized("model.app.bookmarkCaptureFailed")
-                case .commit: BookmarkStatus.revisionUnavailable.attemptMessage
-                }
+                return revision == nil
+                    ? localized("model.app.bookmarkCaptureFailed")
+                    : BookmarkStatus.revisionUnavailable.attemptMessage
             }
-            guard self.canPublishWorkspaceResult(
-                      generation: workspaceGeneration,
-                      root: root),
-                  self.bookmarkModel.isCurrentJump(
-                      attemptGeneration,
-                      workspaceGeneration: workspaceGeneration
-                  )
-            else { return nil }
-            if case let .commit(fullOID) = record.snapshot {
-                guard let commit = snapshot as? CommitSnapshot,
-                      commit.commitOID.hex == fullOID
-                else { return localized("model.app.bookmarkCaptureFailed") }
-            }
-            let files = snapshot.listFiles().filter {
-                switch $0.fileMode {
-                case .symlink, .gitlink:
-                    false
-                case .regular, .lfsPointer:
-                    true
-                }
-            }
-            guard let entry = files.first(where: { $0.path == record.path }) else {
-                return BookmarkStatus.fileAbsent.attemptMessage
-            }
-            guard entry.contentID == record.contentID else {
-                return switch record.snapshot {
-                case .worktree: BookmarkStatus.drifted.attemptMessage
-                case .commit: BookmarkStatus.fileAbsent.attemptMessage
-                }
-            }
-            let bytes: [UInt8]
-            do {
-                bytes = try snapshot.readBytes(path: record.path)
-            } catch {
-                return BookmarkStatus.fileAbsent.attemptMessage
-            }
-            guard ContentID.sha256(of: bytes) == record.contentID else {
-                return switch record.snapshot {
-                case .worktree: BookmarkStatus.drifted.attemptMessage
-                case .commit: BookmarkStatus.fileAbsent.attemptMessage
-                }
-            }
+            guard isCurrent() else { return nil }
+            guard revision == nil || (snapshot as? CommitSnapshot)?.commitOID.hex == revision
+            else { return localized("model.app.bookmarkCaptureFailed") }
+            guard let entry = snapshot.listFiles().first(where: {
+                $0.path == record.path && $0.fileMode.isRegularFile
+            }) else { return BookmarkStatus.fileAbsent.attemptMessage }
+            guard entry.contentID == record.contentID else { return changed.attemptMessage }
+            guard let bytes = try? snapshot.readBytes(path: record.path)
+            else { return BookmarkStatus.fileAbsent.attemptMessage }
+            guard ContentID.sha256(of: bytes) == record.contentID else { return changed.attemptMessage }
             guard let targetOffset = record.resolvedOffset(in: bytes),
-                  ByteUTF16Map(validUTF8: bytes).utf16Offset(
-                forByte: Int(targetOffset)
-            ) != nil else {
-                return BookmarkStatus.offsetInvalid.attemptMessage
-            }
+                  ByteUTF16Map(validUTF8: bytes).utf16Offset(forByte: Int(targetOffset)) != nil
+            else { return BookmarkStatus.offsetInvalid.attemptMessage }
 
             let prepared: [ProjectIndexer.PreparedSnapshot]
             do {
@@ -2468,13 +2071,7 @@ public final class AppModel {
             } catch {
                 return localized("model.app.bookmarkPrepareFailed")
             }
-            guard self.canPublishWorkspaceResult(
-                      generation: workspaceGeneration,
-                      root: root),
-                  self.bookmarkModel.isCurrentJump(
-                      attemptGeneration,
-                      workspaceGeneration: workspaceGeneration
-                  ),
+            guard isCurrent(),
                   let cached = self.validatedWorkspaceSessions(
                       prepared.flatMap(\.cachedSessions),
                       snapshotID: snapshot.snapshotID
@@ -2490,75 +2087,30 @@ public final class AppModel {
                 to: installedGeneration,
                 attemptGeneration: attemptGeneration
             ) else { return nil }
-            self.snapshotTask?.cancel()
-            self.compareSnapshotTask?.cancel()
-            self.replayTask?.cancel()
-            self.snapshotTask = nil
-            self.compareSnapshotTask = nil
-            self.replayTask = nil
+            self.cancelWorkspaceTasks()
             // The jump cancels an in-flight Refresh Index; without this the
             // refresh never ends and session checkpoints stay suspended.
             self.endIndexRefresh()
             self.exactCoordinator.invalidate(generation: installedGeneration)
             self.compare.clear()
             self.commitPicker.setCurrentRevision(revision)
-            self.fileTree = FileTreeModel(
-                root: root,
-                snapshotPaths: files.map(\.path),
-                ruleExcludedPaths: snapshot.ruleExcludedPaths,
-                unreadablePaths: snapshot.unreadablePaths
-            )
-            self.currentSnapshotID = snapshot.snapshotID
-            self.projectSearch.setTextSnapshot(snapshot)
-            self.snapshotDestinations[snapshot.snapshotID] = switch record.snapshot {
-            case .worktree: .worktree
-            case let .commit(fullOID): .commit(revision: fullOID, fullOID: fullOID)
-            }
-            self.documentSource = { file in
-                guard let path = Self.relativePath(of: file, under: root),
-                      files.contains(where: { $0.path == path })
-                else { throw CocoaError(.fileReadNoSuchFile) }
-                return try snapshot.readBytes(path: path)
-            }
+            let paths = self.showFiles(of: snapshot, root: root, revision: revision)
+            self.documentSource = Self.capturedSource(of: snapshot, paths: paths, root: root)
             self.workspaceSessions = cached
             self.snapshotPhase = .cachedReady
             self.coverage = self.workspaceCoverage()
-            self.publishProjectState(.ready(
-                active,
-                QueryContext(
-                    snapshotID: snapshot.snapshotID,
-                    analysisProfileID: active.analysisProfile.id,
-                    generation: installedGeneration
-                )
-            ), root: root)
+            self.publishProjectState(self.ready(active), root: root)
             self.navigate(
                 to: root.appendingPathComponent(record.path),
                 byteOffset: targetOffset,
                 leaving: original
             )
-            self.snapshotTask = Task { [weak self, indexService] in
-                var completed: [EngineSession] = []
+            self.snapshotTask = Task { [weak self] in
                 do {
-                    for item in prepared {
-                        completed.append(contentsOf: try await indexService.completeSnapshot(item))
-                        guard let self,
-                              self.canPublishWorkspaceResult(
-                                  generation: installedGeneration,
-                                  root: root)
-                        else { return }
-                    }
-                    guard let self,
-                          self.canPublishWorkspaceResult(
-                              generation: installedGeneration,
-                              root: root)
-                    else { return }
-                    guard self.installWorkspaceSessions(
-                        completed,
-                        generation: installedGeneration,
-                        root: root,
-                        expectedSnapshotID: snapshot.snapshotID,
-                        phase: .fullReady
-                    ) else { throw CocoaError(.fileReadCorruptFile) }
+                    let installed = try await self?.completeIndex(
+                        prepared, snapshotID: snapshot.snapshotID, generation: installedGeneration, root: root
+                    )
+                    if installed == false { throw CocoaError(.fileReadCorruptFile) }
                 } catch {
                     // The cached index stays readable; Refresh Index retries.
                     guard let self,
@@ -2569,13 +2121,7 @@ public final class AppModel {
                     self.indexRefreshNotice = localizedFormat(
                         "model.app.fullIndexFailed", Self.failureSummary(error)
                     )
-                    return
                 }
-                guard let self else { return }
-                self.lastInstalledRevision = revision
-                self.lastInstalledProjectRoot = root
-                self.lastInstalledGeneration = installedGeneration
-                self.prepareExact(generation: installedGeneration)
             }
             return nil
         }
@@ -2621,47 +2167,42 @@ public final class AppModel {
         }
     }
 
+    /// Opens each commit once while a reading set's excerpts are read.
+    private final class CommitReader {
+        private let root: URL?
+        private var opened: [String: CommitSnapshot] = [:]
+
+        init(root: URL?) { self.root = root }
+
+        func snapshot(_ revision: String) -> CommitSnapshot? {
+            if let snapshot = opened[revision] { return snapshot }
+            opened[revision] = root.flatMap { try? CommitSnapshot(repositoryURL: $0, revision: revision) }
+            return opened[revision]
+        }
+    }
+
+    private static func localBytes(at path: String) -> [UInt8]? {
+        (try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)).map(Array.init)
+    }
+
     package func readingSetSources(
         for excerpts: [ReadingSetExcerpt]
     ) -> [[UInt8]?] {
-        var commitSnapshots: [String: CommitSnapshot] = [:]
+        let commits = CommitReader(root: projectRoot)
         return excerpts.map { excerpt in
             let bytes: [UInt8]?
             switch excerpt.sourceKind {
             case .projectCommit:
-                guard let root = projectRoot,
-                      let revision = excerpt.revision
-                else { return nil }
-                if currentRevision == revision,
-                   let captured = capturedProjectSource(at: excerpt.path)
-                {
-                    bytes = captured.bytes
-                    break
-                }
-                let snapshot: CommitSnapshot
-                if let cached = commitSnapshots[revision] {
-                    snapshot = cached
-                } else {
-                    guard let loaded = try? CommitSnapshot(
-                        repositoryURL: root,
-                        revision: revision
-                    ) else { return nil }
-                    commitSnapshots[revision] = loaded
-                    snapshot = loaded
-                }
-                bytes = try? snapshot.readBytes(path: excerpt.path)
+                guard let revision = excerpt.revision else { return nil }
+                let captured = currentRevision == revision ? capturedProjectSource(at: excerpt.path)?.bytes : nil
+                bytes = captured ?? (try? commits.snapshot(revision)?.readBytes(path: excerpt.path))
             case .worktreeCaptured:
                 guard currentRevision == nil else { return nil }
                 bytes = capturedProjectSource(at: excerpt.path)?.bytes
             case .aiAnswer: return nil
             case .dependencyCaptured:
-                guard exactLocationIsInDependency(excerpt.path),
-                      let data = try? Data(
-                          contentsOf: URL(fileURLWithPath: excerpt.path),
-                          options: .mappedIfSafe
-                      )
-                else { return nil }
-                bytes = Array(data)
+                guard exactLocationIsInDependency(excerpt.path) else { return nil }
+                bytes = Self.localBytes(at: excerpt.path)
             }
             guard let bytes,
                   ContentID.sha256(of: bytes) == excerpt.contentID
@@ -2691,102 +2232,78 @@ public final class AppModel {
         }
         edges.reverse()
 
-        var commitSnapshots: [String: CommitSnapshot] = [:]
+        let commits = CommitReader(root: projectRoot)
         var excerpts: [ReadingSetExcerpt] = []
         var skippedReasons: [String] = []
         for edge in edges {
-            guard let inspector = edge.frozenInspectorDisplay else {
-                skippedReasons.append(localized("model.app.noEvidence", language: "en"))
-                continue
+            do throws(SkippedExcerpt) {
+                excerpts.append(try trailExcerpt(for: edge, commits: commits))
+            } catch {
+                skippedReasons.append(error.reason)
             }
-            guard let node = readingTrail.nodes[edge.to],
-                  let contentID = node.jump.contentID
-            else {
-                skippedReasons.append(localized("model.app.noContentID", language: "en"))
-                continue
-            }
-            let jump = node.jump
-            let sourceKind: ReadingSetExcerpt.SourceKind
-            let bytes: [UInt8]?
-            if exactLocationIsInDependency(jump.path) {
-                sourceKind = .dependencyCaptured
-                guard languageMode(for: URL(fileURLWithPath: jump.path)) != nil else {
-                    skippedReasons.append(localized("model.app.languageUnsupported", language: "en"))
-                    continue
-                }
-                bytes = (try? Data(
-                    contentsOf: URL(fileURLWithPath: jump.path),
-                    options: .mappedIfSafe
-                )).map(Array.init)
-            } else if let revision = jump.revision {
-                sourceKind = .projectCommit
-                guard let root = projectRoot,
-                      !jump.path.hasPrefix("/"),
-                      !jump.path.split(separator: "/").contains("..")
-                else {
-                    skippedReasons.append(localized("model.app.invalidPath", language: "en"))
-                    continue
-                }
-                let snapshot: CommitSnapshot
-                if let cached = commitSnapshots[revision] {
-                    snapshot = cached
-                } else if let loaded = try? CommitSnapshot(
-                    repositoryURL: root,
-                    revision: revision
-                ) {
-                    commitSnapshots[revision] = loaded
-                    snapshot = loaded
-                } else {
-                    skippedReasons.append(localized("model.app.revisionUnavailable", language: "en"))
-                    continue
-                }
-                bytes = try? snapshot.readBytes(path: jump.path)
-            } else {
-                sourceKind = .worktreeCaptured
-                guard currentRevision == nil,
-                      jump.snapshotID == currentSnapshotID
-                else {
-                    skippedReasons.append(localized("model.app.worktreeUnavailable", language: "en"))
-                    continue
-                }
-                bytes = capturedProjectSource(at: jump.path)?.bytes
-            }
-            guard let bytes else {
-                skippedReasons.append(localized("model.app.sourceUnreadable", language: "en"))
-                continue
-            }
-            guard ContentID.sha256(of: bytes) == contentID else {
-                skippedReasons.append(localized("model.app.sourceChanged", language: "en"))
-                continue
-            }
-            guard let root = projectRoot else {
-                skippedReasons.append(localized("model.app.languageUnavailable", language: "en"))
-                continue
-            }
-            guard let languageMode = languageMode(for: sourceFile(at: jump.path, in: root)) else {
-                skippedReasons.append(localized("model.app.languageUnsupported", language: "en"))
-                continue
-            }
-            guard let excerpt = makeReadingSetExcerpt(
-                role: edge.readingSetRole ?? localized("model.app.trailTarget", language: "en"),
-                symbol: jump.symbolAnchor ?? inspector.nodeTitle,
-                path: jump.path,
-                targetByte: jump.byteOffset,
-                languageMode: languageMode,
-                bytes: bytes,
-                contentID: contentID,
-                revision: jump.revision,
-                sourceKind: sourceKind,
-                inspector: inspector
-            ) else {
-                skippedReasons.append(localized("model.app.excerptFailed", language: "en"))
-                continue
-            }
-            excerpts.append(excerpt)
         }
         let title = selectedNode.jump.symbolAnchor
             ?? URL(fileURLWithPath: selectedNode.jump.path).lastPathComponent
         return (title, excerpts, skippedReasons)
+    }
+
+    private struct SkippedExcerpt: Error {
+        let reason: String
+
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    private func trailExcerpt(
+        for edge: TrailEdge,
+        commits: CommitReader
+    ) throws(SkippedExcerpt) -> ReadingSetExcerpt {
+        guard let inspector = edge.frozenInspectorDisplay
+        else { throw SkippedExcerpt(localized("model.app.noEvidence", language: "en")) }
+        guard let jump = readingTrail.nodes[edge.to]?.jump, let contentID = jump.contentID
+        else { throw SkippedExcerpt(localized("model.app.noContentID", language: "en")) }
+        let sourceKind: ReadingSetExcerpt.SourceKind
+        let read: [UInt8]?
+        if exactLocationIsInDependency(jump.path) {
+            sourceKind = .dependencyCaptured
+            guard languageMode(for: URL(fileURLWithPath: jump.path)) != nil
+            else { throw SkippedExcerpt(localized("model.app.languageUnsupported", language: "en")) }
+            read = Self.localBytes(at: jump.path)
+        } else if let revision = jump.revision {
+            sourceKind = .projectCommit
+            guard projectRoot != nil,
+                  !jump.path.hasPrefix("/"),
+                  !jump.path.split(separator: "/").contains("..")
+            else { throw SkippedExcerpt(localized("model.app.invalidPath", language: "en")) }
+            guard let snapshot = commits.snapshot(revision)
+            else { throw SkippedExcerpt(localized("model.app.revisionUnavailable", language: "en")) }
+            read = try? snapshot.readBytes(path: jump.path)
+        } else {
+            sourceKind = .worktreeCaptured
+            guard currentRevision == nil, jump.snapshotID == currentSnapshotID
+            else { throw SkippedExcerpt(localized("model.app.worktreeUnavailable", language: "en")) }
+            read = capturedProjectSource(at: jump.path)?.bytes
+        }
+        guard let bytes = read
+        else { throw SkippedExcerpt(localized("model.app.sourceUnreadable", language: "en")) }
+        guard ContentID.sha256(of: bytes) == contentID
+        else { throw SkippedExcerpt(localized("model.app.sourceChanged", language: "en")) }
+        guard let root = projectRoot
+        else { throw SkippedExcerpt(localized("model.app.languageUnavailable", language: "en")) }
+        guard let languageMode = languageMode(for: sourceFile(at: jump.path, in: root))
+        else { throw SkippedExcerpt(localized("model.app.languageUnsupported", language: "en")) }
+        guard let excerpt = makeReadingSetExcerpt(
+            role: edge.readingSetRole ?? localized("model.app.trailTarget", language: "en"),
+            symbol: jump.symbolAnchor ?? inspector.nodeTitle,
+            path: jump.path,
+            targetByte: jump.byteOffset,
+            languageMode: languageMode,
+            bytes: bytes,
+            contentID: contentID,
+            revision: jump.revision,
+            sourceKind: sourceKind,
+            inspector: inspector
+        ) else { throw SkippedExcerpt(localized("model.app.excerptFailed", language: "en")) }
+        return excerpt
     }
 
     package func openReadingSetExcerpt(_ excerpt: ReadingSetExcerpt) {
@@ -2798,20 +2315,14 @@ public final class AppModel {
               ),
               let root = projectRoot
         else { return }
-        let file = root.appendingPathComponent(excerpt.path).standardizedFileURL
-        guard file.pathComponents.starts(with: root.pathComponents),
-              file.pathComponents.count > root.pathComponents.count
-        else { return }
+        guard let file = safeProjectFile(excerpt.path, under: root) else { return }
         switch excerpt.sourceKind {
-        case .worktreeCaptured:
-            guard currentRevision == nil else { return }
-            openInNewTab(file, selectionByteOffset: offset)
-        case .projectCommit:
-            guard let revision = excerpt.revision else { return }
-            if currentRevision == revision {
+        case .worktreeCaptured, .projectCommit:
+            if currentRevision == excerpt.revision {
                 openInNewTab(file, selectionByteOffset: offset)
                 return
             }
+            guard let revision = excerpt.revision else { return }
             pendingReplay = (
                 NavigationRecord(jump: JumpRecord(
                     path: excerpt.path,
@@ -2834,28 +2345,18 @@ public final class AppModel {
 
     public func activateTab(_ index: Int) {
         guard tabStrip.tabs.indices.contains(index) else { return }
-        sessionRestoreWritesSuspended = false
         tabStrip.activate(index)
-        guard let tab = tabStrip.activeTab else { return }
-        guard let file = tab.fileURL else {
-            selectReadingSet()
-            return
-        }
-        activeNavigationRequest = NavigationRequest(
-            destination: SourceDestination(
-                file: file,
-                byteOffset: tab.selectionByteOffset
-            ),
-            cause: .tabActivation,
-            policy: .passive
-        )
-        selectFile(file, byteOffset: tab.selectionByteOffset)
+        showActiveTab()
     }
 
     public func selectRelativeTab(_ delta: Int) {
         guard tabStrip.tabs.count > 1 else { return }
-        sessionRestoreWritesSuspended = false
         tabStrip.selectRelative(delta)
+        showActiveTab()
+    }
+
+    private func showActiveTab() {
+        sessionRestoreWritesSuspended = false
         guard let tab = tabStrip.activeTab else { return }
         guard let file = tab.fileURL else {
             selectReadingSet()
@@ -2897,14 +2398,12 @@ public final class AppModel {
     )?
 
     public func goBack(from current: JumpRecord?) {
-        let current = current.map {
-            NavigationRecord(jump: $0, trailNodeID: readingTrail.activeNodeID)
-        }
+        let current = current.map(visit)
         navigateHistory { $0.goBack(from: current) }
     }
 
     public func goForward() {
-        navigateHistory { $0.goForwardRecord() }
+        navigateHistory { $0.goForward() }
     }
 
     private func navigateHistory(_ step: (NavigationHistory) -> NavigationRecord?) {
@@ -2915,17 +2414,14 @@ public final class AppModel {
             history = pending.history
         } else {
             history = NavigationHistory()
-            let state = navigationHistory.exportState()
-            history.restore(records: state.records, cursor: state.cursor,
-                            forwardRecord: state.forwardRecord)
+            history.restore(navigationHistory.exportState())
         }
         guard let record = step(history) else { return }
         let state = history.exportState()
         pendingHistoryNavigation = (generation, navigationToken, history)
         replay(record) { [weak self] in
             guard let self else { return }
-            navigationHistory.restore(records: state.records, cursor: state.cursor,
-                                      forwardRecord: state.forwardRecord)
+            navigationHistory.restore(state)
             pendingHistoryNavigation = nil
         }
         if pendingHistoryNavigation != nil {
@@ -2938,20 +2434,10 @@ public final class AppModel {
         replay(NavigationRecord(jump: node.jump, trailNodeID: id))
     }
 
-    public func navigationExplanation(
-        for node: RelationTreeModel.Node
-    ) -> NavigationExplanation? {
-        navigationExplanation(
-            for: node,
-            frozenInspectorDisplay: nil,
-            readingSetRole: ""
-        )
-    }
-
     package func navigationExplanation(
         for node: RelationTreeModel.Node,
-        frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay?,
-        readingSetRole: String
+        frozenInspectorDisplay: ReadingSetExcerpt.FrozenInspectorDisplay? = nil,
+        readingSetRole: String? = nil
     ) -> NavigationExplanation? {
         guard let materialized = relationTree.materializedExplanation(for: node)
         else { return nil }
@@ -2963,18 +2449,12 @@ public final class AppModel {
             id = resolutionExplanations.create(materialized)
             node.explanationID = id
         }
-        let observed = ResolutionExplanationSnapshot(explanation: materialized)
-        if let frozenInspectorDisplay {
-            return NavigationExplanation(
-                explanationID: id,
-                observedAtNavigation: observed,
-                frozenInspectorDisplay: frozenInspectorDisplay,
-                readingSetRole: readingSetRole
-            )
-        }
         return NavigationExplanation(
             explanationID: id,
-            observedAtNavigation: observed
+            observedAtNavigation: ResolutionExplanationSnapshot(explanation: materialized),
+            frozenInspectorDisplay: frozenInspectorDisplay,
+            // Without the frozen evidence the role names nothing.
+            readingSetRole: frozenInspectorDisplay == nil ? nil : readingSetRole
         )
     }
 
@@ -3009,28 +2489,48 @@ public final class AppModel {
 
     private func switchSnapshot(revision: String?) {
         guard let root = projectRoot else { return }
-        snapshotTask?.cancel()
-        compareSnapshotTask?.cancel()
-        replayTask?.cancel()
+        cancelWorkspaceTasks()
         endIndexRefresh()
         compare.clear()
-        generation &+= 1
-        let switchGeneration = generation
-        bookmarkModel.workspaceDidChange(to: switchGeneration)
-        exactCoordinator.invalidate(generation: switchGeneration)
+        beginGeneration()
         commitPicker.setCurrentRevision(revision)
         workspaceSessions.removeAll(keepingCapacity: true)
         snapshotPhase = nil
-        coverage = SnapshotCoverage(filesIndexed: 0, filesTotal: 0)
+        coverage = SnapshotCoverage()
         publishProjectState(.indexing(root: root, startedAt: .now), root: root)
 
         snapshotTask = snapshotLoadTask(
             revision: revision,
-            generation: switchGeneration,
+            generation: generation,
             root: root
         ) { [weak self] generation, root, error in
             self?.failWorkspace(generation: generation, root: root, error: error)
         }
+    }
+
+    /// Completes every unit's index and installs it: nil when the workspace
+    /// has moved on, false when the sessions do not make up the project.
+    private func completeIndex(
+        _ prepared: [ProjectIndexer.PreparedSnapshot],
+        snapshotID: SnapshotID,
+        generation: UInt64,
+        root: URL
+    ) async throws -> Bool? {
+        var completed: [EngineSession] = []
+        for item in prepared {
+            completed += try await indexService.completeSnapshot(item)
+            guard canPublishWorkspaceResult(generation: generation, root: root) else { return nil }
+        }
+        guard installWorkspaceSessions(
+            completed,
+            generation: generation,
+            root: root,
+            expectedSnapshotID: snapshotID,
+            phase: .fullReady
+        ) else { return false }
+        markInstalled()
+        prepareExact(generation: generation)
+        return true
     }
 
     /// The staged capture/prepare/complete publication chain shared by
@@ -3059,19 +2559,12 @@ public final class AppModel {
                     self.projectLanguages = snapshot.languages
                 }
                 let languages = self.projectLanguages
-                self.publishFirstPaint(
-                    snapshot,
-                    root: root,
-                    revision: revision,
-                    generation: generation
-                )
+                self.publishFirstPaint(snapshot, root: root, revision: revision)
                 guard !languages.isEmpty else {
                     self.workspaceSessions.removeAll(keepingCapacity: true)
                     self.snapshotPhase = .fullReady
                     self.publishProjectState(.browsing(root: root), root: root)
-                    self.lastInstalledRevision = self.currentRevision
-                    self.lastInstalledProjectRoot = self.projectRoot
-                    self.lastInstalledGeneration = self.generation
+                    self.markInstalled()
                     onSuccess?()
                     return
                 }
@@ -3104,29 +2597,10 @@ public final class AppModel {
                     generation: generation,
                     root: root) else { return }
 
-                var completed: [EngineSession] = []
-                for item in prepared {
-                    completed.append(contentsOf: try await indexService.completeSnapshot(item))
-                    try Task.checkCancellation()
-                    guard self.canPublishWorkspaceResult(
-                        generation: generation,
-                        root: root) else { return }
-                }
-                guard self.installWorkspaceSessions(
-                    completed,
-                    generation: generation,
-                    root: root,
-                    expectedSnapshotID: snapshot.snapshotID,
-                    phase: .fullReady
-                ) else {
-                    onFailure(generation, root, nil)
-                    return
-                }
-                self.lastInstalledRevision = self.currentRevision
-                self.lastInstalledProjectRoot = self.projectRoot
-                self.lastInstalledGeneration = self.generation
-                self.prepareExact(generation: self.generation)
-                onSuccess?()
+                guard let installed = try await self.completeIndex(
+                    prepared, snapshotID: snapshot.snapshotID, generation: generation, root: root
+                ) else { return }
+                if installed { onSuccess?() } else { onFailure(generation, root, nil) }
             } catch is CancellationError {
                 return
             } catch {
@@ -3140,66 +2614,60 @@ public final class AppModel {
         }
     }
 
-    private func publishFirstPaint(
-        _ snapshot: any Snapshot,
-        root: URL,
-        revision: String?,
-        generation: UInt64
-    ) {
-        guard canPublishWorkspaceResult(
-            generation: generation,
-            root: root) else { return }
-        let files = snapshot.listFiles().filter {
-            switch $0.fileMode {
-            case .symlink, .gitlink:
-                false
-            case .regular, .lfsPointer:
-                true
-            }
-        }
-        let paths = files.map(\.path)
-        let selectedPath = selectedFile.flatMap {
-            Self.relativePath(of: $0, under: root)
-        }
+    /// Makes `snapshot` the one the window lists and searches; returns its files.
+    private func showFiles(of snapshot: any Snapshot, root: URL, revision: String?) -> [String] {
+        let paths = snapshot.listFiles().filter(\.fileMode.isRegularFile).map(\.path)
         fileTree = FileTreeModel(
             root: root,
             snapshotPaths: paths,
             ruleExcludedPaths: snapshot.ruleExcludedPaths,
             unreadablePaths: snapshot.unreadablePaths
         )
+        currentSnapshotID = snapshot.snapshotID
+        projectSearch.setTextSnapshot(snapshot)
+        snapshotDestinations[snapshot.snapshotID] = if let revision {
+            .commit(revision: revision, fullOID: (snapshot as? CommitSnapshot)?.commitOID.hex)
+        } else {
+            .worktree
+        }
+        return paths
+    }
+
+    /// Reads the snapshot's own bytes, not the files as they are now.
+    nonisolated private static func capturedSource(
+        of snapshot: any Snapshot,
+        paths: [String],
+        root: URL
+    ) -> DocumentLoader.ContentSource {
+        { file in
+            guard let path = relativePath(of: file, under: root), paths.contains(path)
+            else { throw CocoaError(.fileReadNoSuchFile) }
+            return try snapshot.readBytes(path: path)
+        }
+    }
+
+    private func publishFirstPaint(
+        _ snapshot: any Snapshot,
+        root: URL,
+        revision: String?
+    ) {
+        let selectedPath = selectedFile.flatMap {
+            Self.relativePath(of: $0, under: root)
+        }
+        let paths = showFiles(of: snapshot, root: root, revision: revision)
         if let selectedPath, paths.contains(selectedPath) {
             selectedFile = root.appendingPathComponent(selectedPath)
         } else if selectedFile != nil {
             selectedFile = nil
             selectedByteOffset = nil
         }
-        currentSnapshotID = snapshot.snapshotID
-        projectSearch.setTextSnapshot(snapshot)
-        snapshotDestinations[snapshot.snapshotID] = if let revision {
-            .commit(
-                revision: revision,
-                fullOID: (snapshot as? CommitSnapshot)?.commitOID.hex
-            )
-        } else {
-            .worktree
-        }
         if revision == nil, let remote = snapshot as? RemoteSnapshot {
             adoptRemoteTransport(remote.transport)
             exactCoordinator.remoteWorktree = remote
         }
-        documentSource = if revision == nil {
-            Self.worktreeSource(of: snapshot, root: root)
-        } else {
-            { file in
-                guard let path = Self.relativePath(of: file, under: root) else {
-                    throw CocoaError(.fileReadNoSuchFile)
-                }
-                guard paths.contains(path) else {
-                    throw CocoaError(.fileReadNoSuchFile)
-                }
-                return try snapshot.readBytes(path: path)
-            }
-        }
+        documentSource = revision == nil
+            ? Self.worktreeSource(of: snapshot, root: root)
+            : Self.capturedSource(of: snapshot, paths: paths, root: root)
         snapshotPhase = .firstPaint
         coverage = SnapshotCoverage(
             filesIndexed: 0,
@@ -3318,11 +2786,11 @@ public final class AppModel {
         navigationSink(file, byteOffset)
         if let active = routedSession(for: file),
            case let .ready(_, context) = projectState,
-           context.analysisProfileID != active.1.analysisProfileID,
+           context.analysisProfileID != active.analysisProfile.id,
            let root = projectRoot
         {
-            publishProjectState(.ready(active.0, active.1), root: root)
-            prepareExact(generation: active.1.generation)
+            publishProjectState(ready(active), root: root)
+            prepareExact(generation: generation)
         }
         updateCompareFile()
     }
@@ -3383,17 +2851,18 @@ public final class AppModel {
                 session.paths.resolve(session.analysisProfile.projectRoot)
             )
         }
-        return sessions.sorted { order($0) < order($1) }.map { session in
-            (
-                session,
-                QueryContext(
-                    snapshotID: session.snapshotID,
-                    analysisProfileID: session.analysisProfile.id,
-                    generation: generation
-                )
-            )
-        }
+        return sessions.sorted { order($0) < order($1) }.map { ($0, context(for: $0)) }
     }
+
+    private func context(for session: EngineSession) -> QueryContext {
+        QueryContext(
+            snapshotID: session.snapshotID,
+            analysisProfileID: session.analysisProfile.id,
+            generation: generation
+        )
+    }
+
+    private func ready(_ session: EngineSession) -> ProjectState { .ready(session, context(for: session)) }
 
     private func installWorkspaceSessions(
         _ candidates: [EngineSession],
@@ -3412,16 +2881,12 @@ public final class AppModel {
         workspaceSessions = byProfile
         snapshotPhase = phase
         coverage = workspaceCoverage()
-        if let active = selectedFile.flatMap(routedSession(for:)) {
-            publishProjectState(.ready(active.0, active.1), root: expectedRoot)
-        } else {
-            let tuples = querySessionTuples()
-            let active = tuples.first(where: {
-                Self.sessionCoverage(for: $0.0).filesTotal > 0
-            }) ?? tuples.first
-            guard let active else { return false }
-            publishProjectState(.ready(active.0, active.1), root: expectedRoot)
-        }
+        let sessions = querySessionTuples().map(\.0)
+        guard let active = selectedFile.flatMap(routedSession(for:))
+            ?? sessions.first(where: { Self.sessionCoverage(for: $0).filesTotal > 0 })
+            ?? sessions.first
+        else { return false }
+        publishProjectState(ready(active), root: expectedRoot)
         return true
     }
 
@@ -3443,13 +2908,13 @@ public final class AppModel {
     }
 
     private func workspaceCoverage() -> SnapshotCoverage {
-        let sessions = workspaceSessions.values
-        let indexed = sessions.reduce(0) { $0 + Self.sessionCoverage(for: $1).filesIndexed }
-        let total = sessions.reduce(0) { $0 + Self.sessionCoverage(for: $1).filesTotal }
-        return SnapshotCoverage(filesIndexed: indexed, filesTotal: total)
+        workspaceSessions.values.map(Self.sessionCoverage(for:)).reduce(into: SnapshotCoverage()) {
+            $0.filesIndexed += $1.filesIndexed
+            $0.filesTotal += $1.filesTotal
+        }
     }
 
-    private func routedSession(for file: URL) -> (EngineSession, QueryContext)? {
+    private func routedSession(for file: URL) -> EngineSession? {
         guard let mode = languageMode(for: file),
               let session = unitSession(
                   language: mode.language,
@@ -3458,14 +2923,7 @@ public final class AppModel {
                   }
               )
         else { return nil }
-        return (
-            session,
-            QueryContext(
-                snapshotID: session.snapshotID,
-                analysisProfileID: session.analysisProfile.id,
-                generation: generation
-            )
-        )
+        return session
     }
 
     /// The language's session whose unit is the deepest holding the path;
@@ -3654,30 +3112,17 @@ public final class AppModel {
             do {
                 let snapshot = try await indexService.captureSnapshot(
                     root: root, revision: revision)
-                guard snapshot.listFiles().contains(where: { entry in
-                    guard entry.path == record.jump.path else { return false }
-                    switch entry.fileMode {
-                    case .regular, .lfsPointer: return true
-                    case .symlink, .gitlink: return false
-                    }
+                guard snapshot.listFiles().contains(where: {
+                    $0.path == record.jump.path && $0.fileMode.isRegularFile
                 }) else { throw CocoaError(.fileReadNoSuchFile) }
                 try Task.checkCancellation()
-                let source: DocumentLoader.ContentSource?
-                if revision == nil {
-                    source = Self.worktreeSource(of: snapshot, root: root)
+                let source: DocumentLoader.ContentSource? = if revision == nil {
+                    Self.worktreeSource(of: snapshot, root: root)
                 } else {
-                    source = { _ in try snapshot.readBytes(path: record.jump.path) }
+                    { _ in try snapshot.readBytes(path: record.jump.path) }
                 }
-                let position: (offset: UInt32, fallback: ReplayFallbackKind) = try await detachedValue {
-                    if let mode {
-                        return try Self.replayOffset(record.jump, file: file,
-                                                     source: source, languageMode: mode)
-                    }
-                    // Non-source previews also need an actual read; a tree
-                    // entry or fileExists cannot establish readability.
-                    if let source { _ = try source(file) }
-                    else { _ = try Data(contentsOf: file) }
-                    return (offset: UInt32(0), fallback: ReplayFallbackKind.exact)
+                let position = try await detachedValue {
+                    try Self.replayPosition(record.jump, file: file, source: source, languageMode: mode)
                 }
                 let prepared = try await indexService.prepareSnapshots(
                     snapshot, root: root, languages: languages
@@ -3701,13 +3146,10 @@ public final class AppModel {
                 compareSnapshotTask?.cancel()
                 endIndexRefresh()
                 compare.clear()
-                generation &+= 1
-                bookmarkModel.workspaceDidChange(to: generation)
-                exactCoordinator.invalidate(generation: generation)
+                beginGeneration()
                 commitPicker.setCurrentRevision(revision)
                 pendingReplay = nil
-                publishFirstPaint(snapshot, root: root, revision: revision,
-                                  generation: generation)
+                publishFirstPaint(snapshot, root: root, revision: revision)
                 if languages.isEmpty {
                     workspaceSessions.removeAll(keepingCapacity: true)
                     snapshotPhase = .fullReady
@@ -3718,9 +3160,7 @@ public final class AppModel {
                                                  expectedSnapshotID: snapshot.snapshotID,
                                                  phase: .fullReady)
                 }
-                lastInstalledRevision = currentRevision
-                lastInstalledProjectRoot = projectRoot
-                lastInstalledGeneration = generation
+                markInstalled()
                 prepareExact(generation: generation)
                 onSuccess?()
                 readingTrail.restore(record.trailNodeID)
@@ -3768,14 +3208,7 @@ public final class AppModel {
             let replayed: (offset: UInt32, fallback: ReplayFallbackKind)
             do {
                 replayed = try await detachedValue {
-                    if let languageMode {
-                        return try Self.replayOffset(
-                            jump, file: file, source: source, languageMode: languageMode
-                        )
-                    }
-                    if let source { _ = try source(file) }
-                    else { _ = try Data(contentsOf: file) }
-                    return (offset: UInt32(0), fallback: ReplayFallbackKind.exact)
+                    try Self.replayPosition(jump, file: file, source: source, languageMode: languageMode)
                 }
                 try Task.checkCancellation()
             } catch {
@@ -3801,53 +3234,48 @@ public final class AppModel {
                 fallback: replayed.fallback,
                 replayedAgainstCurrentWorktree: replayedAgainstCurrentWorktree
             )
+            let offset = languageMode == nil ? nil : replayed.offset
             if opensInNewTab {
-                openInNewTab(file, selectionByteOffset: languageMode == nil ? nil : replayed.offset)
+                openInNewTab(file, selectionByteOffset: offset)
             } else {
-                navigate(
-                    NavigationRequest(
-                        destination: SourceDestination(
-                            file: file,
-                            byteOffset: languageMode == nil ? nil : replayed.offset
-                        ),
-                        cause: .historyReplay,
-                        policy: .replay
-                    )
-                )
+                navigate(NavigationRequest(
+                    destination: SourceDestination(file: file, byteOffset: offset),
+                    cause: .historyReplay, policy: .replay
+                ))
             }
         }
     }
 
-    nonisolated package static func replayOffset(
+    /// The local disk where `source` is nil.
+    nonisolated private static func documentLoader(reading source: DocumentLoader.ContentSource?) -> DocumentLoader {
+        source.map { DocumentLoader(source: $0) } ?? DocumentLoader()
+    }
+
+    /// Where `record` lands in the file as it reads now; a file without a
+    /// language opens at its head.
+    nonisolated private static func replayPosition(
         _ record: JumpRecord,
         file: URL,
-        source: DocumentLoader.ContentSource?
+        source: DocumentLoader.ContentSource?,
+        languageMode: LanguageMode?
     ) throws -> (offset: UInt32, fallback: ReplayFallbackKind) {
-        try replayOffset(
-            record,
-            file: file,
-            source: source,
-            languageMode: LanguageMode(language: .rust)
-        )
+        guard let languageMode else {
+            // Non-source previews also need an actual read; a tree
+            // entry or fileExists cannot establish readability.
+            if let source { _ = try source(file) } else { _ = try Data(contentsOf: file) }
+            return (0, .exact)
+        }
+        return try replayOffset(record, file: file, source: source, languageMode: languageMode)
     }
 
     nonisolated package static func replayOffset(
         _ record: JumpRecord,
         file: URL,
         source: DocumentLoader.ContentSource?,
-        languageMode: LanguageMode
+        languageMode: LanguageMode = LanguageMode(language: .rust)
     ) throws -> (offset: UInt32, fallback: ReplayFallbackKind) {
-        let loader = if let source {
-            DocumentLoader(source: source)
-        } else {
-            DocumentLoader()
-        }
-        let loaded = try loader.load(file: file, languageMode: languageMode)
-        return replayOffset(
-            record,
-            document: loaded.document,
-            tier: loaded.tier
-        )
+        let loaded = try documentLoader(reading: source).load(file: file, languageMode: languageMode)
+        return replayOffset(record, document: loaded.document, tier: loaded.tier)
     }
 
     nonisolated package static func replayOffset(

@@ -2479,7 +2479,7 @@ func m10NarrativeKeepsBothCompletenessLevelsIndependent() throws {
         }
         return false
     })
-    #expect(partial.map(renderLocalized) != complete.map(renderLocalized))
+    #expect(partial.map({ renderLocalized($0) }) != complete.map({ renderLocalized($0) }))
 }
 
 @Test
@@ -2553,9 +2553,9 @@ func m10NarrativeDistinguishesConflictNonCorroborationAndInconclusive()
         if case .inconclusive = $0 { true } else { false }
     })
     #expect(Set([
-        conflict.map(renderLocalized).last,
-        notCorroborated.map(renderLocalized).last,
-        inconclusive.map(renderLocalized).last,
+        conflict.map({ renderLocalized($0) }).last,
+        notCorroborated.map({ renderLocalized($0) }).last,
+        inconclusive.map({ renderLocalized($0) }).last,
     ].compactMap { $0 }).count == 3)
 }
 

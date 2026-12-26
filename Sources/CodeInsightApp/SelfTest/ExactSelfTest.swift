@@ -908,7 +908,7 @@ extension AppDelegate {
         else { return fail("trustRevokeSafeSessionReady", "safe session unavailable") }
 
         let check = SelfTestChecks()
-        let unit = trustModel.activeAnalysisProfileDisplay?
+        let unit = trustModel.activeAnalysisProfile?
             .projectUnitName ?? fixture.lastPathComponent
         let safeProfileTitle = "Rust · \(unit) · default · Safe"
         func showsStatus(_ text: String) -> Bool {

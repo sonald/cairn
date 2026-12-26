@@ -285,7 +285,6 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
     let recent = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: root.appendingPathComponent("session.json"),
-        recentProjectsStore: recent,
         exactCoordinator: coordinator
     )
     let delegate = AppDelegate(

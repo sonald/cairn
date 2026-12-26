@@ -144,7 +144,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     private func makeWindowModel() -> AppModel {
         AppModel(
             sessionURL: windowSessionURL,
-            recentProjectsStore: recentProjectsStore,
             sharedBookmarkStore: sharedBookmarkStore,
             indexService: ProjectIndexService(sourceBytes: sharedSourceByteCache),
             exactCoordinator: ExactCoordinator(
@@ -1079,12 +1078,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         Self.windowCommand(of: sender)?.run(target)
     }
 
+    // macOS 27 draws an icon of its own beside these two action names.
+    @objc private func selectPreviousTab(_ sender: NSMenuItem) { runWindowCommand(sender) }
+    @objc private func selectNextTab(_ sender: NSMenuItem) { runWindowCommand(sender) }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         // Same routed target the action itself uses (§6.1): a global key
         // window disables project commands entirely.
         let target = projectCommandTarget()
         switch menuItem.action {
-        case #selector(runWindowCommand(_:)):
+        case #selector(runWindowCommand(_:)), #selector(selectPreviousTab(_:)), #selector(selectNextTab(_:)):
             guard let command = Self.windowCommand(of: menuItem) else { return false }
             if let isOn = command.isOn { menuItem.state = target.map(isOn) == true ? .on : .off }
             switch menuItem.representedObject as? String {
@@ -1161,6 +1164,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         case .viewIncreaseFontSize: (#selector(increaseReaderFontSize(_:)), self)
         case .viewDecreaseFontSize: (#selector(decreaseReaderFontSize(_:)), self)
         case .viewWrapLines: (#selector(toggleWrapLines(_:)), self)
+        case .goPreviousTab: (#selector(selectPreviousTab(_:)), self)
+        case .goNextTab: (#selector(selectNextTab(_:)), self)
         default: Self.windowCommands[id] == nil ? nil : (#selector(runWindowCommand(_:)), self)
         }
     }

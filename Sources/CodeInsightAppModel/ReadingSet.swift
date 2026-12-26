@@ -128,7 +128,7 @@ package func makeInspectorDisplay(
             .init(label: localized("model.inspector.content", language: language), value: contentPrefix),
             .init(label: localized("model.inspector.capturedAt", language: language), value: captured),
         ],
-        accessibilityValue: ([localized("model.relation." + badge.rawValue.lowercased(), language: language), why] + clauses.map { renderLocalized($0, language: language) })
+        accessibilityValue: ([localized("model.relation." + badge.rawValue, language: language), why] + clauses.map { renderLocalized($0, language: language) })
             .compactMap { $0 }.joined(separator: ", "),
         capturedAt: capturedAt,
         formerCandidateAvailable: node.isCorrectedCandidate
@@ -261,23 +261,12 @@ package func expandedReadingSetExcerpt(
               previousWasPartialLine: excerpt.partialLine
           )
     else { return nil }
-    return ReadingSetExcerpt(
-        role: excerpt.role,
-        symbol: excerpt.symbol,
-        path: excerpt.path,
-        line: excerpt.line,
-        column: excerpt.column,
-        firstLine: frozen.firstLine,
-        byteRange: frozen.byteRange,
-        sourceText: frozen.sourceText,
-        contentID: excerpt.contentID,
-        revision: excerpt.revision,
-        capturedAt: excerpt.capturedAt,
-        sourceKind: excerpt.sourceKind,
-        inspector: excerpt.inspector,
-        caveat: excerpt.caveat,
-        partialLine: frozen.partialLine
-    )
+    var expanded = excerpt
+    expanded.firstLine = frozen.firstLine
+    expanded.byteRange = frozen.byteRange
+    expanded.sourceText = frozen.sourceText
+    expanded.partialLine = frozen.partialLine
+    return expanded
 }
 
 package func frozenReadingSetSource(
@@ -473,8 +462,8 @@ private func partialReadingSetLine(
     )
 }
 
-package struct ReadingSetExcerpt: Sendable {
-    package enum SourceKind: Sendable {
+package struct ReadingSetExcerpt: Codable, Sendable {
+    package enum SourceKind: String, Codable, Sendable {
         case projectCommit
         case worktreeCaptured
         case dependencyCaptured
@@ -492,7 +481,7 @@ package struct ReadingSetExcerpt: Sendable {
         )
     }
 
-    package struct FrozenInspectorDisplay: Sendable {
+    package struct FrozenInspectorDisplay: Codable, Sendable {
         package static func manual(capturedAt: Date) -> Self {
             Self(nodeTitle: "", badge: .unresolved, why: "", sourceBody: "",
                  verificationTitle: "", verificationBody: "", correctionBody: "",
@@ -511,10 +500,8 @@ package struct ReadingSetExcerpt: Sendable {
             return selected
         }
 
-        package enum Badge: String, Sendable {
-            case verified = "VERIFIED"
-            case inferred = "INFERRED"
-            case unresolved = "UNRESOLVED"
+        package enum Badge: String, Codable, Sendable {
+            case verified, inferred, unresolved
 
             package var displayText: String {
                 switch self {
@@ -525,7 +512,7 @@ package struct ReadingSetExcerpt: Sendable {
             }
         }
 
-        package struct AuditRow: Sendable {
+        package struct AuditRow: Codable, Sendable {
             package let label: String
             package let value: String
 
@@ -585,16 +572,16 @@ package struct ReadingSetExcerpt: Sendable {
     package let path: String
     package let line: UInt32
     package let column: UInt32
-    package let firstLine: UInt32
-    package let byteRange: ByteRange
-    package let sourceText: String
+    package fileprivate(set) var firstLine: UInt32
+    package fileprivate(set) var byteRange: ByteRange
+    package fileprivate(set) var sourceText: String
     package let contentID: ContentID
     package let revision: String?
     package let capturedAt: Date
     package let sourceKind: SourceKind
-    package let inspector: FrozenInspectorDisplay
+    package internal(set) var inspector: FrozenInspectorDisplay
     package let caveat: String?
-    package let partialLine: Bool
+    package fileprivate(set) var partialLine: Bool
 
     package init(
         role: String,

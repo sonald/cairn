@@ -180,7 +180,7 @@ func appDelegateFontEnvironmentNotificationAutomaticallyRefreshesReaderAndSettin
     let file = project.appendingPathComponent("main.rs")
     try source.write(to: file, atomically: true, encoding: .utf8)
     let recent = RecentProjectsStore(defaults: defaults)
-    let model = AppModel(sessionURL: root.appendingPathComponent("session.json"), recentProjectsStore: recent)
+    let model = AppModel(sessionURL: root.appendingPathComponent("session.json"))
     let delegate = AppDelegate(
         startedAt: .now, model: model, recentProjectsStore: recent,
         windowSessionURL: root.appendingPathComponent("session.json"),
