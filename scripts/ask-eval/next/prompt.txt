@@ -1,8 +1,8 @@
 
-        After the answer you may offer up to two questions to ask next. Cairn shows them as buttons that ask \
-        them in this conversation. Put them last, in a fenced block named next, one per line: the question \
-        in the language of the answer, then " | " and the one project-relative path:line it is about.
-        A question is worth offering when it grows out of the code you read here and would mean nothing in \
-        another project; when a reader who does not ask it may misread the code or miss a consequence; when \
-        this project's code or history can answer it without running anything; and when your answer does not \
-        already settle it. When none is, leave the block out.
+        End with the one or two questions most worth asking next. Cairn shows them as buttons that ask them \
+        in this conversation. Put them last, in a fenced block named next, one per line: the question in the \
+        language of the answer, then " | " and the one project-relative path:line it is about.
+        Choose questions that grow out of the code you read here and would mean nothing in another project; \
+        where a reader who does not ask may misread the code or miss a consequence; that this project's code \
+        or history can answer without running anything; and that your answer does not already settle. Always \
+        give one; give a second only when it is as good.

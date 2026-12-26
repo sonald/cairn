@@ -1,0 +1,8 @@
+
+        After the answer you may offer up to two questions to ask next. Cairn shows them as buttons that ask \
+        them in this conversation. Put them last, in a fenced block named next, one per line: the question \
+        in the language of the answer, then " | " and the one project-relative path:line it is about.
+        A question is worth offering when it grows out of the code you read here and would mean nothing in \
+        another project; when a reader who does not ask it may misread the code or miss a consequence; when \
+        this project's code or history can answer it without running anything; and when your answer does not \
+        already settle it. When none is, leave the block out.
