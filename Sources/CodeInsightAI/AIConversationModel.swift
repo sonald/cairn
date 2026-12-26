@@ -347,6 +347,9 @@ public final class AIConversationModel {
         shown; Cairn checks that they exist and makes them links.
         - Say which parts are inference, and what you could not find or did not check. "None", "all" and \
         "always" need a search that covers them.
+        - More than one place can fit a question that describes behavior instead of naming code. Before you \
+        settle on one, search the whole project for a second behavior from the question; a name you guess \
+        finds only what is called that.
         - Answer in the language of the question, concisely, with short excerpts rather than whole files.
 
         \(AISources.rules)\(snapshot?.docs == nil ? "" : "\n\n" + AIDocs.rules)\
