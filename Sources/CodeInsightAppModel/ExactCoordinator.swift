@@ -647,7 +647,7 @@ public final class ExactCoordinator {
                         of: snapshot.listFiles().sorted { $0.path < $1.path }.flatMap { file in
                             file.path.utf8 + [0, file.contentID.algorithm] + file.contentID.bytes
                         }
-                    ).bytes.map { String(format: "%02x", $0) }.joined()
+                    ).bytes.hex
                     let prepareIdentity = UUID().uuidString
                     func reuseKey(toolVersion: String, borrowedFromWorkspace: Bool = false) -> ExactOverlay.ReuseKey {
                         ExactOverlay.ReuseKey(

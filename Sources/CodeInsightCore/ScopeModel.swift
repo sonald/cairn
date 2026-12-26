@@ -1,4 +1,4 @@
-public struct ScopeID: Codable, Hashable, Sendable {
+public struct ScopeID: Codable, RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {
@@ -62,7 +62,7 @@ public enum UnresolvedSymbolHintKind: UInt8, Codable, Sendable {
 }
 
 public struct UnresolvedSymbolRef: Codable, Sendable {
-    public let nameID: NameID
+    public package(set) var nameID: NameID
     public let hintKind: UnresolvedSymbolHintKind
 
     public init(nameID: NameID, hintKind: UnresolvedSymbolHintKind) {
@@ -73,11 +73,11 @@ public struct UnresolvedSymbolRef: Codable, Sendable {
 
 public struct BindingRecord: Codable, Sendable {
     public let scopeID: ScopeID
-    public let localNameID: NameID
+    public package(set) var localNameID: NameID
     public let space: SymbolSpace
     public let kind: BindingKind
     public let declarationRange: ByteRange
-    public let targetHint: UnresolvedSymbolRef?
+    public package(set) var targetHint: UnresolvedSymbolRef?
     public let typeRef: TypeRef?
 
     public init(
@@ -127,7 +127,7 @@ public enum TypeRef: Codable, Hashable, Sendable {
     }
 }
 
-public struct ExecutableRegionID: Codable, Hashable, Sendable {
+public struct ExecutableRegionID: Codable, RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {

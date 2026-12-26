@@ -742,7 +742,7 @@ public final class ContextWindowModel {
             guard local == nil,
                   let bytes = session.sourceBytes(at: pathID),
                   bytes.indices.contains(Int(offset)),
-                  isIdentifierByte(bytes[Int(offset)])
+                  bytes[Int(offset)].isIdentifierByte
             else { return local }
         }
         // Held to the lens's readiness, generation and content-drift checks,
@@ -1488,13 +1488,6 @@ public final class ContextWindowModel {
         case .nonlocalDecl: localized("model.binding.nonlocalDecl")
         }
     }
-}
-
-/// Letters, digits, `_`, and any non-ASCII byte (a UTF-8 letter's).
-private func isIdentifierByte(_ byte: UInt8) -> Bool {
-    byte >= 0x80 || byte == UInt8(ascii: "_")
-        || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
-        || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20)
 }
 
 private func dependencyCrateName(_ path: String) -> String? {

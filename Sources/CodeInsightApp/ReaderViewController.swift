@@ -3390,5 +3390,5 @@ struct OverviewScoring: Sendable {
 typealias ViewportAnchor = (byteOffset: UInt32, offsetIntoLine: CGFloat)
 
 private extension ContentID {
-    var hex: String { "\(algorithm)-" + bytes.map { String(format: "%02x", $0) }.joined() }
+    var hex: String { "\(algorithm)-" + bytes.hex }
 }

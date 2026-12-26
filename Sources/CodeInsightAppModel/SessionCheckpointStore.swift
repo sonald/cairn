@@ -60,9 +60,7 @@ final class SessionCheckpointStore {
     /// across processes and must never be used here.
     nonisolated static func projectKey(for root: URL) -> String {
         let path = root.standardizedFileURL.resolvingSymlinksInPath().path
-        return ContentID.sha256(of: Array(path.utf8)).bytes
-            .map { String(format: "%02x", $0) }
-            .joined()
+        return ContentID.sha256(of: Array(path.utf8)).bytes.hex
     }
 
     nonisolated private static func isSameProjectRoot(_ lhs: String, _ rhs: URL) -> Bool {

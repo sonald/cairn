@@ -265,7 +265,7 @@ public struct RemoteOrigin: Encodable, Equatable, Hashable, Sendable {
     private static let recordName = "remote.json"
 
     private static func name(host: String, path: String) -> String {
-        ContentID.sha256(of: Array("\(host)\0\(path)".utf8)).bytes.map { String(format: "%02x", $0) }.joined()
+        ContentID.sha256(of: Array("\(host)\0\(path)".utf8)).bytes.hex
     }
 
     private static func read(_ record: URL) -> RemoteOrigin? {

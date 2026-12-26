@@ -9,7 +9,7 @@ public enum CallKind: UInt8, Codable, Sendable {
 
 public struct UnresolvedCall: Codable, Sendable {
     public let regionID: ExecutableRegionID
-    public let nameID: NameID
+    public package(set) var nameID: NameID
     public let range: ByteRange
     public let nameRange: ByteRange
     public let syntacticKind: CallKind

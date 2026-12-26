@@ -307,7 +307,7 @@ public final class AIGuideModel {
     }
 
     nonisolated static func hash(_ bytes: [UInt8]) -> String {
-        SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: bytes).hex
     }
 
     private func fileURL(project: URL, path: String) -> URL {

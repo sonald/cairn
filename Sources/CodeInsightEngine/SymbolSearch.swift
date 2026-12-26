@@ -46,7 +46,7 @@ public struct SymbolSearchIndex: Sendable {
     private let acronymBuckets: [String: [Int]]
     private let trigramPostings: [String: [Int]]
 
-    init(nameIDs: [NameID], names: Interner<NameID>) {
+    init(nameIDs: some Collection<NameID>, names: Interner<NameID>) {
         entriesSortedByNormalized = nameIDs.map {
             Entry(nameID: $0, normalized: Self.normalize(names.resolve($0)))
         }.sorted {

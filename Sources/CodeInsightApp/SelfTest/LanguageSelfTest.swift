@@ -912,8 +912,7 @@ extension AppDelegate {
             for (path, hash) in expectedConfigHashes {
                 guard listed.contains(path),
                       let data = try? Data(contentsOf: run.file(path)),
-                      ContentID.sha256(of: data).bytes
-                        .map({ String(format: "%02x", $0) }).joined() == hash
+                      ContentID.sha256(of: data).bytes.hex == hash
                 else {
                     run.fail("preflight config hash mismatch \(path)")
                 }

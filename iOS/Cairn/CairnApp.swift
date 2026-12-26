@@ -88,7 +88,7 @@ struct Library: View {
                             RemoteView { source in
                                 guard let snapshot = source as? SFTPSnapshot else { return }
                                 let name = snapshot.projectRootName
-                                let id = ContentID.sha256(of: Data(name.utf8)).bytes.map { String(format: "%02x", $0) }.joined()
+                                let id = ContentID.sha256(of: Data(name.utf8)).bytes.hex
                                 let project = Workspace(root: .applicationSupportDirectory, id: id, name: name, scoped: false)
                                 remote = false
                                 workspace = project

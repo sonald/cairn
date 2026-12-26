@@ -530,8 +530,7 @@ public final class SSHTransport: @unchecked Sendable {
         else { throw Failure.invalidTarget("\(directory) is not a private directory") }
         removeDeadSockets(in: directory)
         let seed = "\(host)\0\(remotePath)\0\(getpid())\0\(UUID().uuidString)"
-        let name = ContentID.sha256(of: Array(seed.utf8)).bytes.prefix(8)
-            .map { String(format: "%02x", $0) }.joined()
+        let name = ContentID.sha256(of: Array(seed.utf8)).bytes.prefix(8).hex
         return "\(directory)/\(name)"
     }
 

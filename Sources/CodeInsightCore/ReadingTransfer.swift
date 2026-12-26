@@ -146,7 +146,7 @@ public struct ReadingTransfer: Codable, Hashable, Sendable {
 }
 
 extension ContentID {
-    public var transferHex: String { bytes.map { String(format: "%02x", $0) }.joined() }
+    public var transferHex: String { bytes.hex }
 
     public init?(transferHex: String?) {
         guard let transferHex, transferHex.utf8.count == 64,

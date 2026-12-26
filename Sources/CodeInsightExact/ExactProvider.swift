@@ -354,9 +354,7 @@ public struct ExactProfileKey: Hashable, Sendable {
     }
 
     private static func sha256<D: DataProtocol>(bytes: D) -> String {
-        SHA256.hash(data: Data(bytes))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        SHA256.hash(data: Data(bytes)).hex
     }
 }
 

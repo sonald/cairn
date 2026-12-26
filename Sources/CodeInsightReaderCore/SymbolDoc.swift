@@ -156,13 +156,13 @@ public func hoverIdentifierRange(
 ) -> ByteRange? {
     let bytes = document.bytes
     let position = Int(offset)
-    guard position < bytes.count, isIdentifierByte(bytes[position]) else {
+    guard position < bytes.count, bytes[position].isIdentifierByte else {
         return nil
     }
     var lower = position
-    while lower > 0, isIdentifierByte(bytes[lower - 1]) { lower -= 1 }
+    while lower > 0, bytes[lower - 1].isIdentifierByte { lower -= 1 }
     var upper = position + 1
-    while upper < bytes.count, isIdentifierByte(bytes[upper]) { upper += 1 }
+    while upper < bytes.count, bytes[upper].isIdentifierByte { upper += 1 }
     guard !(0x30...0x39).contains(bytes[lower]) else { return nil }
     let range = ByteRange(lowerBound: UInt32(lower), upperBound: UInt32(upper))
 
@@ -195,19 +195,12 @@ public func rustPathRoot(endingAt range: ByteRange, in document: ReaderDocument)
         var lower = start - 2
         while lower > 0, bytes[lower - 1] == 0x20 { lower -= 1 }
         let upper = lower
-        while lower > 0, isIdentifierByte(bytes[lower - 1]) { lower -= 1 }
+        while lower > 0, bytes[lower - 1].isIdentifierByte { lower -= 1 }
         guard lower < upper else { break }
         root = lower..<upper
         start = lower
     }
     return root.map { String(decoding: bytes[$0], as: UTF8.self) }
-}
-
-private func isIdentifierByte(_ byte: UInt8) -> Bool {
-    byte == 0x5F || byte >= 0x80
-        || (0x30...0x39).contains(byte)
-        || (0x41...0x5A).contains(byte)
-        || (0x61...0x7A).contains(byte)
 }
 
 private let intraDocReference = try! NSRegularExpression(

@@ -29,72 +29,47 @@ package enum ContentIndexDraftCodec {
         w.out.append(contentsOf: header)
         let index = draft.index
         w.contentID(index.key.contentID)
-        w.u8(index.key.languageMode.language.rawValue)
-        w.optString(index.key.languageMode.variant)
+        w.raw(index.key.languageMode.language)
+        w.optional(index.key.languageMode.variant) { $0.bytes($1.utf8) }
         w.uint(index.key.grammarVersion)
         w.uint(index.key.extractorVersion)
         w.flag(draft.containsErrorNodes)
-        w.strings(draft.names.values)
-        w.strings(draft.strings.values)
-
-        w.count(index.scopes.count)
-        for s in index.scopes {
-            w.uint(s.id.rawValue); w.opt(s.parent?.rawValue)
-            w.u8(s.kind.rawValue); w.range(s.range)
+        w.array(draft.names.values) { $0.bytes($1.utf8) }
+        w.array(draft.strings.values) { $0.bytes($1.utf8) }
+        w.array(index.scopes) { w, s in
+            w.id(s.id); w.opt(s.parent?.rawValue); w.raw(s.kind); w.range(s.range)
         }
-        w.count(index.bindings.count)
-        for b in index.bindings {
-            w.uint(b.scopeID.rawValue); w.uint(b.localNameID.rawValue)
-            w.u8(b.space.rawValue); w.u8(b.kind.rawValue); w.range(b.declarationRange)
-            if let hint = b.targetHint {
-                w.u8(hint.hintKind.rawValue + 1); w.uint(hint.nameID.rawValue)
-            } else {
-                w.u8(0)
-            }
+        w.array(index.bindings) { w, b in
+            w.id(b.scopeID); w.id(b.localNameID); w.raw(b.space); w.raw(b.kind); w.range(b.declarationRange)
+            w.optRaw(b.targetHint?.hintKind)
+            if let hint = b.targetHint { w.id(hint.nameID) }
             w.typeRef(b.typeRef)
         }
-        w.count(index.executableRegions.count)
-        for r in index.executableRegions {
-            w.uint(r.id.rawValue); w.u8(r.kind.rawValue); w.range(r.range)
-            w.uint(r.enclosingScopeID.rawValue); w.opt(r.associatedFacetIndex)
+        w.array(index.executableRegions) { w, r in
+            w.id(r.id); w.raw(r.kind); w.range(r.range); w.id(r.enclosingScopeID); w.opt(r.associatedFacetIndex)
         }
-        w.count(index.symbols.count)
-        for s in index.symbols {
-            w.uint(s.symbolGroupID.rawValue); w.u8(s.space.rawValue); w.u8(s.kind.rawValue)
-            w.uint(s.nameID.rawValue); w.range(s.range); w.range(s.nameRange)
-            w.opt(s.parentFacetIndex); w.optContentID(s.signatureFingerprint)
-            w.optContentID(s.bodyFingerprint); w.typeRef(s.typeRef)
-            w.u8(s.visibility.map { $0.rawValue + 1 } ?? 0)
+        w.array(index.symbols) { w, s in
+            w.id(s.symbolGroupID); w.raw(s.space); w.raw(s.kind)
+            w.id(s.nameID); w.range(s.range); w.range(s.nameRange)
+            w.opt(s.parentFacetIndex); w.optional(s.signatureFingerprint) { $0.contentID($1) }
+            w.optional(s.bodyFingerprint) { $0.contentID($1) }; w.typeRef(s.typeRef); w.optRaw(s.visibility)
         }
-        w.count(index.implRelations.count)
-        for r in index.implRelations {
+        w.array(index.implRelations) { w, r in
             w.uint(r.implFacetIndex); w.opt(r.traitNameID?.rawValue)
-            w.optRange(r.traitNameRange); w.uint(r.typeNameID.rawValue)
+            w.optional(r.traitNameRange) { $0.range($1) }; w.id(r.typeNameID)
         }
-        w.count(index.supertypes.count)
-        for r in index.supertypes {
-            w.uint(r.facetIndex); w.uint(r.nameID.rawValue); w.range(r.nameRange)
+        w.array(index.supertypes) { w, r in w.uint(r.facetIndex); w.id(r.nameID); w.range(r.nameRange) }
+        w.array(index.calls) { w, c in
+            w.id(c.regionID); w.id(c.nameID); w.range(c.range); w.range(c.nameRange); w.raw(c.syntacticKind)
+            w.optional(c.qualifierRange) { $0.range($1) }; w.optional(c.receiverRange) { $0.range($1) }
+            w.opt(c.argumentCount.map(UInt32.init))
         }
-        w.count(index.calls.count)
-        for c in index.calls {
-            w.uint(c.regionID.rawValue); w.uint(c.nameID.rawValue); w.range(c.range)
-            w.range(c.nameRange); w.u8(c.syntacticKind.rawValue); w.optRange(c.qualifierRange)
-            w.optRange(c.receiverRange); w.opt(c.argumentCount.map(UInt32.init))
+        w.array(index.imports) { w, i in
+            w.id(i.moduleSpecifier); w.opt(i.importedName?.rawValue); w.opt(i.localName?.rawValue)
+            w.raw(i.kind); w.raw(i.flags); w.id(i.scopeID); w.range(i.range)
         }
-        w.count(index.imports.count)
-        for i in index.imports {
-            w.uint(i.moduleSpecifier.rawValue); w.opt(i.importedName?.rawValue)
-            w.opt(i.localName?.rawValue); w.u8(i.kind.rawValue); w.u8(i.flags.rawValue)
-            w.uint(i.scopeID.rawValue); w.range(i.range)
-        }
-        w.count(index.exports.count)
-        for e in index.exports {
-            w.uint(e.exportedName.rawValue); w.opt(e.sourceBindingIndex); w.range(e.range)
-        }
-        w.count(index.regions.count)
-        for r in index.regions {
-            w.range(r.range); w.u8(r.kind.rawValue)
-        }
+        w.array(index.exports) { w, e in w.id(e.exportedName); w.opt(e.sourceBindingIndex); w.range(e.range) }
+        w.array(index.regions) { w, r in w.range(r.range); w.raw(r.kind) }
         return Data(sealed(w.out))
     }
 
@@ -110,7 +85,7 @@ package enum ContentIndexDraftCodec {
         expectedKey: ContentIndexKey
     ) throws -> ExtractionDraft {
         let invalid = DraftCodecError.invalidPayload
-        let (index, names, strings, containsErrorNodes) = try data.withUnsafeBytes { raw in
+        return try data.withUnsafeBytes { raw in
             guard raw.count >= header.count + digestCount,
                   raw.prefix(header.count).elementsEqual(header)
             else { throw invalid }
@@ -118,91 +93,64 @@ package enum ContentIndexDraftCodec {
             guard SHA256.hash(data: UnsafeRawBufferPointer(rebasing: raw[..<bodyEnd]))
                 .elementsEqual(raw[bodyEnd...])
             else { throw invalid }
-            var r = Reader(base: UnsafeRawBufferPointer(rebasing: raw[..<bodyEnd]))
-            r.position = header.count
+            var r = Reader(
+                base: UnsafeRawBufferPointer(rebasing: raw[..<bodyEnd]),
+                byteCount: UInt32(clamping: bytes.count), position: header.count
+            )
 
             let key = ContentIndexKey(
                 contentID: try r.contentID(),
-                languageMode: LanguageMode(language: try r.enumValue(), variant: try r.optString()),
+                languageMode: LanguageMode(
+                    language: try r.enumValue(), variant: try r.optional { try $0.string() }
+                ),
                 grammarVersion: try r.uint(),
                 extractorVersion: try r.uint()
             )
-            guard key == expectedKey,
-                  ContentID.sha256(of: bytes) == expectedKey.contentID
-            else { throw invalid }
+            guard key == expectedKey, ContentID.sha256(of: bytes) == expectedKey.contentID else { throw invalid }
             let containsErrorNodes = try r.flag()
-            let names = try r.strings()
-            let strings = try r.strings()
-
+            let names: Interner<NameID> = try r.interner(count: \.nameCount)
+            let strings: Interner<StringID> = try r.interner(count: \.stringCount)
             let scopes = try r.array {
-                ScopeRecord(
-                    id: ScopeID(rawValue: try $0.uint()),
-                    parent: try $0.opt().map(ScopeID.init(rawValue:)),
-                    kind: try $0.enumValue(),
-                    range: try $0.range()
-                )
+                ScopeRecord(id: try $0.id(), parent: try $0.optID(), kind: try $0.enumValue(), range: try $0.range())
             }
             let bindings = try r.array { r in
                 BindingRecord(
-                    scopeID: ScopeID(rawValue: try r.uint()),
-                    localNameID: NameID(rawValue: try r.uint()),
-                    space: try r.enumValue(),
-                    kind: try r.enumValue(),
-                    declarationRange: try r.range(),
-                    targetHint: try r.optEnum().map { (kind: UnresolvedSymbolHintKind) in
-                        UnresolvedSymbolRef(nameID: NameID(rawValue: try r.uint()), hintKind: kind)
-                    },
+                    scopeID: try r.id(), localNameID: try r.name(), space: try r.enumValue(),
+                    kind: try r.enumValue(), declarationRange: try r.range(),
+                    targetHint: try r.optEnum().map { UnresolvedSymbolRef(nameID: try r.name(), hintKind: $0) },
                     typeRef: try r.typeRef()
                 )
             }
             let executableRegions = try r.array {
                 ExecutableRegionRecord(
-                    id: ExecutableRegionID(rawValue: try $0.uint()),
-                    kind: try $0.enumValue(),
-                    range: try $0.range(),
-                    enclosingScopeID: ScopeID(rawValue: try $0.uint()),
-                    associatedFacetIndex: try $0.opt()
+                    id: try $0.id(), kind: try $0.enumValue(), range: try $0.range(),
+                    enclosingScopeID: try $0.id(), associatedFacetIndex: try $0.opt()
                 )
             }
             let symbols = try r.array { r in
                 DeclarationFacet(
-                    symbolGroupID: SymbolGroupID(rawValue: try r.uint()),
-                    space: try r.enumValue(),
-                    kind: try r.enumValue(),
-                    nameID: NameID(rawValue: try r.uint()),
-                    range: try r.range(),
-                    nameRange: try r.range(),
+                    symbolGroupID: try r.id(), space: try r.enumValue(), kind: try r.enumValue(),
+                    nameID: try r.name(), range: try r.range(), nameRange: try r.range(),
                     parentFacetIndex: try r.opt(),
-                    signatureFingerprint: try r.optContentID(),
-                    bodyFingerprint: try r.optContentID(),
-                    typeRef: try r.typeRef(),
-                    visibility: try r.optEnum()
+                    signatureFingerprint: try r.optional { try $0.contentID() },
+                    bodyFingerprint: try r.optional { try $0.contentID() },
+                    typeRef: try r.typeRef(), visibility: try r.optEnum()
                 )
             }
             let implRelations = try r.array {
                 ImplRelation(
-                    implFacetIndex: try $0.uint(),
-                    traitNameID: try $0.opt().map(NameID.init(rawValue:)),
-                    traitNameRange: try $0.optRange(),
-                    typeNameID: NameID(rawValue: try $0.uint())
+                    implFacetIndex: try $0.uint(), traitNameID: try $0.optName(),
+                    traitNameRange: try $0.optional { try $0.range() }, typeNameID: try $0.name()
                 )
             }
             let supertypes = try r.array {
-                SupertypeRelation(
-                    facetIndex: try $0.uint(),
-                    nameID: NameID(rawValue: try $0.uint()),
-                    nameRange: try $0.range()
-                )
+                SupertypeRelation(facetIndex: try $0.uint(), nameID: try $0.name(), nameRange: try $0.range())
             }
             let calls = try r.array { r in
                 UnresolvedCall(
-                    regionID: ExecutableRegionID(rawValue: try r.uint()),
-                    nameID: NameID(rawValue: try r.uint()),
-                    range: try r.range(),
-                    nameRange: try r.range(),
-                    syntacticKind: try r.enumValue(),
-                    qualifierRange: try r.optRange(),
-                    receiverRange: try r.optRange(),
+                    regionID: try r.id(), nameID: try r.name(), range: try r.range(), nameRange: try r.range(),
+                    syntacticKind: try r.enumValue(), qualifierRange: try r.optional { try $0.range() },
+                    receiverRange: try r.optional { try $0.range() },
                     argumentCount: try r.opt().map {
                         guard let value = UInt16(exactly: $0) else { throw invalid }
                         return value
@@ -211,160 +159,52 @@ package enum ContentIndexDraftCodec {
             }
             let imports = try r.array {
                 ImportBinding(
-                    moduleSpecifier: StringID(rawValue: try $0.uint()),
-                    importedName: try $0.opt().map(NameID.init(rawValue:)),
-                    localName: try $0.opt().map(NameID.init(rawValue:)),
-                    kind: try $0.enumValue(),
-                    flags: try $0.importFlags(),
-                    scopeID: ScopeID(rawValue: try $0.uint()),
-                    range: try $0.range()
+                    moduleSpecifier: try $0.string(), importedName: try $0.optName(), localName: try $0.optName(),
+                    kind: try $0.enumValue(), flags: try $0.importFlags(), scopeID: try $0.id(), range: try $0.range()
                 )
             }
             let exports = try r.array {
-                ExportRecord(
-                    exportedName: NameID(rawValue: try $0.uint()),
-                    sourceBindingIndex: try $0.opt(),
-                    range: try $0.range()
-                )
+                ExportRecord(exportedName: try $0.name(), sourceBindingIndex: try $0.opt(), range: try $0.range())
             }
-            let regions = try r.array {
-                ContentRegion(range: try $0.range(), kind: try $0.enumValue())
-            }
+            let regions = try r.array { ContentRegion(range: try $0.range(), kind: try $0.enumValue()) }
             guard r.position == r.base.count else { throw invalid }
             let index = ContentIndex(
-                key: key,
-                scopes: scopes,
-                bindings: bindings,
-                executableRegions: executableRegions,
-                symbols: symbols,
-                implRelations: implRelations,
-                supertypes: supertypes,
-                calls: calls,
-                imports: imports,
-                exports: exports,
-                lineTable: LineTable(bytes: bytes),
-                regions: regions
+                key: key, scopes: scopes, bindings: bindings, executableRegions: executableRegions,
+                symbols: symbols, implRelations: implRelations, supertypes: supertypes, calls: calls,
+                imports: imports, exports: exports, lineTable: LineTable(bytes: bytes), regions: regions
             )
-            return (index, names, strings, containsErrorNodes)
+            guard refersOnlyToItself(index) else { throw invalid }
+            return ExtractionDraft(
+                order: order, bytes: bytes, index: index, names: names, strings: strings,
+                containsErrorNodes: containsErrorNodes
+            )
         }
-        guard isValid(
-            index,
-            nameCount: names.count,
-            stringCount: strings.count,
-            byteCount: bytes.count
-        ) else { throw invalid }
-
-        return ExtractionDraft(
-            order: order,
-            bytes: bytes,
-            index: index,
-            names: try interner(names, as: NameID.self),
-            strings: try interner(strings, as: StringID.self),
-            containsErrorNodes: containsErrorNodes
-        )
     }
 
-    private static func interner<ID>(
-        _ values: [String],
-        as _: ID.Type
-    ) throws -> Interner<ID>
-    where ID: RawRepresentable & Hashable & Sendable, ID.RawValue == UInt32 {
-        let result = Interner<ID>()
-        for (offset, value) in values.enumerated() {
-            guard result.intern(value).rawValue == UInt32(exactly: offset) else {
-                throw DraftCodecError.invalidPayload
-            }
-        }
-        return result
-    }
-
-    private static func isValid(
-        _ index: ContentIndex,
-        nameCount: Int,
-        stringCount: Int,
-        byteCount: Int
-    ) -> Bool {
+    /// Whether every scope, region and record that a record of `index` points
+    /// at is there, once; the reader has checked names and byte ranges.
+    private static func refersOnlyToItself(_ index: ContentIndex) -> Bool {
         let scopes = Set(index.scopes.map(\.id))
         let regions = Set(index.executableRegions.map(\.id))
-
-        var previousEnd: UInt32 = 0
-        for region in index.regions {
-            guard region.range.lowerBound >= previousEnd,
-                  region.range.lowerBound < region.range.upperBound,
-                  valid(region.range, byteCount: byteCount) else { return false }
-            previousEnd = region.range.upperBound
-        }
-
-        guard index.scopes.allSatisfy({
-            valid($0.range, byteCount: byteCount)
-                && $0.parent.map(scopes.contains) != false
-        }), index.bindings.allSatisfy({
-            scopes.contains($0.scopeID)
-                && valid($0.localNameID, count: nameCount)
-                && valid($0.declarationRange, byteCount: byteCount)
-                && $0.targetHint.map { valid($0.nameID, count: nameCount) } != false
-                && $0.typeRef.map { typeRef in
-                    typeRef.ranges.allSatisfy { valid($0, byteCount: byteCount) }
-                } != false
-        }), index.executableRegions.allSatisfy({
-            valid($0.range, byteCount: byteCount)
-                && scopes.contains($0.enclosingScopeID)
-                && valid($0.associatedFacetIndex, count: index.symbols.count)
-        }), index.symbols.allSatisfy({
-            valid($0.nameID, count: nameCount)
-                && valid($0.range, byteCount: byteCount)
-                && valid($0.nameRange, byteCount: byteCount)
-                && valid($0.parentFacetIndex, count: index.symbols.count)
-                && $0.typeRef.map { typeRef in
-                    typeRef.ranges.allSatisfy { valid($0, byteCount: byteCount) }
-                } != false
-        }), index.implRelations.allSatisfy({
-            valid($0.implFacetIndex, count: index.symbols.count)
-                && $0.traitNameID.map { valid($0, count: nameCount) } != false
-                && $0.traitNameRange.map { valid($0, byteCount: byteCount) } != false
-                && valid($0.typeNameID, count: nameCount)
-        }), index.supertypes.allSatisfy({
-            valid($0.facetIndex, count: index.symbols.count)
-                && valid($0.nameID, count: nameCount)
-                && valid($0.nameRange, byteCount: byteCount)
-        }), index.calls.allSatisfy({
-            regions.contains($0.regionID)
-                && valid($0.nameID, count: nameCount)
-                && valid($0.range, byteCount: byteCount)
-                && valid($0.nameRange, byteCount: byteCount)
-                && $0.range.lowerBound <= $0.nameRange.lowerBound
-                && $0.nameRange.upperBound <= $0.range.upperBound
-                && $0.qualifierRange.map { valid($0, byteCount: byteCount) } != false
-                && $0.receiverRange.map { valid($0, byteCount: byteCount) } != false
-        }), index.imports.allSatisfy({
-            valid($0.moduleSpecifier, count: stringCount)
-                && $0.importedName.map { valid($0, count: nameCount) } != false
-                && $0.localName.map { valid($0, count: nameCount) } != false
-                && scopes.contains($0.scopeID)
-                && valid($0.range, byteCount: byteCount)
-        }), index.exports.allSatisfy({
-            valid($0.exportedName, count: nameCount)
-                && valid($0.sourceBindingIndex, count: index.imports.count)
-                && valid($0.range, byteCount: byteCount)
-        }) else { return false }
+        func isFacet(_ facet: UInt32?) -> Bool { facet.map { Int($0) < index.symbols.count } != false }
         return scopes.count == index.scopes.count
             && regions.count == index.executableRegions.count
-    }
-
-    private static func valid(_ id: NameID, count: Int) -> Bool {
-        Int(id.rawValue) < count
-    }
-
-    private static func valid(_ id: StringID, count: Int) -> Bool {
-        Int(id.rawValue) < count
-    }
-
-    private static func valid(_ index: UInt32?, count: Int) -> Bool {
-        index.map { Int($0) < count } != false
-    }
-
-    private static func valid(_ range: ByteRange, byteCount: Int) -> Bool {
-        Int(range.upperBound) <= byteCount
+            && index.regions.allSatisfy { $0.range.length > 0 }
+            && zip(index.regions, index.regions.dropFirst()).allSatisfy { $0.range.upperBound <= $1.range.lowerBound }
+            && index.scopes.allSatisfy { $0.parent.map(scopes.contains) != false }
+            && index.bindings.allSatisfy { scopes.contains($0.scopeID) }
+            && index.executableRegions.allSatisfy {
+                scopes.contains($0.enclosingScopeID) && isFacet($0.associatedFacetIndex)
+            }
+            && index.symbols.allSatisfy { isFacet($0.parentFacetIndex) }
+            && index.implRelations.allSatisfy { isFacet($0.implFacetIndex) }
+            && index.supertypes.allSatisfy { isFacet($0.facetIndex) }
+            && index.calls.allSatisfy {
+                regions.contains($0.regionID) && $0.range.lowerBound <= $0.nameRange.lowerBound
+                    && $0.nameRange.upperBound <= $0.range.upperBound
+            }
+            && index.imports.allSatisfy { scopes.contains($0.scopeID) }
+            && index.exports.allSatisfy { $0.sourceBindingIndex.map { Int($0) < index.imports.count } != false }
     }
 
     private struct Writer {
@@ -385,33 +225,32 @@ package enum ContentIndexDraftCodec {
 
         mutating func uint(_ value: UInt32) { varint(UInt64(value)) }
 
-        mutating func count(_ value: Int) { varint(UInt64(value)) }
+        mutating func id(_ value: some RawRepresentable<UInt32>) { uint(value.rawValue) }
+
+        mutating func raw(_ value: some RawRepresentable<UInt8>) { u8(value.rawValue) }
+
+        mutating func optRaw(_ value: (some RawRepresentable<UInt8>)?) { u8(value.map { $0.rawValue + 1 } ?? 0) }
 
         mutating func opt(_ value: UInt32?) { varint(value.map { UInt64($0) + 1 } ?? 0) }
+
+        mutating func optional<T>(_ value: T?, _ write: (inout Writer, T) -> Void) {
+            flag(value != nil)
+            if let value { write(&self, value) }
+        }
+
+        mutating func array<T>(_ values: [T], _ write: (inout Writer, T) -> Void) {
+            varint(UInt64(values.count))
+            for value in values { write(&self, value) }
+        }
 
         mutating func range(_ range: ByteRange) {
             uint(range.lowerBound)
             uint(range.upperBound - range.lowerBound)
         }
 
-        mutating func optRange(_ range: ByteRange?) {
-            flag(range != nil)
-            if let range { self.range(range) }
-        }
-
         mutating func bytes(_ value: some Collection<UInt8>) {
-            count(value.count)
+            varint(UInt64(value.count))
             out.append(contentsOf: value)
-        }
-
-        mutating func optString(_ value: String?) {
-            flag(value != nil)
-            if let value { bytes(value.utf8) }
-        }
-
-        mutating func strings(_ values: [String]) {
-            count(values.count)
-            for value in values { bytes(value.utf8) }
         }
 
         mutating func contentID(_ id: ContentID) {
@@ -419,28 +258,30 @@ package enum ContentIndexDraftCodec {
             bytes(id.bytes)
         }
 
-        mutating func optContentID(_ id: ContentID?) {
-            flag(id != nil)
-            if let id { contentID(id) }
-        }
-
         mutating func typeRef(_ ref: TypeRef?) {
-            switch ref {
-            case nil: u8(0)
-            case let .named(r)?: u8(1); range(r)
-            case let .primitive(r)?: u8(2); range(r)
-            case let .selfType(r)?: u8(3); range(r)
-            case let .constructed(r)?: u8(4); range(r)
-            case let .genericBound(p, b)?: u8(5); range(p); range(b)
-            case let .genericUnbounded(p)?: u8(6); range(p)
-            case let .union(members)?: u8(7); count(members.count); members.forEach { range($0) }
+            let tag: UInt8 = switch ref {
+            case nil: 0
+            case .named: 1
+            case .primitive: 2
+            case .selfType: 3
+            case .constructed: 4
+            case .genericBound: 5
+            case .genericUnbounded: 6
+            case .union: 7
             }
+            u8(tag)
+            if case let .union(members) = ref { varint(UInt64(members.count)) }
+            ref?.ranges.forEach { range($0) }
         }
     }
 
     private struct Reader {
         let base: UnsafeRawBufferPointer
-        var position = 0
+        /// What ranges and IDs may refer to.
+        let byteCount: UInt32
+        var nameCount = 0
+        var stringCount = 0
+        var position: Int
 
         private var invalid: DraftCodecError { .invalidPayload }
 
@@ -482,6 +323,32 @@ package enum ContentIndexDraftCodec {
             return result
         }
 
+        mutating func id<ID: RawRepresentable<UInt32>>() throws -> ID {
+            guard let id = ID(rawValue: try uint()) else { throw invalid }
+            return id
+        }
+
+        mutating func optID<ID: RawRepresentable<UInt32>>() throws -> ID? {
+            try opt().flatMap(ID.init(rawValue:))
+        }
+
+        mutating func name() throws -> NameID {
+            try checked(id(), below: nameCount)
+        }
+
+        mutating func optName() throws -> NameID? {
+            try optID().map { try checked($0, below: nameCount) }
+        }
+
+        mutating func string() throws -> StringID {
+            try checked(id(), below: stringCount)
+        }
+
+        private func checked<ID: RawRepresentable<UInt32>>(_ id: ID, below count: Int) throws -> ID {
+            guard Int(id.rawValue) < count else { throw invalid }
+            return id
+        }
+
         /// Every element takes at least one byte, so a count larger than
         /// what is left is corrupt and must not size an allocation.
         mutating func count() throws -> Int {
@@ -520,15 +387,15 @@ package enum ContentIndexDraftCodec {
             return flags
         }
 
+        mutating func optional<T>(_ read: (inout Reader) throws -> T) throws -> T? {
+            try flag() ? try read(&self) : nil
+        }
+
         mutating func range() throws -> ByteRange {
             let lower = try uint()
             let (upper, overflow) = lower.addingReportingOverflow(try uint())
-            guard !overflow else { throw invalid }
+            guard !overflow, upper <= byteCount else { throw invalid }
             return ByteRange(lowerBound: lower, upperBound: upper)
-        }
-
-        mutating func optRange() throws -> ByteRange? {
-            try flag() ? try range() : nil
         }
 
         mutating func rawBytes() throws -> UnsafeRawBufferPointer {
@@ -547,20 +414,20 @@ package enum ContentIndexDraftCodec {
             return value
         }
 
-        mutating func optString() throws -> String? {
-            try flag() ? try string() : nil
-        }
-
-        mutating func strings() throws -> [String] {
-            try array { try $0.string() }
+        /// A table of distinct strings; `count` receives its size.
+        mutating func interner<ID>(count: WritableKeyPath<Reader, Int>) throws -> Interner<ID>
+        where ID: RawRepresentable & Hashable & Sendable, ID.RawValue == UInt32 {
+            let values: [String] = try array { try $0.string() }
+            let result = Interner<ID>()
+            for (offset, value) in values.enumerated() {
+                guard result.intern(value).rawValue == UInt32(exactly: offset) else { throw invalid }
+            }
+            self[keyPath: count] = values.count
+            return result
         }
 
         mutating func contentID() throws -> ContentID {
             ContentID(algorithm: try u8(), bytes: Array(try rawBytes()))
-        }
-
-        mutating func optContentID() throws -> ContentID? {
-            try flag() ? try contentID() : nil
         }
 
         mutating func typeRef() throws -> TypeRef? {

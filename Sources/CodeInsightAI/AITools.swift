@@ -1451,7 +1451,6 @@ enum AITools {
         let count = lineCount(bytes, table)
         guard count > 0 else { throw AIToolError("the file is empty") }
         let needle = Array(name.utf8)
-        func isWord(_ byte: UInt8) -> Bool { byte == 0x5F || (byte >= 0x30 && byte <= 0x39) || (byte | 0x20 >= 0x61 && byte | 0x20 <= 0x7A) || byte >= 0x80 }
         func find(on line: Int) -> UInt32? {
             guard line >= 1, line <= count else { return nil }
             let lower = Int(table.lineStarts[line - 1])
@@ -1459,8 +1458,8 @@ enum AITools {
             var at = lower
             while at + needle.count <= upper {
                 if bytes[at..<(at + needle.count)].elementsEqual(needle),
-                   at == lower || !isWord(bytes[at - 1]),
-                   at + needle.count == upper || !isWord(bytes[at + needle.count]) {
+                   at == lower || !bytes[at - 1].isIdentifierByte,
+                   at + needle.count == upper || !bytes[at + needle.count].isIdentifierByte {
                     return UInt32(at)
                 }
                 at += 1

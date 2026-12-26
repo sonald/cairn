@@ -1396,9 +1396,7 @@ private struct SnapshotFileJSON: Codable {
 
     init(_ file: (path: String, contentID: ContentID, fileMode: FileMode)) {
         path = file.path
-        contentID = file.contentID.bytes
-            .map { String(format: "%02x", $0) }
-            .joined()
+        contentID = file.contentID.bytes.hex
             .prefix(12)
             .description
         fileMode = switch file.fileMode {

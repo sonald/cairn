@@ -104,9 +104,7 @@ package func makeInspectorDisplay(
     } else {
         environment ?? ""
     }
-    let contentPrefix = contentID.bytes.prefix(8).map {
-        String(format: "%02x", $0)
-    }.joined()
+    let contentPrefix = contentID.bytes.prefix(8).hex
     let captured = ISO8601DateFormatter().string(from: capturedAt)
     let correction = correctedTitles.isEmpty ? "" :
         localizedFormat("model.inspector.replaced", language: language, correctedTitles.joined(separator: ", "))

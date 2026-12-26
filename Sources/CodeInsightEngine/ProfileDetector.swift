@@ -4,44 +4,13 @@ import Foundation
 
 enum ProfileDetector {
     static func detect(
-        root: URL,
-        projectRoot: PathID
-    ) -> AnalysisProfile {
-        detect(
-            projectURL: root,
-            language: .rust,
-            projectRoot: projectRoot
-        )
-    }
-
-    static func detect(
         projectURL: URL,
         language: LanguageID,
         projectRoot: PathID
     ) -> AnalysisProfile {
         let root = projectURL.standardizedFileURL
-        return detect(
-            projectRootName: root.lastPathComponent,
-            projectRoot: projectRoot,
-            language: language
-        ) { path in
-            try? [UInt8](Data(
-                contentsOf: root.appendingPathComponent(path),
-                options: .mappedIfSafe
-            ))
-        }
-    }
-
-    static func detect(
-        snapshot: any Snapshot,
-        projectRoot: PathID
-    ) -> AnalysisProfile {
-        detect(
-            projectRootName: snapshot.projectRootName,
-            projectRoot: projectRoot,
-            language: .rust
-        ) { path in
-            try? snapshot.readBytes(path: path)
+        return detect(root.lastPathComponent, projectRoot, language) { path in
+            try? [UInt8](Data(contentsOf: root.appendingPathComponent(path), options: .mappedIfSafe))
         }
     }
 
@@ -50,13 +19,7 @@ enum ProfileDetector {
         language: LanguageID,
         projectRoot: PathID
     ) -> AnalysisProfile {
-        detect(
-            projectRootName: snapshot.projectRootName,
-            projectRoot: projectRoot,
-            language: language
-        ) { path in
-            try? snapshot.readBytes(path: path)
-        }
+        detect(snapshot.projectRootName, projectRoot, language) { try? snapshot.readBytes(path: $0) }
     }
 
     /// One profile per analysis unit of `language`, in unit-root order.
@@ -69,13 +32,10 @@ enum ProfileDetector {
     ) throws -> [AnalysisProfile] {
         func profile(at selectedRoot: String) -> AnalysisProfile {
             detect(
-                projectRootName: selectedRoot == "." ? snapshot.projectRootName :
-                    URL(fileURLWithPath: selectedRoot).lastPathComponent,
-                projectRoot: internPath(selectedRoot),
-                language: language,
-                selectedRoot: selectedRoot
+                selectedRoot == "." ? snapshot.projectRootName : URL(fileURLWithPath: selectedRoot).lastPathComponent,
+                internPath(selectedRoot), language
             ) { path in
-                try? snapshot.readBytes(path: path)
+                try? snapshot.readBytes(path: selectedRoot == "." ? path : "\(selectedRoot)/\(path)")
             }
         }
         let profiles = try unitRoots(
@@ -108,18 +68,14 @@ enum ProfileDetector {
         if sources.isEmpty {
             return ["."]
         }
-        let markers = configurationPaths.filter { isMarker($0, language: language) }
-        let markerRoots = markers.map(parentDirectory)
-        if markerRoots.isEmpty {
-            return ["."]
+        let markerRoots = configurationPaths.filter { isMarker($0, language: language) }.map { path in
+            let parts = path.split(separator: "/").dropLast()
+            return parts.isEmpty ? "." : parts.joined(separator: "/")
         }
         let covering = markerRoots.filter { root in
             sources.allSatisfy { isWithin(root: root, path: $0) }
         }
-        if let shallowest = covering.min(by: {
-            ($0.isEmpty ? 0 : $0.split(separator: "/").count)
-                < ($1.isEmpty ? 0 : $1.split(separator: "/").count)
-        }) {
+        if let shallowest = covering.min(by: { $0.split(separator: "/").count < $1.split(separator: "/").count }) {
             return [shallowest]
         }
         // ponytail: no cap on the unit count; merge into `.` or page the
@@ -140,7 +96,9 @@ enum ProfileDetector {
                           $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
                       })
             else {
-                throw invalidUnitRoot(path)
+                throw CocoaError(.fileReadInvalidFileName, userInfo: [
+                    NSLocalizedFailureReasonErrorKey: "invalid relative path for project unit root: \(path)",
+                ])
             }
         }
     }
@@ -149,248 +107,84 @@ enum ProfileDetector {
         _ path: String,
         language: LanguageID
     ) -> Bool {
-        switch language {
-        case .rust:
-            return URL(fileURLWithPath: path).lastPathComponent == "Cargo.toml"
-        case .python:
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            return name == "pyrightconfig.json" || name == "pyproject.toml"
-        case .typescript:
-            return URL(fileURLWithPath: path).lastPathComponent == "tsconfig.json"
-        case .go:
-            let name = URL(fileURLWithPath: path).lastPathComponent
-            return name == "go.mod" || name == "go.work"
-        case .javascript, .swift:
-            return false
+        let name = path.split(separator: "/").last ?? ""
+        return switch language {
+        case .rust: name == "Cargo.toml"
+        case .python: name == "pyrightconfig.json" || name == "pyproject.toml"
+        case .typescript: name == "tsconfig.json"
+        case .go: name == "go.mod" || name == "go.work"
+        case .javascript, .swift: false
         }
     }
 
-    private static func parentDirectory(_ path: String) -> String {
-        let parts = path.split(separator: "/").dropLast()
-        return parts.isEmpty ? "." : parts.joined(separator: "/")
-    }
-
-    private static func invalidUnitRoot(_ path: String) -> CocoaError {
-        CocoaError(.fileReadInvalidFileName, userInfo: [
-            NSLocalizedFailureReasonErrorKey:
-                "invalid relative path for project unit root: \(path)",
-        ])
-    }
-
+    /// The profile of the unit whose files `readBytes` reads by paths below
+    /// its root.
     private static func detect(
-        projectRootName: String,
-        projectRoot: PathID,
-        language: LanguageID,
-        selectedRoot: String = ".",
-        readBytes: @escaping (String) -> [UInt8]?
+        _ rootName: String,
+        _ projectRoot: PathID,
+        _ language: LanguageID,
+        readBytes: (String) -> [UInt8]?
     ) -> AnalysisProfile {
-        let reader: (String) -> [UInt8]? = { path in
-            readBytes(selectedRoot == "." ? path : "\(selectedRoot)/\(path)")
-        }
+        let name: String
+        let fingerprints: (config: String, environment: String)
         switch language {
         case .rust:
-            return rustProfile(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                reader: reader
-            )
+            return rustProfile(rootName, projectRoot, readBytes)
+                ?? AnalysisProfile(language: .rust, projectRoot: projectRoot, projectUnitName: rootName)
         case .python:
-            return pythonProfile(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                reader: reader
-            )
+            name = rootName
+            fingerprints = pythonConfigIdentity(readBytes: readBytes)
         case .typescript:
-            return typescriptProfile(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                reader: reader
-            )
+            name = readBytes("tsconfig.json") == nil ? rootName : "tsconfig.json"
+            fingerprints = typescriptConfigIdentity(readBytes: readBytes)
         case .go:
-            return goProfile(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                reader: reader
-            )
+            // A workspace unit is named `go.work`, a module unit by its
+            // module path, anything else by its directory.
+            name = readBytes("go.work") != nil ? "go.work"
+                : readBytes("go.mod").flatMap(ModuleMap.goModulePath(inGoMod:)) ?? rootName
+            fingerprints = goConfigIdentity(readBytes: readBytes)
         case .javascript, .swift:
-            return fallback(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                language: language
-            )
+            name = rootName
+            fingerprints = ("", "")
         }
-    }
-
-    private static func typescriptProfile(
-        projectRootName: String,
-        projectRoot: PathID,
-        reader: @escaping (String) -> [UInt8]?
-    ) -> AnalysisProfile {
-        let fingerprints = typescriptConfigIdentity(readBytes: reader)
         return AnalysisProfile(
-            language: .typescript,
-            projectRoot: projectRoot,
-            projectUnitName: reader("tsconfig.json") == nil
-                ? projectRootName
-                : "tsconfig.json",
-            configFingerprint: fingerprints.config,
-            environmentFingerprint: fingerprints.environment,
-            featureSelection: .defaultFeatures,
-            featureNames: [],
-            edition: nil,
-            trustMode: .safe
+            language: language, projectRoot: projectRoot, projectUnitName: name,
+            configFingerprint: fingerprints.config, environmentFingerprint: fingerprints.environment
         )
     }
 
-    /// A workspace unit is named `go.work`, a module unit by its module
-    /// path, anything else by its directory.
-    private static func goProfile(
-        projectRootName: String,
-        projectRoot: PathID,
-        reader: @escaping (String) -> [UInt8]?
-    ) -> AnalysisProfile {
-        let fingerprints = goConfigIdentity(readBytes: reader)
-        let unitName = reader("go.work") != nil
-            ? "go.work"
-            : reader("go.mod").flatMap(ModuleMap.goModulePath(inGoMod:)) ?? projectRootName
-        return AnalysisProfile(
-            language: .go,
-            projectRoot: projectRoot,
-            projectUnitName: unitName,
-            configFingerprint: fingerprints.config,
-            environmentFingerprint: fingerprints.environment,
-            featureSelection: .defaultFeatures,
-            featureNames: [],
-            edition: nil,
-            trustMode: .safe
-        )
-    }
-
-    private static func pythonProfile(
-        projectRootName: String,
-        projectRoot: PathID,
-        reader: @escaping (String) -> [UInt8]?
-    ) -> AnalysisProfile {
-        let fingerprints = pythonConfigIdentity(readBytes: reader)
-        return AnalysisProfile(
-            language: .python,
-            projectRoot: projectRoot,
-            projectUnitName: projectRootName,
-            configFingerprint: fingerprints.config,
-            environmentFingerprint: fingerprints.environment,
-            featureSelection: .defaultFeatures,
-            featureNames: [],
-            edition: nil,
-            trustMode: .safe
-        )
-    }
-
+    /// nil when the manifests do not describe a package or workspace.
     private static func rustProfile(
-        projectRootName: String,
-        projectRoot: PathID,
-        reader: @escaping (String) -> [UInt8]?
-    ) -> AnalysisProfile {
-        guard let rootBytes = reader("Cargo.toml"),
-              let rootManifest = CargoManifestSubset(bytes: rootBytes)
-        else {
-            return fallback(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                language: .rust
-            )
-        }
-
-        var features = Set(rootManifest.featureNames)
-        var fingerprintBytes = rootBytes
-        var selectedEdition = rootManifest.packageName == nil
-            ? nil
-            : rootManifest.resolvedEdition(
-                workspaceEdition: rootManifest.workspacePackageEdition
-            )
-        let selectedMemberPath = rootManifest.packageName == nil
-            ? rootManifest.workspaceMembers.first.flatMap(normalizedMemberPath)
-            : nil
-        if let lockBytes = reader("Cargo.lock") {
-            fingerprintBytes += lockBytes
-        }
-
-        for member in rootManifest.workspaceMembers.sorted() {
-            guard let member = normalizedMemberPath(member) else {
-                return fallback(
-                    projectRootName: projectRootName,
-                    projectRoot: projectRoot,
-                    language: .rust
-                )
-            }
-            let path = member.isEmpty ? "Cargo.toml" : "\(member)/Cargo.toml"
-            guard let bytes = reader(path),
+        _ rootName: String, _ projectRoot: PathID, _ readBytes: (String) -> [UInt8]?
+    ) -> AnalysisProfile? {
+        guard let rootBytes = readBytes("Cargo.toml"),
+              let root = CargoManifestSubset(bytes: rootBytes),
+              root.packageName != nil || root.hasWorkspace
+        else { return nil }
+        var features = root.featureNames
+        var fingerprintBytes = rootBytes + (readBytes("Cargo.lock") ?? [])
+        // The edition is the root package's, else the first member's.
+        var editionSource: CargoManifestSubset? = root.packageName == nil ? nil : root
+        let firstMember = root.packageName == nil ? root.workspaceMembers.first.flatMap(normalizedMemberPath) : nil
+        for member in root.workspaceMembers.sorted() {
+            guard let member = normalizedMemberPath(member),
+                  let bytes = readBytes(member.isEmpty ? "Cargo.toml" : "\(member)/Cargo.toml"),
                   let manifest = CargoManifestSubset(bytes: bytes),
                   manifest.packageName != nil
-            else {
-                return fallback(
-                    projectRootName: projectRootName,
-                    projectRoot: projectRoot,
-                    language: .rust
-                )
-            }
+            else { return nil }
             fingerprintBytes += bytes
             features.formUnion(manifest.featureNames)
-            if member == selectedMemberPath {
-                selectedEdition = manifest.resolvedEdition(
-                    workspaceEdition: rootManifest.workspacePackageEdition
-                )
-            }
-        }
-
-        guard rootManifest.packageName != nil || rootManifest.hasWorkspace else {
-            return fallback(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                language: .rust
-            )
-        }
-        let unitName: String
-        if rootManifest.hasWorkspace {
-            unitName = projectRootName
-        } else if let packageName = rootManifest.packageName {
-            unitName = packageName
-        } else {
-            return fallback(
-                projectRootName: projectRootName,
-                projectRoot: projectRoot,
-                language: .rust
-            )
+            if member == firstMember { editionSource = manifest }
         }
         return AnalysisProfile(
             language: .rust,
             projectRoot: projectRoot,
-            projectUnitName: unitName,
-            configFingerprint: ContentID.sha256(of: fingerprintBytes).bytes
-                .map { String(format: "%02x", $0) }
-                .joined(),
-            environmentFingerprint: "",
-            featureSelection: .defaultFeatures,
+            projectUnitName: root.hasWorkspace ? rootName : root.packageName ?? rootName,
+            configFingerprint: ContentID.sha256(of: fingerprintBytes).bytes.hex,
             featureNames: Array(features),
-            edition: selectedEdition,
-            trustMode: .safe
-        )
-    }
-
-    private static func fallback(
-        projectRootName: String,
-        projectRoot: PathID,
-        language: LanguageID
-    ) -> AnalysisProfile {
-        AnalysisProfile(
-            language: language,
-            projectRoot: projectRoot,
-            projectUnitName: projectRootName,
-            configFingerprint: "",
-            environmentFingerprint: "",
-            featureSelection: .defaultFeatures,
-            featureNames: [],
-            edition: nil,
-            trustMode: .safe
+            edition: editionSource.flatMap {
+                $0.editionInheritsWorkspace ? root.workspacePackageEdition : $0.edition
+            }
         )
     }
 
@@ -399,108 +193,66 @@ enum ProfileDetector {
               !path.contains("*"),
               !path.contains("?")
         else { return nil }
-        var components: [Substring] = []
-        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
-            if component == "." { continue }
-            guard component != ".." else { return nil }
-            components.append(component)
-        }
-        return components.joined(separator: "/")
+        let components = path.split(separator: "/").filter { $0 != "." }
+        return components.contains("..") ? nil : components.joined(separator: "/")
     }
-
 }
 
 private struct CargoManifestSubset {
-    let packageName: String?
-    let workspaceMembers: [String]
-    let featureNames: [String]
-    let edition: String?
-    let editionInheritsWorkspace: Bool
-    let workspacePackageEdition: String?
-    let hasWorkspace: Bool
+    private(set) var packageName: String?
+    private(set) var workspaceMembers: [String] = []
+    private(set) var featureNames: Set<String> = []
+    private(set) var edition: String?
+    private(set) var editionInheritsWorkspace = false
+    private(set) var workspacePackageEdition: String?
+    private(set) var hasWorkspace = false
 
     init?(bytes: [UInt8]) {
-        guard let source = String(bytes: bytes, encoding: .utf8) else {
-            return nil
-        }
-        let lines = source.split(
-            separator: "\n",
-            omittingEmptySubsequences: false
-        ).map(String.init)
+        guard let source = String(bytes: bytes, encoding: .utf8) else { return nil }
+        var lines = source.split(separator: "\n", omittingEmptySubsequences: false).map(Self.withoutComment)[...]
         var section = ""
-        var packageName: String?
-        var workspaceMembers: [String]?
-        var featureNames: Set<String> = []
-        var edition: String?
-        var editionInheritsWorkspace = false
-        var workspacePackageEdition: String?
         var hasPackage = false
-        var hasWorkspace = false
         var seenKeys: Set<String> = []
-        var lineIndex = 0
 
-        while lineIndex < lines.count {
-            let line = Self.withoutComment(lines[lineIndex])
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            lineIndex += 1
-            guard !line.isEmpty else { continue }
-
+        while let line = lines.popFirst()?.trimmingCharacters(in: .whitespacesAndNewlines) {
             if line.hasPrefix("[") {
-                guard let parsed = Self.sectionName(line) else { return nil }
-                section = parsed
+                let brackets = line.hasPrefix("[[") ? 2 : 1
+                guard line.hasSuffix(brackets == 2 ? "]]" : "]"), line.count > brackets * 2 else { return nil }
+                section = line.dropFirst(brackets).dropLast(brackets).trimmingCharacters(in: .whitespaces)
                 hasPackage = hasPackage || section == "package"
                 hasWorkspace = hasWorkspace || section == "workspace"
                 continue
             }
-            guard let equals = Self.unquotedEquals(in: line) else {
-                continue
+            guard let equals = Self.unquoted(line).characters.first(where: { line[$0] == "=" }) else { continue }
+            let rawKey = line[..<equals].trimmingCharacters(in: .whitespaces)
+            var rawValue = line[line.index(after: equals)...].trimmingCharacters(in: .whitespaces)
+            /// Whether `key` is new and its value a string.
+            func string(_ key: String, _ field: WritableKeyPath<Self, String?>) -> Bool {
+                self[keyPath: field] = Self.string(rawValue)
+                return seenKeys.insert(key).inserted && self[keyPath: field] != nil
             }
-            let rawKey = String(line[..<equals])
-                .trimmingCharacters(in: .whitespaces)
-            var rawValue = String(line[line.index(after: equals)...])
-                .trimmingCharacters(in: .whitespaces)
+            func readArray() -> Bool {
+                while !Self.arrayIsComplete(rawValue), let next = lines.popFirst() { rawValue += "\n" + next }
+                return Self.arrayIsComplete(rawValue)
+            }
 
             switch (section, rawKey) {
             case ("package", "name"):
-                guard seenKeys.insert("package.name").inserted,
-                      let value = Self.string(rawValue)
-                else { return nil }
-                packageName = value
+                guard string("package.name", \.packageName) else { return nil }
             case ("package", "edition"):
-                guard seenKeys.insert("package.edition").inserted,
-                      let value = Self.string(rawValue)
-                else { return nil }
-                edition = value
+                guard string("package.edition", \.edition) else { return nil }
             case ("package", "edition.workspace"):
-                guard seenKeys.insert("package.edition").inserted,
-                      rawValue == "true"
-                else { return nil }
+                guard seenKeys.insert("package.edition").inserted, rawValue == "true" else { return nil }
                 editionInheritsWorkspace = true
             case ("workspace.package", "edition"):
-                guard seenKeys.insert("workspace.package.edition").inserted,
-                      let value = Self.string(rawValue)
-                else { return nil }
-                workspacePackageEdition = value
+                guard string("workspace.package.edition", \.workspacePackageEdition) else { return nil }
             case ("workspace", "members"):
-                guard seenKeys.insert("workspace.members").inserted
-                else { return nil }
-                while !Self.arrayIsComplete(rawValue), lineIndex < lines.count {
-                    rawValue += "\n" + Self.withoutComment(lines[lineIndex])
-                    lineIndex += 1
-                }
-                guard Self.arrayIsComplete(rawValue),
+                guard seenKeys.insert("workspace.members").inserted, readArray(),
                       let members = Self.stringArray(rawValue)
                 else { return nil }
                 workspaceMembers = members
             case ("features", _):
-                while !Self.arrayIsComplete(rawValue), lineIndex < lines.count {
-                    rawValue += "\n" + Self.withoutComment(lines[lineIndex])
-                    lineIndex += 1
-                }
-                guard let name = Self.key(rawKey),
-                      !name.isEmpty,
-                      rawValue.hasPrefix("["),
-                      Self.arrayIsComplete(rawValue),
+                guard readArray(), rawValue.hasPrefix("["), let name = Self.key(rawKey), !name.isEmpty,
                       seenKeys.insert("features.\(name)").inserted
                 else { return nil }
                 featureNames.insert(name)
@@ -508,191 +260,81 @@ private struct CargoManifestSubset {
                 continue
             }
         }
-
-        guard !hasPackage || packageName != nil || hasWorkspace else {
-            return nil
-        }
-        self.packageName = packageName
-        self.workspaceMembers = workspaceMembers ?? []
-        self.featureNames = featureNames.sorted()
-        self.edition = edition
-        self.editionInheritsWorkspace = editionInheritsWorkspace
-        self.workspacePackageEdition = workspacePackageEdition
-        self.hasWorkspace = hasWorkspace
+        guard !hasPackage || packageName != nil || hasWorkspace else { return nil }
     }
 
-    func resolvedEdition(workspaceEdition: String?) -> String? {
-        editionInheritsWorkspace ? workspaceEdition : edition
-    }
-
-    private static func sectionName(_ line: String) -> String? {
-        if line.hasPrefix("[[") {
-            guard line.hasSuffix("]]"), line.count > 4 else { return nil }
-            return String(line.dropFirst(2).dropLast(2))
-                .trimmingCharacters(in: .whitespaces)
-        }
-        guard line.hasSuffix("]"), line.count > 2 else { return nil }
-        return String(line.dropFirst().dropLast())
-            .trimmingCharacters(in: .whitespaces)
-    }
-
-    private static func unquotedEquals(in line: String) -> String.Index? {
+    /// The places of the characters outside quoted strings, and whether the
+    /// last string is closed.
+    private static func unquoted(_ text: some StringProtocol) -> (characters: [String.Index], isClosed: Bool) {
+        var characters: [String.Index] = []
         var quote: Character?
         var escaped = false
-        for index in line.indices {
-            let character = line[index]
+        for index in text.indices {
+            let character = text[index]
             if escaped {
                 escaped = false
             } else if character == "\\", quote == "\"" {
                 escaped = true
             } else if character == "\"" || character == "'" {
-                if quote == character {
-                    quote = nil
-                } else if quote == nil {
-                    quote = character
-                }
-            } else if character == "=", quote == nil {
-                return index
+                quote = quote == nil ? character : quote == character ? nil : quote
+            } else if quote == nil {
+                characters.append(index)
             }
         }
-        return nil
+        return (characters, quote == nil)
     }
 
-    private static func withoutComment(_ line: String) -> String {
-        var quote: Character?
-        var escaped = false
-        for index in line.indices {
-            let character = line[index]
-            if escaped {
-                escaped = false
-            } else if character == "\\", quote == "\"" {
-                escaped = true
-            } else if character == "\"" || character == "'" {
-                if quote == character {
-                    quote = nil
-                } else if quote == nil {
-                    quote = character
-                }
-            } else if character == "#", quote == nil {
-                return String(line[..<index])
-            }
-        }
-        return line
+    private static func withoutComment(_ line: Substring) -> String {
+        String(line[..<(unquoted(line).characters.first { line[$0] == "#" } ?? line.endIndex)])
     }
 
     private static func string(_ value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let quote = value.first,
-              quote == "\"" || quote == "'",
-              value.last == quote,
-              value.count >= 2
+        guard value.count >= 2, let quote = value.first, quote == "\"" || quote == "'", value.last == quote
         else { return nil }
         let content = value.dropFirst().dropLast()
-        if quote == "'" {
-            return String(content)
-        }
+        if quote == "'" { return String(content) }
 
+        let escapes: [Character: Character] = ["\"": "\"", "\\": "\\", "n": "\n", "r": "\r", "t": "\t"]
         var result = ""
-        var escaped = false
-        for character in content {
-            if escaped {
-                switch character {
-                case "\"": result.append("\"")
-                case "\\": result.append("\\")
-                case "n": result.append("\n")
-                case "r": result.append("\r")
-                case "t": result.append("\t")
-                default: return nil
-                }
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == "\"" {
-                return nil
-            } else {
-                result.append(character)
-            }
+        var rest = content
+        while let character = rest.popFirst() {
+            guard character != "\"" else { return nil }
+            guard character == "\\" else { result.append(character); continue }
+            guard let escape = rest.popFirst().flatMap({ escapes[$0] }) else { return nil }
+            result.append(escape)
         }
-        return escaped ? nil : result
+        return result
     }
 
     private static func key(_ value: String) -> String? {
         let value = value.trimmingCharacters(in: .whitespaces)
-        if value.hasPrefix("\"") || value.hasPrefix("'") {
-            return string(value)
-        }
-        guard !value.isEmpty,
-              value.allSatisfy({
-                $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-"
-                    || $0 == "+" || $0 == "."
-              })
-        else { return nil }
-        return value
+        if value.hasPrefix("\"") || value.hasPrefix("'") { return string(value) }
+        return value.allSatisfy { $0.isLetter || $0.isNumber || "_-+.".contains($0) } ? value : nil
     }
 
     private static func arrayIsComplete(_ value: String) -> Bool {
+        let (characters, isClosed) = unquoted(value)
         var depth = 0
-        var quote: Character?
-        var escaped = false
-        for character in value {
-            if escaped {
-                escaped = false
-            } else if character == "\\", quote == "\"" {
-                escaped = true
-            } else if character == "\"" || character == "'" {
-                if quote == character {
-                    quote = nil
-                } else if quote == nil {
-                    quote = character
-                }
-            } else if quote == nil {
-                if character == "[" { depth += 1 }
-                if character == "]" { depth -= 1 }
-                if depth < 0 { return false }
-            }
+        for index in characters {
+            if value[index] == "[" { depth += 1 }
+            if value[index] == "]" { depth -= 1 }
+            if depth < 0 { return false }
         }
-        return quote == nil && depth == 0 && value.contains("[")
+        return isClosed && depth == 0 && value.contains("[")
     }
 
     private static func stringArray(_ value: String) -> [String]? {
         let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard value.first == "[", value.last == "]" else { return nil }
         let content = value.dropFirst().dropLast()
-        var result: [String] = []
-        var current = ""
-        var quote: Character?
-        var escaped = false
-
-        func appendCurrent() -> Bool {
-            let token = current.trimmingCharacters(in: .whitespacesAndNewlines)
-            current = ""
-            guard !token.isEmpty else { return true }
-            guard let parsed = string(token) else { return false }
-            result.append(parsed)
-            return true
-        }
-
-        for character in content {
-            if escaped {
-                current.append(character)
-                escaped = false
-            } else if character == "\\", quote == "\"" {
-                current.append(character)
-                escaped = true
-            } else if character == "\"" || character == "'" {
-                current.append(character)
-                if quote == character {
-                    quote = nil
-                } else if quote == nil {
-                    quote = character
-                }
-            } else if character == ",", quote == nil {
-                guard appendCurrent() else { return nil }
-            } else {
-                current.append(character)
-            }
-        }
-        guard quote == nil, appendCurrent() else { return nil }
-        return result
+        let (characters, isClosed) = unquoted(content)
+        guard isClosed else { return nil }
+        let commas = characters.filter { content[$0] == "," }
+        let starts = [content.startIndex] + commas.map(content.index(after:))
+        let items = zip(starts, commas + [content.endIndex])
+            .map { content[$0..<$1].trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let strings = items.compactMap(string)
+        return strings.count == items.count ? strings : nil
     }
 }

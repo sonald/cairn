@@ -46,7 +46,7 @@ public struct RemoteExactConnection: Sendable {
         #else
         let namespace = remoteRoot
         #endif
-        return SHA256.hash(data: Data(namespace.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(namespace.utf8)).prefix(8).hex
     }
 
     /// Stops the project's language servers on the remote host and deletes

@@ -326,7 +326,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
             "memorySampleIntervalMs": 25,
             "processorCount": ProcessInfo.processInfo.processorCount,
             "physicalMemoryBytes": ProcessInfo.processInfo.physicalMemory,
-            "fixtureSHA256": SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined(),
+            "fixtureSHA256": SHA256.hash(data: data).hex,
             "codeSHA": option("--code-sha") ?? "unknown", "os": ProcessInfo.processInfo.operatingSystemVersionString,
             "resolvedFontName": font, "windowPt": [1200, 760],
             "viewportPt": [scroll.contentView.bounds.width, scroll.contentView.bounds.height],

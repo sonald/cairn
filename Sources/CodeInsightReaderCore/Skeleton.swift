@@ -1933,7 +1933,7 @@ private struct SkeletonDistiller {
                     } else {
                         out.append(0x20)
                     }
-                } else if !deleted.isEmpty, Scalars.isWordByte(last), Scalars.isWordByte(first) {
+                } else if !deleted.isEmpty, last.isIdentifierByte, first.isIdentifierByte {
                     out.append(0x20)
                 }
             }
@@ -2075,11 +2075,6 @@ private enum Scalars {
 
     static func isWord(_ scalar: Unicode.Scalar) -> Bool {
         scalar == "_" || scalar.properties.isAlphabetic || scalar.properties.numericType != nil
-    }
-
-    static func isWordByte(_ byte: UInt8) -> Bool {
-        byte >= 0x80 || byte == UInt8(ascii: "_")
-            || (byte >= 0x30 && byte <= 0x39) || (byte >= 0x41 && byte <= 0x5A) || (byte >= 0x61 && byte <= 0x7A)
     }
 }
 

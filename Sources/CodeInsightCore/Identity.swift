@@ -27,6 +27,21 @@ public struct ContentID: Codable, Hashable, Sendable {
     }
 }
 
+public extension Sequence<UInt8> {
+    /// Two lowercase hexadecimal digits for every byte.
+    var hex: String {
+        let digits = Array("0123456789abcdef".utf8)
+        return String(decoding: flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
+    }
+}
+
+package extension UInt8 {
+    /// A letter, digit or `_`, or any byte of a letter beyond ASCII.
+    var isIdentifierByte: Bool {
+        self >= 0x80 || self == 0x5F || (0x30...0x39).contains(self) || (0x61...0x7A).contains(self | 0x20)
+    }
+}
+
 public struct NameID: Codable, RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt32
 

@@ -47,7 +47,7 @@ public struct AISource: Codable, Equatable, Sendable {
     public func matches(_ bytes: [UInt8]) -> Bool { Self.hash(bytes) == contentHash }
 
     static func hash(_ bytes: [UInt8]) -> String {
-        ContentID.sha256(of: bytes).bytes.map { String(format: "%02x", $0) }.joined()
+        ContentID.sha256(of: bytes).bytes.hex
     }
 }
 
