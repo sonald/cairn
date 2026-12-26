@@ -779,8 +779,8 @@ public final class LSPClient: @unchecked Sendable {
                 return
             }
             let (observer, diagnostic) = condition.withLock {
-                stderr = Data((stderr + data).suffix(16_384))
-                return (diagnosticObserver, diagnosticTextLocked)
+                self.stderr = Data((self.stderr + data).suffix(16_384))
+                return (self.diagnosticObserver, self.diagnosticTextLocked)
             }
             observer?(diagnostic)
         }
@@ -789,8 +789,8 @@ public final class LSPClient: @unchecked Sendable {
             ci_process_guard_unregister(process.processIdentifier)
             guard let self else { return }
             let observer = condition.withLock {
-                condition.broadcast()
-                return terminationObserver
+                self.condition.broadcast()
+                return self.terminationObserver
             }
             observer?(process.terminationStatus)
         }

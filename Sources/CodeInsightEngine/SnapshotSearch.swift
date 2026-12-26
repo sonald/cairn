@@ -60,9 +60,9 @@ public struct SearchMatch: Sendable {
     public let column: UInt32
     public let lineText: String
     public let lineTextRange: ByteRange
-    public let conditionIndices: [Int]
-    public let conditionRanges: [Int: [ByteRange]]
-    public let symbolName: String?
+    public internal(set) var conditionIndices: [Int]
+    public internal(set) var conditionRanges: [Int: [ByteRange]]
+    public internal(set) var symbolName: String?
 
     public init(
         pathID: PathID,
@@ -279,13 +279,29 @@ public struct SnapshotSearchService: Sendable {
 
     /// Publishes the first matches at once, and later ones by the file, match
     /// or time limit of a batch, even while a later file is still searched.
+    /// What a match says beyond its line is added on the way, beside the search.
     private func coalescing(_ batches: Batches) -> Batches {
         stream { output in
             // nil asks for what is pending.
             let events = AsyncThrowingStream<SearchBatch?, Error>.makeStream()
             @Sendable func forward() async {
                 do {
-                    for try await batch in batches { events.continuation.yield(batch) }
+                    for try await var batch in batches {
+                        for (path, var matches) in batch.matchesByPath {
+                            let symbolName = symbolNames(in: source.searchIndex(for: path))
+                            for index in matches.indices {
+                                let range = matches[index].byteRange
+                                matches[index].symbolName = symbolName(range.lowerBound)
+                                // One term is one condition.
+                                if matches[index].conditionIndices.isEmpty {
+                                    matches[index].conditionIndices = [0]
+                                    matches[index].conditionRanges = [0: [range]]
+                                }
+                            }
+                            batch.matchesByPath[path] = matches
+                        }
+                        events.continuation.yield(batch)
+                    }
                     events.continuation.finish()
                 } catch { events.continuation.finish(throwing: error) }
             }
@@ -399,8 +415,8 @@ public struct SnapshotSearchService: Sendable {
                             let shown = ranges.prefix(min(matchesPerFile, totalMatches - totalCount))
                             totalCount += shown.count
                             if shown.count < ranges.count { batch.truncate([path], conditions: [0]) }
-                            let rows = rows(of: path, bytes, lineTable, source.searchIndex(for: path))
-                            batch.matchesByPath = [path: shown.map { rows($0, [0: [$0]]) }]
+                            let rows = rows(of: path, bytes, lineTable)
+                            batch.matchesByPath = [path: shown.map { rows($0, [:]) }]
                             output.yield(batch)
                             if totalCount == totalMatches { return }
                         }
@@ -557,7 +573,7 @@ public struct SnapshotSearchService: Sendable {
                 if isExpired {
                     batch.truncate([path], conditions: query.includes.indices)
                 } else if !rowsByLine.isEmpty {
-                    let rows = rows(of: path, bytes, lineTable, index)
+                    let rows = rows(of: path, bytes, lineTable)
                     batch.matchesByPath = [path: rowsByLine.sorted { $0.key < $1.key }.map { _, ranges in
                         rows(ranges.sorted { $0.key < $1.key }.flatMap(\.value).min()!, ranges)
                     }]
@@ -654,7 +670,7 @@ public struct SnapshotSearchService: Sendable {
                     totalCount += shown.count
                     if shown.count < ranges.count { batch.truncate([path]) }
                     if !shown.isEmpty {
-                        let rows = rows(of: path, bytes, lineTable, nil)
+                        let rows = rows(of: path, bytes, lineTable)
                         batch.matchesByPath[path] = shown.map { rows($0, [:]) }
                     }
                     if batch.matchesByPath.count >= Self.filesPerBatch
@@ -675,12 +691,11 @@ public struct SnapshotSearchService: Sendable {
     // MARK: Rows
 
     /// Makes the rows of one file: a match and the ranges of each condition
-    /// it shows, with its line and the declaration of `index` around it.
+    /// it shows, with its line.
     private func rows(
-        of path: PathID, _ bytes: [UInt8], _ lineTable: LineTable, _ index: ContentIndex?
+        of path: PathID, _ bytes: [UInt8], _ lineTable: LineTable
     ) -> (ByteRange, [Int: [ByteRange]]) -> SearchMatch {
-        let symbolName = symbolNames(in: index)
-        return { range, conditions in
+        { range, conditions in
             let start = lineTable.lineColumn(at: range.lowerBound)
             let excerpt = Self.lineExcerpt(in: bytes, range: range, lineTable: lineTable)
             return SearchMatch(
@@ -691,8 +706,7 @@ public struct SnapshotSearchService: Sendable {
                 lineText: excerpt.text,
                 lineTextRange: excerpt.range,
                 conditionIndices: conditions.keys.sorted(),
-                conditionRanges: conditions,
-                symbolName: symbolName(range.lowerBound)
+                conditionRanges: conditions
             )
         }
     }

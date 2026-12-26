@@ -803,7 +803,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
             guard let self, let observed else { return }
             if let reason = unavailableReason?(diagnostic) { becomeUnavailable(reason, from: observed, forGood: true) }
             if let onDiagnostic {
-                publish(onDiagnostic(stateLock.withLock { baseAttribution.environment }, diagnostic), from: observed)
+                publish(onDiagnostic(stateLock.withLock { self.baseAttribution.environment }, diagnostic), from: observed)
             }
             // The first quiescence after start or a crash restart: the same
             // signal requests wait for. A switch confirms its own readiness.
