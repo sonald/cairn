@@ -180,8 +180,8 @@ extension AppDelegate {
         _ controller: MainWindowController
     ) -> RelationTreeModel.Node? {
         let relations = controller.relationController
-        guard relations.selfTestTreeVisible else { return nil }
-        let visibleRect = relations.selfTestRelationsVisibleRect
+        guard relations.scrollView.selfTestIsVisibleInWindow else { return nil }
+        let visibleRect = relations.selfTestVisibleRect
         let edges = controller.model.relationTree.selfTestEdges
         for (title, frame) in zip(
             relations.selfTestVisibleEdgeTitles(inGroup: ""),

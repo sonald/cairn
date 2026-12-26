@@ -725,7 +725,7 @@ extension AppDelegate {
         let shownAt = ContinuousClock.now
         controller.selfTestReaderRelation(offset: declaration.lowerBound, direction: .references)
         let collapsed = check("largeReferencePossibleDefaultCollapsed", waitUntil(timeout: 10) {
-            relations.selfTestPossibleDisclosureTitle == "Show \(verifiedCount) possible matches"
+            relations.group(.possible)?.title == "Show \(verifiedCount) possible matches"
         } && visibleTitles().isEmpty)
         let expanded = collapsed && relations.selfTestExpandPossibleMatches()
             && waitUntil(timeout: 10) { visibleTitles().count == verifiedCount }
@@ -748,7 +748,7 @@ extension AppDelegate {
         )
         check(
             "largeReferenceResultVisibleWithGeometry",
-            relations.selfTestReferenceGroupVisibleWithGeometry
+            relations.selfTestShows(relations.selfTestReferenceGroupFrame)
         )
         let afterFootprintMB = physicalFootprintMB()
         let deltaFootprintMB = afterFootprintMB - baselineFootprintMB

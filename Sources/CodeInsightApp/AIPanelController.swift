@@ -237,14 +237,10 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     private func updatePlaceholder(isEmpty: Bool) {
         // A ready, empty panel says nothing: the question field is enough.
-        let (text, showsSettings): (String?, Bool) = switch conversation.blocker(project: appModel.projectRoot) {
-        case .noProject: (localized("ai.empty.noProject"), false)
-        case .needsSettings, .needsKey: (localized("ai.empty.needsSettings"), true)
-        case .helperMissing: (localized("ai.helper.missing"), false)
-        case nil: (nil, false)
-        }
-        placeholder.stringValue = text ?? ""
-        let shown: [NSView] = !isEmpty || text == nil ? [] : showsSettings ? [placeholder, placeholderButton] : [placeholder]
+        let blocker = conversation.blocker(project: appModel.projectRoot)
+        placeholder.stringValue = blocker?.notice ?? ""
+        let shown: [NSView] = !isEmpty || blocker == nil ? []
+            : blocker?.isInSettings == true ? [placeholder, placeholderButton] : [placeholder]
         for view in [placeholder, placeholderButton] where !shown.contains(view) { view.removeFromSuperview() }
         for (index, view) in shown.enumerated() where view.superview == nil {
             turnsStack.insertArrangedSubview(view, at: index)
@@ -402,7 +398,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     /// One line for the reading: the current step while it runs, then a
     /// summary; clicking it lists the steps, and the code read opens from there.
     private let activity = NSButton()
-    private let spinner = NSProgressIndicator()
+    private let spinner = NSProgressIndicator.spinner()
     private let activityRow = NSStackView()
     private let steps = NSStackView()
     /// A web search that waits for a yes: its exact words, and the answers.
@@ -430,9 +426,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         activity.configure(bordered: false, target: self, action: #selector(toggleSteps))
         activity.imagePosition = .imageLeading
         activity.imageHugsTitle = true
-        spinner.style = .spinning
         spinner.controlSize = .mini
-        spinner.isDisplayedWhenStopped = false
         activityRow.spacing = 4
         activityRow.setViews([activity, spinner], in: .leading)
         activity.resists(compression: .defaultLow)
@@ -579,7 +573,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         activity.setAccessibilityLabel(title)
         activity.toolTip = localized(expanded ? "ai.steps.hide" : "ai.steps.show")
         updateActivityImage()
-        if working { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        spinner.turn(working)
         guard turn.steps != shownSteps || turn.evidence != shownEvidence else { return }
         shownSteps = turn.steps
         shownEvidence = turn.evidence
@@ -628,17 +622,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         case .cancelled:
             return localized("ai.status.stopped")
         case .failed(let message):
-            let reason = switch message {
-            case "roundLimit": localizedFormat("ai.error.roundLimit", AIConversationModel.maxRounds)
-            case "contextLimit": localized("ai.error.contextLimit")
-            case "helperMissing": localized("ai.helper.missing")
-            case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
-            case let usage where usage.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")
-            case AIHelper.exitedMessage: localized("ai.error.helperExited")
-            case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
-            default: message
-            }
-            return localized("ai.status.failed") + " " + reason
+            return localized("ai.status.failed") + " " + AISettingsView.describe(message)
         case .done:
             return summary(turn)
         }

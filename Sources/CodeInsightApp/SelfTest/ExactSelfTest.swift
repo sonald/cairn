@@ -61,6 +61,9 @@ extension AppDelegate {
         func edgeTitles(_ group: String = "") -> [String] {
             relations.selfTestVisibleEdgeTitles(inGroup: group)
         }
+        func firstFrame(_ group: String) -> NSRect {
+            relations.selfTestVisibleEdgeFrames(inGroup: group).first ?? .zero
+        }
 
         check("initialStatusSafeBeforeClick", waitUntil {
             model.exactCoordinator.readiness == .ready
@@ -234,23 +237,28 @@ extension AppDelegate {
         }
         check("localReferencesVisible", waitUntil {
             tree.direction == .references
-                && relations.selfTestReferenceGroupTitle == nil
+                && relations.selfTestReferenceGroup?.title == nil
                 && edgeTitles("References").count == 1
         })
         check("localReferenceCountHonest", edgeTitles("References").count == 1)
         let localGroupVisible = check(
             "localReferenceGroupVisibleWithGeometry",
-            relations.selfTestReferenceGroupVisibleWithGeometry
+            relations.selfTestShows(relations.selfTestReferenceGroupFrame)
         )
         let localGroupFrame = relations.selfTestReferenceGroupFrame
-        let localVisibleRect = relations.selfTestRelationsVisibleRect
+        let localVisibleRect = relations.selfTestVisibleRect
+        let segments = relations.directionControl
+        let segmentFrames = relations.selfTestSegmentFrames
         let segmentVisible = check(
             "referenceSegmentVisibleWithGeometry",
-            relations.selfTestReferenceSegmentVisibleWithGeometry
+            segmentFrames.count == 4 && segments.segmentCount == 4
+                && segments.label(forSegment: 3) == localized("relation.references")
+                && segments.selfTestIsVisibleInWindow && !segmentFrames[3].isEmpty
+                && segments.window?.convertToScreen(segments.frameInWindow).contains(segmentFrames[3]) == true
         )
         let segmentsDoNotOverlap = check(
             "referenceSegmentDoesNotOverlapOtherDirections",
-            relations.selfTestReferenceSegmentDoesNotOverlapOtherDirections
+            segmentFrames.count == 4 && segmentFrames[..<3].allSatisfy { $0.selfTestIsApart(from: segmentFrames[3]) }
         )
         let localOriginOffset = window.readerController.currentReadingPosition()?.byteOffset
         let historyCountBeforeOpen = model.navigationHistory.records.count
@@ -281,12 +289,12 @@ extension AppDelegate {
         }
         report("local-references", variant: "reader-index", [
             "direction": "\(tree.direction)",
-            "groupTitle": relations.selfTestReferenceGroupTitle ?? "",
+            "groupTitle": relations.selfTestReferenceGroup?.title ?? "",
             "groupFrame": NSStringFromRect(localGroupFrame),
             "visibleRect": NSStringFromRect(localVisibleRect),
             "intersection": NSStringFromRect(localVisibleRect.intersection(localGroupFrame)),
-            "treeVisible": relations.selfTestTreeVisible,
-            "segmentFrames": relations.selfTestDirectionSegmentFrames.map(NSStringFromRect),
+            "treeVisible": relations.scrollView.selfTestIsVisibleInWindow,
+            "segmentFrames": relations.selfTestSegmentFrames.map(NSStringFromRect),
             "groupVisibleWithGeometry": localGroupVisible,
             "referenceSegmentVisibleWithGeometry": segmentVisible,
             "referenceSegmentDoesNotOverlapOtherDirections": segmentsDoNotOverlap,
@@ -349,7 +357,7 @@ extension AppDelegate {
             }
         )
         let accessibility = alsoMatched.flatMap {
-            relations.selfTestAccessibility(titled: $0.title, inGroup: "")
+            relations.selfTestCell(titled: $0.title)?.selfTestAccessibility
         }
         let axProvenanceReachable = check("projectReferenceAXProvenanceReachable", accessibility.map {
             let spoken = [$0.label, $0.value].joined(separator: " ")
@@ -358,33 +366,29 @@ extension AppDelegate {
         let axReadOnly = check("projectReferenceAXReadOnly", accessibility.map {
             $0.role != NSAccessibility.Role.textField.rawValue && !$0.valueSettable
         } == true)
-        let layoutPassesBeforeGeometryRead = relations.selfTestLayoutPasses
+        let layoutPassesBeforeGeometryRead = relations.layoutPassCount
         let edgeFrames = relations.selfTestVisibleEdgeFrames(inGroup: "")
-        let visibleRect = relations.selfTestRelationsVisibleRect
+        let visibleRect = relations.selfTestVisibleRect
         let rowsVisible = check(
             "projectReferenceRowsVisibleWithGeometry",
-            !edgeFrames.isEmpty && edgeFrames.allSatisfy {
-                guard $0.width > 0, $0.height > 0 else { return false }
-                let intersection = visibleRect.intersection($0)
-                return intersection.width > 0
-                    && intersection.height >= $0.height - 0.5
-            }
+            !edgeFrames.isEmpty && edgeFrames.allSatisfy(relations.selfTestShows)
         )
         let groupsDoNotOverlap = check(
             "projectReferenceGroupsDoNotOverlap",
-            possibleDisclosure == nil || relations.selfTestExactAndReferenceGroupsDoNotOverlap
+            possibleDisclosure == nil
+                || firstFrame("Exact").selfTestIsApart(from: relations.selfTestReferenceGroupFrame)
         )
         let controlsDoNotOverlap = check(
             "projectReferenceResultsAndControlsDoNotOverlap",
-            relations.selfTestResultsAndDirectionControlDoNotOverlap
+            relations.scrollView.frameInWindow.selfTestIsApart(from: relations.directionControl.frameInWindow)
         )
         let didNotForceLayout = check(
             "relationGeometryReadDidNotForceLayout",
-            layoutPassesBeforeGeometryRead == relations.selfTestLayoutPasses
+            layoutPassesBeforeGeometryRead == relations.layoutPassCount
         )
         report("project-references", variant: "exact+fuzzy", [
             "direction": "\(tree.direction)",
-            "groupTitle": relations.selfTestReferenceGroupTitle ?? "",
+            "groupTitle": relations.selfTestReferenceGroup?.title ?? "",
             "edgeCount": referenceTitles.count,
             "edgeTitles": referenceTitles,
             "exactEdgeTitles": exactNodes.map(\.title),
@@ -442,7 +446,7 @@ extension AppDelegate {
             tree.root === referenceRoot && tree.generation == treeGenerationBefore
         )
         let navigationAfterClick = model.navigationGeneration
-        if clickSelected { relations.selfTestOpenSelection() }
+        if clickSelected { relations.openSelection(relations.outlineView) }
         pumpRunLoop()
         let didNotNavigateTwice = check(
             "referenceDoubleClickDidNotNavigateTwice",
@@ -464,21 +468,20 @@ extension AppDelegate {
                 relations.selfTestPressKey(key) && relations.selfTestSelectedEdgeTitle == title
             }
             func pressOpens(_ key: UInt16) -> Bool {
-                let before = relations.selfTestOpenCount
-                return relations.selfTestPressKey(key) && relations.selfTestOpenCount == before + 1
+                let before = relations.openSelectionCount
+                return relations.selfTestPressKey(key) && relations.openSelectionCount == before + 1
             }
             let selectedFirst = relations.selfTestSelectEdge(titled: referenceTitles[0])
             let navigationBeforeDown = model.navigationGeneration
-            let notificationsBeforeDown = relations.selfTestAccessibilityNotificationCount
+            let notificationsBeforeDown = relations.outlineView.accessibilityNotificationCount
             let moved = selectedFirst && press(125, selects: referenceTitles[1])
             keyboard["DownMovedSelection"] = moved
             keyboard["SelectionNavigated"] = moved && waitUntil {
                 model.navigationGeneration > navigationBeforeDown
             }
             keyboard["AXNotificationCorrect"] =
-                relations.selfTestLastAccessibilityNotification
-                    == NSAccessibility.Notification.selectedRowsChanged.rawValue
-                && relations.selfTestAccessibilityNotificationCount == notificationsBeforeDown + 1
+                relations.outlineView.lastAccessibilityNotification == .selectedRowsChanged
+                && relations.outlineView.accessibilityNotificationCount == notificationsBeforeDown + 1
             keyboard["UpMovedSelection"] = press(126, selects: referenceTitles[0])
             keyboard["EnterOpened"] = pressOpens(36)
             keyboard["KeypadEnterOpened"] = pressOpens(76)
@@ -504,7 +507,7 @@ extension AppDelegate {
         let contextAndRelationsReadyMS = milliseconds(since: reprofiledAt)
         check(
             "verifiedBadgesHonest",
-            relations.selfTestExactGroupRowCount > 0
+            relations.selfTestEdges(inGroup: "Exact").count > 0
                 && tree.selfTestVerifiedEdges.allSatisfy { $0.badge == "Verified" }
         )
         check(
@@ -521,19 +524,19 @@ extension AppDelegate {
             callerVisible
                 && exactCaller?.isExpandable == false
                 && exactCaller?.children?.isEmpty == true
-                && !relations.selfTestExpandEdge(titled: "exact_dependency_caller")
+                && !relations.selfTestEdges().contains { $0.title == "exact_dependency_caller" && $0.isExpandable }
         )
-        check("verifiedBadgeVisibleWithGeometry", relations.selfTestExactGroupVisibleWithGeometry)
-        check("verifiedAndInferredRowsDoNotOverlap", relations.selfTestExactAndHeuristicGroupsDoNotOverlap)
+        check("verifiedBadgeVisibleWithGeometry", relations.selfTestShows(firstFrame("Exact")))
+        check("verifiedAndInferredRowsDoNotOverlap", firstFrame("Exact").selfTestIsApart(from: firstFrame("Strong")))
         report("relations", [
             "contextAndRelationsReadyMS": contextAndRelationsReadyMS,
             "extracted": reprofileExtracted,
             "exactCallerVisible": callerVisible,
             "exactCallerCallSitesHonest": callerCallSitesHonest,
             "exactCallerIsOneLevel": callerIsOneLevel,
-            "verifiedRowFrame": NSStringFromRect(relations.selfTestExactGroupFrame),
-            "inferredRowFrame": NSStringFromRect(relations.selfTestHeuristicGroupFrame),
-            "relationsVisibleRect": NSStringFromRect(relations.selfTestRelationsVisibleRect),
+            "verifiedRowFrame": NSStringFromRect(firstFrame("Exact")),
+            "inferredRowFrame": NSStringFromRect(firstFrame("Strong")),
+            "relationsVisibleRect": NSStringFromRect(relations.selfTestVisibleRect),
             // metric-only：physicalFootprint 是进程级净指标，而本通道在同一进程里可能
             // 已经跑过真实 rust-analyzer 变体（RA 子进程 + 真实索引会把 footprint 抬到
             // ~150MB）。用 100MB 空载预算去守这个场景不可归因——沿用 M5 对巨档
@@ -549,11 +552,11 @@ extension AppDelegate {
             show(.implementations, at: signatureTraitOffset)
         }
         check("exactImplementationsVisible", waitUntil {
-            tree.direction == .implementations && relations.selfTestExactGroupRowCount > 0
+            tree.direction == .implementations && relations.selfTestEdges(inGroup: "Exact").count > 0
         })
         report("relation-exact-implementations")
         func answerHasVerifiedCallers() -> Bool {
-            rootIs("answer", .callers) && relations.selfTestExactGroupRowCount > 0
+            rootIs("answer", .callers) && relations.selfTestEdges(inGroup: "Exact").count > 0
         }
         show(.callers, at: target.relationCallOffset)
         check("exactCallersRestored", waitUntil {
@@ -654,7 +657,7 @@ extension AppDelegate {
                 && relations.selfTestSelectEdge(titled: "main")
         )
         let openGeneration = tree.generation
-        if selectedForOpen { relations.selfTestOpenSelection() }
+        if selectedForOpen { relations.openSelection(relations.outlineView) }
         check("doubleClickNavigatesAndSetsRoot", waitUntil {
             window.selfTestShows(target.file)
                 && tree.root?.title == "main"
@@ -671,12 +674,15 @@ extension AppDelegate {
             target.signatureTraitOffset != nil && window.selfTestOpen(target.relationFile)
         )
         if signatureTraitFileVisible, let offset = target.signatureTraitOffset { show(.calls, at: offset) }
+        func externalTitle() -> String? {
+            relations.selfTestEdges().first { $0.certainty == .unresolved }?.subtitle
+        }
         check("externalGroupVisible", waitUntil {
-            tree.root?.title == "Backend" && relations.selfTestExternalGroupTitle == nil
+            tree.root?.title == "Backend" && externalTitle() == nil
         })
-        check("externalGroupHeaderHonest", relations.selfTestExternalGroupTitle == nil)
+        check("externalGroupHeaderHonest", externalTitle() == nil)
         report("relation-empty-external", [
-            "externalGroupTitle": relations.selfTestExternalGroupTitle ?? "",
+            "externalGroupTitle": externalTitle() ?? "",
             "rootTitle": tree.root?.title ?? "",
         ])
 
@@ -689,15 +695,15 @@ extension AppDelegate {
             let requestsBefore = fake.definitionRequestCount
             func definitionRequests() -> Int { fake.definitionRequestCount - requestsBefore }
             func onePossibleRow() -> Bool {
-                relations.selfTestPossibleDisclosureTitle == "Show 1 possible match"
+                relations.group(.possible)?.title == "Show 1 possible match"
             }
-            let nodeReloadsBefore = relations.selfTestNodeReloads
+            let nodeReloadsBefore = relations.nodeReloadCount
             show(.calls, at: externalRootOffset)
             let published = check("heuristicPublishedWhileExactBlocked", waitUntil {
                 fake.relation.isBlocked && tree.root?.title == "dependency_call" && onePossibleRow()
             })
             let usedNodeReload = check(
-                "firstBatchUsedNodeReload", relations.selfTestNodeReloads > nodeReloadsBefore
+                "firstBatchUsedNodeReload", relations.nodeReloadCount > nodeReloadsBefore
             )
             fake.relation.release()
             let bothFinished = check("bothRelationQueriesFinished", waitUntil { tree.selfTestIsLoaded })
@@ -738,15 +744,14 @@ extension AppDelegate {
             }
             show(.calls, at: offset)
             if expectedGroup == "Possible" {
-                _ = waitUntil { relations.selfTestPossibleDisclosureTitle != nil }
+                _ = waitUntil { relations.group(.possible)?.title != nil }
             }
             let present = waitUntil {
                 if expectedGroup == "Possible" { _ = relations.selfTestExpandPossibleMatches() }
                 return tree.root?.title == rootTitle && edgeTitles(expectedGroup).contains(edgeTitle)
             }
-            let subtitle = relations.selfTestVisibleEdgeSubtitle(
-                titled: edgeTitle, inGroup: expectedGroup
-            ) ?? ""
+            let subtitle = relations.selfTestEdges(inGroup: expectedGroup)
+                .first { $0.title == edgeTitle }?.subtitle ?? ""
             return (
                 present, !edgeTitles(absentGroup).contains(edgeTitle),
                 subtitle == expectedSubtitle, subtitle
@@ -1327,7 +1332,7 @@ extension AppDelegate {
             "contextProvenance": orNull(controller?.selfTestContextProvenance),
             "candidateCount": context?.selfTestCandidateCount ?? 0,
             "pinned": context?.selfTestPinned ?? false,
-            "exactGroupRowCount": controller?.relationController.selfTestExactGroupRowCount ?? 0,
+            "exactGroupRowCount": controller?.relationController.selfTestEdges(inGroup: "Exact").count ?? 0,
             "exactGroupTitle": NSNull(),
             "exactStatusText": controller?.selfTestExactStatusText ?? "Exact: unavailable",
         ]

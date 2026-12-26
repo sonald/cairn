@@ -55,58 +55,44 @@ final class HighlightChipsView: NSStackView {
     }
 
     private func chip(for item: Item) -> NSView {
-        let swatch = NSTextField(labelWithString: String(item.slot))
+        let swatch = NSTextField.label(String(item.slot), color: theme.foregroundColor)
         swatch.font = .monospacedDigitSystemFont(ofSize: 9, weight: .medium)
         swatch.alignment = .center
-        swatch.textColor = theme.foregroundColor
-        swatch.wantsLayer = true
-        swatch.layer?.backgroundColor = theme.highlightColor(slot: item.slot).cgColor
-        swatch.layer?.cornerRadius = 3
-        swatch.translatesAutoresizingMaskIntoConstraints = false
+        swatch.paint(theme.highlightColor(slot: item.slot), cornerRadius: 3)
+        swatch.fix(width: 14, height: 12)
 
-        let name = NSButton(title: item.name, target: self, action: #selector(reveal(_:)))
-        name.isBordered = false
+        let name = NSButton()
+        name.configure(title: item.name, label: localizedFormat("main.highlight.chip.ax", item.name, Int64(item.slot)),
+                       help: localized("main.highlight.next.help"), bordered: false,
+                       target: self, action: #selector(reveal(_:)))
         name.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
         name.contentTintColor = theme.foregroundColor
         name.identifier = NSUserInterfaceItemIdentifier(item.name)
-        name.toolTip = localized("main.highlight.next.help")
-        name.setAccessibilityLabel(localizedFormat("main.highlight.chip.ax", item.name, Int64(item.slot)))
 
-        let count = NSTextField(labelWithString: item.count.map(String.init) ?? "–")
+        let count = NSTextField.label(item.count.map(String.init) ?? "–", color: theme.chromeTertiaryColor)
         count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        count.textColor = theme.chromeTertiaryColor
 
-        let remove = NSButton(title: "×", target: self, action: #selector(remove(_:)))
-        remove.isBordered = false
-        remove.font = .systemFont(ofSize: 12)
+        let remove = NSButton()
+        remove.configure(title: "×", label: localizedFormat("main.highlight.remove.ax", item.name),
+                         help: localized("main.highlight.remove"), size: 12, bordered: false,
+                         target: self, action: #selector(remove(_:)))
         remove.contentTintColor = theme.chromeTertiaryColor
         remove.identifier = NSUserInterfaceItemIdentifier(item.name)
-        remove.toolTip = localized("main.highlight.remove")
-        remove.setAccessibilityLabel(localizedFormat("main.highlight.remove.ax", item.name))
 
-        let stack = NSStackView(views: [swatch, name, count, remove])
-        stack.orientation = .horizontal
-        stack.alignment = .centerY
-        stack.spacing = 4
-        stack.edgeInsets = NSEdgeInsets(top: 0, left: 5, bottom: 0, right: 2)
-        stack.wantsLayer = true
-        stack.layer?.cornerRadius = 9
+        let stack = NSStackView(.horizontal, [swatch, name, count, remove], spacing: 4, alignment: .centerY,
+                                insets: NSEdgeInsets(top: 0, left: 5, bottom: 0, right: 2))
+        stack.paint(theme.backgroundColor, cornerRadius: 9)
         stack.layer?.borderWidth = 1
         stack.layer?.borderColor = theme.chromeDividerColor.cgColor
-        stack.layer?.backgroundColor = theme.backgroundColor.cgColor
         stack.toolTip = localized("main.highlight.lexical.help")
-        NSLayoutConstraint.activate([
-            swatch.widthAnchor.constraint(equalToConstant: 14),
-            swatch.heightAnchor.constraint(equalToConstant: 12),
-            stack.heightAnchor.constraint(equalToConstant: 18),
-        ])
+        stack.fix(height: 18)
         return stack
     }
 
     private func clearButton() -> NSView {
-        let button = NSButton(title: localized("main.highlight.clear"), target: self, action: #selector(clearAll(_:)))
-        button.isBordered = false
-        button.font = .systemFont(ofSize: 11)
+        let button = NSButton()
+        button.configure(title: localized("main.highlight.clear"), size: 11, bordered: false,
+                         target: self, action: #selector(clearAll(_:)))
         button.contentTintColor = theme.accentColor
         return button
     }

@@ -19,13 +19,7 @@ final class TrustListModel {
         repositories = await registry.trustedRepositories()
     }
 
-    /// Synchronous replacement from a coordinator's already-refreshed
-    /// snapshot.
-    func replace(coordinator: ExactCoordinator) {
-        repositories = coordinator.trustedRepositories
-    }
-
-    /// Synchronous replacement from an explicit list (self-test paths).
+    /// Synchronous replacement from a list the caller already has.
     func replace(_ repositories: [TrustedRepository]) {
         self.repositories = repositories
     }
@@ -52,14 +46,7 @@ enum CheckoutClearOutcome: Equatable {
 @MainActor
 final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate {
     private let hostingController: NSHostingController<SettingsView>
-    private let derivedDataStore: ReaderDerivedDataStore
-    private let trustModel: TrustListModel
-    let keyBindingsModel: KeyBindingSettingsModel
-    private let onRevoke: @MainActor (URL) async -> Void
-    private let onClearCache: @MainActor () async -> CheckoutClearOutcome
-    private let checkoutSize: @MainActor () -> UInt64
-    private let onChange: @MainActor (ReaderSettings) -> Void
-    private(set) var currentSettings: ReaderSettings
+    var currentSettings: ReaderSettings { hostingController.rootView.settings }
     fileprivate var previewActive = true
 
     /// Production initializer: global operations stay application-owned.
@@ -73,22 +60,13 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
         checkoutSize: @escaping @MainActor () -> UInt64 = { 0 },
         onChange: @escaping @MainActor (ReaderSettings) -> Void
     ) {
-        currentSettings = settings
-        self.derivedDataStore = derivedDataStore
-        self.trustModel = trustModel
-        let bindingsModel = keyBindingsModel
-            ?? KeyBindingSettingsModel(table: KeyBindingTable(scheme: .default)) { _ in }
-        self.keyBindingsModel = bindingsModel
-        self.onRevoke = onRevoke
-        self.onClearCache = onClearCache
-        self.checkoutSize = checkoutSize
-        self.onChange = onChange
         hostingController = NSHostingController(
             rootView: SettingsView(
                 settings: settings,
                 derivedDataStore: derivedDataStore,
                 trustModel: trustModel,
-                keyBindingsModel: bindingsModel,
+                keyBindingsModel: keyBindingsModel
+                    ?? KeyBindingSettingsModel(table: KeyBindingTable(scheme: .default)) { _ in },
                 onRevoke: onRevoke,
                 onClearCache: onClearCache,
                 checkoutSize: checkoutSize,
@@ -113,11 +91,10 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
         onChange: @escaping @MainActor (ReaderSettings) -> Void
     ) {
         let trustModel = TrustListModel()
-        trustModel.replace(coordinator: exactCoordinator)
+        trustModel.replace(exactCoordinator.trustedRepositories)
         self.init(
             settings: settings,
             trustModel: trustModel,
-            keyBindingsModel: KeyBindingSettingsModel(table: KeyBindingTable(scheme: .default)) { _ in },
             onRevoke: { url in
                 await onRevoke(url)
                 await trustModel.refresh(from: exactCoordinator.trustRegistry)
@@ -149,17 +126,19 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
 
     func windowWillClose(_ notification: Notification) {
         // A recording must not outlive its window (K-R3.3).
-        keyBindingsModel.endRecording()
+        hostingController.rootView.keyBindingsModel.endRecording()
         previewActive = false
         forEachReaderPreview { $0.cancelDerivedDataSubscription() }
     }
 
     private func forEachReaderPreview(_ action: (ReaderSettingsPreviewScrollView) -> Void) {
-        func visit(_ view: NSView) {
-            if let preview = view as? ReaderSettingsPreviewScrollView { action(preview) }
-            view.subviews.forEach(visit)
-        }
-        if let content = window?.contentView { visit(content) }
+        for case let preview as ReaderSettingsPreviewScrollView in contentViews { action(preview) }
+    }
+
+    /// Every view in the window, SwiftUI's own included.
+    private var contentViews: [NSView] {
+        func collect(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(collect) }
+        return window?.contentView.map(collect) ?? []
     }
 
     /// Force the same deferred preview layout while testing retained closed windows.
@@ -169,20 +148,10 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
     }
 
     func update(settings: ReaderSettings) {
-        currentSettings = settings
-        hostingController.rootView = SettingsView(
-            settings: settings,
-            derivedDataStore: derivedDataStore,
-            trustModel: trustModel,
-            keyBindingsModel: keyBindingsModel,
-            onRevoke: onRevoke,
-            onClearCache: onClearCache,
-            checkoutSize: checkoutSize,
-            onChange: onChange
-        )
+        hostingController.rootView.settings = settings
     }
 
-    // MARK: Key bindings self-test read points (K0b)
+    // MARK: Self-test read points
 
     var selfTestVisualControlGeometry: (
         frames: [NSRect],
@@ -191,9 +160,6 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
     ) {
         guard let contentView = window?.contentView else {
             return ([], [], .zero)
-        }
-        func collect(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap(collect)
         }
         // SwiftUI can expose virtual AX sliders without NSSlider subviews.
         // AX frames are screen coordinates; keep all geometry in content coordinates.
@@ -218,7 +184,7 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
             return !visualSliders.contains { $0 === element }
         }
         let frames = visualSliders.map(frame)
-        let visibleFrame = collect(contentView).compactMap { $0 as? NSScrollView }
+        let visibleFrame = contentViews.compactMap { $0 as? NSScrollView }
             .map { $0.contentView.convert($0.contentView.bounds, to: contentView) }
             .first { visible in frames.first.map { visible.intersects($0) } ?? false }
             ?? contentView.bounds
@@ -226,13 +192,7 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
     }
 
     var selfTestReaderToggleCount: Int {
-        guard let contentView = window?.contentView else { return 0 }
-        func collect(_ view: NSView) -> [NSView] {
-            [view] + view.subviews.flatMap(collect)
-        }
-        return collect(contentView).count { view in
-            String(describing: type(of: view)) == "PlatformSwitch"
-        }
+        contentViews.count { String(describing: type(of: $0)) == "PlatformSwitch" }
     }
 
     static func selfTestEnableAccessibility() {
@@ -267,7 +227,7 @@ final class ReaderSettingsWindowController: NSWindowController, NSWindowDelegate
 }
 
 private struct SettingsView: View {
-    let settings: ReaderSettings
+    var settings: ReaderSettings
     let derivedDataStore: ReaderDerivedDataStore
     let trustModel: TrustListModel
     @Bindable var keyBindingsModel: KeyBindingSettingsModel
@@ -535,21 +495,20 @@ private struct ReaderSettingsView: View {
         }
     }
 
+    private func displayName(_ font: String) -> String { NSFont(name: font, size: 13)?.displayName ?? font }
+
     private var fontControls: some View {
         // Reading the revision makes diagnostics refresh even when settings are unchanged.
         let _ = fontEnvironmentRevision
         let resolved = ReaderFontResolver.shared.resolve(theme: ReaderTheme(settings: settings))
-        let displayNames = Dictionary(uniqueKeysWithValues: fontNames.map {
-            ($0, NSFont(name: $0, size: 13)?.displayName ?? $0)
-        })
-        let duplicateLabels = Set(Dictionary(grouping: displayNames.values, by: { $0 })
-            .filter { $0.value.count > 1 }.keys)
+        // Two fonts can share a display name; those are listed by their own.
+        let sharing = Dictionary(grouping: fontNames, by: displayName)
         return Section {
             Picker(localized("settings.codeFont"), selection: $settings.codeFont) {
                 Text(localized("settings.codeFont.system")).tag(CodeFontSelection.systemMonospaced)
                 ForEach(fontNames, id: \.self) { name in
-                    let label = displayNames[name] ?? name
-                    Text(duplicateLabels.contains(label) ? name : label)
+                    let label = displayName(name)
+                    Text(sharing[label]?.count == 1 ? label : name)
                         .tag(CodeFontSelection.postScriptName(name))
                 }
                 if case .postScriptName(let name) = settings.codeFont, !fontNames.contains(name) {
@@ -585,11 +544,8 @@ private struct ReaderSettingsView: View {
         fontNames = (NSFontManager.shared.availableFontNames(with: .fixedPitchFontMask) ?? [])
             .filter { NSFont(name: $0, size: 13) != nil }
             .sorted { lhs, rhs in
-                let order = (NSFont(name: lhs, size: 13)?.displayName ?? lhs)
-                    .localizedStandardCompare(NSFont(name: rhs, size: 13)?.displayName ?? rhs)
-                return order == .orderedSame
-                    ? lhs.localizedStandardCompare(rhs) == .orderedAscending
-                    : order == .orderedAscending
+                let order = displayName(lhs).localizedStandardCompare(displayName(rhs))
+                return (order == .orderedSame ? lhs.localizedStandardCompare(rhs) : order) == .orderedAscending
             }
         fontEnvironmentRevision = ReaderFontResolver.shared.fontEnvironmentRevision
     }

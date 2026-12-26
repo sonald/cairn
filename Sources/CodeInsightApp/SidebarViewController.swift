@@ -35,7 +35,7 @@ final class SidebarViewController: NSViewController,
     let filePlaceholder = NSStackView()
     let filePlaceholderLabel = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let filePlaceholderButton = NSButton()
-    let fileLoadingIndicator = NSProgressIndicator()
+    let fileLoadingIndicator = NSProgressIndicator.spinner()
     let outlinePlaceholder = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let outlineModel = OutlinePanelModel()
     private var tree: FileTreeModel?
@@ -103,9 +103,6 @@ final class SidebarViewController: NSViewController,
             target: self, action: #selector(chooseProject(_:))
         )
         filePlaceholderButton.contentTintColor = .linkColor
-        fileLoadingIndicator.style = .spinning
-        fileLoadingIndicator.controlSize = .small
-        fileLoadingIndicator.isDisplayedWhenStopped = false
         filePlaceholder.orientation = .vertical
         filePlaceholder.alignment = .centerX
         filePlaceholder.spacing = 4
@@ -210,7 +207,8 @@ final class SidebarViewController: NSViewController,
 
     func setProjectState(_ state: ProjectState) {
         loadViewIfNeeded()
-        updateFilePlaceholder(isIndexing: if case .indexing = state { true } else { false })
+        let isIndexing = if case .indexing = state { true } else { false }
+        updateFilePlaceholder(isIndexing: isIndexing)
     }
 
     func setSelectedFile(_ file: URL?) {
@@ -499,7 +497,7 @@ final class SidebarViewController: NSViewController,
             ? localized("main.loading.files") : localized("main.no.project.open")
         filePlaceholderButton.isHidden = isIndexing
         fileLoadingIndicator.isHidden = !isIndexing
-        if isIndexing { fileLoadingIndicator.startAnimation(nil) } else { fileLoadingIndicator.stopAnimation(nil) }
+        fileLoadingIndicator.turn(isIndexing)
     }
 
     private func updateOutlinePlaceholder() {

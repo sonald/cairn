@@ -451,13 +451,14 @@ private final class ReadingSetExcerptView: NSView {
             return
         }
         // The role eyebrow speaks in the same color as its provenance badge.
-        let (text, color, fill, border): (String, NSColor, NSColor, NSColor) = switch excerpt.inspector.badge {
-        case .verified: (localized("readingSet.verified"), theme.verifiedColor, theme.mossSoftColor, theme.mossSoftColor)
-        case .inferred: (localized("readingSet.inferred"), theme.inferredColor, theme.slateSoftColor, theme.slateSoftColor)
-        case .unresolved: (localized("readingSet.unresolved"), theme.unresolvedColor, .clear, theme.unresolvedBorderColor)
+        let text = switch excerpt.inspector.badge {
+        case .verified: localized("readingSet.verified")
+        case .inferred: localized("readingSet.inferred")
+        case .unresolved: localized("readingSet.unresolved")
         }
-        roleLabel.textColor = color
-        badge.display(text, foreground: color, background: fill, border: border)
+        let style = excerpt.inspector.badge.style
+        roleLabel.textColor = CairnBadgeView.colors(for: style, theme: theme).text
+        badge.display(text, as: style, theme)
         caveat.display(
             excerpt.caveat.map(localizedReadingSetText), foreground: theme.warningColor, background: .clear,
             border: theme.warningColor

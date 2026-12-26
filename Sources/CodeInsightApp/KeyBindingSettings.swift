@@ -8,18 +8,16 @@ import SwiftUI
 /// ignored, and gesture rows record the first click's modifier set.
 @MainActor
 final class KeyChordRecordingSession {
-    struct Decision: Equatable {
-        var swallow = false
-        var recorded: KeyBinding?
-        var cancelled = false
-        var cleared = false
-
-        static let ignore = Decision()
+    enum Decision {
+        /// Not for the recorder: the event goes on.
+        case pass
+        /// Swallowed while the recording goes on.
+        case ignore
+        case cancel
+        case clear
+        case record(KeyBinding)
     }
 
-    /// What the recorder did with the latest event — the self-test and the
-    /// settings model both read it.
-    private(set) var captured: Decision = .ignore
     private let isGesture: Bool
     private let onDecision: @MainActor (Decision) -> Void
     private var monitor: Any?
@@ -54,12 +52,11 @@ final class KeyChordRecordingSession {
     /// before it could reach menus or the responder chain.
     private func consume(_ event: NSEvent) -> Bool {
         if let windowNumber, event.windowNumber != windowNumber {
-            onDecision(Decision(cancelled: true))
+            onDecision(.cancel)
             return false
         }
         let decision = evaluate(event)
-        guard decision.swallow else { return false }
-        captured = decision
+        if case .pass = decision { return false }
         onDecision(decision)
         return true
     }
@@ -69,32 +66,19 @@ final class KeyChordRecordingSession {
         monitor = nil
     }
 
-        /// Pure event → decision mapping (unit tested); swallow means the event
-    /// never reaches menus or the responder chain.
-    func evaluate(_ event: NSEvent) -> Decision {
+    private func evaluate(_ event: NSEvent) -> Decision {
         switch event.type {
         case .keyDown:
-            if event.keyCode == 53 { // Esc
-                return Decision(swallow: true, cancelled: true)
-            }
-            guard let chord = KeyChord(event: event) else {
-                // Modifier-only press: ignore and keep recording (K-R3.3).
-                return Decision(swallow: true)
-            }
-            if case .special(.delete) = chord.key {
-                return Decision(swallow: true, cleared: true)
-            }
-            if isGesture {
-                // Gesture rows ignore plain typing.
-                return Decision(swallow: false)
-            }
-            return Decision(swallow: true, recorded: .keyboard(chord))
-        case .leftMouseDown:
-            guard isGesture else { return .ignore }
-            let modifiers = Set<KeyChord.Modifier>(event.modifierFlags)
-            return Decision(swallow: true, recorded: .click(modifiers))
+            if event.keyCode == 53 { return .cancel } // Esc
+            // A modifier-only press keeps recording (K-R3.3).
+            guard let chord = KeyChord(event: event) else { return .ignore }
+            if case .special(.delete) = chord.key { return .clear }
+            // Gesture rows ignore plain typing.
+            return isGesture ? .pass : .record(.keyboard(chord))
+        case .leftMouseDown where isGesture:
+            return .record(.click(Set(event.modifierFlags)))
         default:
-            return .ignore
+            return .pass
         }
     }
 }
@@ -169,31 +153,19 @@ final class KeyBindingSettingsModel {
     // MARK: Search & filter (K-R3.4)
 
     var visibleCommands: [CodeInsightAppModel.CommandGroup: [CommandDefinition]] {
-        var result: [CodeInsightAppModel.CommandGroup: [CommandDefinition]] = [:]
         let queryKey = query.trimmingCharacters(in: .whitespaces).lowercased()
-        for definition in table.commands {
-            if filterModifiedOnly && !isModified(definition.id) { continue }
-            if let chord = keySearchChord,
-               !table.bindings(for: definition.id).contains(.keyboard(chord))
-            {
-                continue
-            }
-            if !queryKey.isEmpty {
-                let title = localized(definition.titleKey).lowercased()
-                let group = Self.groupTitle(definition.group).lowercased()
-                let shortcuts = table.bindings(for: definition.id)
-                    .map { table.displayString($0) }.joined(separator: " ")
-                    .lowercased()
-                let idMatch = definition.id.rawValue.lowercased().contains(queryKey)
-                if !title.contains(queryKey), !group.contains(queryKey),
-                   !shortcuts.contains(queryKey), !idMatch
-                {
-                    continue
-                }
-            }
-            result[definition.group, default: []].append(definition)
+        let visible = table.commands.filter { definition in
+            let bindings = table.bindings(for: definition.id)
+            if filterModifiedOnly, !isModified(definition.id) { return false }
+            if let chord = keySearchChord, !bindings.contains(.keyboard(chord)) { return false }
+            return queryKey.isEmpty || [
+                localized(definition.titleKey),
+                Self.groupTitle(definition.group),
+                bindings.map { table.displayString($0) }.joined(separator: " "),
+                definition.id.rawValue,
+            ].contains { $0.lowercased().contains(queryKey) }
         }
-        return result
+        return Dictionary(grouping: visible, by: \.group)
     }
 
     static func groupTitle(_ group: CodeInsightAppModel.CommandGroup) -> String {
@@ -208,20 +180,34 @@ final class KeyBindingSettingsModel {
         endRecording()
         rowError = nil
         recording = (command, slot)
-        let commandID = command
-        let slotValue = slot
-        let session = KeyChordRecordingSession(
-            isGesture: isGestureCommand(commandID),
+        recordingSession = KeyChordRecordingSession(
+            isGesture: table.definition(for: command)?.group == .readerGestures,
             windowNumber: window?.windowNumber
         ) { [weak self] decision in
-            self?.handle(decision, command: commandID, slot: slotValue)
+            guard let self else { return }
+            switch decision {
+            case .cancel: endRecording()
+            case .clear:
+                commit { Self.put(nil, at: slot, of: command, in: &$0) }
+                endRecording()
+            case .record(let binding): record(binding, for: command, slot: slot)
+            case .pass, .ignore: break
+            }
         }
-        recordingSession = session
-        session.start()
+        recordingSession?.start()
     }
 
-    private func isGestureCommand(_ id: CommandID) -> Bool {
-        table.definition(for: id)?.group == .readerGestures
+    /// Puts `binding` in the slot, or adds it when there is no such slot; nil empties the slot.
+    private static func put(
+        _ binding: KeyBinding?, at slot: Int?, of command: CommandID, in table: inout KeyBindingTable
+    ) {
+        var bindings = table.bindings(for: command)
+        if let slot, bindings.indices.contains(slot) {
+            bindings.replaceSubrange(slot...slot, with: binding.map { [$0] } ?? [])
+        } else if let binding {
+            bindings.append(binding)
+        }
+        table.setBindings(bindings, for: command)
     }
 
     func endRecording() {
@@ -230,64 +216,19 @@ final class KeyBindingSettingsModel {
         recording = nil
     }
 
-    private func handle(
-        _ decision: KeyChordRecordingSession.Decision, command: CommandID, slot: Int?
-    ) {
-        if decision.cancelled {
-            endRecording()
-            return
-        }
-        if decision.cleared {
-            commit { table in
-                var bindings = table.bindings(for: command)
-                if let slot, bindings.indices.contains(slot) {
-                    bindings.remove(at: slot)
-                }
-                table.setBindings(bindings, for: command)
-            }
-            endRecording()
-            return
-        }
-        guard let binding = decision.recorded else { return }
-        record(binding, for: command, slot: slot)
-    }
-
     /// Applies a recorded binding: validates (K-R2), then either applies,
     /// surfaces the conflict bar, or shows the red error under the row.
     func record(_ binding: KeyBinding, for command: CommandID, slot: Int?) {
+        func refuse(_ message: String) { rowError = RowError(command: command, message: message) }
         switch table.validate(binding, for: command) {
-        case .ok:
-            commit { table in
-                var bindings = table.bindings(for: command)
-                if let slot, bindings.indices.contains(slot) {
-                    bindings[slot] = binding
-                } else {
-                    bindings.append(binding)
-                }
-                table.setBindings(bindings, for: command)
-            }
-            endRecording()
+        case .ok: commit { Self.put(binding, at: slot, of: command, in: &$0) }
         case let .conflict(other):
-            pendingConflict = PendingConflict(
-                command: command, slot: slot, binding: binding, other: other
-            )
-            endRecording()
-        case .locked:
-            rowError = RowError(
-                command: command, message: localized("keybinding.error.locked")
-            )
-            endRecording()
-        case .needsModifier:
-            rowError = RowError(
-                command: command, message: localized("keybinding.error.needsModifier")
-            )
-            endRecording()
-        case .duplicateOnSameCommand:
-            rowError = RowError(
-                command: command, message: localized("keybinding.error.duplicate")
-            )
-            endRecording()
+            pendingConflict = PendingConflict(command: command, slot: slot, binding: binding, other: other)
+        case .locked: refuse(localized("keybinding.error.locked"))
+        case .needsModifier: refuse(localized("keybinding.error.needsModifier"))
+        case .duplicateOnSameCommand: refuse(localized("keybinding.error.duplicate"))
         }
+        endRecording()
     }
 
     func cancelConflict() {
@@ -300,11 +241,7 @@ final class KeyBindingSettingsModel {
     func replaceConflict() {
         guard let pending = pendingConflict else { return }
         commit { table in
-            var bindings = table.bindings(for: pending.command)
-            if let slot = pending.slot, bindings.indices.contains(slot) {
-                bindings.remove(at: slot)
-            }
-            table.setBindings(bindings, for: pending.command)
+            Self.put(nil, at: pending.slot, of: pending.command, in: &table)
             table.replace(pending.binding, for: pending.command, takingFrom: pending.other)
         }
         pendingConflict = nil
@@ -328,10 +265,6 @@ final class KeyBindingSettingsModel {
         rowError = nil
     }
 
-    func clearKeySearch() {
-        keySearchChord = nil
-    }
-
     /// The one-shot recorder behind "按键搜索" (K-R3.4): the first chord,
     /// Esc, or a key from another window ends it — it must never keep
     /// swallowing the application's keys.
@@ -341,14 +274,10 @@ final class KeyBindingSettingsModel {
             isGesture: false,
             windowNumber: window?.windowNumber
         ) { [weak self] decision in
-            guard decision.recorded != nil || decision.cancelled || decision.cleared
-            else { return }
+            if case .ignore = decision { return }
             session?.stop()
             session = nil
-            guard let self, let binding = decision.recorded,
-                  case let .keyboard(chord) = binding
-            else { return }
-            self.keySearchChord = chord
+            if case let .record(.keyboard(chord)) = decision { self?.keySearchChord = chord }
         }
         session = created
         return created
@@ -430,7 +359,7 @@ struct KeybindingsSettingsView: View {
     private var keySearchButton: some View {
         if let chord = model.keySearchChord {
             Button {
-                model.clearKeySearch()
+                model.keySearchChord = nil
             } label: {
                 KeyCap(text: model.table.displayString(.keyboard(chord)))
             }
@@ -620,16 +549,10 @@ private struct KeyBindingRow: View {
     @ViewBuilder
     private var keycaps: some View {
         if isRecording {
-            if model.recording?.slot == nil, !bindings.isEmpty {
-                KeyCap(text: localized("keybinding.recording.keyboard"), isPlaceholder: true)
-            } else {
-                KeyCap(
-                    text: localized(
-                        isGestureRow ? "keybinding.recording.gesture" : "keybinding.recording.keyboard"
-                    ),
-                    isPlaceholder: true
-                )
-            }
+            // Adding to a row that has bindings always asks for the keyboard.
+            let gesture = isGestureRow && (model.recording?.slot != nil || bindings.isEmpty)
+            KeyCap(text: localized(gesture ? "keybinding.recording.gesture" : "keybinding.recording.keyboard"),
+                   isPlaceholder: true)
         } else if bindings.isEmpty {
             KeyCap(text: localized("keybinding.none"), isPlaceholder: true)
         } else {

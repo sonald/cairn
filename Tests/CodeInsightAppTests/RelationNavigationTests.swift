@@ -18,12 +18,12 @@ struct RelationUXTests {
         defer { fixture.close() }
         var captured: (String, [ReadingSetExcerpt], [String])?
         fixture.controller.onOpenReadingSet = { captured = ($0, $1, $2) }
-        let button = fixture.controller.selfTestReadingSetButtonState
+        let button = fixture.controller.readingSetButton
 
-        #expect(button.0 == CodeInsightApp.localized("relation.freeze"))
-        #expect(button.1)
-        #expect(button.2 == CodeInsightApp.localized("relation.freeze.title"))
-        fixture.controller.selfTestOpenAsReadingSet()
+        #expect(button.title == CodeInsightApp.localized("relation.freeze"))
+        #expect(button.isEnabled)
+        #expect(button.accessibilityLabel() == CodeInsightApp.localized("relation.freeze.title"))
+        fixture.controller.openAsReadingSet(nil)
         let result = try #require(captured)
         #expect(result.0 == "subject")
         #expect(result.1.map(\.symbol).first == "first")
@@ -39,26 +39,26 @@ struct RelationUXTests {
 
         let display = try #require(result.1.first?.inspector)
         fixture.controller.showFrozenInspector(display)
-        #expect(fixture.controller.selfTestInspectorIsFrozen)
-        #expect(fixture.controller.selfTestInspectorText.contains(CodeInsightApp.localized("relation.capture")))
-        #expect(fixture.controller.selfTestInspectorText.contains(display.nodeTitle))
-        #expect(fixture.controller.selfTestInspectorText.contains(display.availabilityBody))
-        #expect(fixture.controller.selfTestInspectorText.contains(display.environmentBody))
-        #expect(!fixture.controller.selfTestInspectorText.contains {
+        #expect(fixture.controller.isInspectorFrozen)
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(CodeInsightApp.localized("relation.capture")))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(display.nodeTitle))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(display.availabilityBody))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(display.environmentBody))
+        #expect(!fixture.controller.inspectorView.selfTestVisibleText.contains {
             $0.localizedCaseInsensitiveContains("snapshot")
         })
-        #expect(fixture.controller.selfTestInspectorAccessibility.0
+        #expect(fixture.controller.inspectorView.selfTestAccessibility.0
             == CodeInsightApp.localizedFormat("relation.inspector.node.capture", display.nodeTitle))
 
         fixture.model.updateProjectState(.empty)
         #expect(await relationTestWaitUntil("inspector leaves with the project") {
-            !fixture.controller.selfTestInspectorIsFrozen && !fixture.controller.selfTestInspectorVisible
+            !fixture.controller.isInspectorFrozen && !fixture.controller.isInspectorShown
         })
         // The frozen excerpt remains valid, but a departed project must
         // not leave its inspector visible in the next project's window.
-        #expect(!fixture.controller.selfTestInspectorIsFrozen)
-        #expect(!fixture.controller.selfTestInspectorVisible)
-        #expect(fixture.controller.selfTestInspectorText.contains(CodeInsightApp.localized("relation.capture")))
+        #expect(!fixture.controller.isInspectorFrozen)
+        #expect(!fixture.controller.isInspectorShown)
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(CodeInsightApp.localized("relation.capture")))
     }
 
     @MainActor
@@ -72,7 +72,7 @@ struct RelationUXTests {
         var captured: (String, [ReadingSetExcerpt], [String])?
         fixture.controller.onOpenReadingSet = { captured = ($0, $1, $2) }
 
-        fixture.controller.selfTestOpenAsReadingSet()
+        fixture.controller.openAsReadingSet(nil)
 
         let result = try #require(captured)
         #expect(result.1.count == 50)
@@ -97,7 +97,7 @@ struct RelationUXTests {
         var captured: (String, [ReadingSetExcerpt], [String])?
         fixture.controller.onOpenReadingSet = { captured = ($0, $1, $2) }
 
-        fixture.controller.selfTestOpenAsReadingSet()
+        fixture.controller.openAsReadingSet(nil)
 
         // Skipped nodes show nothing, so they must not use up the cap.
         let result = try #require(captured)
@@ -118,7 +118,7 @@ struct RelationUXTests {
         var captured: (String, [ReadingSetExcerpt], [String])?
         fixture.controller.onOpenReadingSet = { captured = ($0, $1, $2) }
 
-        fixture.controller.selfTestOpenAsReadingSet()
+        fixture.controller.openAsReadingSet(nil)
 
         let result = try #require(captured)
         #expect(result.1.isEmpty)
@@ -137,12 +137,12 @@ struct RelationUXTests {
         fixture.controller.onOpen = { _ in opens += 1 }
 
         #expect(fixture.controller.selfTestClickBadge(titled: "first"))
-        #expect(await relationTestWaitUntil("inspector visible") { fixture.controller.selfTestInspectorVisible })
+        #expect(await relationTestWaitUntil("inspector visible") { fixture.controller.isInspectorShown })
         await pumpRunLoop() // negative check below: a stray open must have time to arrive
-        let text = fixture.controller.selfTestInspectorText
-        let accessibility = fixture.controller.selfTestInspectorAccessibility
-        #expect(fixture.controller.selfTestInspectorVisible)
-        #expect(fixture.controller.selfTestInspectorButtonTitle == CodeInsightApp.localized("relation.inspector"))
+        let text = fixture.controller.inspectorView.selfTestVisibleText
+        let accessibility = fixture.controller.inspectorView.selfTestAccessibility
+        #expect(fixture.controller.isInspectorShown)
+        #expect(fixture.controller.inspectButton.title == CodeInsightApp.localized("relation.inspector"))
         #expect(opens == 0)
         #expect(text.contains(CodeInsightApp.localized("relation.inspector.source")))
         #expect(text.contains("VERIFICATION"))
@@ -150,14 +150,14 @@ struct RelationUXTests {
         #expect(text.contains { $0.contains("Candidate generation was complete") })
         #expect(text.contains { $0.contains("The exact provider returned this target") })
         #expect(text.contains { $0.contains("Safe") })
-        #expect(!fixture.controller.selfTestInspectorAuditVisible)
+        #expect(fixture.controller.inspectorView.auditStack.isHidden)
         #expect(text.contains(CodeInsightApp.localized("relation.audit.show")))
         #expect(accessibility.0 == CodeInsightApp.localizedFormat("relation.inspector.node", "first"))
         #expect(accessibility.1.contains("Verified"))
         #expect(accessibility.2 == NSAccessibility.Role.group.rawValue)
         #expect(accessibility.3 == false)
-        let listFrame = fixture.controller.selfTestRelationListFrame
-        let inspectorFrame = fixture.controller.selfTestInspectorFrame
+        let listFrame = fixture.controller.listPane.frameInWindow
+        let inspectorFrame = fixture.controller.inspectorView.frameInWindow
         #expect(listFrame.width > 0 && inspectorFrame.width > 0)
         #expect(listFrame.intersection(inspectorFrame).isEmpty)
         if let directory = ProcessInfo.processInfo.environment[
@@ -182,21 +182,21 @@ struct RelationUXTests {
             }
         }
 
-        fixture.controller.selfTestToggleInspectorAudit()
-        #expect(fixture.controller.selfTestInspectorAuditVisible)
-        #expect(fixture.controller.selfTestInspectorText.contains(CodeInsightApp.localized("relation.audit.hide")))
-        #expect(fixture.controller.selfTestInspectorText.contains("Source"))
-        #expect(fixture.controller.selfTestInspectorText.contains("Content"))
-        #expect(fixture.controller.selfTestInspectorText.contains("Captured at"))
-        #expect(!fixture.controller.selfTestInspectorText.contains("Snapshot"))
-        let openListWidth = fixture.controller.selfTestRelationListFrame.width
-        fixture.controller.selfTestCloseInspector()
-        #expect(!fixture.controller.selfTestInspectorVisible)
-        #expect(fixture.controller.selfTestRelationListFrame.width > openListWidth * 1.8)
-        #expect(fixture.controller.selfTestPressInspectorShortcut())
-        #expect(fixture.controller.selfTestInspectorVisible)
+        fixture.controller.inspectorView.toggleAudit(nil)
+        #expect(!fixture.controller.inspectorView.auditStack.isHidden)
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(CodeInsightApp.localized("relation.audit.hide")))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains("Source"))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains("Content"))
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains("Captured at"))
+        #expect(!fixture.controller.inspectorView.selfTestVisibleText.contains("Snapshot"))
+        let openListWidth = fixture.controller.listPane.frameInWindow.width
+        fixture.controller.hideInspector()
+        #expect(!fixture.controller.isInspectorShown)
+        #expect(fixture.controller.listPane.frameInWindow.width > openListWidth * 1.8)
+        #expect(fixture.controller.selfTestPressKey(34, "i", .command))
+        #expect(fixture.controller.isInspectorShown)
         #expect(abs(
-            fixture.controller.selfTestRelationListFrame.width - openListWidth
+            fixture.controller.listPane.frameInWindow.width - openListWidth
         ) <= 1)
         #expect(opens == 0)
     }
@@ -220,7 +220,7 @@ struct RelationUXTests {
         try #require(await relationTestWaitUntil(
             "corrected candidates are published"
         ) {
-            fixture.controller.selfTestCorrectedDisclosureDisplayText
+            fixture.controller.selfTestCell(for: fixture.controller.group(.corrected))?.selfTestTitleAndCount
                 == [CodeInsightApp.localized("relation.corrected.show"), "2"]
         })
         #expect((fixture.model.root?.children ?? []).filter {
@@ -229,18 +229,21 @@ struct RelationUXTests {
         var opens: [String] = []
         fixture.controller.onOpen = { opens.append($0.title) }
 
-        #expect(fixture.controller.selfTestSelectCorrectedCandidate(titled: "first"))
+        let corrected = try #require(fixture.controller.group(.corrected))
+        fixture.controller.outlineView.expandItem(corrected)
+        #expect(fixture.controller.selfTestSelect(
+            try #require(corrected.children?.first { $0.title == "first" })))
         #expect(opens.isEmpty)
-        fixture.controller.selfTestOpenSelection()
-        #expect(fixture.controller.selfTestInspectorText.contains(
+        fixture.controller.openSelection(fixture.controller.outlineView)
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(
             "VERIFICATION CONFLICT"
         ))
-        #expect(fixture.controller.selfTestInspectorText.contains(
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains(
             CodeInsightApp.localized("relation.former.open")
         ))
-        fixture.controller.selfTestOpenSelection()
+        fixture.controller.openSelection(fixture.controller.outlineView)
         #expect(opens.isEmpty)
-        fixture.controller.selfTestOpenFormerCandidate()
+        fixture.controller.inspectorView.onOpenFormerCandidate?()
         #expect(opens == ["first"])
 
         let provider = try #require(fixture.model.root?.children?.first {
@@ -248,7 +251,7 @@ struct RelationUXTests {
         })
         #expect(provider.modifiers.contains("corrected 2"))
         #expect(fixture.controller.selfTestClickBadge(titled: provider.title))
-        #expect(fixture.controller.selfTestInspectorText.contains {
+        #expect(fixture.controller.inspectorView.selfTestVisibleText.contains {
             $0.contains("replaced earlier source candidates: first, second")
         })
     }
@@ -272,17 +275,14 @@ struct RelationUXTests {
             fixture.close()
         }
         try #require(await relationTestWaitUntil("trap candidate is visible") {
-            fixture.controller.selfTestPossibleDisclosureTitle
+            fixture.controller.group(.possible)?.title
                 == "Show 2 possible matches"
         })
         #expect(fixture.controller.selfTestExpandPossibleMatches())
         #expect(fixture.controller.selfTestClickBadge(titled: "first"))
-        let text = fixture.controller.selfTestInspectorText.joined(separator: " ")
+        let text = fixture.controller.inspectorView.selfTestVisibleText.joined(separator: " ")
         let accessibility = try #require(
-            fixture.controller.selfTestAccessibility(
-                titled: "first",
-                inGroup: "Possible"
-            )
+            fixture.controller.selfTestCell(titled: "first")?.selfTestAccessibility
         )
         #expect(accessibility.value.contains("Inferred"))
         #expect(!accessibility.value.contains("Verified"))
@@ -306,20 +306,19 @@ struct RelationUXTests {
         fixture.window.displayIfNeeded()
         await pumpRunLoop()
         let contentBounds = fixture.controller.view.bounds
-        let layoutPassesBeforeReads = fixture.controller.selfTestLayoutPasses
-        let visibleRect = fixture.controller.selfTestRelationsVisibleRect
+        let layoutPassesBeforeReads = fixture.controller.layoutPassCount
+        let visibleRect = fixture.controller.selfTestVisibleRect
         let verifiedRows = fixture.controller.selfTestVisibleEdgeFrames(
             inGroup: "Exact"
         )
         let verifiedFrame = try #require(verifiedRows.first)
-        let disclosureFrame = fixture.controller.selfTestPossibleDisclosureFrame
-        let badgeFrame = fixture.controller.selfTestBadgeFrame(titled: "first")
-        let badgeLabelFrame = fixture.controller.selfTestBadgeLabelFrame(
-            titled: "first"
-        )
-        let panelDoesNotOverlapControl =
-            fixture.controller.selfTestResultsAndDirectionControlDoNotOverlap
-        let layoutPassesAfterReads = fixture.controller.selfTestLayoutPasses
+        let disclosureFrame = fixture.controller.rowFrame(of: fixture.controller.group(.possible))
+        let badge = try #require(fixture.controller.selfTestCell(titled: "first")).badge
+        let badgeFrame = badge.convert(badge.bounds, to: fixture.controller.outlineView)
+        let badgeLabelFrame = badge.convert(badge.label.frame, to: fixture.controller.outlineView)
+        let panelDoesNotOverlapControl = fixture.controller.scrollView.frameInWindow
+            .selfTestIsApart(from: fixture.controller.directionControl.frameInWindow)
+        let layoutPassesAfterReads = fixture.controller.layoutPassCount
         #expect(contentBounds.size == contentSize)
         #expect(verifiedFrame.width > 0 && verifiedFrame.height > 0)
         #expect(verifiedFrame.height == 44)
@@ -331,7 +330,7 @@ struct RelationUXTests {
         #expect((6...10).contains(badgeFrame.width - badgeLabelFrame.width))
         #expect(abs(badgeLabelFrame.minY - badgeFrame.minY - 1) <= 0.5)
         #expect(abs(badgeFrame.maxY - badgeLabelFrame.maxY - 1) <= 0.5)
-        #expect(fixture.controller.selfTestBadgeCornerRadius(titled: "first") == 4)
+        #expect(badge.layer?.cornerRadius == 4)
         #expect(verifiedFrame.maxX - badgeFrame.maxX >= 10)
         #expect(verifiedFrame.intersection(disclosureFrame).isEmpty)
         #expect(panelDoesNotOverlapControl)
@@ -348,11 +347,11 @@ struct RelationUXTests {
         defer { fixture.close() }
 
         #expect(
-            fixture.controller.selfTestPossibleDisclosureTitle
+            fixture.controller.group(.possible)?.title
                 == "Show 2 possible matches"
         )
         #expect(
-            fixture.controller.selfTestPossibleDisclosureDisplayText
+            fixture.controller.selfTestCell(for: fixture.controller.group(.possible))?.selfTestTitleAndCount
                 == [CodeInsightApp.localized("relation.possible.show"), "2"]
         )
         #expect(
@@ -485,18 +484,17 @@ struct RelationUXTests {
         referenceSelections.removeAll()
         referenceOpens.removeAll()
         let notificationsBeforeArrow =
-            references.controller.selfTestAccessibilityNotificationCount
+            references.controller.outlineView.accessibilityNotificationCount
 
         #expect(references.controller.selfTestPressKey(125))
         #expect(references.controller.selfTestSelectedEdgeTitle == "second")
         #expect(referenceSelections == ["second"])
         #expect(referenceOpens.map(\.1) == [references.secondLocation.byteOffset])
         #expect(
-            references.controller.selfTestLastAccessibilityNotification
-                == NSAccessibility.Notification.selectedRowsChanged.rawValue
+            references.controller.outlineView.lastAccessibilityNotification == .selectedRowsChanged
         )
         #expect(
-            references.controller.selfTestAccessibilityNotificationCount
+            references.controller.outlineView.accessibilityNotificationCount
                 == notificationsBeforeArrow + 1
         )
 
@@ -604,8 +602,8 @@ struct RelationUXTests {
             return heuristicStarted && exactStarted
         })
         await pumpRunLoop()
-        let wholeReloadsBeforeBatch = fixture.controller.selfTestWholeTreeReloads
-        let nodeReloadsBeforeBatch = fixture.controller.selfTestNodeReloads
+        let wholeReloadsBeforeBatch = fixture.controller.wholeTreeReloadCount
+        let nodeReloadsBeforeBatch = fixture.controller.nodeReloadCount
 
         await exact.release()
         let exactPublished = await relationTestWaitUntil(
@@ -614,8 +612,8 @@ struct RelationUXTests {
             fixture.controller.selfTestVisibleEdgeTitles(inGroup: "Exact")
                 == ["first"]
         }
-        let wholeReloadsAfterBatch = fixture.controller.selfTestWholeTreeReloads
-        let nodeReloadsAfterBatch = fixture.controller.selfTestNodeReloads
+        let wholeReloadsAfterBatch = fixture.controller.wholeTreeReloadCount
+        let nodeReloadsAfterBatch = fixture.controller.nodeReloadCount
         let selectedFirstBatchRow = exactPublished
             && fixture.controller.selfTestSelectEdge(titled: "first")
         await heuristic.release()
@@ -638,7 +636,7 @@ struct RelationUXTests {
         #expect(nodeReloadsAfterBatch == nodeReloadsBeforeBatch + 1)
         #expect(selectedFirstBatchRow)
         #expect(fixture.controller.selfTestSelectedEdgeTitle == "first")
-        #expect(fixture.controller.selfTestWholeTreeReloads == wholeReloadsAfterBatch)
+        #expect(fixture.controller.wholeTreeReloadCount == wholeReloadsAfterBatch)
     }
 }
 
@@ -1332,10 +1330,10 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
         for: explanation.explanationID
     ) != nil)
     #expect(fixture.controller.canShowResolutionInspector)
-    fixture.controller.relationController.selfTestCloseInspector()
-    #expect(!fixture.controller.relationController.selfTestInspectorVisible)
+    fixture.controller.relationController.hideInspector()
+    #expect(!fixture.controller.relationController.isInspectorShown)
     fixture.controller.showResolutionInspector()
-    #expect(fixture.controller.relationController.selfTestInspectorVisible)
+    #expect(fixture.controller.relationController.isInspectorShown)
     // The relation jump commits after its content-identity validation task,
     // so the window chrome renders one main-actor hop later than the model.
     fixture.controller.showWindow(nil)
@@ -1347,10 +1345,9 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     #expect(fixture.controller.selfTestTrailBarVisible)
     #expect(fixture.controller.trailView.breadcrumbTitles.count == 2)
     #expect(fixture.controller.trailView.breadcrumbText.contains("relation"))
-    #expect(fixture.controller.selfTestTrailBarAccessibility.label
-        == "Reading Trail")
-    #expect(fixture.controller.selfTestTrailBarAccessibility.role
-        == NSAccessibility.Role.group.rawValue)
+    let trailAccessibility = fixture.controller.trailView.selfTestAccessibility
+    #expect(trailAccessibility.label == "Reading Trail")
+    #expect(trailAccessibility.role == NSAccessibility.Role.group.rawValue)
     let trailFrame = fixture.controller.selfTestTrailBarFrameInContentView
     let contentFrame = fixture.controller.selfTestContentSplitFrameInContentView
     #expect(trailFrame.width > 0 && trailFrame.height >= 24)
@@ -1365,7 +1362,7 @@ func relationReferenceDoubleClickDoesNotNavigateTwiceAndHistoryReturns() async t
     #expect(!fixture.controller.trailView.detailText.stringValue.contains("explanation store"))
     fixture.controller.trailView.popover.close()
 
-    fixture.controller.relationController.selfTestOpenSelection()
+    fixture.controller.relationController.openSelection(relationController.outlineView)
     await pumpRunLoop()
     #expect(fixture.model.navigationGeneration == navigationAfterSingleClick)
     #expect(fixture.model.navigationHistory.records.count == historyAfterSingleClick)
@@ -2053,7 +2050,7 @@ private func makeRelationUXFixture(
                     == ["first"]
             }
             if direction == .references {
-                guard controller.selfTestPossibleDisclosureTitle
+                guard controller.group(.possible)?.title
                     == "Show \(possibleMatchCount) possible matches"
                 else { return false }
                 if !expandPossible { return true }
@@ -2358,18 +2355,18 @@ func inspectorReplacesTheListInNarrowRightAreaAndRestoresIt() async throws {
     // the list instead of squeezing both into word-narrow columns.
     #expect(fixture.controller.canShowResolutionInspector)
     fixture.controller.showResolutionInspector()
-    #expect(fixture.controller.relationController.selfTestInspectorVisible)
+    #expect(fixture.controller.relationController.isInspectorShown)
     fixture.controller.renderForSelfTest()
     #expect(
-        fixture.controller.relationController.selfTestListPaneHidden,
+        fixture.controller.relationController.listPane.isHidden,
         "the inspector replaces the list in the narrow right area"
     )
 
     // Closing brings the same results back with the root and selection
     // intact; no query is rebuilt.
-    fixture.controller.relationController.selfTestCloseInspector()
+    fixture.controller.relationController.hideInspector()
     fixture.controller.renderForSelfTest()
-    #expect(!fixture.controller.relationController.selfTestListPaneHidden)
+    #expect(!fixture.controller.relationController.listPane.isHidden)
     #expect(fixture.controller.relationController.selfTestVisibleEdgeTitles(
         inGroup: "References"
     ).contains { $0 == selectedTitle })

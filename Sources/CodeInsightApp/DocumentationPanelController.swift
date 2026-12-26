@@ -14,13 +14,17 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
     let model: DocumentationPanelModel
     /// A link clicked in the symbol's own documentation.
     var onOpenLink: ((URL) -> Void)?
-    private let header = NSStackView()
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(labelWithString: "")
+    private lazy var header = NSStackView(
+        .vertical, [topRow, candidatesButton], spacing: 4, alignment: .leading,
+        insets: NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 8))
+    private lazy var topRow = NSStackView(.horizontal, [backButton, titles, openInDashButton], spacing: 6)
+    private lazy var titles = NSStackView(.vertical, [titleLabel, subtitleLabel], spacing: 1, alignment: .leading)
+    private let titleLabel = NSTextField.label(size: 12, weight: .semibold, truncating: .byTruncatingTail)
+    private let subtitleLabel = NSTextField.label(size: 11, truncating: .byTruncatingTail)
     private let candidatesButton = NSPopUpButton(frame: .zero, pullsDown: false)
     private let openInDashButton = NSButton()
     private let backButton = NSButton()
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusLabel = NSTextField.label(size: 12, wraps: true)
     /// The symbol's own documentation, shown when Dash has no page for it.
     private let docScrollView = NSScrollView()
     private let docTextView = NSTextView(usingTextLayoutManager: false)
@@ -86,54 +90,21 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     override func loadView() {
-        let root = AppearanceTrackingView()
+        let root = ReportingView()
         root.wantsLayer = true
         root.onAppearanceChange = { [weak self] in self?.applyPageAppearance() }
-        titleLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        subtitleLabel.font = .systemFont(ofSize: 11)
-        for label in [titleLabel, subtitleLabel] {
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
-        candidatesButton.controlSize = .small
-        candidatesButton.font = .systemFont(ofSize: 11)
-        candidatesButton.target = self
-        candidatesButton.action = #selector(chooseCandidate(_:))
-        candidatesButton.toolTip = localized("docs.results")
-        candidatesButton.setAccessibilityLabel(localized("docs.results"))
-        candidatesButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        openInDashButton.isBordered = false
-        openInDashButton.controlSize = .small
-        openInDashButton.target = self
-        openInDashButton.action = #selector(openInDash(_:))
-        openInDashButton.setContentHuggingPriority(.required, for: .horizontal)
-        backButton.image = NSImage(systemSymbolName: "chevron.left", accessibilityDescription: localized("docs.back"))
-        backButton.isBordered = false
-        backButton.controlSize = .small
-        backButton.toolTip = localized("docs.back")
-        backButton.setAccessibilityLabel(localized("docs.back"))
-        backButton.target = self
-        backButton.action = #selector(goBack(_:))
+        for view in [titleLabel, subtitleLabel, candidatesButton] { view.resists(compression: .defaultLow) }
+        candidatesButton.configure(help: localized("docs.results"), size: 11, small: true,
+                                   target: self, action: #selector(chooseCandidate(_:)))
+        openInDashButton.configure(bordered: false, small: true, target: self, action: #selector(openInDash(_:)))
+        openInDashButton.resists(hugging: .required)
+        backButton.configure(symbol: "chevron.left", help: localized("docs.back"), bordered: false, small: true,
+                             target: self, action: #selector(goBack(_:)))
         backButton.isEnabled = false
-        backButton.setContentHuggingPriority(.required, for: .horizontal)
-
-        let titles = NSStackView(views: [titleLabel, subtitleLabel])
-        titles.orientation = .vertical
-        titles.alignment = .leading
-        titles.spacing = 1
-        titles.setContentHuggingPriority(.init(1), for: .horizontal)
-        let topRow = NSStackView(views: [backButton, titles, openInDashButton])
-        topRow.orientation = .horizontal
-        topRow.spacing = 6
+        backButton.resists(hugging: .required)
+        titles.resists(hugging: .init(1))
         topRow.distribution = .fill
-        header.setViews([topRow, candidatesButton], in: .leading)
-        header.orientation = .vertical
-        header.alignment = .leading
-        header.spacing = 4
-        header.edgeInsets = NSEdgeInsets(top: 6, left: 10, bottom: 6, right: 8)
-        header.wantsLayer = true
         statusLabel.alignment = .center
-        statusLabel.font = .systemFont(ofSize: 12)
         docTextView.isEditable = false
         docTextView.isSelectable = true
         docTextView.drawsBackground = false
@@ -146,31 +117,14 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
         docTextView.linkTextAttributes = [.cursor: NSCursor.pointingHand]
         docTextView.delegate = self
         docTextView.setAccessibilityLabel(localized("docs.symbolDoc"))
-        docScrollView.drawsBackground = false
-        docScrollView.hasVerticalScroller = true
-        docScrollView.autohidesScrollers = true
+        docScrollView.show(docTextView, autohides: true)
         docScrollView.borderType = .noBorder
-        docScrollView.documentView = docTextView
         docScrollView.isHidden = true
-        for view in [header, statusLabel, docScrollView] as [NSView] {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(view)
-        }
-        topRow.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: root.topAnchor),
-            header.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topRow.widthAnchor.constraint(equalTo: header.widthAnchor, constant: -18),
-            candidatesButton.widthAnchor.constraint(lessThanOrEqualTo: header.widthAnchor, constant: -18),
-            statusLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 16),
-            statusLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -16),
-            statusLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
-            docScrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
-            docScrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            docScrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            docScrollView.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
+        root.place(header, top: 0, sides: 0)
+        root.place(statusLabel, sides: 16, centerY: 0)
+        root.place(docScrollView, below: header, sides: 0, bottom: 0)
+        header.stretch([topRow], inset: 18)
+        candidatesButton.widthAnchor.constraint(lessThanOrEqualTo: header.widthAnchor, constant: -18).isActive = true
         view = root
         observeModel()
         render()
@@ -179,8 +133,8 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
     func apply(settings: ReaderSettings) {
         theme = ReaderTheme(settings: settings)
         view.appearance = cairnAppearance(for: theme.variant)
-        view.layer?.backgroundColor = theme.backgroundColor.cgColor
-        header.layer?.backgroundColor = theme.chromeColor.cgColor
+        view.paint(theme.backgroundColor)
+        header.paint(theme.chromeColor)
         titleLabel.textColor = theme.foregroundColor
         subtitleLabel.textColor = theme.chromeSecondaryColor
         backButton.contentTintColor = theme.chromeSecondaryColor
@@ -196,14 +150,10 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
     // MARK: - Rendering
 
     private func observeModel() {
-        withObservationTracking {
-            _ = model.state
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.render()
-                self?.observeModel()
-            }
-        }
+        observing({ _ = model.state }, changed: { [weak self] in
+            self?.render()
+            self?.observeModel()
+        })
     }
 
     private func render() {
@@ -256,14 +206,8 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
         shownCandidates = candidates
         // Menu items, not `addItem(withTitle:)`, which drops repeated titles.
         let menu = NSMenu()
-        if candidate == nil {
-            let placeholder = NSMenuItem(title: localized("docs.choose.placeholder"), action: nil, keyEquivalent: "")
-            placeholder.isEnabled = false
-            menu.addItem(placeholder)
-        }
-        for entry in candidates {
-            menu.addItem(NSMenuItem(title: "\(entry.name) · \(entry.kind) · \(entry.docset)", action: nil, keyEquivalent: ""))
-        }
+        if candidate == nil { menu.addItem(NSMenuItem(localized("docs.choose.placeholder"), enabled: false)) }
+        for entry in candidates { menu.addItem(NSMenuItem("\(entry.name) · \(entry.kind) · \(entry.docset)")) }
         candidatesButton.menu = menu
         candidatesButton.selectItem(at: candidate.flatMap { candidates.firstIndex(of: $0) } ?? 0)
     }
@@ -361,7 +305,6 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
         webView.appearance = NSAppearance(named: .aqua)
         webView.underPageBackgroundColor = .white
         webView.setAccessibilityLabel(localized("panel.docs"))
-        webView.translatesAutoresizingMaskIntoConstraints = false
         // Same-page anchor jumps never call didFinish; the header follows
         // the web view's own properties instead.
         webViewObservations = [
@@ -376,12 +319,7 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
             },
         ]
         view.addSubview(webView, positioned: .below, relativeTo: statusLabel)
-        NSLayoutConstraint.activate([
-            webView.topAnchor.constraint(equalTo: header.bottomAnchor),
-            webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            webView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-        ])
+        view.place(webView, below: header, sides: 0, bottom: 0)
         self.webView = webView
         applyPageAppearance()
         return webView
@@ -463,15 +401,5 @@ final class DocumentationPanelController: NSViewController, WKNavigationDelegate
     private func showLoadProblem(_ text: String) {
         loadProblem = text
         render()
-    }
-}
-
-/// Reports appearance changes, including Auto following the system.
-private final class AppearanceTrackingView: NSView {
-    var onAppearanceChange: (() -> Void)?
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        onAppearanceChange?()
     }
 }

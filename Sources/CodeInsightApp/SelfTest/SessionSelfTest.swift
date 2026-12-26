@@ -301,7 +301,7 @@ extension AppDelegate {
         let followRelationSet = check("followRelationSet", showCallers(at: callerOffset))
         controller.applyPanelPreset(.relations)
         let placeholderHidden = check("relationsPlaceholderHiddenWithRoot", waitUntil {
-            !relations.selfTestPlaceholderVisible && relations.selfTestTreeVisible
+            !relations.placeholderLabel.selfTestIsVisibleInWindow && relations.scrollView.selfTestIsVisibleInWindow
         })
         controller.applyPanelPreset(.reading)
         pumpRunLoop()
@@ -1023,18 +1023,7 @@ extension AppDelegate {
         modifiers: NSEvent.ModifierFlags,
         window: NSWindow
     ) -> Bool {
-        guard let event = NSEvent.keyEvent(
-            with: .keyDown,
-            location: .zero,
-            modifierFlags: modifiers,
-            timestamp: 0,
-            windowNumber: window.windowNumber,
-            context: nil,
-            characters: characters,
-            charactersIgnoringModifiers: characters,
-            isARepeat: false,
-            keyCode: 0
-        ) else { return false }
+        guard let event = NSEvent.selfTestKeyDown(characters, modifiers: modifiers, in: window) else { return false }
         return NSApplication.shared.mainMenu?.performKeyEquivalent(with: event) == true
     }
 

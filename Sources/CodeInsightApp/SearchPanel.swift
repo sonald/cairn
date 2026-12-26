@@ -139,6 +139,8 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         render()
         for group in panelModel.groups { outlineView.expandItem(group) }
         outlineView.layoutSubtreeIfNeeded()
+        // Rows get their final heights when they are drawn.
+        outlineView.window?.displayIfNeeded()
         if let row = truncationRow { outlineView.scrollRowToVisible(row) }
         outlineView.layoutSubtreeIfNeeded()
         outlineView.window?.displayIfNeeded()

@@ -1080,21 +1080,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// Reader group over the bottom zone, for simulating its divider drag.
     var selfTestCenterSplit: NSSplitView { centerSplitController.splitView }
     var selfTestTrailBarVisible: Bool { trailView.selfTestIsVisibleInWindow }
-    var selfTestTrailBarAccessibility: (
-        label: String,
-        value: String,
-        role: String,
-        valueSettable: Bool
-    ) {
-        (
-            trailView.accessibilityLabel() ?? "",
-            trailView.accessibilityValue() as? String ?? "",
-            trailView.accessibilityRole()?.rawValue ?? "",
-            trailView.isAccessibilitySelectorAllowed(
-                NSSelectorFromString("setAccessibilityValue:")
-            )
-        )
-    }
     var selfTestTrailBarFrameInContentView: NSRect { frameInContentView(of: trailView) }
     var selfTestContentSplitFrameInContentView: NSRect { frameInContentView(of: outerSplitController.view) }
     var selfTestStatusBarFrameInContentView: NSRect { frameInContentView(of: statusBar) }
@@ -1477,7 +1462,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func showResolutionInspector() {
         setPanelVisible(.relations, true)
-        _ = relationController.showSelectedInspector()
+        relationController.showSelectedInspector()
     }
 
     var canShowReadingTrail: Bool { !model.readingTrail.nodes.isEmpty }

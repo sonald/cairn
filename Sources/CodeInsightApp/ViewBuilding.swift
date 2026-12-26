@@ -58,6 +58,28 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// Says when it comes into view and when its appearance changes, including
+/// Auto following the system.
+final class ReportingView: NSView {
+    var onShown: (() -> Void)?
+    var onAppearanceChange: (() -> Void)?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { onShown?() }
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        onShown?()
+    }
+}
+
 extension NSStackView {
     convenience init(
         _ orientation: NSUserInterfaceLayoutOrientation, _ views: [NSView], spacing: CGFloat? = nil,
@@ -85,13 +107,28 @@ extension NSStackView {
 extension NSTextField {
     static func label(
         _ text: String = "", size: CGFloat? = nil, weight: NSFont.Weight = .regular,
-        color: NSColor? = nil, truncating mode: NSLineBreakMode? = nil
+        color: NSColor? = nil, truncating mode: NSLineBreakMode? = nil, wraps: Bool = false
     ) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
+        let label = wraps ? NSTextField(wrappingLabelWithString: text) : NSTextField(labelWithString: text)
         if let size { label.font = .systemFont(ofSize: size, weight: weight) }
         if let color { label.textColor = color }
         if let mode { label.lineBreakMode = mode }
         return label
+    }
+}
+
+extension NSProgressIndicator {
+    /// A small spinner that shows only while it turns.
+    static func spinner() -> NSProgressIndicator {
+        let spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        return spinner
+    }
+
+    func turn(_ on: Bool) {
+        if on { startAnimation(nil) } else { stopAnimation(nil) }
     }
 }
 

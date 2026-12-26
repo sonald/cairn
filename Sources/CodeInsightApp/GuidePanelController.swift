@@ -37,11 +37,13 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     var onShowSettings: (() -> Void)?
 
     private var theme = ReaderTheme(settings: ReaderSettings())
-    private let header = NSStackView()
-    private let fileLabel = NSTextField(labelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private lazy var header = NSStackView(
+        .horizontal, [fileLabel, NSView(), spinner, actionButton], spacing: 6,
+        insets: NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8))
+    private let fileLabel = NSTextField.label(size: 11, weight: .semibold, truncating: .byTruncatingMiddle)
+    private let spinner = NSProgressIndicator.spinner()
     private let actionButton = NSButton()
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusLabel = NSTextField.label(size: 11, truncating: .byWordWrapping, wraps: true)
     private let settingsButton = NSButton()
     private let draftButton = NSButton()
     /// The page shows the failed run's last draft instead of the saved guide.
@@ -62,7 +64,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
-        let root = VisibilityView()
+        let root = ReportingView()
         root.wantsLayer = true
         root.onShown = { [weak self] in self?.refresh() }
         // Auto themes change with the system; the page's colors are fixed when built.
@@ -71,45 +73,19 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             self?.update()
         }
 
-        fileLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-        fileLabel.lineBreakMode = .byTruncatingMiddle
-        fileLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        actionButton.bezelStyle = .recessed
-        actionButton.controlSize = .small
-        actionButton.font = .systemFont(ofSize: 11)
-        actionButton.target = self
-        actionButton.action = #selector(act(_:))
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.init(1), for: .horizontal)
-        header.setViews([fileLabel, spacer, spinner, actionButton], in: .leading)
-        header.orientation = .horizontal
-        header.spacing = 6
-        header.edgeInsets = NSEdgeInsets(top: 4, left: 10, bottom: 4, right: 8)
-        header.wantsLayer = true
-
-        statusLabel.font = .systemFont(ofSize: 11)
-        statusLabel.lineBreakMode = .byWordWrapping
+        fileLabel.resists(compression: .defaultLow)
+        header.arrangedSubviews[1].resists(hugging: .init(1))
+        actionButton.configure(size: 11, bezel: .recessed, small: true, target: self, action: #selector(act(_:)))
         statusLabel.maximumNumberOfLines = 6
         statusLabel.cell?.truncatesLastVisibleLine = true
-        settingsButton.title = localized("ai.openSettings")
-        settingsButton.bezelStyle = .rounded
-        settingsButton.controlSize = .small
-        settingsButton.target = self
-        settingsButton.action = #selector(showSettings(_:))
-        draftButton.bezelStyle = .rounded
-        draftButton.controlSize = .small
-        draftButton.target = self
-        draftButton.action = #selector(toggleDraft(_:))
-        let statusRow = NSStackView(views: [statusLabel, settingsButton, draftButton])
-        statusRow.orientation = .vertical
-        statusRow.alignment = .leading
-        statusRow.spacing = 6
-        statusRow.edgeInsets = NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        settingsButton.configure(title: localized("ai.openSettings"), bezel: .rounded, small: true,
+                                 target: self, action: #selector(showSettings(_:)))
+        draftButton.configure(bezel: .rounded, small: true, target: self, action: #selector(toggleDraft(_:)))
+        let statusRow = NSStackView(
+            .vertical, [statusLabel, settingsButton, draftButton], spacing: 6, alignment: .leading,
+            insets: NSEdgeInsets(top: 6, left: 12, bottom: 6, right: 12))
         // A wrapping label in a stack view stays one line unless its width is bound.
-        statusLabel.widthAnchor.constraint(equalTo: statusRow.widthAnchor, constant: -24).isActive = true
+        statusRow.stretch([statusLabel], inset: 24)
 
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
@@ -120,41 +96,18 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         webView.setValue(false, forKey: "drawsBackground")
         webView.setAccessibilityLabel(localized("panel.guide"))
 
-        let column = NSStackView(views: [header, statusRow, webView])
-        column.orientation = .vertical
-        column.alignment = .leading
-        column.spacing = 0
-        column.translatesAutoresizingMaskIntoConstraints = false
-        mode.target = self
-        mode.action = #selector(switchGuideMode)
+        webView.setContentHuggingPriority(.init(1), for: .vertical)
+        fileColumn = NSStackView(.vertical, [header, statusRow, webView], spacing: 0, alignment: .leading)
+        fileColumn.stretch([header, statusRow, webView])
+        mode.act(on: self, #selector(switchGuideMode))
         mode.selectedSegment = 0
         mode.segmentDistribution = .fillEqually
         mode.setAccessibilityIdentifier("guide.mode")
-        mode.translatesAutoresizingMaskIntoConstraints = false
-        fileColumn = column
-        journeyHost.translatesAutoresizingMaskIntoConstraints = false
         journeyHost.sizingOptions = []
         journeyHost.isHidden = true
-        root.addSubview(mode)
-        root.addSubview(column)
-        root.addSubview(journeyHost)
-        for view in [header, statusRow, webView] as [NSView] {
-            view.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
-        }
-        webView.setContentHuggingPriority(.init(1), for: .vertical)
-        NSLayoutConstraint.activate([
-            column.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            column.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            mode.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 10),
-            mode.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
-            mode.topAnchor.constraint(equalTo: root.topAnchor, constant: 8),
-            column.topAnchor.constraint(equalTo: mode.bottomAnchor, constant: 8),
-            journeyHost.leadingAnchor.constraint(equalTo: column.leadingAnchor),
-            journeyHost.trailingAnchor.constraint(equalTo: column.trailingAnchor),
-            journeyHost.topAnchor.constraint(equalTo: column.topAnchor),
-            journeyHost.bottomAnchor.constraint(equalTo: column.bottomAnchor),
-            column.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-        ])
+        root.place(mode, top: 8, sides: 10)
+        root.place(fileColumn, below: mode, top: 8, sides: 0, bottom: 0)
+        root.place(journeyHost, below: mode, top: 8, sides: 0, bottom: 0)
         view = root
         applyTheme()
         observe()
@@ -244,8 +197,8 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     private func applyTheme() {
         view.appearance = cairnAppearance(for: theme.variant)
         readerNote?.appearance = view.appearance
-        view.layer?.backgroundColor = theme.backgroundColor.cgColor
-        header.layer?.backgroundColor = theme.chromeColor.cgColor
+        view.paint(theme.backgroundColor)
+        header.paint(theme.chromeColor)
         fileLabel.textColor = theme.chromeSecondaryColor
         statusLabel.textColor = theme.chromeSecondaryColor
     }
@@ -253,7 +206,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     // MARK: Model
 
     private func observe() {
-        withObservationTracking {
+        observing({
             _ = guides.path
             _ = guides.guide
             _ = guides.isStale
@@ -266,12 +219,10 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
             _ = appModel.currentSnapshotID
             _ = appModel.currentRevision
             _ = appModel.fileTree
-        } onChange: { [weak self] in
-            Task { @MainActor in
-                self?.scheduleUpdate()
-                self?.observe()
-            }
-        }
+        }, changed: { [weak self] in
+            self?.scheduleUpdate()
+            self?.observe()
+        })
     }
 
     private func scheduleUpdate() {
@@ -306,17 +257,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         let blocker = guides.blocker(project: appModel.projectRoot)
         let runningHere = guides.isRunningHere
         let runningElsewhere = guides.runningPath != nil && !runningHere
-        var status: String?
-        var showsSettings = false
-        switch blocker {
-        case .noProject: status = localized("ai.empty.noProject")
-        case .needsSettings, .needsKey:
-            status = localized("ai.empty.needsSettings")
-            showsSettings = true
-        case .helperMissing: status = localized("ai.helper.missing")
-        case nil: break
-        }
-        if path == nil { status = localized("guide.noFile") }
+        var status = path == nil ? localized("guide.noFile") : blocker?.notice
         if blocker == nil || runningHere {
             if runningHere {
                 status = guides.runningStep.map { AITurnView.describe($0, running: true) }
@@ -326,16 +267,9 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
                 status = localizedFormat("guide.otherFile", (other as NSString).lastPathComponent)
             } else if guides.statePath == path, case .failed(let message) = guides.state {
                 let reason = switch message {
-                case "roundLimit": localizedFormat("ai.error.roundLimit", AIConversationModel.maxRounds)
-                case "contextLimit": localized("ai.error.contextLimit")
                 case "noDraft": localized("guide.error.noDraft")
                 case "withheldFile": localized("guide.error.withheldFile")
-                case "helperMissing": localized("ai.helper.missing")
-                case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
-                case let usage where usage.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")
-                case AIHelper.exitedMessage: localized("ai.error.helperExited")
-                case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
-                default: message
+                default: AISettingsView.describe(message)
                 }
                 status = localized("ai.status.failed") + " " + reason
             } else if guides.statePath == path, guides.state == .cancelled {
@@ -350,17 +284,15 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         }
         statusLabel.stringValue = status ?? ""
         statusLabel.superview?.isHidden = status == nil
-        settingsButton.isHidden = !showsSettings
+        settingsButton.isHidden = blocker?.isInSettings != true
         let rejected = blocker == nil ? guides.rejectedDraft : nil
         if rejected == nil { showsDraft = false }
         draftButton.isHidden = rejected == nil
         draftButton.title = showsDraft
             ? localized("guide.draft.hide") : localizedFormat("guide.draft.show", rejected?.problems.count ?? 0)
 
-        if runningHere { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
-        let title: String
-        if runningHere { title = localized("guide.stop") }
-        else { title = localized(guides.guide == nil ? "guide.generate" : "guide.regenerate") }
+        spinner.turn(runningHere)
+        let title = localized(runningHere ? "guide.stop" : guides.guide == nil ? "guide.generate" : "guide.regenerate")
         actionButton.title = title
         actionButton.setAccessibilityLabel(title)
         actionButton.isEnabled = path != nil && !runningElsewhere
@@ -480,22 +412,5 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     init(_ target: any WKScriptMessageHandler) { self.target = target }
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         target?.userContentController(controller, didReceive: message)
-    }
-}
-
-private final class VisibilityView: NSView {
-    var onShown: (() -> Void)?
-    var onAppearanceChange: (() -> Void)?
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        onAppearanceChange?()
-    }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window != nil { onShown?() }
-    }
-    override func viewDidUnhide() {
-        super.viewDidUnhide()
-        onShown?()
     }
 }

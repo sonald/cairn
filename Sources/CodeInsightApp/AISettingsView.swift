@@ -3,6 +3,18 @@ import CodeInsightAI
 import CodeInsightReaderCore
 import SwiftUI
 
+extension AIAccess.Blocker {
+    var notice: String {
+        switch self {
+        case .noProject: localized("ai.empty.noProject")
+        case .needsSettings, .needsKey: localized("ai.empty.needsSettings")
+        case .helperMissing: localized("ai.helper.missing")
+        }
+    }
+
+    var isInSettings: Bool { self == .needsSettings || self == .needsKey }
+}
+
 /// Settings → AI: the one provider profile. The key goes to the Keychain;
 /// "Test connection" asks the endpoint for a tool call, which questions about
 /// code need. The endpoint's model list is fetched once there is a key, to
@@ -11,8 +23,7 @@ import SwiftUI
 /// address and key with signing in to a ChatGPT account.
 struct AISettingsView: View {
     @State private var settings = AIProviderSettings.load()
-    @State private var keyDraft = ""
-    @State private var hasKey = AIKeychain.exists()
+    @State private var modelKey = KeyDraft(AIKeychain.provider)
     @State private var checking = false
     @State private var checkResult: String?
     @State private var checkPassed = false
@@ -23,11 +34,9 @@ struct AISettingsView: View {
     @State private var keyRevision = 0
     @AppStorage(ScoringSettings.serviceKey) private var scoringService = SkeletonQuestions.Service.jev
     @AppStorage(ScoringSettings.cloudflareAccountKey) private var cloudflareAccount = ""
-    @State private var scoringKeyDraft = ""
-    @State private var hasScoringKey = AIKeychain.scoring(ScoringSettings.service).exists()
+    @State private var scoringKey = KeyDraft(AIKeychain.scoring(ScoringSettings.service))
     @AppStorage(AIWeb.enabledKey) private var webEnabled = false
-    @State private var webKeyDraft = ""
-    @State private var hasWebKey = AIKeychain.web.exists()
+    @State private var webKey = KeyDraft(AIKeychain.web)
     @State private var signedIn = ChatGPTAccount.isSignedIn()
     @State private var signingIn: Task<Void, Never>?
     @State private var signInError: String?
@@ -36,11 +45,24 @@ struct AISettingsView: View {
     @AppStorage("ai.chatgpt.welcomed") private var welcomed = false
     @State private var showsWelcome = false
 
+    /// One Keychain item and the text typed to replace it.
+    private struct KeyDraft {
+        let keychain: KeychainKey
+        var saved: Bool
+        var text = ""
+        var typed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+        init(_ keychain: KeychainKey) {
+            self.keychain = keychain
+            saved = keychain.exists()
+        }
+    }
+
     private var isChatGPT: Bool { settings.wireProtocol == .chatGPT }
 
     /// What the model list depends on; a change fetches it again.
     private var modelSource: String {
-        [settings.wireProtocol.rawValue, settings.host ?? "", settings.baseURL, String(isChatGPT ? signedIn : hasKey),
+        [settings.wireProtocol.rawValue, settings.host ?? "", settings.baseURL, String(isChatGPT ? signedIn : modelKey.saved),
          String(keyRevision)].joined(separator: "\n")
     }
 
@@ -81,30 +103,9 @@ struct AISettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if let modelsError {
-                Label(localizedFormat("settings.ai.models.failed", modelsError), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(Color.orange)
-                    .lineLimit(3)
-                    .textSelection(.enabled)
+                warning(localizedFormat("settings.ai.models.failed", modelsError))
             }
-            if !isChatGPT { HStack {
-                SecureField(localized("settings.ai.key"), text: $keyDraft,
-                            prompt: Text(hasKey ? localized("settings.ai.key.saved") : ""))
-                    .onSubmit { saveKey() }
-                Button(localized("settings.ai.key.save")) { saveKey() }
-                    .disabled(keyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                if hasKey {
-                    Button(localized("settings.ai.key.remove")) {
-                        guard AIKeychain.write("") else {
-                            keychainWriteFailed = true
-                            return
-                        }
-                        hasKey = false
-                        keyRevision += 1
-                        checkResult = nil
-                    }
-                }
-            } }
+            if !isChatGPT { keyRow(localized("settings.ai.key"), $modelKey, changed: modelKeyChanged) }
             HStack(spacing: 10) {
                 Button(localized("settings.ai.check")) { Task { await check() } }
                     .disabled(checking || !settings.isComplete)
@@ -116,41 +117,18 @@ struct AISettingsView: View {
                         .textSelection(.enabled)
                 }
             }
-            Section {
-                Text(localized("settings.ai.privacy"))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Section { note(localized("settings.ai.privacy")) }
             Section(localized("settings.web.section")) {
                 Toggle(localized("settings.web.enabled"), isOn: $webEnabled)
-                HStack {
-                    SecureField(localizedFormat("settings.web.key", AIWeb.serviceName), text: $webKeyDraft,
-                                prompt: Text(hasWebKey ? localized("settings.ai.key.saved") : ""))
-                        .onSubmit(saveWebKey)
-                    Button(localized("settings.ai.key.save"), action: saveWebKey)
-                        .disabled(webKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if hasWebKey {
-                        Button(localized("settings.ai.key.remove")) {
-                            guard AIKeychain.web.write("") else {
-                                keychainWriteFailed = true
-                                return
-                            }
-                            hasWebKey = false
-                        }
-                    }
-                }
-                if webEnabled, !hasWebKey {
+                keyRow(localizedFormat("settings.web.key", AIWeb.serviceName), $webKey)
+                if webEnabled, !webKey.saved {
                     HStack {
                         Text(localizedFormat("settings.web.key.missing", AIWeb.serviceName)).foregroundStyle(.secondary)
                         Link(localized("settings.web.key.get"), destination: AIWeb.keysURL)
                     }
                 }
-                Text(localizedFormat("settings.web.privacy", AIWeb.serviceName))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(localizedFormat("settings.web.queryData", AIWeb.serviceName))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                note(localizedFormat("settings.web.privacy", AIWeb.serviceName))
+                note(localizedFormat("settings.web.queryData", AIWeb.serviceName))
                 Link(localizedFormat("settings.web.queryData.open", AIWeb.serviceName), destination: AIWeb.queryDataURL)
             }
             Section(localized("settings.scoring.section")) {
@@ -159,36 +137,16 @@ struct AISettingsView: View {
                     Text(localized("settings.scoring.service.openai")).tag(SkeletonQuestions.Service.openAI)
                     Text(localized("settings.scoring.service.cloudflare")).tag(SkeletonQuestions.Service.cloudflare)
                 }
-                .onChange(of: scoringService) { _, service in
-                    scoringKeyDraft = ""
-                    hasScoringKey = AIKeychain.scoring(service).exists()
-                }
+                .onChange(of: scoringService) { _, service in scoringKey = KeyDraft(AIKeychain.scoring(service)) }
                 if scoringService == .cloudflare {
                     TextField(localized("settings.scoring.cloudflare.account"), text: $cloudflareAccount)
                         .autocorrectionDisabled()
                 }
-                HStack {
-                    SecureField(localized("settings.scoring.key"), text: $scoringKeyDraft,
-                                prompt: Text(hasScoringKey ? localized("settings.ai.key.saved") : ""))
-                        .onSubmit(saveScoringKey)
-                    Button(localized("settings.ai.key.save"), action: saveScoringKey)
-                        .disabled(scoringKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty)
-                    if hasScoringKey {
-                        Button(localized("settings.ai.key.remove")) {
-                            guard AIKeychain.scoring(scoringService).write("") else {
-                                keychainWriteFailed = true
-                                return
-                            }
-                            hasScoringKey = false
-                        }
-                    }
-                }
-                Text(localized(hasScoringKey ? "settings.scoring.key.configured" : "settings.scoring.key.missing"))
+                keyRow(localized("settings.scoring.key"), $scoringKey)
+                Text(localized(scoringKey.saved ? "settings.scoring.key.configured" : "settings.scoring.key.missing"))
                     .foregroundStyle(.secondary)
-                Text(localizedFormat("settings.scoring.privacy", localized("settings.scoring.service.\(scoringService.rawValue)"),
+                note(localizedFormat("settings.scoring.privacy", localized("settings.scoring.service.\(scoringService.rawValue)"),
                                      scoringHost))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .formStyle(.grouped)
@@ -205,6 +163,61 @@ struct AISettingsView: View {
             new.save()
             checkResult = nil
         }
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warning(_ text: String) -> some View {
+        Label(text, systemImage: "exclamationmark.triangle")
+            .font(.caption)
+            .foregroundStyle(Color.orange)
+            .lineLimit(3)
+            .textSelection(.enabled)
+    }
+
+    /// Return or the button saves what is typed; a saved key can be removed.
+    private func keyRow(
+        _ label: String, _ key: Binding<KeyDraft>, changed: @escaping @MainActor () -> Void = {}
+    ) -> some View {
+        HStack {
+            SecureField(label, text: key.text,
+                        prompt: Text(key.wrappedValue.saved ? localized("settings.ai.key.saved") : ""))
+                .onSubmit { save(key, changed: changed) }
+            Button(localized("settings.ai.key.save")) { save(key, changed: changed) }
+                .disabled(key.wrappedValue.typed.isEmpty)
+            if key.wrappedValue.saved {
+                Button(localized("settings.ai.key.remove")) {
+                    guard key.wrappedValue.keychain.write("") else {
+                        keychainWriteFailed = true
+                        return
+                    }
+                    key.wrappedValue.saved = false
+                    changed()
+                }
+            }
+        }
+    }
+
+    /// False only when the Keychain refused a typed key.
+    @discardableResult
+    private func save(_ key: Binding<KeyDraft>, changed: @MainActor () -> Void) -> Bool {
+        let typed = key.wrappedValue.typed
+        guard !typed.isEmpty else { return true }
+        guard key.wrappedValue.keychain.write(typed) else {
+            keychainWriteFailed = true
+            return false
+        }
+        key.wrappedValue.saved = true
+        key.wrappedValue.text = ""
+        changed()
+        return true
+    }
+
+    private func modelKeyChanged() {
+        keyRevision += 1
+        checkResult = nil
     }
 
     /// Signed out: the sign-in button. Signed in: the account, its usage page and signing out.
@@ -234,17 +247,8 @@ struct AISettingsView: View {
                 Button(localized("settings.chatgpt.signIn"), action: signIn)
             }
         }
-        if let signInError {
-            Label(signInError, systemImage: "exclamationmark.triangle")
-                .font(.caption)
-                .foregroundStyle(Color.orange)
-                .lineLimit(3)
-                .textSelection(.enabled)
-        }
-        Text(localized("settings.chatgpt.about"))
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        if let signInError { warning(signInError) }
+        note(localized("settings.chatgpt.about")).font(.caption)
     }
 
     private func signIn() {
@@ -269,70 +273,47 @@ struct AISettingsView: View {
         }
     }
 
-    /// The ChatGPT failures that have text of their own; others as they came.
-    static func describe(_ error: Error) -> String { describe(String(describing: error)) }
+    static func describe(_ error: Error) -> String {
+        let message = String(describing: error)
+        return message == "access_denied" ? localized("settings.chatgpt.denied") : describe(message)
+    }
 
+    /// The failures of an AI request that have text of their own; others as they came.
     static func describe(_ message: String) -> String {
         switch message {
+        case "roundLimit": localizedFormat("ai.error.roundLimit", AIConversationModel.maxRounds)
+        case "contextLimit": localized("ai.error.contextLimit")
+        case "helperMissing": localized("ai.helper.missing")
         case "chatgptSignIn": localized("ai.error.chatgptSignIn")
         case "chatgptPlanNotShared": localized("ai.error.chatgptPlanNotShared")
-        case "access_denied": localized("settings.chatgpt.denied")
+        case AIHelper.exitedMessage: localized("ai.error.helperExited")
+        case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
+        case let usage where usage.contains("subscription_sharing_usage_limit_exceeded"):
+            localized("ai.error.chatgptUsageLimit")
         case let other: other
         }
     }
 
-    private func loadModels() async {
-        if isChatGPT { return await loadChatGPTModels() }
-        let profile = settings
-        guard settings.host != nil, hasKey || settings.isLocal else {
-            models = []
-            modelsError = nil
-            loadingModels = false
-            return
-        }
-        loadingModels = true
-        modelsError = nil
-        // A cancelled task (typing in Base URL restarts it) leaves the indicator to its successor.
-        defer { if !Task.isCancelled { loadingModels = false } }
-        // Wait for a pause in typing.
-        try? await Task.sleep(for: .milliseconds(600))
-        guard !Task.isCancelled else { return }
-        guard let helper = try? AIHelper.shared() else {
-            models = []
-            modelsError = localized("ai.helper.missing")
-            return
-        }
-        // A rebuilt app may have to ask for Keychain access; keep the window responsive meanwhile.
-        let key = await Task.detached { AIKeychain.read() ?? "" }.value
-        guard !Task.isCancelled else { return }
-        let result = await AIConversationModel.listModels(profile, apiKey: key, helper: helper)
-        guard !Task.isCancelled else { return }
-        switch result {
-        case .models(let names):
-            models = names
-            modelsError = nil
-        case .failed(let message):
-            models = []
-            modelsError = message == "timeout" ? localized("settings.ai.check.timeout") : message
-        }
+    private struct ModelListFailure: Error, CustomStringConvertible {
+        let description: String
     }
 
-    private func loadChatGPTModels() async {
-        guard signedIn else {
+    private func loadModels() async {
+        modelsError = nil
+        guard isChatGPT ? signedIn : settings.host != nil && (modelKey.saved || settings.isLocal) else {
             models = []
-            modelsError = nil
             loadingModels = false
             return
         }
         loadingModels = true
-        modelsError = nil
+        // A cancelled task (typing in Base URL restarts it) leaves the indicator to its successor.
         defer { if !Task.isCancelled { loadingModels = false } }
         do {
-            let names = try await ChatGPTAccount.models()
+            let names = try await isChatGPT ? ChatGPTAccount.models() : endpointModels()
             guard !Task.isCancelled else { return }
             models = names
             // The account decides which models exist; start from its first.
-            if settings.model.isEmpty || !names.contains(settings.model), let first = names.first { settings.model = first }
+            if isChatGPT, !names.contains(settings.model), let first = names.first { settings.model = first }
         } catch {
             guard !Task.isCancelled else { return }
             models = []
@@ -340,19 +321,22 @@ struct AISettingsView: View {
         }
     }
 
-    @discardableResult
-    private func saveKey() -> Bool {
-        let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return true }
-        guard AIKeychain.write(key) else {
-            keychainWriteFailed = true
-            return false
+    private func endpointModels() async throws -> [String] {
+        let profile = settings
+        // Wait for a pause in typing.
+        try await Task.sleep(for: .milliseconds(600))
+        guard let helper = try? AIHelper.shared() else {
+            throw ModelListFailure(description: localized("ai.helper.missing"))
         }
-        hasKey = true
-        keyRevision += 1
-        keyDraft = ""
-        checkResult = nil
-        return true
+        // A rebuilt app may have to ask for Keychain access; keep the window responsive meanwhile.
+        let key = await Task.detached { AIKeychain.read() ?? "" }.value
+        try Task.checkCancellation()
+        switch await AIConversationModel.listModels(profile, apiKey: key, helper: helper) {
+        case .models(let names): return names
+        case .failed(let message):
+            throw ModelListFailure(
+                description: message == "timeout" ? localized("settings.ai.check.timeout") : message)
+        }
     }
 
     /// Where the chosen scoring service receives the code.
@@ -364,30 +348,8 @@ struct AISettingsView: View {
         }
     }
 
-    private func saveScoringKey() {
-        let key = scoringKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        guard AIKeychain.scoring(scoringService).write(key) else {
-            keychainWriteFailed = true
-            return
-        }
-        hasScoringKey = true
-        scoringKeyDraft = ""
-    }
-
-    private func saveWebKey() {
-        let key = webKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !key.isEmpty else { return }
-        guard AIKeychain.web.write(key) else {
-            keychainWriteFailed = true
-            return
-        }
-        hasWebKey = true
-        webKeyDraft = ""
-    }
-
     private func check() async {
-        guard isChatGPT || saveKey() else { return }
+        guard isChatGPT || save($modelKey, changed: modelKeyChanged) else { return }
         let checkedSettings = settings
         let checkedSource = modelSource
         checking = true
@@ -405,15 +367,13 @@ struct AISettingsView: View {
             outcome = .failed(Self.describe(error))
         }
         guard settings == checkedSettings, modelSource == checkedSource else { return }
+        checkPassed = false
         switch outcome {
         case .ok:
             checkPassed = true
             checkResult = localized("settings.ai.check.ok")
-        case .noToolCalls:
-            checkPassed = false
-            checkResult = localized("settings.ai.check.noTools")
+        case .noToolCalls: checkResult = localized("settings.ai.check.noTools")
         case .failed(let message):
-            checkPassed = false
             checkResult = message == "timeout" ? localized("settings.ai.check.timeout") : message
         }
     }
