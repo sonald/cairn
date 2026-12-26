@@ -15,6 +15,8 @@ enum AskEvaluation {
         let question: String
         let model: String
         let output: String
+        /// Added to the system prompt's rules, to compare a rule with none.
+        let hint: String?
     }
 
     private static var spent = 0
@@ -100,6 +102,7 @@ enum AskEvaluation {
         // The plan whatever provider Settings has chosen, which stays as it is.
         let chosen = AIProviderSettings(wireProtocol: .chatGPT, model: job.model)
         let conversation = AIConversationModel(helper: { helper }, settings: { chosen })
+        conversation.evalHint = job.hint ?? ""
         conversation.ask(job.question, snapshot: snapshot)
         let clock = ProcessInfo.processInfo
         let start = clock.systemUptime

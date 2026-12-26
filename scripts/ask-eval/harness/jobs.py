@@ -4,11 +4,15 @@
   jobs.py clone REPOS                    the projects at their commits, one commit deep
   jobs.py cairn REPOS RUNS OUT pilot|rest   the job list the Cairn test build reads
   jobs.py effort REPOS RUNS OUT          the questions Cairn lost points on, twice each at medium and high effort
+  jobs.py hint REPOS RUNS OUT            wp-calypso's caching question 12 times without and with a hint on searching
   jobs.py spent RUNS                     input tokens used so far, unfinished runs included
 """
 import json, pathlib, subprocess, sys
 MODEL = "gpt-6.2-sol"
 QUESTIONS = json.loads((pathlib.Path(__file__).parent / "questions.json").read_text())
+
+HINT = ("\n- More than one place can fit a question that describes behavior instead of naming code. Before you settle on "
+        "one, search the whole project for a second behavior from the question; a name you guess finds only what is called that.")
 
 def project(repos, question):
     return pathlib.Path(repos).resolve() / question["repository"].split("/")[-1]
@@ -64,5 +68,13 @@ if __name__ == "__main__":
         jobs = [dict(project=str(project(repos, q)), question=q["question"], model=f"{MODEL}-{effort}",
                      output=str(pathlib.Path(runs).resolve() / f"{effort}-{time}" / q["id"]))
                 for time in (1, 2) for q in lost for effort in ("medium", "high")]
+        pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
+    elif do == "hint":
+        repos, runs, out = a
+        q = next(q for q in QUESTIONS if q["id"] == "7ba999")
+        # Each pair runs side by side; who starts first takes turns.
+        jobs = [dict(project=str(project(repos, q)), question=q["question"], model=MODEL, hint=HINT if arm == "new" else "",
+                     output=str(pathlib.Path(runs).resolve() / f"{arm}-{time:02}" / q["id"]))
+                for time in range(1, 13) for arm in (("old", "new") if time % 2 else ("new", "old"))]
         pathlib.Path(out).write_text(json.dumps(jobs, indent=1, ensure_ascii=False)); print(len(jobs), "jobs")
     else: sys.exit(__doc__)

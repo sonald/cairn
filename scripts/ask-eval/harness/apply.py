@@ -16,3 +16,8 @@ edit("Sources/CodeInsightApp/CodeInsightApp.swift", entry,
      '            return\n        }\n' + entry)
 # No web search in any version: it would wait for a click, and the answers are all in the project.
 edit("Sources/CodeInsightAI/AIConversationModel.swift", "        AIWeb.configured(confirm: $0)\n", "        _ = $0; return nil\n")
+# With no hint the prompt is the shipped one, byte for byte.
+edit("Sources/CodeInsightAI/AIConversationModel.swift", '"always" need a search that covers them.\n',
+     '"always" need a search that covers them.\\(evalHint)\n')
+edit("Sources/CodeInsightAI/AIConversationModel.swift", "    private func systemPrompt() -> String {\n",
+     '    public var evalHint = ""\n    private func systemPrompt() -> String {\n')
