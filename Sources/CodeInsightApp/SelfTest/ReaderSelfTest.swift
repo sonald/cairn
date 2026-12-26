@@ -1396,45 +1396,16 @@ extension AppDelegate {
 }
 
 private func makeTabsSelfTestRepository() throws -> URL {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "CodeInsightTabsFixture-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    do {
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("src"),
-            withIntermediateDirectories: true
-        )
-        try Data(
-            "[package]\nname='tabs'\nversion='0.1.0'\nedition='2021'\n".utf8
-        ).write(to: root.appendingPathComponent("Cargo.toml"))
-        let lines = (0..<240).map {
-            String(format: "    let anchor_%03d = %d;", $0, $0)
-        }
-        let sourceA = (["pub fn a() {"] + lines + ["}"]).joined(separator: "\n")
-        try Data(sourceA.utf8).write(
-            to: root.appendingPathComponent("src/a.rs")
-        )
-        try exactSelfTestGit(root, "init", "-q")
-        try exactSelfTestGit(root, "config", "user.name", "CodeInsight Tests")
-        try exactSelfTestGit(
-            root,
-            "config",
-            "user.email",
-            "tests@codeinsight.invalid"
-        )
-        try exactSelfTestGit(root, "add", "-A")
-        try exactSelfTestGit(root, "commit", "-q", "-m", "A only")
-        try Data("pub fn b() -> &'static str { \"tab B\" }\n".utf8).write(
-            to: root.appendingPathComponent("src/b.rs")
-        )
-        try exactSelfTestGit(root, "add", "-A")
-        try exactSelfTestGit(root, "commit", "-q", "-m", "add B")
-        return root
-    } catch {
-        try? FileManager.default.removeItem(at: root)
-        throw error
+    let lines = (0..<240).map {
+        String(format: "    let anchor_%03d = %d;", $0, $0)
     }
+    return try makeSelfTestRepository("CodeInsightTabsFixture", commits: [
+        ("A only", [
+            "Cargo.toml": "[package]\nname='tabs'\nversion='0.1.0'\nedition='2021'\n",
+            "src/a.rs": (["pub fn a() {"] + lines + ["}"]).joined(separator: "\n"),
+        ]),
+        ("add B", ["src/b.rs": "pub fn b() -> &'static str { \"tab B\" }\n"]),
+    ])
 }
 
 private func makeSearchSelfTestDirectory() throws -> URL {

@@ -116,10 +116,6 @@ final class RelationWindowController: NSViewController,
         return false
     }
 
-    var selfTestExactGroupTitle: String? {
-        nil
-    }
-
     var selfTestExactGroupRowCount: Int {
         selfTestVisibleEdgeNodes(inGroup: "Exact").count
     }

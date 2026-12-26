@@ -275,8 +275,8 @@ public final class RelationTreeModel {
 
     public func updateProjectState(_ state: ProjectState) {
         requestID &+= 1
-        root = nil
         startOver()
+        root = nil
         session = nil
         context = nil
         switch state {

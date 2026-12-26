@@ -882,12 +882,8 @@ extension AppDelegate {
         ]
     }
 
-    private var exactRelationEdgeCount: Int {
-        exactRelationEdges(in: model).count
-    }
-
     private func exactRelationEdgeCount(in model: AppModel) -> Int {
-        exactRelationEdges(in: model).count
+        model.relationTree.selfTestVerifiedEdges.count
     }
 
     private func finishPythonSelfTest(
@@ -1132,10 +1128,7 @@ extension AppDelegate {
             direction: .references
         )
         let localRelationLoaded = await pythonWait(timeout: 30) {
-            guard let root = pythonModel.relationTree.root,
-                  !(root.children?.contains { $0.kind == .loading } ?? true)
-            else { return false }
-            return !self.relationEdgeNodes(in: root).isEmpty
+            pythonModel.relationTree.selfTestIsLoaded && !pythonModel.relationTree.selfTestEdges.isEmpty
         }
         guard localRelationLoaded else {
             finish("local relation tree did not load")
@@ -1838,13 +1831,13 @@ extension AppDelegate {
             if let root = tsModel.relationTree.root,
                !(root.children?.contains { $0.kind == .loading } ?? true)
             {
-                exactReferences = !exactRelationEdges(in: tsModel).isEmpty
+                exactReferences = !tsModel.relationTree.selfTestVerifiedEdges.isEmpty
                 break
             }
             try? await Task.sleep(for: .milliseconds(20))
         }
         if exactReferences == false {
-            exactReferences = !exactRelationEdges(in: tsModel).isEmpty
+            exactReferences = !tsModel.relationTree.selfTestVerifiedEdges.isEmpty
         }
         guard exactReferences else {
             finish("TypeScript references unavailable")
@@ -2489,9 +2482,7 @@ extension AppDelegate {
                             }
                             try? await Task.sleep(for: .milliseconds(10))
                         }
-                        let edges = capturedRoot.map {
-                            relationEdgeNodes(in: $0)
-                        } ?? []
+                        let edges = capturedRoot?.selfTestEdges ?? []
                         let foreign = edges.filter { edge in
                             guard let target = edge.target else { return true }
                             let mode = LanguageMode.classify(
@@ -2613,7 +2604,7 @@ extension AppDelegate {
                    root !== previousExactRelationRoot,
                    !(root.children?.contains { $0.kind == .loading } ?? true)
                 {
-                    exactEdges = exactRelationEdges(in: model)
+                    exactEdges = model.relationTree.selfTestVerifiedEdges
                     if !exactEdges.isEmpty { break }
                 }
                 try? await Task.sleep(for: .milliseconds(20))

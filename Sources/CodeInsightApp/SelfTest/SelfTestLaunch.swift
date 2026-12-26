@@ -177,60 +177,10 @@ func launchSelfTestIfRequested(
         let fixtureRoot = exactSelfTestFixtureRoot(root: exactRoot)
         let target = exactSelfTestTarget(root: fixtureRoot)
         let providerState = ExactSelfTestProviderState()
-        let rootItem = target.map {
-            exactSelfTestCallItem(
-                name: "answer",
-                uri: $0.relationFile,
-                location: $0.definition
-            )
-        }
-        let callerItem = target.map {
-            exactSelfTestCallItem(
-                name: "exact_dependency_caller",
-                uri: $0.dependencyFile,
-                location: $0.dependencyDefinition
-            )
-        }
-        let provider = InProcessExactProvider(
-            location: target?.definition,
-            capabilities: [
-                .definition, .implementations, .callHierarchy, .references,
-            ],
-            implementationLocations: target.map { [$0.dependencyDefinition] },
-            referenceLocations: target?.referenceLocations,
-            callHierarchyItems: rootItem.map { [$0] },
-            incomingRelations: callerItem.map {
-                [ExactCallRelation(
-                    item: $0,
-                    callSites: [
-                        ExactLocation(
-                            file: "src/lib.rs",
-                            byteOffset: Int(target?.relationCallOffset ?? 0),
-                            line: 1,
-                            column: 1
-                        ),
-                        ExactLocation(
-                            file: "src/lib.rs",
-                            byteOffset: Int(target?.relationCallOffset ?? 0) + 1,
-                            line: 1,
-                            column: 2
-                        ),
-                    ]
-                )]
-            },
-            outgoingRelations: callerItem.map {
-                [ExactCallRelation(item: $0, callSites: [])]
-            },
-            externalFile: "src/lib.rs",
-            externalOffset: target.flatMap(\.externalCallOffset).map(Int.init),
-            externalLocation: target?.dependencyDefinition,
-            state: providerState
-        )
+        let provider = InProcessExactProvider(fixture: target, state: providerState)
         let coordinator = ExactCoordinator(
             providerFactory: { _ in provider },
-            snapshotFactory: { root, _ in
-                try ExactSelfTestDirectorySnapshot(root: root)
-            },
+            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
             sandboxAvailable: { true },
             trustRegistry: TrustRegistry(fileURL: FileManager.default
                 .temporaryDirectory
@@ -809,20 +759,5 @@ private func wrapPerformanceArguments(
         sampleCount: samples,
         fontPostScriptName: value(after: "--font-postscript"),
         ligatureMode: ligatureMode
-    )
-}
-
-private func exactSelfTestCallItem(
-    name: String,
-    uri: URL,
-    location: ExactLocation
-) -> ExactCallHierarchyItem {
-    ExactCallHierarchyItem(
-        name: name,
-        kind: 12,
-        uri: uri.absoluteString,
-        range: location,
-        selectionRange: location,
-        data: nil
     )
 }

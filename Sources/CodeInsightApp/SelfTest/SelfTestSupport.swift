@@ -13,110 +13,148 @@ import PDFKit
 import SwiftUI
 import WebKit
 
+/// The checks one self-test makes, by the name it reports them under.
+@MainActor
+final class SelfTestChecks {
+    private(set) var results: [String: Bool] = [:]
+
+    @discardableResult
+    func callAsFunction(_ name: String, _ passed: Bool) -> Bool {
+        results[name] = passed
+        return passed
+    }
+
+    func add(_ other: SelfTestChecks) {
+        results.merge(other.results) { _, new in new }
+    }
+}
+
+/// How fast one relation showed a row to act on, then everything.
+struct RelationTiming {
+    var firstActionableMS = 0.0
+    var allResultsMS = 0.0
+    var firstActionableKind = ""
+    var firstActionableTitle = ""
+    var candidateEdgeCount = 0
+
+    var isValid: Bool {
+        firstActionableMS > 0 && allResultsMS >= firstActionableMS && !firstActionableKind.isEmpty
+    }
+
+    var json: [String: Any] {
+        [
+            "relationFirstActionableMS": firstActionableMS,
+            "relationAllResultsMS": allResultsMS,
+            "relationFirstActionableKind": firstActionableKind,
+            "relationFirstActionableTitle": firstActionableTitle,
+            "relationCandidateEdgeCount": candidateEdgeCount,
+        ]
+    }
+
+    @MainActor
+    func selectsFirstRow(in relations: RelationWindowController) -> Bool {
+        !firstActionableTitle.isEmpty
+            && relations.selfTestSelectEdge(titled: firstActionableTitle)
+            && relations.selfTestSelectedEdgeTitle == firstActionableTitle
+    }
+}
+
+extension RelationTreeModel.Node {
+    /// The edges directly under this node and inside its groups.
+    var selfTestEdges: [RelationTreeModel.Node] {
+        (children ?? []).flatMap { child in
+            child.kind == .edge ? [child] : (child.children ?? []).filter { $0.kind == .edge }
+        }
+    }
+}
+
+extension RelationTreeModel {
+    var selfTestIsLoaded: Bool {
+        root?.children?.contains { $0.kind == .loading } == false
+    }
+
+    var selfTestEdges: [Node] { root?.selfTestEdges ?? [] }
+
+    var selfTestVerifiedEdges: [Node] {
+        selfTestEdges.filter { $0.badge == "Verified" }
+    }
+}
+
+extension MainWindowController {
+    /// Opens `root` and waits for its index; false when it failed.
+    func selfTestOpenProject(_ root: URL, timeout: TimeInterval = 30) -> Bool {
+        openProject(root: root)
+        _ = waitUntil(timeout: timeout) {
+            switch model.projectState {
+            case .failed, .ready: true
+            default: false
+            }
+        }
+        if case .ready = model.projectState { return true }
+        return false
+    }
+
+    func selfTestShows(_ file: URL) -> Bool {
+        displayedReaderFile?.standardizedFileURL == file.standardizedFileURL
+    }
+
+    /// Selects `file` in the sidebar once it is listed and waits for its text.
+    @discardableResult
+    func selfTestOpen(_ file: URL, timeout: TimeInterval = 5) -> Bool {
+        waitUntil(timeout: timeout) { selectFileInSidebar(file) }
+            && waitUntil(timeout: timeout) { selfTestShows(file) }
+    }
+
+    func selfTestShowsExactStatus(_ text: String) -> Bool {
+        selfTestExactStatusVisible && selfTestExactStatusText.contains(text)
+    }
+
+    func selfTestShowsProfile(_ title: String) -> Bool {
+        selfTestProfileToolbarItemExistsAndVisible && selfTestProfileTitle == title
+    }
+}
+
 extension AppDelegate {
     func measureRelationTiming(
-        model: AppModel,
         controller: MainWindowController,
         offset: UInt32,
         direction: RelationTreeModel.Direction,
         timeout: TimeInterval
-    ) -> (
-        relationFirstActionableMS: Double,
-        relationAllResultsMS: Double,
-        relationFirstActionableKind: String,
-        relationFirstActionableTitle: String,
-        relationCandidateEdgeCount: Int
-    ) {
-        let previousGeneration = model.relationTree.generation
+    ) -> RelationTiming {
+        let tree = controller.model.relationTree
+        let previousGeneration = tree.generation
         let startedAt = ContinuousClock.now
         controller.selfTestReaderRelation(offset: offset, direction: direction)
-        let deadline = ContinuousClock.now + .seconds(timeout)
-        var firstMS = 0.0
-        var firstKind = ""
-        var firstTitle = ""
-        var allResultsMS = 0.0
-        while ContinuousClock.now < deadline {
-            if model.relationTree.generation > previousGeneration {
-                if firstMS == 0,
-                   let first = firstActionableRelation(
-                       model: model,
-                       controller: controller
-                   )
-                {
-                    firstMS = milliseconds(since: startedAt)
-                    firstKind = first.kind
-                    firstTitle = first.title
-                }
-                if firstMS > 0,
-                   let children = model.relationTree.root?.children,
-                   !children.contains(where: { $0.kind == .loading })
-                {
-                    allResultsMS = milliseconds(since: startedAt)
-                    break
-                }
+        var timing = RelationTiming()
+        _ = waitUntil(timeout: timeout) {
+            guard tree.generation > previousGeneration else { return false }
+            if timing.firstActionableMS == 0, let first = firstActionableRelation(controller) {
+                timing.firstActionableMS = milliseconds(since: startedAt)
+                timing.firstActionableKind = first.badge == "Verified" ? "exact" : "heuristic"
+                timing.firstActionableTitle = first.title
             }
-            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.01))
+            guard timing.firstActionableMS > 0, tree.selfTestIsLoaded else { return false }
+            timing.allResultsMS = milliseconds(since: startedAt)
+            return true
         }
-        return (
-            firstMS,
-            allResultsMS,
-            firstKind,
-            firstTitle,
-            model.relationTree.heuristicCandidateCount
-        )
-    }
-
-    func exactRelationEdges(
-        in model: AppModel
-    ) -> [RelationTreeModel.Node] {
-        guard let root = model.relationTree.root else { return [] }
-        return relationEdgeNodes(in: root).filter { $0.badge == "Verified" }
-    }
-
-    func relationEdgeNodes(
-        in root: RelationTreeModel.Node
-    ) -> [RelationTreeModel.Node] {
-        let children = root.children ?? []
-        var rows: [RelationTreeModel.Node] = []
-        for child in children {
-            if child.kind == .edge {
-                rows.append(child)
-            } else {
-                rows += (child.children ?? []).filter { $0.kind == .edge }
-            }
-        }
-        return rows
+        timing.candidateEdgeCount = tree.heuristicCandidateCount
+        return timing
     }
 
     private func firstActionableRelation(
-        model: AppModel,
-        controller: MainWindowController
-    ) -> (kind: String, title: String)? {
-        guard controller.relationController.selfTestTreeVisible,
-              let root = model.relationTree.root
-        else { return nil }
-        let visibleRect = controller.relationController.selfTestRelationsVisibleRect
-        let titles = controller.relationController.selfTestVisibleEdgeTitles(inGroup: "")
-        let frames = controller.relationController.selfTestVisibleEdgeFrames(inGroup: "")
-        let rows = root.children?.flatMap { child in
-            child.kind == .edge
-                ? [child]
-                : (child.children ?? []).filter { $0.kind == .edge }
-        } ?? []
-        for (title, frame) in zip(titles, frames) {
-            let visibleFrame = visibleRect.intersection(frame)
-            guard frame.width > 0,
-                  frame.height > 0,
-                  visibleFrame.width > 0,
-                  visibleFrame.height > 0,
-                  let row = rows.first(where: {
-                      $0.title == title && $0.target != nil
-                  })
-            else { continue }
-            return (
-                row.badge == "Verified" ? "exact" : "heuristic",
-                title
-            )
+        _ controller: MainWindowController
+    ) -> RelationTreeModel.Node? {
+        let relations = controller.relationController
+        guard relations.selfTestTreeVisible else { return nil }
+        let visibleRect = relations.selfTestRelationsVisibleRect
+        let edges = controller.model.relationTree.selfTestEdges
+        for (title, frame) in zip(
+            relations.selfTestVisibleEdgeTitles(inGroup: ""),
+            relations.selfTestVisibleEdgeFrames(inGroup: "")
+        ) where !visibleRect.intersection(frame).isEmpty {
+            if let edge = edges.first(where: { $0.title == title && $0.target != nil }) {
+                return edge
+            }
         }
         return nil
     }
@@ -151,7 +189,6 @@ enum SelfTestBudgets {
     // Current F0 control measured 48.7 MiB process-wide delta. 56 keeps
     // the old ~13% headroom and the historical 64 MiB injection is rejected.
     static let largeReferenceDeltaFootprintMB = 56.0
-    static let regularFirstVisibleMS = 100.0
     static let hugeFirstVisibleMS = 2_500.0
     static let hugeStyledFragments = 500
     static let projectTreeVisibleMS = 1_000.0
@@ -159,7 +196,7 @@ enum SelfTestBudgets {
     static let snapshotFirstPaintMS = 1_000.0
 }
 
-func exactSelfTestGit(_ root: URL, _ arguments: String...) throws {
+private func selfTestGit(_ root: URL, _ arguments: String...) throws {
     let process = Process()
     let output = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -170,24 +207,54 @@ func exactSelfTestGit(_ root: URL, _ arguments: String...) throws {
     try process.run()
     process.waitUntilExit()
     guard process.terminationStatus == 0 else {
-        throw ExactSelfTestError.git(
-            String(
-                data: output.fileHandleForReading.readDataToEndOfFile(),
-                encoding: .utf8
-            ) ?? "git failed"
-        )
+        throw SelfTestGitError(errorDescription: String(
+            data: output.fileHandleForReading.readDataToEndOfFile(),
+            encoding: .utf8
+        ) ?? "git failed")
     }
 }
 
-enum ExactSelfTestError: Error, LocalizedError {
-    case fixture(String)
-    case git(String)
+struct SelfTestGitError: LocalizedError {
+    let errorDescription: String?
+}
 
-    var errorDescription: String? {
-        switch self {
-        case .fixture(let detail): detail
-        case .git(let detail): detail
+func selfTestTemporaryURL(_ name: String) -> URL {
+    FileManager.default.temporaryDirectory.appendingPathComponent(
+        "\(name)-\(UUID().uuidString)",
+        isDirectory: true
+    )
+}
+
+func writeSelfTestFiles(_ files: [String: String], to root: URL) throws {
+    for (path, text) in files {
+        let file = root.appendingPathComponent(path)
+        try FileManager.default.createDirectory(
+            at: file.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try Data(text.utf8).write(to: file)
+    }
+}
+
+/// A new temporary Git repository; each commit adds or replaces its files.
+func makeSelfTestRepository(
+    _ name: String,
+    commits: [(message: String, files: [String: String])]
+) throws -> URL {
+    let root = selfTestTemporaryURL(name)
+    do {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try selfTestGit(root, "init", "-q")
+        try selfTestGit(root, "config", "user.name", "CodeInsight Tests")
+        try selfTestGit(root, "config", "user.email", "tests@codeinsight.invalid")
+        for commit in commits {
+            try writeSelfTestFiles(commit.files, to: root)
+            try selfTestGit(root, "add", "-A")
+            try selfTestGit(root, "commit", "-q", "-m", commit.message)
         }
+        return root
+    } catch {
+        try? FileManager.default.removeItem(at: root)
+        throw error
     }
 }
 
@@ -210,9 +277,12 @@ func milliseconds(since start: ContinuousClock.Instant) -> Double {
         + Double(duration.components.attoseconds) / 1_000_000_000_000_000
 }
 
+/// `value` for a JSON report, where a missing one is null.
+func orNull(_ value: Any?) -> Any { value ?? NSNull() }
+
 @MainActor
 func waitUntil(
-    timeout: TimeInterval,
+    timeout: TimeInterval = 5,
     condition: () -> Bool
 ) -> Bool {
     let deadline = Date(timeIntervalSinceNow: timeout)

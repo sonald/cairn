@@ -17,310 +17,176 @@ extension AppDelegate {
     func runExactSelfTest(root: URL) -> Never {
         launch(offscreen: true)
         let projectRoot = exactSelfTestFixtureRoot(root: root)
-        guard let windowController,
+        func stop(_ reason: String) -> Never {
+            finishExactSelfTest(
+                controller: windowController,
+                checks: [:],
+                realProvider: "not-run",
+                error: reason
+            )
+        }
+        guard let window = windowController,
+              let fake = exactSelfTestProviderState,
               let target = exactSelfTestTarget(root: projectRoot),
               let localReferenceDeclarationOffset =
                   target.localReferenceDeclarationOffset,
               let localReferenceUseOffset = target.localReferenceUseOffset
-        else {
-            finishExactSelfTest(
-                controller: windowController,
-                checks: [:],
-                realProvider: "not-run",
-                error: "exact self-test target unavailable"
-            )
-        }
-        windowController.window?.setContentSize(
-            NSSize(width: 1_600, height: 1_000)
-        )
+        else { stop("exact self-test target unavailable") }
+        window.window?.setContentSize(NSSize(width: 1_600, height: 1_000))
         pumpRunLoop()
+        guard window.selfTestOpenProject(projectRoot) else { stop("project unavailable") }
 
-        windowController.openProject(root: projectRoot)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = self.model.projectState { return true }
-            if case .ready = self.model.projectState { return true }
-            return false
-        }), case .ready = model.projectState else {
-            finishExactSelfTest(
-                controller: windowController,
-                checks: [:],
-                realProvider: "not-run",
-                error: "project unavailable"
-            )
+        let check = SelfTestChecks()
+        let tree = model.relationTree
+        let relations = window.relationController
+        let context = window.contextController
+        func report(_ step: String, variant: String = "fake", _ extra: [String: Any] = [:]) {
+            Self.emitExactStep(step, variant: variant, controller: window, extra: extra)
         }
-        let initialStatusSafe = waitUntil(timeout: 5, condition: {
+        func show(_ direction: RelationTreeModel.Direction, at offset: UInt32) {
+            window.selfTestReaderRelation(offset: offset, direction: direction)
+        }
+        func click(_ offset: UInt32) {
+            window.selfTestReaderClick(offset: offset, commandClick: false)
+        }
+        func provenanceSays(_ text: String) -> Bool? {
+            window.selfTestContextProvenance?.contains(text)
+        }
+        func contextIsStillInferred() -> Bool {
+            context.selfTestCandidateCount >= 1 && provenanceSays("Exact") == false
+        }
+        func rootIs(_ title: String, _ direction: RelationTreeModel.Direction) -> Bool {
+            tree.root?.title == title && tree.direction == direction
+        }
+        func edgeTitles(_ group: String = "") -> [String] {
+            relations.selfTestVisibleEdgeTitles(inGroup: group)
+        }
+
+        check("initialStatusSafeBeforeClick", waitUntil {
             model.exactCoordinator.readiness == .ready
-                && windowController.selfTestExactStatusVisible
-                && windowController.selfTestExactStatusText.contains("Safe")
+                && window.selfTestExactStatusVisible
+                && window.selfTestExactStatusText.contains("Safe")
         })
         let initialProfileTitle =
             "Rust · \(projectRoot.lastPathComponent) · default · Safe"
-        let initialProfileVisible = waitUntil(timeout: 5, condition: {
-            windowController.selfTestProfileToolbarItemExistsAndVisible
-                && windowController.selfTestProfileTitle == initialProfileTitle
+        let initialProfileVisible = check("initialProfileVisible", waitUntil {
+            window.selfTestProfileToolbarItemExistsAndVisible
+                && window.selfTestProfileTitle == initialProfileTitle
         })
-        let initialProfileTitleSafe =
-            windowController.selfTestProfileTitle == initialProfileTitle
-        emitExactStep(
-            "initial-status",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "profileVisible": initialProfileVisible,
-                "profileTitle": windowController.selfTestProfileTitle,
-            ]
-        )
-        let relationTimingFileVisible = waitUntil(timeout: 5, condition: {
-            windowController.selectFileInSidebar(target.relationFile)
-        }) && waitUntil(timeout: 5, condition: {
-            windowController.displayedReaderFile?.standardizedFileURL
-                == target.relationFile.standardizedFileURL
-        })
-        let relationSessionCountBefore =
-            exactSelfTestProviderState?.trustModes.count ?? 0
-        var relationColdTiming = (
-            relationFirstActionableMS: 0.0,
-            relationAllResultsMS: 0.0,
-            relationFirstActionableKind: "",
-            relationFirstActionableTitle: "",
-            relationCandidateEdgeCount: 0
-        )
-        var relationWarmTiming = relationColdTiming
-        if relationTimingFileVisible {
-            exactSelfTestProviderState?.delayNextRelation(by: 0.25)
-            relationColdTiming = measureRelationTiming(
-                model: model,
-                controller: windowController,
-                offset: target.relationCallOffset,
-                direction: .callers,
-                timeout: 5
+        check("initialProfileTitleSafe", window.selfTestProfileTitle == initialProfileTitle)
+        report("initial-status", [
+            "profileVisible": initialProfileVisible,
+            "profileTitle": window.selfTestProfileTitle,
+        ])
+
+        let sessionCountBefore = fake.trustModes.count
+        var cold = RelationTiming()
+        var warm = RelationTiming()
+        if check("relationTimingFileVisible", window.selfTestOpen(target.relationFile)) {
+            fake.delayNextRelation(by: 0.25)
+            cold = measureRelationTiming(
+                controller: window, offset: target.relationCallOffset, direction: .callers, timeout: 5
             )
-            exactSelfTestProviderState?.delayNextRelation(by: 0.25)
-            relationWarmTiming = measureRelationTiming(
-                model: model,
-                controller: windowController,
-                offset: target.relationCallOffset,
-                direction: .callers,
-                timeout: 5
+            fake.delayNextRelation(by: 0.25)
+            warm = measureRelationTiming(
+                controller: window, offset: target.relationCallOffset, direction: .callers, timeout: 5
             )
         }
-        let relationSessionCountAfter =
-            exactSelfTestProviderState?.trustModes.count ?? 0
-        let relationColdFirstActionableSelectable =
-            !relationColdTiming.relationFirstActionableTitle.isEmpty
-            && windowController.relationController.selfTestSelectEdge(
-                titled: relationColdTiming.relationFirstActionableTitle
-            )
-            && windowController.relationController.selfTestSelectedEdgeTitle
-                == relationColdTiming.relationFirstActionableTitle
-        let relationWarmFirstActionableSelectable =
-            !relationWarmTiming.relationFirstActionableTitle.isEmpty
-            && windowController.relationController.selfTestSelectEdge(
-                titled: relationWarmTiming.relationFirstActionableTitle
-            )
-            && windowController.relationController.selfTestSelectedEdgeTitle
-                == relationWarmTiming.relationFirstActionableTitle
-        windowController.relationController.selfTestDeselect()
-        let relationColdTimingFieldsValid =
-            relationColdTiming.relationFirstActionableMS > 0
-            && relationColdTiming.relationAllResultsMS
-                >= relationColdTiming.relationFirstActionableMS
-            && ["heuristic", "exact"].contains(
-                relationColdTiming.relationFirstActionableKind
-            )
-        let relationWarmTimingFieldsValid =
-            relationWarmTiming.relationFirstActionableMS > 0
-            && relationWarmTiming.relationAllResultsMS
-                >= relationWarmTiming.relationFirstActionableMS
-            && ["heuristic", "exact"].contains(
-                relationWarmTiming.relationFirstActionableKind
-            )
-        let relationTimingSameSession =
-            relationSessionCountBefore > 0
-            && relationSessionCountAfter == relationSessionCountBefore
-        emitExactStep(
-            "relation-timing",
-            variant: "delayed-exact-fake",
-            controller: windowController,
-            extra: [
-                "measurementScope": "instrumentation-only; not real rust-analyzer",
-                "thresholdBasis":
-                    "structural-only; real threshold pending host measurement",
-                "cold": [
-                    "relationFirstActionableMS":
-                        relationColdTiming.relationFirstActionableMS,
-                    "relationAllResultsMS":
-                        relationColdTiming.relationAllResultsMS,
-                    "relationFirstActionableKind":
-                        relationColdTiming.relationFirstActionableKind,
-                    "relationFirstActionableTitle":
-                        relationColdTiming.relationFirstActionableTitle,
-                    "relationCandidateEdgeCount":
-                        relationColdTiming.relationCandidateEdgeCount,
-                ],
-                "warm": [
-                    "relationFirstActionableMS":
-                        relationWarmTiming.relationFirstActionableMS,
-                    "relationAllResultsMS":
-                        relationWarmTiming.relationAllResultsMS,
-                    "relationFirstActionableKind":
-                        relationWarmTiming.relationFirstActionableKind,
-                    "relationFirstActionableTitle":
-                        relationWarmTiming.relationFirstActionableTitle,
-                    "relationCandidateEdgeCount":
-                        relationWarmTiming.relationCandidateEdgeCount,
-                ],
-                "sameSession": relationTimingSameSession,
-                "coldFirstActionableSelectable":
-                    relationColdFirstActionableSelectable,
-                "warmFirstActionableSelectable":
-                    relationWarmFirstActionableSelectable,
-            ]
+        let sessionCountAfter = fake.trustModes.count
+        let coldSelectable = check("relationColdFirstActionableSelectable", cold.selectsFirstRow(in: relations))
+        let warmSelectable = check("relationWarmFirstActionableSelectable", warm.selectsFirstRow(in: relations))
+        relations.selfTestDeselect()
+        check("relationColdTimingFieldsValid", cold.isValid)
+        check("relationWarmTimingFieldsValid", warm.isValid)
+        check("relationColdHeuristicFirst", cold.firstActionableKind == "heuristic")
+        check("relationWarmHeuristicFirst", warm.firstActionableKind == "heuristic")
+        let sameSession = check(
+            "relationTimingSameSession",
+            sessionCountBefore > 0 && sessionCountAfter == sessionCountBefore
         )
-        guard waitUntil(timeout: 5, condition: {
-                  windowController.selectFileInSidebar(target.file)
-              }),
-              waitUntil(timeout: 5, condition: {
-                  windowController.displayedReaderFile?.standardizedFileURL
-                      == target.file.standardizedFileURL
-              })
-        else {
-            finishExactSelfTest(
-                controller: windowController,
-                checks: [:],
-                realProvider: "not-run",
-                error: "could not open exact self-test file"
-                    + " (treeContainsTarget="
-                    + "\(model.fileTree?.selectionPath(for: target.file) != nil))"
-            )
+        report("relation-timing", variant: "delayed-exact-fake", [
+            "measurementScope": "instrumentation-only; not real rust-analyzer",
+            "thresholdBasis":
+                "structural-only; real threshold pending host measurement",
+            "cold": cold.json,
+            "warm": warm.json,
+            "sameSession": sameSession,
+            "coldFirstActionableSelectable": coldSelectable,
+            "warmFirstActionableSelectable": warmSelectable,
+        ])
+        guard window.selfTestOpen(target.file) else {
+            stop("could not open exact self-test file"
+                + " (treeContainsTarget="
+                + "\(model.fileTree?.selectionPath(for: target.file) != nil))")
         }
 
         let clickedAt = ContinuousClock.now
-        windowController.selfTestReaderClick(
-            offset: target.clickOffset,
-            commandClick: false
-        )
-        let fuzzyVisible = waitUntil(timeout: 5, condition: {
-            windowController.contextController.selfTestCandidateCount >= 1
-                && windowController.selfTestContextProvenance?.contains("Exact") == false
-        })
+        click(target.clickOffset)
+        check("fuzzyVisible", waitUntil(condition: contextIsStillInferred))
         let fuzzyFirstAnswerMS = milliseconds(since: clickedAt)
-        let fuzzyCount = windowController.contextController.selfTestCandidateCount
-        emitExactStep(
-            "fuzzy",
-            variant: "fake",
-            controller: windowController,
-            extra: ["fuzzyFirstAnswerMS": fuzzyFirstAnswerMS]
-        )
+        let fuzzyCount = context.selfTestCandidateCount
+        report("fuzzy", ["fuzzyFirstAnswerMS": fuzzyFirstAnswerMS])
 
-        let exactVisible = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextProvenance?.contains("Exact") == true
-        })
+        check("exactVisible", waitUntil { provenanceSays("Exact") == true })
         let exactUpgradeMS = milliseconds(since: clickedAt)
-        let fuzzyRetained = windowController.contextController.selfTestCandidateCount >= fuzzyCount
-        emitExactStep(
-            "exact",
-            variant: "fake",
-            controller: windowController,
-            extra: ["exactUpgradeMS": exactUpgradeMS]
-        )
-        var exactSummary = windowController.contextController.selfTestSummary
-        var exactCount = windowController.contextController.selfTestCandidateCount
+        check("fuzzyRetained", context.selfTestCandidateCount >= fuzzyCount)
+        report("exact", ["exactUpgradeMS": exactUpgradeMS])
+        var exactSummary = context.selfTestSummary
+        var exactCount = context.selfTestCandidateCount
 
-        let featureProbeFileVisible = waitUntil(timeout: 5, condition: {
-            windowController.selectFileInSidebar(target.relationFile)
-        }) && waitUntil(timeout: 5, condition: {
-            windowController.displayedReaderFile?.standardizedFileURL
-                == target.relationFile.standardizedFileURL
-        })
-        if featureProbeFileVisible,
-           let signatureTraitOffset = target.signatureTraitOffset
-        {
-            windowController.selfTestReaderRelation(
-                offset: signatureTraitOffset,
-                direction: .calls
-            )
+        let probeFileVisible = check("featureProbeFileVisible", window.selfTestOpen(target.relationFile))
+        func showBackendCalls() {
+            if probeFileVisible, let offset = target.signatureTraitOffset { show(.calls, at: offset) }
         }
-        let featureRelationActiveBeforeSwitch = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "Backend"
-                && model.relationTree.root?.children?.contains {
-                    $0.kind == .loading
-                } == false
+        showBackendCalls()
+        let relationActiveBeforeSwitch = check("featureRelationActiveBeforeSwitch", waitUntil {
+            tree.root?.title == "Backend" && tree.selfTestIsLoaded
         })
-        exactSelfTestProviderState?.blockNextDefinition()
-        exactSelfTestProviderState?.blockNextRelation()
+        fake.definition.blockNext()
+        fake.relation.blockNext()
         let oldGeneration = model.generation
-        if featureProbeFileVisible,
-           let signatureTraitOffset = target.signatureTraitOffset
-        {
-            windowController.selfTestReaderRelation(
-                offset: signatureTraitOffset,
-                direction: .calls
-            )
-        }
-        if featureProbeFileVisible {
-            windowController.selfTestReaderClick(
-                offset: target.relationCallOffset,
-                commandClick: false
-            )
-        }
-        let oldGenerationRequestInFlight = waitUntil(timeout: 5, condition: {
-            exactSelfTestProviderState?.definitionIsBlocked == true
-                && exactSelfTestProviderState?.relationIsBlocked == true
-                && windowController.contextController.selfTestCandidateCount >= 1
-                && windowController.selfTestContextProvenance?
-                    .contains("Exact") == false
+        showBackendCalls()
+        if probeFileVisible { click(target.relationCallOffset) }
+        let oldRequestInFlight = check("featureOldGenerationRequestInFlight", waitUntil {
+            fake.definition.isBlocked && fake.relation.isBlocked && contextIsStillInferred()
         })
-        let menuActionTriggered =
-            windowController.selfTestSwitchFeatureSelection(.allFeatures)
-        let reprofiledAt = ContinuousClock.now
-        let featurePrepared = menuActionTriggered
-            && waitUntil(timeout: 5, condition: {
-                model.currentFeatureSelection == .allFeatures
-                    && model.generation == oldGeneration + 1
-                    && model.exactCoordinator.readiness == .ready
-                    && exactSelfTestProviderState?.featureSelections.last
-                        == .allFeatures
-            })
-        let contextVisibleDuringSwitch =
-            windowController.contextController.selfTestCandidateCount >= 1
-        exactSelfTestProviderState?.releaseBlockedDefinition()
-        exactSelfTestProviderState?.releaseBlockedRelation()
-        let oldGenerationResultReturned = waitUntil(timeout: 5, condition: {
-            exactSelfTestProviderState?.blockedDefinitionReturned == true
-        })
-        let oldGenerationRelationResultReturned = waitUntil(
-            timeout: 5,
-            condition: {
-                exactSelfTestProviderState?.blockedRelationReturned == true
-            }
+        let menuActionTriggered = check(
+            "featureMenuActionTriggered",
+            window.selfTestSwitchFeatureSelection(.allFeatures)
         )
-        let featureRelationRestoredAfterSwitch = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "Backend"
-                && model.relationTree.root?.children?.isEmpty == false
-                && model.relationTree.root?.children?.contains {
-                    $0.kind == .loading
-                } == false
+        let reprofiledAt = ContinuousClock.now
+        let featurePrepared = check("featurePrepared", menuActionTriggered && waitUntil {
+            model.currentFeatureSelection == .allFeatures
+                && model.generation == oldGeneration + 1
+                && model.exactCoordinator.readiness == .ready
+                && fake.featureSelections.last == .allFeatures
         })
-        if featureProbeFileVisible {
-            windowController.selfTestReaderClick(
-                offset: target.relationCallOffset,
-                commandClick: false
-            )
-        }
-        let fuzzyAfterSwitch = waitUntil(timeout: 5, condition: {
-            windowController.contextController.selfTestCandidateCount >= 1
-                && windowController.selfTestContextProvenance?
-                    .contains("Exact") == false
+        let contextVisibleDuringSwitch = context.selfTestCandidateCount >= 1
+        check("featureContextClearedDuringSwitch", !contextVisibleDuringSwitch)
+        fake.definition.release()
+        fake.relation.release()
+        let oldResultReturned = check(
+            "featureOldGenerationResultReturned", waitUntil { fake.definition.hasReturned }
+        )
+        let oldRelationReturned = check(
+            "featureOldGenerationRelationResultReturned", waitUntil { fake.relation.hasReturned }
+        )
+        let relationRestoredAfterSwitch = check("featureRelationRestoredAfterSwitch", waitUntil {
+            tree.root?.title == "Backend"
+                && tree.root?.children?.isEmpty == false
+                && tree.selfTestIsLoaded
         })
-        let switchedExactVisible = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextProvenance?
-                .contains("features: all") == true
-        })
-        let oldGenerationResultDiscarded = oldGenerationResultReturned
-            && oldGenerationRelationResultReturned
-            && model.generation == oldGeneration + 1
-            && switchedExactVisible
+        if probeFileVisible { click(target.relationCallOffset) }
+        let fuzzyAfterSwitch = check("featureFuzzyAfterSwitch", waitUntil(condition: contextIsStillInferred))
+        let switchedExactVisible = check(
+            "featureSwitchedExactVisible", waitUntil { provenanceSays("features: all") == true }
+        )
+        let oldResultDiscarded = check(
+            "featureOldGenerationResultDiscarded",
+            oldResultReturned && oldRelationReturned
+                && model.generation == oldGeneration + 1
+                && switchedExactVisible
+        )
         let contextReadyMS = milliseconds(since: reprofiledAt)
         let reprofileExtracted = if case let .ready(session, _) = model.projectState {
             session.stats.extractedCount
@@ -328,881 +194,536 @@ extension AppDelegate {
             -1
         }
         if switchedExactVisible {
-            exactSummary = windowController.contextController.selfTestSummary
-            exactCount = windowController.contextController.selfTestCandidateCount
+            exactSummary = context.selfTestSummary
+            exactCount = context.selfTestCandidateCount
         }
         let switchedProfileTitle =
             "Rust · \(projectRoot.lastPathComponent) · all · Safe"
-        let profileButtonVisibleWithGeometry = waitUntil(timeout: 5, condition: {
-            windowController.selfTestProfileButtonVisibleWithGeometry
-                && windowController.selfTestProfileTitle == switchedProfileTitle
+        let profileButtonVisible = check("featureProfileButtonVisibleWithGeometry", waitUntil {
+            window.selfTestProfileButtonVisibleWithGeometry
+                && window.selfTestProfileTitle == switchedProfileTitle
         })
-        emitExactStep(
-            "feature-switch",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "menuActionTriggered": menuActionTriggered,
-                "featurePrepared": featurePrepared,
-                "fakePrepareFeatures": exactSelfTestProviderState?
-                    .featureSelections.map(\.rawValue) ?? [],
-                "contextVisibleDuringSwitch": contextVisibleDuringSwitch,
-                "fuzzyAfterSwitch": fuzzyAfterSwitch,
-                "oldGenerationRequestInFlight": oldGenerationRequestInFlight,
-                "oldGenerationResultReturned": oldGenerationResultReturned,
-                "oldGenerationRelationResultReturned":
-                    oldGenerationRelationResultReturned,
-                "oldGenerationResultDiscarded": oldGenerationResultDiscarded,
-                "relationActiveBeforeSwitch": featureRelationActiveBeforeSwitch,
-                "relationRestoredAfterSwitch":
-                    featureRelationRestoredAfterSwitch,
-                "switchedExactVisible": switchedExactVisible,
-                "contextReadyMS": contextReadyMS,
-                "extracted": reprofileExtracted,
-                "profileButtonVisibleWithGeometry":
-                    profileButtonVisibleWithGeometry,
-                "profileButtonFrame": NSStringFromRect(
-                    windowController.selfTestProfileButtonFrame
-                ),
-                "profileContainerBounds": NSStringFromRect(
-                    windowController.selfTestProfileContainerBounds
-                ),
-                "profileTitle": windowController.selfTestProfileTitle,
-            ]
-        )
+        report("feature-switch", [
+            "menuActionTriggered": menuActionTriggered,
+            "featurePrepared": featurePrepared,
+            "fakePrepareFeatures": fake.featureSelections.map(\.rawValue),
+            "contextVisibleDuringSwitch": contextVisibleDuringSwitch,
+            "fuzzyAfterSwitch": fuzzyAfterSwitch,
+            "oldGenerationRequestInFlight": oldRequestInFlight,
+            "oldGenerationResultReturned": oldResultReturned,
+            "oldGenerationRelationResultReturned": oldRelationReturned,
+            "oldGenerationResultDiscarded": oldResultDiscarded,
+            "relationActiveBeforeSwitch": relationActiveBeforeSwitch,
+            "relationRestoredAfterSwitch": relationRestoredAfterSwitch,
+            "switchedExactVisible": switchedExactVisible,
+            "contextReadyMS": contextReadyMS,
+            "extracted": reprofileExtracted,
+            "profileButtonVisibleWithGeometry": profileButtonVisible,
+            "profileButtonFrame": NSStringFromRect(window.selfTestProfileButtonFrame),
+            "profileContainerBounds": NSStringFromRect(window.selfTestProfileContainerBounds),
+            "profileTitle": window.selfTestProfileTitle,
+        ])
 
-        let relationFileVisible = waitUntil(timeout: 5, condition: {
-            windowController.selectFileInSidebar(target.relationFile)
-        }) && waitUntil(timeout: 5, condition: {
-            windowController.displayedReaderFile?.standardizedFileURL
-                == target.relationFile.standardizedFileURL
-        })
-        if relationFileVisible && waitUntil(timeout: 10, condition: {
-            windowController.readerController.textView.identifierPreparationState == .ready
+        let relationFileVisible = check("relationFileVisible", window.selfTestOpen(target.relationFile))
+        if relationFileVisible, waitUntil(timeout: 10, condition: {
+            window.readerController.textView.identifierPreparationState == .ready
         }) {
-            _ = windowController.readerController.selfTestActivate(
-                at: localReferenceDeclarationOffset
-            )
+            _ = window.readerController.selfTestActivate(at: localReferenceDeclarationOffset)
             pumpRunLoop()
-            windowController.selfTestReaderRelation(
-                offset: localReferenceDeclarationOffset,
-                direction: .references
-            )
+            show(.references, at: localReferenceDeclarationOffset)
         }
-        let localReferencesVisible = waitUntil(timeout: 5, condition: {
-            model.relationTree.direction == .references
-                && windowController.relationController.selfTestReferenceGroupTitle == nil
-                && windowController.relationController.selfTestVisibleEdgeTitles(
-                    inGroup: "References"
-                ).count == 1
+        check("localReferencesVisible", waitUntil {
+            tree.direction == .references
+                && relations.selfTestReferenceGroupTitle == nil
+                && edgeTitles("References").count == 1
         })
-        let localReferenceCountHonest =
-            windowController.relationController.selfTestVisibleEdgeTitles(
-                inGroup: "References"
-            ).count == 1
-        let localReferenceGroupVisibleWithGeometry =
-            windowController.relationController.selfTestReferenceGroupVisibleWithGeometry
-        let localReferenceGroupFrame =
-            windowController.relationController.selfTestReferenceGroupFrame
-        let localReferenceVisibleRect =
-            windowController.relationController.selfTestRelationsVisibleRect
-        let localReferenceIntersection =
-            localReferenceVisibleRect.intersection(localReferenceGroupFrame)
-        let referenceSegmentVisibleWithGeometry =
-            windowController.relationController.selfTestReferenceSegmentVisibleWithGeometry
-        let referenceSegmentDoesNotOverlapOtherDirections =
-            windowController.relationController.selfTestReferenceSegmentDoesNotOverlapOtherDirections
-        let localReferenceOriginOffset = windowController.readerController.currentReadingPosition()?.byteOffset
-        let historyCountBeforeLocalReferenceOpen =
-            model.navigationHistory.records.count
-        let localReferenceTitle = windowController.relationController.selfTestVisibleEdgeTitles(
-            inGroup: "References"
-        ).first
-        let localReferenceSelected = localReferenceTitle.map {
-            windowController.relationController.selfTestSelectEdge(titled: $0)
-        } == true
-        let localReferenceOpenedAtCorrectOffset = waitUntil(timeout: 5, condition: {
+        check("localReferenceCountHonest", edgeTitles("References").count == 1)
+        let localGroupVisible = check(
+            "localReferenceGroupVisibleWithGeometry",
+            relations.selfTestReferenceGroupVisibleWithGeometry
+        )
+        let localGroupFrame = relations.selfTestReferenceGroupFrame
+        let localVisibleRect = relations.selfTestRelationsVisibleRect
+        let segmentVisible = check(
+            "referenceSegmentVisibleWithGeometry",
+            relations.selfTestReferenceSegmentVisibleWithGeometry
+        )
+        let segmentsDoNotOverlap = check(
+            "referenceSegmentDoesNotOverlapOtherDirections",
+            relations.selfTestReferenceSegmentDoesNotOverlapOtherDirections
+        )
+        let localOriginOffset = window.readerController.currentReadingPosition()?.byteOffset
+        let historyCountBeforeOpen = model.navigationHistory.records.count
+        let localSelected = check("localReferenceSelected", edgeTitles("References").first.map {
+            relations.selfTestSelectEdge(titled: $0)
+        } == true)
+        let localOpened = check("localReferenceOpenedAtCorrectOffset", waitUntil {
             model.selectedByteOffset == localReferenceUseOffset
         })
-        let localReferenceOpenedOffset = model.selectedByteOffset
-        let localReferenceHistoryRecorded =
-            model.navigationHistory.records.count
-                > historyCountBeforeLocalReferenceOpen
-        if localReferenceOpenedAtCorrectOffset {
-            windowController.goBack(nil)
-        }
-        let localReferenceHistoryBack = localReferenceOriginOffset.map { origin in
-            waitUntil(timeout: 5, condition: {
-                model.selectedByteOffset == origin
-                    && windowController.displayedReaderFile?.standardizedFileURL
-                        == target.relationFile.standardizedFileURL
-            })
-        } ?? false
-        if relationFileVisible {
-            windowController.selfTestReaderClick(
-                offset: target.relationCallOffset,
-                commandClick: false
-            )
-        }
-        let localReferenceContextRestored = waitUntil(timeout: 5, condition: {
-            windowController.selfTestContextProvenance?.contains("Exact") == true
-        })
-        if localReferenceContextRestored {
-            exactSummary = windowController.contextController.selfTestSummary
-            exactCount = windowController.contextController.selfTestCandidateCount
-        }
-        emitExactStep(
-            "local-references",
-            variant: "reader-index",
-            controller: windowController,
-            extra: [
-                "direction": "\(model.relationTree.direction)",
-                "groupTitle": windowController.relationController.selfTestReferenceGroupTitle ?? "",
-                "groupFrame": NSStringFromRect(
-                    localReferenceGroupFrame
-                ),
-                "visibleRect": NSStringFromRect(
-                    localReferenceVisibleRect
-                ),
-                "intersection": NSStringFromRect(localReferenceIntersection),
-                "treeVisible": windowController.relationController.selfTestTreeVisible,
-                "segmentFrames":
-                    windowController.relationController.selfTestDirectionSegmentFrames.map(
-                        NSStringFromRect
-                    ),
-                "groupVisibleWithGeometry":
-                    localReferenceGroupVisibleWithGeometry,
-                "referenceSegmentVisibleWithGeometry":
-                    referenceSegmentVisibleWithGeometry,
-                "referenceSegmentDoesNotOverlapOtherDirections":
-                    referenceSegmentDoesNotOverlapOtherDirections,
-                "selected": localReferenceSelected,
-                "openedOffset": localReferenceOpenedOffset.map { $0 as Any }
-                    ?? NSNull(),
-                "returnedOffset": model.selectedByteOffset.map { $0 as Any }
-                    ?? NSNull(),
-                "expectedUseOffset": localReferenceUseOffset,
-                "historyRecorded": localReferenceHistoryRecorded,
-                "historyBack": localReferenceHistoryBack,
-                "contextRestored": localReferenceContextRestored,
-                "originOffset": localReferenceOriginOffset.map { $0 as Any }
-                    ?? NSNull(),
-            ]
+        let localOpenedOffset = model.selectedByteOffset
+        let localHistoryRecorded = check(
+            "localReferenceHistoryRecorded",
+            model.navigationHistory.records.count > historyCountBeforeOpen
         )
+        if localOpened { window.goBack(nil) }
+        let localHistoryBack = check("localReferenceHistoryBack", localOriginOffset.map { origin in
+            waitUntil {
+                model.selectedByteOffset == origin && window.selfTestShows(target.relationFile)
+            }
+        } ?? false)
+        if relationFileVisible { click(target.relationCallOffset) }
+        let localContextRestored = check(
+            "localReferenceContextRestored", waitUntil { provenanceSays("Exact") == true }
+        )
+        if localContextRestored {
+            exactSummary = context.selfTestSummary
+            exactCount = context.selfTestCandidateCount
+        }
+        report("local-references", variant: "reader-index", [
+            "direction": "\(tree.direction)",
+            "groupTitle": relations.selfTestReferenceGroupTitle ?? "",
+            "groupFrame": NSStringFromRect(localGroupFrame),
+            "visibleRect": NSStringFromRect(localVisibleRect),
+            "intersection": NSStringFromRect(localVisibleRect.intersection(localGroupFrame)),
+            "treeVisible": relations.selfTestTreeVisible,
+            "segmentFrames": relations.selfTestDirectionSegmentFrames.map(NSStringFromRect),
+            "groupVisibleWithGeometry": localGroupVisible,
+            "referenceSegmentVisibleWithGeometry": segmentVisible,
+            "referenceSegmentDoesNotOverlapOtherDirections": segmentsDoNotOverlap,
+            "selected": localSelected,
+            "openedOffset": orNull(localOpenedOffset),
+            "returnedOffset": orNull(model.selectedByteOffset),
+            "expectedUseOffset": localReferenceUseOffset,
+            "historyRecorded": localHistoryRecorded,
+            "historyBack": localHistoryBack,
+            "contextRestored": localContextRestored,
+            "originOffset": orNull(localOriginOffset),
+        ])
+
         if relationFileVisible,
            let definitionOffset = UInt32(exactly: target.definition.byteOffset)
         {
-            windowController.selfTestReaderRelation(
-                offset: definitionOffset,
-                direction: .references
-            )
+            show(.references, at: definitionOffset)
         }
-        func projectReferenceRows() -> [RelationTreeModel.Node] {
-            model.relationTree.root?.children?
-                .flatMap { node in
-                    node.kind == .edge ? [node] : node.children ?? []
-                }
-                .filter { $0.kind == .edge } ?? []
-        }
-        let exactReferencesVisible = waitUntil(timeout: 5, condition: {
-            model.relationTree.direction == .references
-                && model.relationTree.root?.children?.contains {
-                    $0.kind == .loading
-                } == false
-                && exactRelationEdges(in: model).contains {
-                    $0.title.hasPrefix("main.rs:")
-                }
+        let exactReferencesVisible = check("exactReferencesVisible", waitUntil {
+            tree.direction == .references && tree.selfTestIsLoaded
+                && tree.selfTestVerifiedEdges.contains { $0.title.hasPrefix("main.rs:") }
         })
-        _ = windowController.relationController.selfTestExpandPossibleMatches()
-        let projectReferenceNodes = projectReferenceRows()
-        let exactReferenceNodes = exactRelationEdges(in: model)
-        let fuzzyReferenceNodes = projectReferenceNodes.filter {
-            $0.badge != "Verified"
+        _ = relations.selfTestExpandPossibleMatches()
+        let referenceNodes = tree.selfTestEdges
+        let exactNodes = tree.selfTestVerifiedEdges
+        let fuzzyNodes = referenceNodes.filter { $0.badge != "Verified" }
+        let referenceTitles = referenceNodes.map(\.title)
+        let possibleDisclosure = tree.root?.children?.first {
+            $0.kind == .group && $0.candidateGroup == .possible
         }
-        let exactReferenceTitles = exactReferenceNodes.map(\.title)
-        let fuzzyReferenceTitles = fuzzyReferenceNodes.map(\.title)
-        let exactReferenceRowCount = exactReferenceNodes.count
-        let fuzzyReferenceRowCount = fuzzyReferenceNodes.count
-        let possibleReferenceDisclosure = model.relationTree.root?.children?
-            .first {
-                $0.kind == .group && $0.candidateGroup == .possible
-            }
-        let possibleReferenceCountHonest = possibleReferenceDisclosure.map {
+        let possibleCountHonest = possibleDisclosure.map {
             let count = $0.children?.count ?? 0
             return $0.title == "Show \(count) possible \(count == 1 ? "match" : "matches")"
         } ?? true
-        let noCertaintyNamedReferenceGroups =
-            model.relationTree.root?.children?.allSatisfy {
-                $0.kind != .group
-                    || !["Exact", "Strong", "Probable", "Possible"]
-                        .contains($0.title)
-            } == true
-        let mixedReferencePresentationHonest =
-            exactReferenceRowCount > 0
-            && fuzzyReferenceRowCount > 0
-            && exactReferenceRowCount + fuzzyReferenceRowCount
-                == projectReferenceNodes.count
-            && exactReferenceNodes.allSatisfy { $0.badge == "Verified" }
-            && fuzzyReferenceNodes.allSatisfy { $0.badge != "Verified" }
-            && possibleReferenceCountHonest
-            && noCertaintyNamedReferenceGroups
-        let projectReferenceTitles = projectReferenceNodes.map(\.title)
-        let projectReferencesVisible = exactReferencesVisible
-            && !projectReferenceTitles.isEmpty
-        let projectReferencesCrossFile = projectReferenceTitles.contains {
-            $0.hasPrefix("main.rs:")
-        }
-        let exactReferencesHeuristicProvenanceRetained =
-            exactReferenceNodes.contains {
-                $0.subtitle?.contains("heuristic also matched") == true
-            }
-        let exactReferencesDeclarationExcluded =
-            !projectReferenceNodes.contains {
-                    $0.target?.path == target.definition.file
-                        && $0.target?.byteOffset
-                            == UInt32(target.definition.byteOffset)
-                }
-        let projectReferenceNode = projectReferenceNodes.first {
-            $0.kind == .edge
-                && $0.title.hasPrefix("main.rs:")
-                && $0.symbol == nil
-                && $0.target != nil
-        }
-        let exactReferenceAXNode = exactReferenceNodes.first {
+        let noCertaintyNamedGroups = tree.root?.children?.allSatisfy {
+            $0.kind != .group
+                || !["Exact", "Strong", "Probable", "Possible"].contains($0.title)
+        } == true
+        let mixedPresentationHonest = check(
+            "mixedReferencePresentationHonest",
+            !exactNodes.isEmpty && !fuzzyNodes.isEmpty
+                && exactNodes.count + fuzzyNodes.count == referenceNodes.count
+                && possibleCountHonest
+                && noCertaintyNamedGroups
+        )
+        check("projectReferencesVisible", exactReferencesVisible && !referenceTitles.isEmpty)
+        let crossFile = check(
+            "projectReferencesCrossFile",
+            referenceTitles.contains { $0.hasPrefix("main.rs:") }
+        )
+        let alsoMatched = exactNodes.first {
             $0.subtitle?.contains("heuristic also matched") == true
         }
-        let projectReferenceAccessibility = exactReferenceAXNode.flatMap {
-            windowController.relationController.selfTestAccessibility(
-                titled: $0.title,
-                inGroup: ""
-            )
+        let provenanceRetained = check("exactReferencesHeuristicProvenanceRetained", alsoMatched != nil)
+        let declarationExcluded = check(
+            "exactReferencesDeclarationExcluded",
+            !referenceNodes.contains {
+                $0.target?.path == target.definition.file
+                    && $0.target?.byteOffset == UInt32(target.definition.byteOffset)
+            }
+        )
+        let accessibility = alsoMatched.flatMap {
+            relations.selfTestAccessibility(titled: $0.title, inGroup: "")
         }
-        let projectReferenceAXProvenanceReachable =
-            projectReferenceAccessibility.map {
-                [$0.label, $0.value].joined(separator: " ")
-                    .contains("Verified")
-                    && [$0.label, $0.value].joined(separator: " ")
-                        .contains("heuristic also matched")
-            } == true
-        let projectReferenceAXReadOnly =
-            projectReferenceAccessibility.map {
-                $0.role != NSAccessibility.Role.textField.rawValue
-                    && !$0.valueSettable
-            } == true
-        let relationLayoutPassesBeforeGeometryRead =
-            windowController.relationController.selfTestLayoutPasses
-        let projectReferenceEdgeFrames =
-            windowController.relationController.selfTestVisibleEdgeFrames(
-                inGroup: ""
-            )
-        let projectReferenceVisibleRect =
-            windowController.relationController.selfTestRelationsVisibleRect
-        let projectReferenceRowsVisibleWithGeometry =
-            !projectReferenceEdgeFrames.isEmpty
-            && projectReferenceEdgeFrames.allSatisfy {
+        let axProvenanceReachable = check("projectReferenceAXProvenanceReachable", accessibility.map {
+            let spoken = [$0.label, $0.value].joined(separator: " ")
+            return spoken.contains("Verified") && spoken.contains("heuristic also matched")
+        } == true)
+        let axReadOnly = check("projectReferenceAXReadOnly", accessibility.map {
+            $0.role != NSAccessibility.Role.textField.rawValue && !$0.valueSettable
+        } == true)
+        let layoutPassesBeforeGeometryRead = relations.selfTestLayoutPasses
+        let edgeFrames = relations.selfTestVisibleEdgeFrames(inGroup: "")
+        let visibleRect = relations.selfTestRelationsVisibleRect
+        let rowsVisible = check(
+            "projectReferenceRowsVisibleWithGeometry",
+            !edgeFrames.isEmpty && edgeFrames.allSatisfy {
                 guard $0.width > 0, $0.height > 0 else { return false }
-                let intersection = projectReferenceVisibleRect.intersection($0)
+                let intersection = visibleRect.intersection($0)
                 return intersection.width > 0
                     && intersection.height >= $0.height - 0.5
             }
-        let projectReferenceGroupsDoNotOverlap =
-            possibleReferenceDisclosure == nil
-                || windowController.relationController.selfTestExactAndReferenceGroupsDoNotOverlap
-        let projectReferenceResultsAndControlsDoNotOverlap =
-            windowController
-                .relationController.selfTestResultsAndDirectionControlDoNotOverlap
-        let relationGeometryReadDidNotForceLayout =
-            relationLayoutPassesBeforeGeometryRead
-                == windowController.relationController.selfTestLayoutPasses
-        emitExactStep(
-            "project-references",
-            variant: "exact+fuzzy",
-            controller: windowController,
-            extra: [
-                "direction": "\(model.relationTree.direction)",
-                "groupTitle": windowController.relationController.selfTestReferenceGroupTitle ?? "",
-                "edgeCount": projectReferenceTitles.count,
-                "edgeTitles": projectReferenceTitles,
-                "exactEdgeTitles": exactReferenceTitles,
-                "fuzzyEdgeTitles": fuzzyReferenceTitles,
-                "exactRowCount": exactReferenceRowCount,
-                "fuzzyRowCount": fuzzyReferenceRowCount,
-                "possibleDisclosure":
-                    possibleReferenceDisclosure?.title ?? "",
-                "mixedPresentationHonest":
-                    mixedReferencePresentationHonest,
-                "exactVisible": exactReferencesVisible,
-                "heuristicProvenanceRetained":
-                    exactReferencesHeuristicProvenanceRetained,
-                "declarationExcluded": exactReferencesDeclarationExcluded,
-                "crossFile": projectReferencesCrossFile,
-                "axLabel": projectReferenceAccessibility?.label ?? "",
-                "axValue": projectReferenceAccessibility?.value ?? "",
-                "axRole": projectReferenceAccessibility?.role ?? "",
-                "axValueSettable":
-                    projectReferenceAccessibility?.valueSettable ?? true,
-                "axProvenanceReachable":
-                    projectReferenceAXProvenanceReachable,
-                "axReadOnly": projectReferenceAXReadOnly,
-                "rowsVisibleWithGeometry":
-                    projectReferenceRowsVisibleWithGeometry,
-                "edgeFrames": projectReferenceEdgeFrames.map(
-                    NSStringFromRect
-                ),
-                "visibleRect": NSStringFromRect(
-                    projectReferenceVisibleRect
-                ),
-                "groupsDoNotOverlap":
-                    projectReferenceGroupsDoNotOverlap,
-                "resultsAndControlsDoNotOverlap":
-                    projectReferenceResultsAndControlsDoNotOverlap,
-                "geometryReadDidNotForceLayout":
-                    relationGeometryReadDidNotForceLayout,
-            ]
         )
-        let referenceNavigationRoot = model.relationTree.root
-        let referenceNavigationTreeGeneration = model.relationTree.generation
-        let referenceNavigationGeneration = model.navigationGeneration
-        let originalRelationOnSelect = model.relationTree.onSelect
-        var referenceSelectionCount = 0
-        model.relationTree.onSelect = { node in
-            referenceSelectionCount += 1
-            originalRelationOnSelect(node)
+        let groupsDoNotOverlap = check(
+            "projectReferenceGroupsDoNotOverlap",
+            possibleDisclosure == nil || relations.selfTestExactAndReferenceGroupsDoNotOverlap
+        )
+        let controlsDoNotOverlap = check(
+            "projectReferenceResultsAndControlsDoNotOverlap",
+            relations.selfTestResultsAndDirectionControlDoNotOverlap
+        )
+        let didNotForceLayout = check(
+            "relationGeometryReadDidNotForceLayout",
+            layoutPassesBeforeGeometryRead == relations.selfTestLayoutPasses
+        )
+        report("project-references", variant: "exact+fuzzy", [
+            "direction": "\(tree.direction)",
+            "groupTitle": relations.selfTestReferenceGroupTitle ?? "",
+            "edgeCount": referenceTitles.count,
+            "edgeTitles": referenceTitles,
+            "exactEdgeTitles": exactNodes.map(\.title),
+            "fuzzyEdgeTitles": fuzzyNodes.map(\.title),
+            "exactRowCount": exactNodes.count,
+            "fuzzyRowCount": fuzzyNodes.count,
+            "possibleDisclosure": possibleDisclosure?.title ?? "",
+            "mixedPresentationHonest": mixedPresentationHonest,
+            "exactVisible": exactReferencesVisible,
+            "heuristicProvenanceRetained": provenanceRetained,
+            "declarationExcluded": declarationExcluded,
+            "crossFile": crossFile,
+            "axLabel": accessibility?.label ?? "",
+            "axValue": accessibility?.value ?? "",
+            "axRole": accessibility?.role ?? "",
+            "axValueSettable": accessibility?.valueSettable ?? true,
+            "axProvenanceReachable": axProvenanceReachable,
+            "axReadOnly": axReadOnly,
+            "rowsVisibleWithGeometry": rowsVisible,
+            "edgeFrames": edgeFrames.map(NSStringFromRect),
+            "visibleRect": NSStringFromRect(visibleRect),
+            "groupsDoNotOverlap": groupsDoNotOverlap,
+            "resultsAndControlsDoNotOverlap": controlsDoNotOverlap,
+            "geometryReadDidNotForceLayout": didNotForceLayout,
+        ])
+
+        let reference = referenceNodes.first {
+            $0.title.hasPrefix("main.rs:") && $0.symbol == nil && $0.target != nil
         }
-        let referenceSingleClickSelected = projectReferenceNode.map {
-            windowController.relationController.selfTestSelectEdge(titled: $0.title)
-        } == true
-        let referenceSingleClickNavigated = projectReferenceNode?.target.map { target in
-            waitUntil(timeout: 5, condition: {
-                windowController.displayedReaderFile?.standardizedFileURL
-                    == projectRoot.appendingPathComponent(target.path)
-                        .standardizedFileURL
+        let referenceRoot = tree.root
+        let treeGenerationBefore = tree.generation
+        let navigationBefore = model.navigationGeneration
+        let originalOnSelect = tree.onSelect
+        var selectionCount = 0
+        tree.onSelect = { node in
+            selectionCount += 1
+            originalOnSelect(node)
+        }
+        let clickSelected = check("referenceSingleClickSelected", reference.map {
+            relations.selfTestSelectEdge(titled: $0.title)
+        } == true)
+        let clickNavigated = check("referenceSingleClickNavigated", reference?.target.map { target in
+            waitUntil {
+                window.selfTestShows(projectRoot.appendingPathComponent(target.path))
                     && model.selectedByteOffset == target.byteOffset
-            })
-        } ?? false
+            }
+        } ?? false)
         pumpRunLoop()
-        let referenceSingleClickExactlyOnce =
-            model.navigationGeneration == referenceNavigationGeneration + 1
-        let referenceSingleClickNoFeedback = referenceSelectionCount == 1
-        let referenceSingleClickNoReroot =
-            model.relationTree.root === referenceNavigationRoot
-            && model.relationTree.generation == referenceNavigationTreeGeneration
-            && projectReferenceNode?.symbol == nil
-        let navigationAfterReferenceSingleClick = model.navigationGeneration
-        if referenceSingleClickSelected {
-            windowController.relationController.selfTestOpenSelection()
-        }
-        pumpRunLoop()
-        let referenceDoubleClickDidNotNavigateTwice =
-            model.navigationGeneration == navigationAfterReferenceSingleClick
-        model.relationTree.onSelect = originalRelationOnSelect
-        if referenceSingleClickNavigated {
-            windowController.goBack(nil)
-        }
-        let referenceSingleClickHistoryBack = referenceSingleClickNavigated
-            && waitUntil(timeout: 5, condition: {
-                windowController.displayedReaderFile?.standardizedFileURL
-                    == target.relationFile.standardizedFileURL
-            })
-        var referenceKeyboardDownMovedSelection = false
-        var referenceKeyboardUpMovedSelection = false
-        var referenceKeyboardSelectionNavigated = false
-        var referenceKeyboardAXNotificationCorrect = false
-        var referenceKeyboardEnterOpened = false
-        var referenceKeyboardKeypadEnterOpened = false
-        var referenceKeyboardRestoredRelationFile = false
-        if projectReferenceTitles.count >= 2 {
-            let firstTitle = projectReferenceTitles[0]
-            let secondTitle = projectReferenceTitles[1]
-            let selectedFirst =
-                windowController.relationController.selfTestSelectEdge(titled: firstTitle)
-            let navigationBeforeDown = model.navigationGeneration
-            let notificationsBeforeDown =
-                windowController.relationController.selfTestAccessibilityNotificationCount
-            referenceKeyboardDownMovedSelection =
-                selectedFirst
-                && windowController.relationController.selfTestPressKey(125)
-                && windowController.relationController.selfTestSelectedEdgeTitle
-                    == secondTitle
-            referenceKeyboardSelectionNavigated =
-                referenceKeyboardDownMovedSelection
-                && waitUntil(timeout: 5, condition: {
-                    model.navigationGeneration > navigationBeforeDown
-                })
-            referenceKeyboardAXNotificationCorrect =
-                windowController.relationController.selfTestLastAccessibilityNotification
-                    == NSAccessibility.Notification.selectedRowsChanged.rawValue
-                && windowController
-                    .relationController.selfTestAccessibilityNotificationCount
-                    == notificationsBeforeDown + 1
-            referenceKeyboardUpMovedSelection =
-                windowController.relationController.selfTestPressKey(126)
-                && windowController.relationController.selfTestSelectedEdgeTitle
-                    == firstTitle
-            let openCountBeforeEnter =
-                windowController.relationController.selfTestOpenCount
-            referenceKeyboardEnterOpened =
-                windowController.relationController.selfTestPressKey(36)
-                && windowController.relationController.selfTestOpenCount
-                    == openCountBeforeEnter + 1
-            let openCountBeforeKeypadEnter =
-                windowController.relationController.selfTestOpenCount
-            referenceKeyboardKeypadEnterOpened =
-                windowController.relationController.selfTestPressKey(76)
-                && windowController.relationController.selfTestOpenCount
-                    == openCountBeforeKeypadEnter + 1
-            referenceKeyboardRestoredRelationFile =
-                windowController.selectFileInSidebar(target.relationFile)
-                && waitUntil(timeout: 5, condition: {
-                    windowController.displayedReaderFile?.standardizedFileURL
-                        == target.relationFile.standardizedFileURL
-                })
-        }
-        emitExactStep(
-            "reference-single-click-navigation",
-            variant: "fuzzy-two-stage",
-            controller: windowController,
-            extra: [
-                "selected": referenceSingleClickSelected,
-                "navigated": referenceSingleClickNavigated,
-                "navigationExactlyOnce": referenceSingleClickExactlyOnce,
-                "selectionCount": referenceSelectionCount,
-                "noFeedback": referenceSingleClickNoFeedback,
-                "noReroot": referenceSingleClickNoReroot,
-                "doubleClickDidNotNavigateTwice":
-                    referenceDoubleClickDidNotNavigateTwice,
-                "historyBack": referenceSingleClickHistoryBack,
-                "keyboardDownMovedSelection":
-                    referenceKeyboardDownMovedSelection,
-                "keyboardUpMovedSelection":
-                    referenceKeyboardUpMovedSelection,
-                "keyboardSelectionNavigated":
-                    referenceKeyboardSelectionNavigated,
-                "keyboardAXNotificationCorrect":
-                    referenceKeyboardAXNotificationCorrect,
-                "keyboardEnterOpened": referenceKeyboardEnterOpened,
-                "keyboardKeypadEnterOpened":
-                    referenceKeyboardKeypadEnterOpened,
-                "keyboardRestoredRelationFile":
-                    referenceKeyboardRestoredRelationFile,
-            ]
+        let exactlyOnce = check(
+            "referenceSingleClickExactlyOnce", model.navigationGeneration == navigationBefore + 1
         )
-        if relationFileVisible {
-            windowController.selfTestReaderRelation(
-                offset: target.relationCallOffset,
-                direction: .callers
-            )
+        let noFeedback = check("referenceSingleClickNoFeedback", selectionCount == 1)
+        let noReroot = check(
+            "referenceSingleClickNoReroot",
+            tree.root === referenceRoot && tree.generation == treeGenerationBefore
+        )
+        let navigationAfterClick = model.navigationGeneration
+        if clickSelected { relations.selfTestOpenSelection() }
+        pumpRunLoop()
+        let didNotNavigateTwice = check(
+            "referenceDoubleClickDidNotNavigateTwice",
+            model.navigationGeneration == navigationAfterClick
+        )
+        tree.onSelect = originalOnSelect
+        if clickNavigated { window.goBack(nil) }
+        let clickHistoryBack = check(
+            "referenceSingleClickHistoryBack",
+            clickNavigated && waitUntil { window.selfTestShows(target.relationFile) }
+        )
+        var keyboard = [
+            "DownMovedSelection": false, "UpMovedSelection": false, "SelectionNavigated": false,
+            "AXNotificationCorrect": false, "EnterOpened": false, "KeypadEnterOpened": false,
+            "RestoredRelationFile": false,
+        ]
+        if referenceTitles.count >= 2 {
+            func press(_ key: UInt16, selects title: String) -> Bool {
+                relations.selfTestPressKey(key) && relations.selfTestSelectedEdgeTitle == title
+            }
+            func pressOpens(_ key: UInt16) -> Bool {
+                let before = relations.selfTestOpenCount
+                return relations.selfTestPressKey(key) && relations.selfTestOpenCount == before + 1
+            }
+            let selectedFirst = relations.selfTestSelectEdge(titled: referenceTitles[0])
+            let navigationBeforeDown = model.navigationGeneration
+            let notificationsBeforeDown = relations.selfTestAccessibilityNotificationCount
+            let moved = selectedFirst && press(125, selects: referenceTitles[1])
+            keyboard["DownMovedSelection"] = moved
+            keyboard["SelectionNavigated"] = moved && waitUntil {
+                model.navigationGeneration > navigationBeforeDown
+            }
+            keyboard["AXNotificationCorrect"] =
+                relations.selfTestLastAccessibilityNotification
+                    == NSAccessibility.Notification.selectedRowsChanged.rawValue
+                && relations.selfTestAccessibilityNotificationCount == notificationsBeforeDown + 1
+            keyboard["UpMovedSelection"] = press(126, selects: referenceTitles[0])
+            keyboard["EnterOpened"] = pressOpens(36)
+            keyboard["KeypadEnterOpened"] = pressOpens(76)
+            keyboard["RestoredRelationFile"] = window.selfTestOpen(target.relationFile)
         }
-        let verifiedRowsVisible = waitUntil(timeout: 5, condition: {
-            model.relationTree.direction == .callers
-                && model.relationTree.root?.title == "answer"
-                && exactRelationEdges(in: model).contains {
-                    $0.title == "exact_dependency_caller"
-                }
+        for (name, passed) in keyboard { check("referenceKeyboard" + name, passed) }
+        report("reference-single-click-navigation", variant: "fuzzy-two-stage", [
+            "selected": clickSelected,
+            "navigated": clickNavigated,
+            "navigationExactlyOnce": exactlyOnce,
+            "selectionCount": selectionCount,
+            "noFeedback": noFeedback,
+            "noReroot": noReroot,
+            "doubleClickDidNotNavigateTwice": didNotNavigateTwice,
+            "historyBack": clickHistoryBack,
+        ].merging(keyboard.map { ("keyboard" + $0, $1) }) { first, _ in first })
+
+        if relationFileVisible { show(.callers, at: target.relationCallOffset) }
+        check("verifiedRowsVisible", waitUntil {
+            rootIs("answer", .callers)
+                && tree.selfTestVerifiedEdges.contains { $0.title == "exact_dependency_caller" }
         })
         let contextAndRelationsReadyMS = milliseconds(since: reprofiledAt)
-        let verifiedRowCount = windowController.relationController.selfTestExactGroupRowCount
-        let verifiedBadgesHonest =
-            verifiedRowCount > 0
-            && exactRelationEdges(in: model).allSatisfy {
-                $0.badge == "Verified"
-            }
-        let exactStatusVisible = windowController.selfTestExactStatusText
-            .contains("Exact:")
-            && windowController.selfTestExactStatusVisible
-        let exactCaller = exactRelationEdges(in: model).first {
-            $0.title == "exact_dependency_caller"
-        }
-        let exactCallerVisible = exactCaller != nil
-        let exactCallerCallSitesHonest =
-            exactCaller?.subtitle?.contains("2 call sites") == true
-        let exactCallerIsOneLevel = exactCallerVisible
-            && exactCaller?.isExpandable == false
-            && exactCaller?.children?.isEmpty == true
-            && !windowController.relationController.selfTestExpandEdge(
-                titled: "exact_dependency_caller"
-            )
-        let verifiedBadgeVisibleWithGeometry =
-            windowController.relationController.selfTestExactGroupVisibleWithGeometry
-        let verifiedAndInferredRowsDoNotOverlap =
-            windowController.relationController.selfTestExactAndHeuristicGroupsDoNotOverlap
-        // metric-only：physicalFootprint 是进程级净指标，而本通道在同一进程里可能
-        // 已经跑过真实 rust-analyzer 变体（RA 子进程 + 真实索引会把 footprint 抬到
-        // ~150MB）。用 100MB 空载预算去守这个场景不可归因——沿用 M5 对巨档
-        // footprint 的同一裁决：只报数，不设布尔门。
-        // 空载内存预算由 --self-test / --self-test-reading 的独立进程守。
-        let exactRelationsFootprintMB = physicalFootprintBytes().map {
-            Double($0) / 1_048_576
-        }
-        emitExactStep(
-            "relations",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "contextAndRelationsReadyMS": contextAndRelationsReadyMS,
-                "extracted": reprofileExtracted,
-                "exactCallerVisible": exactCallerVisible,
-                "exactCallerCallSitesHonest": exactCallerCallSitesHonest,
-                "exactCallerIsOneLevel": exactCallerIsOneLevel,
-                "verifiedRowFrame": NSStringFromRect(
-                    windowController.relationController.selfTestExactGroupFrame
-                ),
-                "inferredRowFrame": NSStringFromRect(
-                    windowController.relationController.selfTestHeuristicGroupFrame
-                ),
-                "relationsVisibleRect": NSStringFromRect(
-                    windowController.relationController.selfTestRelationsVisibleRect
-                ),
-                "footprintMB": exactRelationsFootprintMB.map { $0 as Any }
-                    ?? NSNull(),
-            ]
+        check(
+            "verifiedBadgesHonest",
+            relations.selfTestExactGroupRowCount > 0
+                && tree.selfTestVerifiedEdges.allSatisfy { $0.badge == "Verified" }
         )
+        check(
+            "exactStatusVisible",
+            window.selfTestExactStatusText.contains("Exact:") && window.selfTestExactStatusVisible
+        )
+        let exactCaller = tree.selfTestVerifiedEdges.first { $0.title == "exact_dependency_caller" }
+        let callerVisible = check("exactCallerVisible", exactCaller != nil)
+        let callerCallSitesHonest = check(
+            "exactCallerCallSitesHonest", exactCaller?.subtitle?.contains("2 call sites") == true
+        )
+        let callerIsOneLevel = check(
+            "exactCallerIsOneLevel",
+            callerVisible
+                && exactCaller?.isExpandable == false
+                && exactCaller?.children?.isEmpty == true
+                && !relations.selfTestExpandEdge(titled: "exact_dependency_caller")
+        )
+        check("verifiedBadgeVisibleWithGeometry", relations.selfTestExactGroupVisibleWithGeometry)
+        check("verifiedAndInferredRowsDoNotOverlap", relations.selfTestExactAndHeuristicGroupsDoNotOverlap)
+        report("relations", [
+            "contextAndRelationsReadyMS": contextAndRelationsReadyMS,
+            "extracted": reprofileExtracted,
+            "exactCallerVisible": callerVisible,
+            "exactCallerCallSitesHonest": callerCallSitesHonest,
+            "exactCallerIsOneLevel": callerIsOneLevel,
+            "verifiedRowFrame": NSStringFromRect(relations.selfTestExactGroupFrame),
+            "inferredRowFrame": NSStringFromRect(relations.selfTestHeuristicGroupFrame),
+            "relationsVisibleRect": NSStringFromRect(relations.selfTestRelationsVisibleRect),
+            // metric-only：physicalFootprint 是进程级净指标，而本通道在同一进程里可能
+            // 已经跑过真实 rust-analyzer 变体（RA 子进程 + 真实索引会把 footprint 抬到
+            // ~150MB）。用 100MB 空载预算去守这个场景不可归因——沿用 M5 对巨档
+            // footprint 的同一裁决：只报数，不设布尔门。
+            // 空载内存预算由 --self-test / --self-test-reading 的独立进程守。
+            "footprintMB": orNull(physicalFootprintBytes().map { Double($0) / 1_048_576 }),
+        ])
 
         if relationFileVisible, let signatureTraitOffset = target.signatureTraitOffset {
             // S2a's async offset commits can leave the reader on the last
             // edge target; this step resolves from the relation file.
-            _ = windowController.selectFileInSidebar(target.relationFile)
-            _ = waitUntil(timeout: 5, condition: {
-                windowController.displayedReaderFile?.standardizedFileURL
-                    == target.relationFile.standardizedFileURL
-            })
-            windowController.selfTestReaderRelation(
-                offset: signatureTraitOffset,
-                direction: .implementations
-            )
+            window.selfTestOpen(target.relationFile)
+            show(.implementations, at: signatureTraitOffset)
         }
-        let exactImplementationsVisible = waitUntil(timeout: 5, condition: {
-            model.relationTree.direction == .implementations
-                && windowController.relationController.selfTestExactGroupRowCount > 0
+        check("exactImplementationsVisible", waitUntil {
+            tree.direction == .implementations && relations.selfTestExactGroupRowCount > 0
         })
-        emitExactStep(
-            "relation-exact-implementations",
-            variant: "fake",
-            controller: windowController
-        )
-        windowController.selfTestReaderRelation(
-            offset: target.relationCallOffset,
-            direction: .callers
-        )
-        let exactCallersRestored = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "answer"
-                && model.relationTree.direction == .callers
-                && windowController.relationController.selfTestExactGroupRowCount > 0
-                && windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "")
-                    .contains("relation_root")
+        report("relation-exact-implementations")
+        func answerHasVerifiedCallers() -> Bool {
+            rootIs("answer", .callers) && relations.selfTestExactGroupRowCount > 0
+        }
+        show(.callers, at: target.relationCallOffset)
+        check("exactCallersRestored", waitUntil {
+            answerHasVerifiedCallers() && edgeTitles().contains("relation_root")
         })
 
-        let selectedFirstFollowCaller =
-            windowController.relationController.selfTestSelectEdge(titled: "relation_root")
-        let firstFollowSummary = selectedFirstFollowCaller
-            && waitUntil(timeout: 5, condition: {
-                windowController.contextController.selfTestSummary != exactSummary
-            })
-            ? windowController.contextController.selfTestSummary
+        let selectedFirst = check(
+            "selectedFirstFollowCaller", relations.selfTestSelectEdge(titled: "relation_root")
+        )
+        let firstSummary = selectedFirst && waitUntil { context.selfTestSummary != exactSummary }
+            ? context.selfTestSummary
             : nil
-        _ = windowController.relationController.selfTestExpandPossibleMatches()
-        let secondFollowCallerReady = waitUntil(timeout: 5, condition: {
-            windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "")
-                .contains("main")
-        })
-        let selectedSecondFollowCaller =
-            secondFollowCallerReady
-            && windowController.relationController.selfTestSelectEdge(titled: "main")
-        let relationRowsUpdateFollowContext = firstFollowSummary != nil
-            && selectedSecondFollowCaller
-            && waitUntil(timeout: 5, condition: {
-                let summary = windowController.contextController.selfTestSummary
-                return summary != nil && summary != firstFollowSummary
-            })
-        let secondFollowSummary = relationRowsUpdateFollowContext
-            ? windowController.contextController.selfTestSummary
-            : nil
+        _ = relations.selfTestExpandPossibleMatches()
+        let selectedSecond = check(
+            "selectedSecondFollowCaller",
+            waitUntil { edgeTitles().contains("main") }
+                && relations.selfTestSelectEdge(titled: "main")
+        )
+        let updatedTwice = check(
+            "relationRowsUpdateFollowContext",
+            firstSummary != nil && selectedSecond && waitUntil {
+                let summary = context.selfTestSummary
+                return summary != nil && summary != firstSummary
+            }
+        )
+        let secondSummary = updatedTwice ? context.selfTestSummary : nil
         // S2a made offset navigations commit after their content-identity
         // validation task, so the reader can legitimately sit on the last
         // opened edge target here. This step's intent is clicking the call
         // in the relation file — re-establish it first.
-        _ = windowController.selectFileInSidebar(target.relationFile)
-        _ = waitUntil(timeout: 5, condition: {
-            windowController.displayedReaderFile?.standardizedFileURL
-                == target.relationFile.standardizedFileURL
-        })
-        windowController.selfTestReaderClick(
-            offset: target.relationCallOffset,
-            commandClick: false
+        window.selfTestOpen(target.relationFile)
+        click(target.relationCallOffset)
+        let followContextRestored = check(
+            "relationFollowContextRestored", waitUntil { context.selfTestSummary == exactSummary }
         )
-        let relationFollowContextRestored = waitUntil(timeout: 5, condition: {
-            windowController.contextController.selfTestSummary == exactSummary
-        })
-        emitExactStep(
-            "relation-follow-context",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "selectedFirst": selectedFirstFollowCaller,
-                "firstSummary": firstFollowSummary ?? "",
-                "selectedSecond": selectedSecondFollowCaller,
-                "secondSummary": secondFollowSummary ?? "",
-                "updatedTwice": relationRowsUpdateFollowContext,
-                "restored": relationFollowContextRestored,
-            ]
-        )
+        report("relation-follow-context", [
+            "selectedFirst": selectedFirst,
+            "firstSummary": firstSummary ?? "",
+            "selectedSecond": selectedSecond,
+            "secondSummary": secondSummary ?? "",
+            "updatedTwice": updatedTwice,
+            "restored": followContextRestored,
+        ])
 
-        windowController.contextController.selfTestSetPinned(true)
-        let pinnedStable = waitUntil(timeout: 5, condition: {
-            windowController.contextController.selfTestPinned
-                && windowController.contextController.selfTestSummary == exactSummary
-                && windowController.contextController.selfTestCandidateCount == exactCount
+        context.selfTestSetPinned(true)
+        check("pinnedTargetStable", waitUntil {
+            context.selfTestPinned
+                && context.selfTestSummary == exactSummary
+                && context.selfTestCandidateCount == exactCount
         })
-        emitExactStep(
-            "pinnedExact",
-            variant: "fake",
-            controller: windowController
-        )
+        report("pinnedExact")
 
-        let selectedForDirection = windowController.relationController.selfTestSelectEdge(
-            titled: "relation_root"
+        let selectedForDirection = check(
+            "selectedForDirection", relations.selfTestSelectEdge(titled: "relation_root")
         )
-        let directionGeneration = model.relationTree.generation
-        if selectedForDirection {
-            windowController.relationController.selfTestChangeDirection(.calls)
+        let directionGeneration = tree.generation
+        if selectedForDirection { relations.selfTestChangeDirection(.calls) }
+        check("selectedEdgeDrivesRoot", waitUntil { rootIs("relation_root", .calls) })
+        let generationIncremented = check(
+            "directionGenerationIncremented", tree.generation > directionGeneration
+        )
+        report("relation-direction-root", [
+            "selectedEdge": selectedForDirection,
+            "rootTitle": tree.root?.title ?? "",
+            "generationIncremented": generationIncremented,
+        ])
+
+        show(.callers, at: target.relationCallOffset)
+        let deselectRootReady = check("deselectRootReady", waitUntil(condition: answerHasVerifiedCallers))
+        let selectedForDeselect = check(
+            "selectedForDeselect",
+            deselectRootReady && relations.selfTestSelectEdge(titled: "relation_root")
+        )
+        func contextState() -> (String?, String?, Int, Bool) {
+            (
+                context.selfTestSummary, window.selfTestContextProvenance,
+                context.selfTestCandidateCount, context.selfTestPinned
+            )
         }
-        let selectedEdgeDrivesRoot = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "relation_root"
-                && model.relationTree.direction == .calls
-        })
-        let directionGenerationIncremented =
-            model.relationTree.generation > directionGeneration
-        emitExactStep(
-            "relation-direction-root",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "selectedEdge": selectedForDirection,
-                "rootTitle": model.relationTree.root?.title ?? "",
-                "generationIncremented": directionGenerationIncremented,
-            ]
-        )
+        let contextBeforeDeselect = contextState()
+        relations.selfTestDeselect()
+        let contextPreserved = check("deselectPreservedContext", contextState() == contextBeforeDeselect)
+        if selectedForDeselect { relations.selfTestChangeDirection(.calls) }
+        check("deselectedRootPreserved", waitUntil { rootIs("answer", .calls) })
+        report("relation-deselect-root", [
+            "selectedEdge": selectedForDeselect,
+            "rootTitle": tree.root?.title ?? "",
+            "contextPreserved": contextPreserved,
+        ])
 
-        windowController.selfTestReaderRelation(
-            offset: target.relationCallOffset,
-            direction: .callers
-        )
-        let deselectRootReady = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "answer"
-                && model.relationTree.direction == .callers
-                && windowController.relationController.selfTestExactGroupRowCount > 0
-        })
-        let selectedForDeselect = deselectRootReady
-            && windowController.relationController.selfTestSelectEdge(titled: "relation_root")
-        let contextBeforeDeselect = (
-            summary: windowController.contextController.selfTestSummary,
-            provenance: windowController.selfTestContextProvenance,
-            candidateCount: windowController.contextController.selfTestCandidateCount,
-            pinned: windowController.contextController.selfTestPinned
-        )
-        windowController.relationController.selfTestDeselect()
-        let deselectPreservedContext =
-            windowController.contextController.selfTestSummary == contextBeforeDeselect.summary
-            && windowController.selfTestContextProvenance
-                == contextBeforeDeselect.provenance
-            && windowController.contextController.selfTestCandidateCount
-                == contextBeforeDeselect.candidateCount
-            && windowController.contextController.selfTestPinned == contextBeforeDeselect.pinned
-        if selectedForDeselect {
-            windowController.relationController.selfTestChangeDirection(.calls)
-        }
-        let deselectedRootPreserved = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "answer"
-                && model.relationTree.direction == .calls
-        })
-        emitExactStep(
-            "relation-deselect-root",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "selectedEdge": selectedForDeselect,
-                "rootTitle": model.relationTree.root?.title ?? "",
-                "contextPreserved": deselectPreservedContext,
-            ]
-        )
-
-        windowController.selfTestReaderRelation(
-            offset: target.relationCallOffset,
-            direction: .callers
-        )
-        let answerCallersReady = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "answer"
-                && model.relationTree.direction == .callers
-                && windowController.relationController.selfTestExactGroupRowCount > 0
-        })
-        _ = windowController.relationController.selfTestExpandPossibleMatches()
+        show(.callers, at: target.relationCallOffset)
+        let answerCallersReady = check("answerCallersReady", waitUntil(condition: answerHasVerifiedCallers))
+        _ = relations.selfTestExpandPossibleMatches()
         // The exact row can arrive before the inferred caller we want to open.
-        let selectedForOpen = answerCallersReady && waitUntil(timeout: 5, condition: {
-            windowController.relationController.selfTestVisibleEdgeTitles(inGroup: "").contains("main")
-        }) && windowController.relationController.selfTestSelectEdge(titled: "main")
-        let openGeneration = model.relationTree.generation
-        if selectedForOpen {
-            windowController.relationController.selfTestOpenSelection()
-        }
-        let doubleClickNavigatesAndSetsRoot = waitUntil(timeout: 5, condition: {
-            windowController.displayedReaderFile?.standardizedFileURL
-                == target.file.standardizedFileURL
-                && model.relationTree.root?.title == "main"
-                && model.relationTree.generation > openGeneration
-        })
-        emitExactStep(
-            "relation-double-click",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "selectedEdge": selectedForOpen,
-                "rootTitle": model.relationTree.root?.title ?? "",
-                "navigated": windowController.displayedReaderFile?.standardizedFileURL
-                    == target.file.standardizedFileURL,
-            ]
+        let selectedForOpen = check(
+            "selectedForOpen",
+            answerCallersReady && waitUntil { edgeTitles().contains("main") }
+                && relations.selfTestSelectEdge(titled: "main")
         )
-
-        let signatureTraitFileVisible = target.signatureTraitOffset != nil
-            && waitUntil(timeout: 5, condition: {
-                windowController.selectFileInSidebar(target.relationFile)
-            }) && waitUntil(timeout: 5, condition: {
-                windowController.displayedReaderFile?.standardizedFileURL
-                    == target.relationFile.standardizedFileURL
-            })
-        if signatureTraitFileVisible, let signatureTraitOffset =
-            target.signatureTraitOffset
-        {
-            windowController.selfTestReaderRelation(
-                offset: signatureTraitOffset,
-                direction: .calls
-            )
-        }
-        let externalGroupVisible = waitUntil(timeout: 5, condition: {
-            model.relationTree.root?.title == "Backend"
-                && windowController.relationController.selfTestExternalGroupTitle == nil
+        let openGeneration = tree.generation
+        if selectedForOpen { relations.selfTestOpenSelection() }
+        check("doubleClickNavigatesAndSetsRoot", waitUntil {
+            window.selfTestShows(target.file)
+                && tree.root?.title == "main"
+                && tree.generation > openGeneration
         })
-        let externalGroupHeaderHonest =
-            windowController.relationController.selfTestExternalGroupTitle == nil
-        emitExactStep(
-            "relation-empty-external",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "externalGroupTitle":
-                    windowController.relationController.selfTestExternalGroupTitle ?? "",
-                "rootTitle": model.relationTree.root?.title ?? "",
-            ]
-        )
+        report("relation-double-click", [
+            "selectedEdge": selectedForOpen,
+            "rootTitle": tree.root?.title ?? "",
+            "navigated": window.selfTestShows(target.file),
+        ])
 
-        let externalDemotionFileVisible = target.externalRootOffset != nil
-            && waitUntil(timeout: 5, condition: {
-                windowController.selectFileInSidebar(target.relationFile)
-            }) && waitUntil(timeout: 5, condition: {
-                windowController.displayedReaderFile?.standardizedFileURL
-                    == target.relationFile.standardizedFileURL
+        let signatureTraitFileVisible = check(
+            "signatureTraitFileVisible",
+            target.signatureTraitOffset != nil && window.selfTestOpen(target.relationFile)
+        )
+        if signatureTraitFileVisible, let offset = target.signatureTraitOffset { show(.calls, at: offset) }
+        check("externalGroupVisible", waitUntil {
+            tree.root?.title == "Backend" && relations.selfTestExternalGroupTitle == nil
+        })
+        check("externalGroupHeaderHonest", relations.selfTestExternalGroupTitle == nil)
+        report("relation-empty-external", [
+            "externalGroupTitle": relations.selfTestExternalGroupTitle ?? "",
+            "rootTitle": tree.root?.title ?? "",
+        ])
+
+        let externalFileVisible = check(
+            "externalDemotionFileVisible",
+            target.externalRootOffset != nil && window.selfTestOpen(target.relationFile)
+        )
+        if externalFileVisible, let externalRootOffset = target.externalRootOffset {
+            fake.relation.blockNext()
+            let requestsBefore = fake.definitionRequestCount
+            func definitionRequests() -> Int { fake.definitionRequestCount - requestsBefore }
+            func onePossibleRow() -> Bool {
+                relations.selfTestPossibleDisclosureTitle == "Show 1 possible match"
+            }
+            let nodeReloadsBefore = relations.selfTestNodeReloads
+            show(.calls, at: externalRootOffset)
+            let published = check("heuristicPublishedWhileExactBlocked", waitUntil {
+                fake.relation.isBlocked && tree.root?.title == "dependency_call" && onePossibleRow()
             })
-        var checksAfterFirstBatch: [String: Bool]
-        if externalDemotionFileVisible,
-           let externalRootOffset = target.externalRootOffset
-        {
-            exactSelfTestProviderState?.blockNextRelation()
-            let definitionRequestsBefore =
-                exactSelfTestProviderState?.definitionRequestCount ?? -1
-            let nodeReloadsBefore =
-                windowController.relationController.selfTestNodeReloads
-            windowController.selfTestReaderRelation(
-                offset: externalRootOffset,
-                direction: .calls
+            let usedNodeReload = check(
+                "firstBatchUsedNodeReload", relations.selfTestNodeReloads > nodeReloadsBefore
             )
-            let heuristicPublishedWhileExactBlocked = waitUntil(
-                timeout: 5,
-                condition: {
-                    exactSelfTestProviderState?.relationIsBlocked == true
-                        && model.relationTree.root?.title == "dependency_call"
-                        && windowController.relationController.selfTestPossibleDisclosureTitle
-                            == "Show 1 possible match"
-                }
-            )
-            let firstBatchUsedNodeReload =
-                windowController.relationController.selfTestNodeReloads > nodeReloadsBefore
-            exactSelfTestProviderState?.releaseBlockedRelation()
-            let bothRelationQueriesFinished = waitUntil(
-                timeout: 5,
-                condition: {
-                    model.relationTree.root?.children?.contains {
-                        $0.kind == .loading
-                    } == false
-                }
-            )
-            let defaultDefinitionPromotionRequests =
-                (exactSelfTestProviderState?.definitionRequestCount ?? -1)
-                    - definitionRequestsBefore
-            let defaultDefinitionPromotionSkipped =
-                defaultDefinitionPromotionRequests == 0
-            let possibleRowRetained =
-                windowController.relationController.selfTestPossibleDisclosureTitle
-                    == "Show 1 possible match"
-            let possibleExpanded =
-                windowController.relationController.selfTestExpandPossibleMatches()
-            let onDemandDefinitionValidation = waitUntil(
-                timeout: 5,
-                condition: {
-                    (exactSelfTestProviderState?.definitionRequestCount ?? -1)
-                        - definitionRequestsBefore == 1
-                }
-            )
-            let expandedDefinitionValidationRequests =
-                (exactSelfTestProviderState?.definitionRequestCount ?? -1)
-                    - definitionRequestsBefore
-            emitExactStep(
-                "relation-first-batch",
-                variant: "blocked-root-exact-fake",
-                controller: windowController,
-                extra: [
-                    "heuristicPublishedWhileExactBlocked":
-                        heuristicPublishedWhileExactBlocked,
-                    "firstBatchUsedNodeReload": firstBatchUsedNodeReload,
-                    "bothQueriesFinished": bothRelationQueriesFinished,
-                    "defaultDefinitionPromotionRequests":
-                        defaultDefinitionPromotionRequests,
-                    "possibleRowRetained": possibleRowRetained,
-                    "possibleExpanded": possibleExpanded,
-                    "expandedDefinitionValidationRequests":
-                        expandedDefinitionValidationRequests,
-                ]
-            )
-            checksAfterFirstBatch = [
-                "heuristicPublishedWhileExactBlocked":
-                    heuristicPublishedWhileExactBlocked,
-                "firstBatchUsedNodeReload": firstBatchUsedNodeReload,
-                "bothRelationQueriesFinished": bothRelationQueriesFinished,
-                "defaultDefinitionPromotionSkipped":
-                    defaultDefinitionPromotionSkipped,
-                "possibleRowRetainedWithoutPromotion": possibleRowRetained,
-                "possibleExpandedForValidation": possibleExpanded,
-                "expandedDefinitionValidationOnDemand":
-                    onDemandDefinitionValidation,
-            ]
+            fake.relation.release()
+            let bothFinished = check("bothRelationQueriesFinished", waitUntil { tree.selfTestIsLoaded })
+            let promotionRequests = definitionRequests()
+            check("defaultDefinitionPromotionSkipped", promotionRequests == 0)
+            let rowRetained = check("possibleRowRetainedWithoutPromotion", onePossibleRow())
+            let expanded = check("possibleExpandedForValidation", relations.selfTestExpandPossibleMatches())
+            check("expandedDefinitionValidationOnDemand", waitUntil { definitionRequests() == 1 })
+            report("relation-first-batch", variant: "blocked-root-exact-fake", [
+                "heuristicPublishedWhileExactBlocked": published,
+                "firstBatchUsedNodeReload": usedNodeReload,
+                "bothQueriesFinished": bothFinished,
+                "defaultDefinitionPromotionRequests": promotionRequests,
+                "possibleRowRetained": rowRetained,
+                "possibleExpanded": expanded,
+                "expandedDefinitionValidationRequests": definitionRequests(),
+            ])
         } else {
-            checksAfterFirstBatch = [
-                "heuristicPublishedWhileExactBlocked": false,
-                "firstBatchUsedNodeReload": false,
-                "bothRelationQueriesFinished": false,
-                "defaultDefinitionPromotionSkipped": false,
-                "possibleRowRetainedWithoutPromotion": false,
-                "possibleExpandedForValidation": false,
-                "expandedDefinitionValidationOnDemand": false,
-            ]
+            for name in [
+                "heuristicPublishedWhileExactBlocked", "firstBatchUsedNodeReload",
+                "bothRelationQueriesFinished", "defaultDefinitionPromotionSkipped",
+                "possibleRowRetainedWithoutPromotion", "possibleExpandedForValidation",
+                "expandedDefinitionValidationOnDemand",
+            ] { check(name, false) }
         }
-        let relationFileRestoredAfterDependency =
-            windowController.selectFileInSidebar(target.relationFile)
-            && waitUntil(
-                timeout: 5,
-                condition: {
-                    windowController.displayedReaderFile?.standardizedFileURL
-                        == target.relationFile.standardizedFileURL
-                }
-            )
+        check("relationFileRestoredAfterDependency", window.selfTestOpen(target.relationFile))
 
         func receiverRelationCheck(
             offset: UInt32?,
@@ -1210,277 +731,101 @@ extension AppDelegate {
             edgeTitle: String,
             expectedGroup: String,
             expectedSubtitle: String,
-            absentGroups: [String]
+            absentGroup: String
         ) -> (present: Bool, absent: Bool, subtitleHonest: Bool, subtitle: String) {
             guard relationFileVisible, let offset else {
                 return (false, false, false, "")
             }
-            windowController.selfTestReaderRelation(
-                offset: offset,
-                direction: .calls
-            )
+            show(.calls, at: offset)
             if expectedGroup == "Possible" {
-                _ = waitUntil(timeout: 5, condition: {
-                    windowController.relationController.selfTestPossibleDisclosureTitle != nil
-                })
-                _ = windowController.relationController.selfTestExpandPossibleMatches()
+                _ = waitUntil { relations.selfTestPossibleDisclosureTitle != nil }
             }
-            let present = waitUntil(timeout: 5, condition: {
-                if expectedGroup == "Possible" {
-                    _ = windowController.relationController.selfTestExpandPossibleMatches()
-                }
-                return model.relationTree.root?.title == rootTitle
-                    && windowController.relationController.selfTestVisibleEdgeTitles(
-                        inGroup: expectedGroup
-                    ).contains(edgeTitle)
-            })
-            let absent = absentGroups.allSatisfy {
-                !windowController.relationController.selfTestVisibleEdgeTitles(
-                    inGroup: $0
-                ).contains(edgeTitle)
+            let present = waitUntil {
+                if expectedGroup == "Possible" { _ = relations.selfTestExpandPossibleMatches() }
+                return tree.root?.title == rootTitle && edgeTitles(expectedGroup).contains(edgeTitle)
             }
-            let subtitle =
-                windowController.relationController.selfTestVisibleEdgeSubtitle(
-                    titled: edgeTitle,
-                    inGroup: expectedGroup
-                ) ?? ""
-            return (present, absent, subtitle == expectedSubtitle, subtitle)
+            let subtitle = relations.selfTestVisibleEdgeSubtitle(
+                titled: edgeTitle, inGroup: expectedGroup
+            ) ?? ""
+            return (
+                present, !edgeTitles(absentGroup).contains(edgeTitle),
+                subtitle == expectedSubtitle, subtitle
+            )
         }
 
-        let typedReceiver = receiverRelationCheck(
+        let typed = receiverRelationCheck(
             offset: target.typedReceiverRootOffset,
             rootTitle: "typed_receiver_call",
             edgeTitle: "typed_edge",
             expectedGroup: "Strong",
             expectedSubtitle: "direct",
-            absentGroups: ["Possible"]
+            absentGroup: "Possible"
         )
-        let inferredReceiver = receiverRelationCheck(
+        check("typedReceiverStrong", typed.present)
+        check("typedReceiverAbsentFromPossible", typed.absent)
+        check("typedReceiverNameMatchNoteAbsent", typed.subtitleHonest)
+        let inferred = receiverRelationCheck(
             offset: target.inferredReceiverRootOffset,
             rootTitle: "inferred_receiver_call",
             edgeTitle: "inferred_edge",
             expectedGroup: "Possible",
             expectedSubtitle: "direct",
-            absentGroups: ["Strong"]
+            absentGroup: "Strong"
         )
-        let traitObjectReceiver = receiverRelationCheck(
+        check("inferredReceiverProbable", inferred.present)
+        check("inferredReceiverAbsentFromPossible", inferred.absent)
+        check("inferredReceiverNameMatchNoteAbsent", inferred.subtitleHonest)
+        let traitObject = receiverRelationCheck(
             offset: target.traitObjectReceiverRootOffset,
             rootTitle: "trait_object_receiver_call",
             edgeTitle: "trait_object_edge",
             expectedGroup: "Possible",
             expectedSubtitle: "dynamic · name match only",
-            absentGroups: ["Strong"]
+            absentGroup: "Strong"
         )
-        emitExactStep(
-            "relation-receiver-types",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "typedStrong": typedReceiver.present,
-                "typedPossible": !typedReceiver.absent,
-                "typedSubtitle": typedReceiver.subtitle,
-                "inferredProbable": inferredReceiver.present,
-                "inferredPossible": !inferredReceiver.absent,
-                "inferredSubtitle": inferredReceiver.subtitle,
-                "traitObjectPossible": traitObjectReceiver.present,
-                "traitObjectSubtitle": traitObjectReceiver.subtitle,
-            ]
-        )
+        check("traitObjectStaysPossible", traitObject.present)
+        check("traitObjectAbsentFromStrongAndProbable", traitObject.absent)
+        check("traitObjectSubtitleHonest", traitObject.subtitleHonest)
+        report("relation-receiver-types", [
+            "typedStrong": typed.present,
+            "typedPossible": !typed.absent,
+            "typedSubtitle": typed.subtitle,
+            "inferredProbable": inferred.present,
+            "inferredPossible": !inferred.absent,
+            "inferredSubtitle": inferred.subtitle,
+            "traitObjectPossible": traitObject.present,
+            "traitObjectSubtitle": traitObject.subtitle,
+        ])
 
-        let fullZeroTitle = runExactZeroCoverageVariant(
-            root: projectRoot,
-            limitations: []
+        let full = runExactZeroCoverageVariant(root: projectRoot, limitations: [])
+        let partial = runExactZeroCoverageVariant(
+            root: projectRoot, limitations: [.buildScriptsDisabled, .procMacrosDisabled]
         )
-        let partialZeroTitle = runExactZeroCoverageVariant(
-            root: projectRoot,
-            limitations: [.buildScriptsDisabled, .procMacrosDisabled]
+        let offline = runExactZeroCoverageVariant(
+            root: projectRoot, limitations: [.dependenciesUnavailableOffline]
         )
-        let offlineZeroTitle = runExactZeroCoverageVariant(
-            root: projectRoot,
-            limitations: [.dependenciesUnavailableOffline]
+        check("exactZeroFullCopyHonest", full == "No verified references")
+        check(
+            "exactZeroPartialCopyHonest",
+            partial == "Analysis limited: build scripts disabled; proc macros disabled"
         )
-        let exactZeroFullCopyHonest =
-            fullZeroTitle == "No verified references"
-        let exactZeroPartialCopyHonest =
-            partialZeroTitle
-                == "Analysis limited: build scripts disabled; proc macros disabled"
-        let exactZeroOfflineCopyHonest =
-            offlineZeroTitle == "Analysis limited: dependencies missing on this Mac"
-        let exactZeroCoverageCopyDistinct =
-            Set([fullZeroTitle, partialZeroTitle, offlineZeroTitle]).count == 3
-        emitExactStep(
-            "relation-zero-coverage",
-            variant: "fake",
-            controller: windowController,
-            extra: [
-                "full": fullZeroTitle ?? "",
-                "partial": partialZeroTitle ?? "",
-                "offline": offlineZeroTitle ?? "",
-            ]
-        )
+        check("exactZeroOfflineCopyHonest", offline == "Analysis limited: dependencies missing on this Mac")
+        check("exactZeroCoverageCopyDistinct", Set([full, partial, offline]).count == 3)
+        report("relation-zero-coverage", [
+            "full": full ?? "",
+            "partial": partial ?? "",
+            "offline": offline ?? "",
+        ])
 
-        let trustRevoke = runTrustRevokeExactVariant()
-        let real = runRealExactVariant(root: root)
+        runTrustRevokeExactVariant(check)
+        let real = runRealExactVariant(root: root, check)
+        check("realProviderPassedOrSkipped", real.passed)
         let realOffline = runRealOfflineCoverageVariant(root: root)
-        let historical = runHistoricalExactVariant()
-        var checks = [
-            "fuzzyVisible": fuzzyVisible,
-            "exactVisible": exactVisible,
-            "fuzzyRetained": fuzzyRetained,
-            "pinnedTargetStable": pinnedStable,
-            "verifiedRowsVisible": verifiedRowsVisible,
-            "verifiedBadgesHonest": verifiedBadgesHonest,
-            "exactCallerVisible": exactCallerVisible,
-            "exactCallerCallSitesHonest": exactCallerCallSitesHonest,
-            "exactCallerIsOneLevel": exactCallerIsOneLevel,
-            "exactImplementationsVisible": exactImplementationsVisible,
-            "exactCallersRestored": exactCallersRestored,
-            "verifiedBadgeVisibleWithGeometry":
-                verifiedBadgeVisibleWithGeometry,
-            "verifiedAndInferredRowsDoNotOverlap":
-                verifiedAndInferredRowsDoNotOverlap,
-            "localReferencesVisible": localReferencesVisible,
-            "localReferenceCountHonest": localReferenceCountHonest,
-            "localReferenceGroupVisibleWithGeometry":
-                localReferenceGroupVisibleWithGeometry,
-            "referenceSegmentVisibleWithGeometry":
-                referenceSegmentVisibleWithGeometry,
-            "referenceSegmentDoesNotOverlapOtherDirections":
-                referenceSegmentDoesNotOverlapOtherDirections,
-            "localReferenceSelected": localReferenceSelected,
-            "localReferenceOpenedAtCorrectOffset":
-                localReferenceOpenedAtCorrectOffset,
-            "localReferenceHistoryRecorded": localReferenceHistoryRecorded,
-            "localReferenceHistoryBack": localReferenceHistoryBack,
-            "localReferenceContextRestored": localReferenceContextRestored,
-            "projectReferencesVisible": projectReferencesVisible,
-            "projectReferencesCrossFile": projectReferencesCrossFile,
-            "exactReferencesVisible": exactReferencesVisible,
-            "exactReferencesHeuristicProvenanceRetained":
-                exactReferencesHeuristicProvenanceRetained,
-            "projectReferenceAXProvenanceReachable":
-                projectReferenceAXProvenanceReachable,
-            "projectReferenceAXReadOnly": projectReferenceAXReadOnly,
-            "projectReferenceRowsVisibleWithGeometry":
-                projectReferenceRowsVisibleWithGeometry,
-            "projectReferenceGroupsDoNotOverlap":
-                projectReferenceGroupsDoNotOverlap,
-            "projectReferenceResultsAndControlsDoNotOverlap":
-                projectReferenceResultsAndControlsDoNotOverlap,
-            "relationGeometryReadDidNotForceLayout":
-                relationGeometryReadDidNotForceLayout,
-            "exactReferencesDeclarationExcluded":
-                exactReferencesDeclarationExcluded,
-            "mixedReferencePresentationHonest":
-                mixedReferencePresentationHonest,
-            "exactZeroFullCopyHonest": exactZeroFullCopyHonest,
-            "exactZeroPartialCopyHonest": exactZeroPartialCopyHonest,
-            "exactZeroOfflineCopyHonest": exactZeroOfflineCopyHonest,
-            "exactZeroCoverageCopyDistinct": exactZeroCoverageCopyDistinct,
-            "referenceSingleClickSelected": referenceSingleClickSelected,
-            "referenceSingleClickNavigated": referenceSingleClickNavigated,
-            "referenceSingleClickExactlyOnce": referenceSingleClickExactlyOnce,
-            "referenceSingleClickNoFeedback": referenceSingleClickNoFeedback,
-            "referenceSingleClickNoReroot": referenceSingleClickNoReroot,
-            "referenceDoubleClickDidNotNavigateTwice":
-                referenceDoubleClickDidNotNavigateTwice,
-            "referenceSingleClickHistoryBack": referenceSingleClickHistoryBack,
-            "referenceKeyboardDownMovedSelection":
-                referenceKeyboardDownMovedSelection,
-            "referenceKeyboardUpMovedSelection":
-                referenceKeyboardUpMovedSelection,
-            "referenceKeyboardSelectionNavigated":
-                referenceKeyboardSelectionNavigated,
-            "referenceKeyboardAXNotificationCorrect":
-                referenceKeyboardAXNotificationCorrect,
-            "referenceKeyboardEnterOpened": referenceKeyboardEnterOpened,
-            "referenceKeyboardKeypadEnterOpened":
-                referenceKeyboardKeypadEnterOpened,
-            "referenceKeyboardRestoredRelationFile":
-                referenceKeyboardRestoredRelationFile,
-
-            "exactStatusVisible": exactStatusVisible,
-            "initialStatusSafeBeforeClick": initialStatusSafe,
-            "initialProfileVisible": initialProfileVisible,
-            "initialProfileTitleSafe": initialProfileTitleSafe,
-            "relationTimingFileVisible": relationTimingFileVisible,
-            "relationColdTimingFieldsValid": relationColdTimingFieldsValid,
-            "relationWarmTimingFieldsValid": relationWarmTimingFieldsValid,
-            "relationTimingSameSession": relationTimingSameSession,
-            "relationColdFirstActionableSelectable":
-                relationColdFirstActionableSelectable,
-            "relationWarmFirstActionableSelectable":
-                relationWarmFirstActionableSelectable,
-            "relationColdHeuristicFirst":
-                relationColdTiming.relationFirstActionableKind == "heuristic",
-            "relationWarmHeuristicFirst":
-                relationWarmTiming.relationFirstActionableKind == "heuristic",
-            "featureProbeFileVisible": featureProbeFileVisible,
-            "featureMenuActionTriggered": menuActionTriggered,
-            "featurePrepared": featurePrepared,
-            "featureContextClearedDuringSwitch": !contextVisibleDuringSwitch,
-            "featureFuzzyAfterSwitch": fuzzyAfterSwitch,
-            "featureOldGenerationRequestInFlight":
-                oldGenerationRequestInFlight,
-            "featureOldGenerationResultReturned":
-                oldGenerationResultReturned,
-            "featureOldGenerationRelationResultReturned":
-                oldGenerationRelationResultReturned,
-            "featureOldGenerationResultDiscarded":
-                oldGenerationResultDiscarded,
-            "featureRelationActiveBeforeSwitch":
-                featureRelationActiveBeforeSwitch,
-            "featureRelationRestoredAfterSwitch":
-                featureRelationRestoredAfterSwitch,
-            "featureSwitchedExactVisible": switchedExactVisible,
-            "featureProfileButtonVisibleWithGeometry":
-                profileButtonVisibleWithGeometry,
-            "relationFileVisible": relationFileVisible,
-            "selectedFirstFollowCaller": selectedFirstFollowCaller,
-            "selectedSecondFollowCaller": selectedSecondFollowCaller,
-            "relationRowsUpdateFollowContext": relationRowsUpdateFollowContext,
-            "relationFollowContextRestored": relationFollowContextRestored,
-            "selectedForDirection": selectedForDirection,
-            "selectedEdgeDrivesRoot": selectedEdgeDrivesRoot,
-            "directionGenerationIncremented": directionGenerationIncremented,
-            "deselectRootReady": deselectRootReady,
-            "selectedForDeselect": selectedForDeselect,
-            "deselectedRootPreserved": deselectedRootPreserved,
-            "deselectPreservedContext": deselectPreservedContext,
-            "answerCallersReady": answerCallersReady,
-            "selectedForOpen": selectedForOpen,
-            "doubleClickNavigatesAndSetsRoot": doubleClickNavigatesAndSetsRoot,
-            "signatureTraitFileVisible": signatureTraitFileVisible,
-            "externalGroupVisible": externalGroupVisible,
-            "externalGroupHeaderHonest": externalGroupHeaderHonest,
-            "externalDemotionFileVisible": externalDemotionFileVisible,
-            "relationFileRestoredAfterDependency":
-                relationFileRestoredAfterDependency,
-            "typedReceiverStrong": typedReceiver.present,
-            "typedReceiverAbsentFromPossible": typedReceiver.absent,
-            "typedReceiverNameMatchNoteAbsent": typedReceiver.subtitleHonest,
-            "inferredReceiverProbable": inferredReceiver.present,
-            "inferredReceiverAbsentFromPossible": inferredReceiver.absent,
-            "inferredReceiverNameMatchNoteAbsent":
-                inferredReceiver.subtitleHonest,
-            "traitObjectStaysPossible": traitObjectReceiver.present,
-            "traitObjectAbsentFromStrongAndProbable":
-                traitObjectReceiver.absent,
-            "traitObjectSubtitleHonest": traitObjectReceiver.subtitleHonest,
-            "realProviderPassedOrSkipped": real.passed,
-            "realOfflineCoveragePassedOrSkipped": realOffline.passed,
-            "historicalExactVisible": historical.exactVisible,
-            "historicalInitialStatusSafe": historical.initialStatusSafe,
-            "providerRootIsCheckout": historical.providerRootIsCheckout,
-            "uiPathIsRepoRelative": historical.uiPathIsRepoRelative,
-            "historicalProvenanceAttributed": historical.provenanceAttributed,
-        ]
-        for (key, value) in checksAfterFirstBatch { checks[key] = value }
-        for (key, value) in trustRevoke { checks[key] = value }
-        for (key, value) in real.reachedChecks { checks[key] = value }
+        check("realOfflineCoveragePassedOrSkipped", realOffline.passed)
+        runHistoricalExactVariant(check)
         finishExactSelfTest(
-            controller: windowController,
-            checks: checks,
+            controller: window,
+            checks: check.results,
             realProvider: real.status,
             realOfflineCoverage: realOffline.status,
             error: nil
@@ -1491,10 +836,7 @@ extension AppDelegate {
         root: URL,
         limitations: Set<ExactAnalysisLimitation>
     ) -> String? {
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "CodeInsightExactZeroCoverageSelfTest-\(UUID().uuidString)",
-            isDirectory: true
-        )
+        let cache = selfTestTemporaryURL("CodeInsightExactZeroCoverageSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
         let coordinator = ExactCoordinator(
             providerFactory: { _ in
@@ -1505,171 +847,104 @@ extension AppDelegate {
                     limitations: limitations
                 )
             },
-            snapshotFactory: { root, _ in
-                try ExactSelfTestDirectorySnapshot(root: root)
-            },
+            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
             sandboxAvailable: { true },
-            trustRegistry: TrustRegistry(
-                fileURL: cache.appendingPathComponent("trust.json")
-            )
+            trustRegistry: TrustRegistry(fileURL: cache.appendingPathComponent("trust.json"))
         )
         defer { coordinator.shutdown() }
-        let variant = AppModel(
-            indexService: ExactSelfTestIndexService(),
-            exactCoordinator: coordinator
-        )
+        let variant = AppModel(indexService: ExactSelfTestIndexService(), exactCoordinator: coordinator)
         variant.openProject(root: root)
-        guard waitUntil(timeout: 5, condition: {
+        guard waitUntil(condition: {
             guard case .ready = variant.projectState else { return false }
             return coordinator.readiness == .ready
                 && coordinator.analysisEnvironment?.limitations == limitations
         }), case let .ready(session, context) = variant.projectState,
-        let symbol = try? session.definitions(
-            of: "answer",
-            context: context
-        ).first?.0
+        let symbol = try? session.definitions(of: "answer", context: context).first?.0
         else { return nil }
 
-        variant.relationTree.setRoot(
-            target: .engine(symbol),
-            direction: .references
-        )
-        guard waitUntil(timeout: 5, condition: {
-            variant.relationTree.root?.children?.contains {
-                $0.kind == .loading
-            } == false
-        }) else { return nil }
-        return variant.relationTree.root?.children?.first {
-            $0.kind == .truncated
-                && ($0.title.hasPrefix("Verified ")
-                    || $0.title.hasPrefix("No verified ")
-                    || $0.title.hasPrefix("Analysis limited:"))
+        let tree = variant.relationTree
+        tree.setRoot(target: .engine(symbol), direction: .references)
+        guard waitUntil(condition: { tree.selfTestIsLoaded }) else { return nil }
+        return tree.root?.children?.first { row in
+            row.kind == .truncated
+                && ["Verified ", "No verified ", "Analysis limited:"].contains {
+                    row.title.hasPrefix($0)
+                }
         }?.title
     }
 
-    private func runTrustRevokeExactVariant() -> [String: Bool] {
+    private func runTrustRevokeExactVariant(_ results: SelfTestChecks) {
+        let run = ExactSelfTestVariant("fake")
+        func fail(_ name: String, _ reason: String) {
+            run.report("trust-revoke", ["reason": reason])
+            results(name, false)
+        }
         guard let fixture = try? makeHistoricalExactSelfTestRepository() else {
-            emitExactStep(
-                "trust-revoke",
-                variant: "fake",
-                controller: nil,
-                extra: ["reason": "fixture unavailable"]
-            )
-            return ["trustRevokeFixtureReady": false]
+            return fail("trustRevokeFixtureReady", "fixture unavailable")
         }
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "CodeInsightExactTrustRevokeSelfTest-\(UUID().uuidString)",
-            isDirectory: true
-        )
+        let cache = selfTestTemporaryURL("CodeInsightExactTrustRevokeSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
+        let provider = ExactSelfTestProviderState()
         let trustFile = cache.appendingPathComponent("trust.json")
-        let providerState = ExactSelfTestProviderState()
         let coordinator = ExactCoordinator(
-            providerFactory: { _ in
-                InProcessExactProvider(location: nil, state: providerState)
-            },
-            snapshotFactory: { root, _ in
-                try ExactSelfTestDirectorySnapshot(root: root)
-            },
+            providerFactory: { _ in InProcessExactProvider(location: nil, state: provider) },
+            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
             sandboxAvailable: { true },
             trustRegistry: TrustRegistry(fileURL: trustFile)
         )
-        let trustModel = AppModel(
-            indexService: ExactSelfTestIndexService(),
-            exactCoordinator: coordinator
-        )
-        let controller = MainWindowController(
-            model: trustModel,
-            settings: readerSettings,
-            offscreen: true
-        )
-        controller.showWindow(nil)
+        let (trustModel, controller) = run.openWindow(coordinator, settings: readerSettings)
         defer { controller.close() }
-        controller.openProject(root: fixture)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = trustModel.projectState { return true }
-            return coordinator.readiness == .ready
-                && providerState.trustModes == ["safe"]
-        }), case .ready = trustModel.projectState else {
-            emitExactStep(
-                "trust-revoke",
-                variant: "fake",
-                controller: controller,
-                extra: ["reason": "safe session unavailable"]
-            )
-            return ["trustRevokeSafeSessionReady": false]
+        func isReady(after modes: [String]) -> Bool {
+            coordinator.readiness == .ready && provider.trustModes == modes
         }
-        let initialStatusSafe = waitUntil(timeout: 5, condition: {
-            controller.selfTestExactStatusVisible
-                && controller.selfTestExactStatusText.contains("Safe")
-        })
+        guard controller.selfTestOpenProject(fixture),
+              waitUntil(timeout: 30, condition: { isReady(after: ["safe"]) })
+        else { return fail("trustRevokeSafeSessionReady", "safe session unavailable") }
+
+        let check = SelfTestChecks()
         let unit = trustModel.activeAnalysisProfileDisplay?
             .projectUnitName ?? fixture.lastPathComponent
         let safeProfileTitle = "Rust · \(unit) · default · Safe"
-        let initialProfileVisible = waitUntil(timeout: 5, condition: {
-            controller.selfTestProfileToolbarItemExistsAndVisible
-                && controller.selfTestProfileTitle == safeProfileTitle
-        })
-        let initialProfileTitleSafe =
-            controller.selfTestProfileTitle == safeProfileTitle
+        func showsStatus(_ text: String) -> Bool {
+            waitUntil { controller.selfTestShowsExactStatus(text) }
+        }
+        func showsProfile(_ title: String) -> Bool {
+            waitUntil { controller.selfTestShowsProfile(title) }
+        }
+        check("trustInitialStatusSafe", showsStatus("Safe"))
+        check("trustInitialProfileVisible", showsProfile(safeProfileTitle))
+        check("trustInitialProfileTitleSafe", controller.selfTestProfileTitle == safeProfileTitle)
 
         Task { try? await trustModel.grantCurrentRepositoryTrust() }
-        let trustedReady = waitUntil(timeout: 5, condition: {
-            coordinator.readiness == .ready
-                && coordinator.trustedRepositories.count == 1
-                && providerState.trustModes == ["safe", "trusted"]
+        let trusted = check("trustRevokeTrustedReady", waitUntil {
+            isReady(after: ["safe", "trusted"]) && coordinator.trustedRepositories.count == 1
         })
-        let trustedStatusVisible = trustedReady && waitUntil(timeout: 5, condition: {
-            controller.selfTestExactStatusVisible
-                && controller.selfTestExactStatusText.contains("Trusted")
-        })
-        let trustedProfileTitle =
-            "Rust · \(unit) · default · Trusted"
-        let trustedProfileVisible = trustedReady && waitUntil(timeout: 5, condition: {
-            controller.selfTestProfileToolbarItemExistsAndVisible
-                && controller.selfTestProfileTitle == trustedProfileTitle
-        })
-        emitExactStep(
-            "trusted-status",
-            variant: "fake",
-            controller: controller,
-            extra: ["profileTitle": controller.selfTestProfileTitle]
-        )
+        check("trustStatusTrusted", trusted && showsStatus("Trusted"))
+        check("trustProfileTitleTrusted", trusted && showsProfile("Rust · \(unit) · default · Trusted"))
+        run.report("trusted-status", ["profileTitle": controller.selfTestProfileTitle])
 
         let settingsTrustModel = TrustListModel()
         settingsTrustModel.replace(coordinator.trustedRepositories)
+        let revoke: @MainActor (URL) async -> Void = { repositoryURL in
+            try? await trustModel.revokeRepositoryTrust(repositoryURL)
+            await settingsTrustModel.refresh(from: coordinator.trustRegistry)
+        }
         let settingsController = ReaderSettingsWindowController(
             settings: readerSettings,
             trustModel: settingsTrustModel,
-            keyBindingsModel: KeyBindingSettingsModel(table: keyBindingTable) { [weak self] table in
-                self?.applyKeyBindings(table)
-            },
-            onRevoke: { repositoryURL in
-                try? await trustModel.revokeRepositoryTrust(repositoryURL)
-                await settingsTrustModel.refresh(from: coordinator.trustRegistry)
-            },
-            onClearCache: {
-                do {
-                    try await coordinator.clearCheckouts()
-                    return .cleared
-                } catch {
-                    return .failed(error.localizedDescription)
-                }
-            },
+            keyBindingsModel: KeyBindingSettingsModel(table: keyBindingTable) { _ in },
+            onRevoke: revoke,
+            onClearCache: { .cleared },
             onChange: { _ in }
         )
         settingsController.window?.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         settingsController.showWindow(nil)
         defer { settingsController.close() }
 
-        let trustView = NSHostingView(rootView: TrustSettingsView(
-            trustModel: settingsTrustModel,
-            onRevoke: { repositoryURL in
-                try? await trustModel.revokeRepositoryTrust(repositoryURL)
-                await settingsTrustModel.refresh(from: coordinator.trustRegistry)
-            }
-        ))
+        let trustView = NSHostingView(
+            rootView: TrustSettingsView(trustModel: settingsTrustModel, onRevoke: revoke)
+        )
         let layoutWindow = NSWindow(
             contentRect: NSRect(x: -20_000, y: -20_000, width: 560, height: 360),
             styleMask: [.borderless],
@@ -1679,114 +954,64 @@ extension AppDelegate {
         layoutWindow.contentView = trustView
         layoutWindow.orderFront(nil)
         defer { layoutWindow.close() }
-        trustView.layoutSubtreeIfNeeded()
-        settingsController.window?.displayIfNeeded()
-        layoutWindow.displayIfNeeded()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
-        let listRowCount = selfTestListRowCount(in: trustView)
+        func layOut() {
+            trustView.layoutSubtreeIfNeeded()
+            settingsController.window?.displayIfNeeded()
+            layoutWindow.displayIfNeeded()
+            RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+        }
+        layOut()
+        check("trustRevokeListRowLaidOut", selfTestListRowCount(in: trustView) == 1)
 
         Task { try? await trustModel.revokeRepositoryTrust(fixture) }
-        let rebuiltSafe = waitUntil(timeout: 5, condition: {
-            coordinator.readiness == .ready
-                && providerState.trustModes == ["safe", "trusted", "safe"]
+        let rebuiltSafe = check("trustRevokePreparedSafe", waitUntil {
+            isReady(after: ["safe", "trusted", "safe"])
         })
-        trustView.layoutSubtreeIfNeeded()
-        settingsController.window?.displayIfNeeded()
-        layoutWindow.displayIfNeeded()
-        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
-
-        let trustedRepositoriesEmpty = coordinator.trustedRepositories.isEmpty
-        let trustJSONEmpty = (
-            (try? JSONSerialization.jsonObject(with: Data(contentsOf: trustFile)))
-                as? [String: Any]
-        )?.isEmpty == true
-        let trustedSessionClosed = providerState.closedSessions.contains(2)
-        let statusIsSafe = rebuiltSafe && waitUntil(timeout: 5, condition: {
-            controller.selfTestExactStatusVisible
-                && controller.selfTestExactStatusText.contains("Safe")
-        })
-        let safeProfileRestored = rebuiltSafe && waitUntil(timeout: 5, condition: {
-            controller.selfTestProfileToolbarItemExistsAndVisible
-                && controller.selfTestProfileTitle == safeProfileTitle
-        })
-        let checks = [
-            "trustInitialStatusSafe": initialStatusSafe,
-            "trustInitialProfileVisible": initialProfileVisible,
-            "trustInitialProfileTitleSafe": initialProfileTitleSafe,
-            "trustRevokeTrustedReady": trustedReady,
-            "trustStatusTrusted": trustedStatusVisible,
-            "trustProfileTitleTrusted": trustedProfileVisible,
-            "trustRevokeListRowLaidOut": listRowCount == 1,
-            "trustRevokeRepositoriesEmpty": trustedRepositoriesEmpty,
-            "trustRevokeJSONEmpty": trustJSONEmpty,
-            "trustRevokePreparedSafe": rebuiltSafe,
-            "trustRevokeClosedTrustedSession": trustedSessionClosed,
-            "trustRevokeStatusIsSafe": statusIsSafe,
-            "trustRevokeProfileTitleIsSafe": safeProfileRestored,
-        ]
-        emitExactStep(
-            "trust-revoke",
-            variant: "fake",
-            controller: controller,
-            extra: checks
-        )
-        return checks
+        layOut()
+        check("trustRevokeRepositoriesEmpty", coordinator.trustedRepositories.isEmpty)
+        let trustJSON = try? JSONSerialization.jsonObject(with: Data(contentsOf: trustFile))
+        check("trustRevokeJSONEmpty", (trustJSON as? [String: Any])?.isEmpty == true)
+        check("trustRevokeClosedTrustedSession", provider.closedSessions.contains(2))
+        check("trustRevokeStatusIsSafe", rebuiltSafe && showsStatus("Safe"))
+        check("trustRevokeProfileTitleIsSafe", rebuiltSafe && showsProfile(safeProfileTitle))
+        run.report("trust-revoke", check.results)
+        results.add(check)
     }
 
-    private func runHistoricalExactVariant() -> (
-        providerRootIsCheckout: Bool,
-        uiPathIsRepoRelative: Bool,
-        exactVisible: Bool,
-        initialStatusSafe: Bool,
-        provenanceAttributed: Bool
-    ) {
+    private func runHistoricalExactVariant(_ check: SelfTestChecks) {
+        let run = ExactSelfTestVariant("historical-fake")
+        func fail(_ reason: String) {
+            run.report("failed", ["reason": reason])
+            for name in [
+                "historicalExactVisible", "historicalInitialStatusSafe", "providerRootIsCheckout",
+                "uiPathIsRepoRelative", "historicalProvenanceAttributed",
+            ] { check(name, false) }
+        }
         let fixture: URL
         do {
             fixture = try makeHistoricalExactSelfTestRepository()
         } catch {
-            emitExactStep(
-                "failed",
-                variant: "historical-fake",
-                controller: nil,
-                extra: ["reason": error.localizedDescription]
-            )
-            return (false, false, false, false, false)
+            return fail(error.localizedDescription)
         }
         defer { try? FileManager.default.removeItem(at: fixture) }
 
         let snapshot: CommitSnapshot
-        let target: ExactSelfTestTarget
         do {
-            snapshot = try CommitSnapshot(
-                repositoryURL: fixture,
-                revision: "HEAD~1"
-            )
-            guard let found = exactSelfTestTarget(root: fixture) else {
-                throw ExactSelfTestError.fixture("target unavailable")
-            }
-            target = found
+            snapshot = try CommitSnapshot(repositoryURL: fixture, revision: "HEAD~1")
         } catch {
-            emitExactStep(
-                "failed",
-                variant: "historical-fake",
-                controller: nil,
-                extra: ["reason": error.localizedDescription]
-            )
-            return (false, false, false, false, false)
+            return fail(error.localizedDescription)
+        }
+        guard let target = exactSelfTestTarget(root: fixture) else {
+            return fail("target unavailable")
         }
 
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "CodeInsightExactHistorySelfTest-\(UUID().uuidString)",
-            isDirectory: true
-        )
+        let cache = selfTestTemporaryURL("CodeInsightExactHistorySelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
-        let checkoutStore = CheckoutStore(
-            parentURL: cache.appendingPathComponent("checkouts")
-        )
-        let providerState = ExactSelfTestProviderState()
+        let checkoutStore = CheckoutStore(parentURL: cache.appendingPathComponent("checkouts"))
+        let provider = ExactSelfTestProviderState()
         let coordinator = ExactCoordinator(
             providerFactory: { root in
-                providerState.root = root
+                provider.root = root
                 return InProcessExactProvider(location: ExactLocation(
                     file: root.appendingPathComponent("src/lib.rs").path,
                     byteOffset: 7,
@@ -1794,131 +1019,72 @@ extension AppDelegate {
                     column: 8
                 ))
             },
-            trustRegistry: TrustRegistry(
-                fileURL: cache.appendingPathComponent("trust.json")
-            ),
+            trustRegistry: TrustRegistry(fileURL: cache.appendingPathComponent("trust.json")),
             checkoutStore: checkoutStore
         )
-        let historyModel = AppModel(
-            indexService: ProjectIndexService(),
-            exactCoordinator: coordinator
+        let (historyModel, controller) = run.openWindow(
+            coordinator, indexService: ProjectIndexService(), settings: readerSettings
         )
-        let controller = MainWindowController(
-            model: historyModel,
-            settings: readerSettings,
-            offscreen: true
-        )
-        controller.showWindow(nil)
         defer { controller.close() }
-        controller.openProject(root: fixture)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = historyModel.projectState { return true }
-            if case .ready = historyModel.projectState {
-                return !historyModel.commitPicker.isLoading
-            }
-            return false
-        }), case .ready = historyModel.projectState,
-        controller.selectCommit(snapshot.commitOID.hex),
-        waitUntil(timeout: 30, condition: {
-            historyModel.currentRevision == snapshot.commitOID.hex
-                && historyModel.snapshotPhase == .fullReady
-                && coordinator.readiness == .ready
-        }),
-        controller.selectFileInSidebar(target.file),
-        waitUntil(timeout: 5, condition: {
-            controller.displayedReaderFile?.standardizedFileURL
-                == target.file.standardizedFileURL
-        }) else {
-            emitExactStep(
-                "failed",
-                variant: "historical-fake",
-                controller: controller,
-                extra: ["reason": "HEAD~1 switch or file open failed"]
-            )
-            return (false, false, false, false, false)
-        }
+        let revision = snapshot.commitOID.hex
+        guard controller.selfTestOpenProject(fixture),
+              waitUntil(timeout: 30, condition: { !historyModel.commitPicker.isLoading }),
+              controller.selectCommit(revision),
+              waitUntil(timeout: 30, condition: {
+                  historyModel.currentRevision == revision
+                      && historyModel.snapshotPhase == .fullReady
+                      && coordinator.readiness == .ready
+              }),
+              controller.selfTestOpen(target.file)
+        else { return fail("HEAD~1 switch or file open failed") }
 
-        let initialStatusSafe = waitUntil(timeout: 5, condition: {
+        check("historicalInitialStatusSafe", waitUntil {
             controller.selfTestExactStatusText.contains("Safe")
         })
-        controller.selfTestReaderClick(
-            offset: target.clickOffset,
-            commandClick: false
-        )
-        let exactVisible = waitUntil(timeout: 5, condition: {
+        controller.selfTestReaderClick(offset: target.clickOffset, commandClick: false)
+        check("historicalExactVisible", waitUntil {
             controller.selfTestContextProvenance?.contains("Exact") == true
         })
-        let providerRoot = providerState.root
-        let providerRootIsCheckout = providerRoot?.path.hasPrefix(
-            checkoutStore.parentURL.path
-        ) == true
+        let providerRoot = provider.root?.path
         let uiPath = historyModel.contextWindow.displayedCandidate?.path
-        let uiPathIsRepoRelative = uiPath == "src/lib.rs"
-            && uiPath?.hasPrefix("/") == false
-        let provenance = controller.selfTestContextProvenance
-        let provenanceAttributed = provenance?.contains(
-            String(snapshot.commitOID.hex.prefix(7))
-        ) == true && provenance?.contains("(checkout)") == true
-        emitExactStep(
-            "historicalExact",
-            variant: "historical-fake",
-            controller: controller,
-            extra: [
-                "revision": snapshot.commitOID.hex,
-                "providerRoot": (providerRoot?.path as Any?) ?? NSNull(),
-                "providerRootIsCheckout": providerRootIsCheckout,
-                "uiPath": (uiPath as Any?) ?? NSNull(),
-                "uiPathIsRepoRelative": uiPathIsRepoRelative,
-                "provenanceAttributed": provenanceAttributed,
-            ]
-        )
-        return (
-            providerRootIsCheckout,
-            uiPathIsRepoRelative,
-            exactVisible,
-            initialStatusSafe,
-            provenanceAttributed
-        )
+        let provenance = controller.selfTestContextProvenance ?? ""
+        run.report("historicalExact", [
+            "revision": revision,
+            "providerRoot": orNull(providerRoot),
+            "providerRootIsCheckout": check(
+                "providerRootIsCheckout",
+                providerRoot?.hasPrefix(checkoutStore.parentURL.path) == true
+            ),
+            "uiPath": orNull(uiPath),
+            "uiPathIsRepoRelative": check("uiPathIsRepoRelative", uiPath == "src/lib.rs"),
+            "provenanceAttributed": check(
+                "historicalProvenanceAttributed",
+                provenance.contains(revision.prefix(7)) && provenance.contains("(checkout)")
+            ),
+        ])
     }
 
     private func runRealExactVariant(
-        root: URL
-    ) -> (status: String, passed: Bool, reachedChecks: [String: Bool]) {
-        let unreached: [String: Any] = [
-            "textDocumentImplementationReached": false,
-            "callHierarchyIncomingCallsReached": false,
-            "callHierarchyOutgoingCallsReached": false,
-        ]
-        guard let executable = RustAnalyzerProvider.findExecutable() else {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer",
-                controller: nil,
-                extra: unreached.merging(
-                    ["reason": "rust-analyzer not installed"]
-                ) { _, new in new }
-            )
-            return ("skipped:not-installed", true, [:])
+        root: URL,
+        _ check: SelfTestChecks
+    ) -> ExactSelfTestVariant.Outcome {
+        let run = ExactSelfTestVariant("rust-analyzer")
+        func skip(_ status: String, _ reason: String) -> ExactSelfTestVariant.Outcome {
+            run.skip(status, reason, [
+                "textDocumentImplementationReached": false,
+                "callHierarchyIncomingCallsReached": false,
+                "callHierarchyOutgoingCallsReached": false,
+            ])
         }
-
+        guard let executable = RustAnalyzerProvider.findExecutable() else {
+            return skip("not-installed", "rust-analyzer not installed")
+        }
         let fixtureRoot = exactSelfTestFixtureRoot(root: root)
         guard let target = exactSelfTestTarget(root: fixtureRoot) else {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer",
-                controller: nil,
-                extra: unreached.merging(
-                    ["reason": "real-provider fixture unavailable"]
-                ) { _, new in new }
-            )
-            return ("skipped:fixture-unavailable", true, [:])
+            return skip("fixture-unavailable", "real-provider fixture unavailable")
         }
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "CodeInsightExactRealSelfTest-\(UUID().uuidString)",
-            isDirectory: true
-        )
+        let cache = selfTestTemporaryURL("CodeInsightExactRealSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
-
         let coordinator = ExactCoordinator(
             providerFactory: { projectURL in
                 try RustAnalyzerProvider(
@@ -1929,424 +1095,171 @@ extension AppDelegate {
                     closeGrace: 0.5
                 )
             },
-            snapshotFactory: { root, _ in
-                try ExactSelfTestDirectorySnapshot(root: root)
-            },
-            trustRegistry: TrustRegistry(fileURL: FileManager.default
-                .temporaryDirectory
-                .appendingPathComponent("CodeInsightExactRealSelfTest-trust.json"))
+            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
+            trustRegistry: TrustRegistry(fileURL: cache.appendingPathComponent("trust.json"))
         )
-        let realModel = AppModel(
-            indexService: ExactSelfTestIndexService(),
-            exactCoordinator: coordinator
-        )
-        let controller = MainWindowController(
-            model: realModel,
-            settings: readerSettings,
-            offscreen: true
-        )
-        controller.showWindow(nil)
+        let (model, controller) = run.openWindow(coordinator, settings: readerSettings)
         defer { controller.close() }
-        controller.openProject(root: fixtureRoot)
-        guard waitUntil(timeout: 30, condition: {
-            if case .failed = realModel.projectState { return true }
-            if case .ready = realModel.projectState { return true }
-            return false
-        }), case .ready = realModel.projectState,
-        waitUntil(timeout: 5, condition: {
-            controller.selectFileInSidebar(target.file)
-        }),
-        waitUntil(timeout: 5, condition: {
-            controller.displayedReaderFile?.standardizedFileURL
-                == target.file.standardizedFileURL
-        }) else {
-            emitExactStep(
-                "failed",
-                variant: "rust-analyzer",
-                controller: controller,
-                extra: ["reason": "project or file unavailable"]
-            )
-            return ("failed:project", false, [:])
+        guard controller.selfTestOpenProject(fixtureRoot), controller.selfTestOpen(target.file) else {
+            return run.fail("project", "project or file unavailable")
         }
-
         if case .off(let reason) = coordinator.readiness {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer",
-                controller: controller,
-                extra: unreached.merging(["reason": reason]) { _, new in new }
-            )
-            return ("skipped:sandbox-unavailable", true, [:])
+            return skip("sandbox-unavailable", reason)
         }
         // Ready now means rust-analyzer finished loading, not just started.
-        let initialStatusSafe = waitUntil(timeout: 45, condition: {
-            coordinator.readiness == .ready
-                && controller.selfTestExactStatusText.contains("Safe")
-        })
-        emitExactStep(
-            "initial-status",
-            variant: "rust-analyzer",
-            controller: controller
-        )
-        if !initialStatusSafe, case .off(let reason) = coordinator.readiness {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer",
-                controller: controller,
-                extra: unreached.merging(["reason": reason]) { _, new in new }
-            )
-            return ("skipped:sandbox-unavailable", true, [:])
+        let initialStatusSafe = waitUntil(timeout: 45) {
+            coordinator.readiness == .ready && controller.selfTestExactStatusText.contains("Safe")
         }
+        run.report("initial-status")
         guard initialStatusSafe else {
-            return ("failed:initial-status", false, [:])
+            if case .off(let reason) = coordinator.readiness {
+                return skip("sandbox-unavailable", reason)
+            }
+            return run.fail("initial-status")
+        }
+        guard let definitionOffset = UInt32(exactly: target.definition.byteOffset) else {
+            return run.fail("fixture")
         }
 
-        guard let definitionOffset = UInt32(exactly: target.definition.byteOffset)
-        else {
-            return ("failed:fixture", false, [:])
+        var cold = RelationTiming()
+        var warm = RelationTiming()
+        let relations = controller.relationController
+        var timed = [check("realRelationTimingFileVisible", controller.selfTestOpen(target.relationFile))]
+        if timed[0] {
+            func measure() -> RelationTiming {
+                measureRelationTiming(
+                    controller: controller, offset: definitionOffset, direction: .callers, timeout: 45
+                )
+            }
+            cold = measure()
+            warm = measure()
         }
-        let realRelationTimingFileVisible =
-            controller.selectFileInSidebar(target.relationFile)
-            && waitUntil(timeout: 5, condition: {
-                controller.displayedReaderFile?.standardizedFileURL
-                    == target.relationFile.standardizedFileURL
-            })
-        var realRelationColdTiming = (
-            relationFirstActionableMS: 0.0,
-            relationAllResultsMS: 0.0,
-            relationFirstActionableKind: "",
-            relationFirstActionableTitle: "",
-            relationCandidateEdgeCount: 0
-        )
-        var realRelationWarmTiming = realRelationColdTiming
-        if realRelationTimingFileVisible {
-            realRelationColdTiming = measureRelationTiming(
-                model: realModel,
-                controller: controller,
-                offset: definitionOffset,
-                direction: .callers,
-                timeout: 45
-            )
-            realRelationWarmTiming = measureRelationTiming(
-                model: realModel,
-                controller: controller,
-                offset: definitionOffset,
-                direction: .callers,
-                timeout: 45
-            )
-        }
-        let realRelationColdSelectable =
-            !realRelationColdTiming.relationFirstActionableTitle.isEmpty
-            && controller.relationController.selfTestSelectEdge(
-                titled: realRelationColdTiming.relationFirstActionableTitle
-            )
-            && controller.relationController.selfTestSelectedEdgeTitle
-                == realRelationColdTiming.relationFirstActionableTitle
-        let realRelationWarmSelectable =
-            !realRelationWarmTiming.relationFirstActionableTitle.isEmpty
-            && controller.relationController.selfTestSelectEdge(
-                titled: realRelationWarmTiming.relationFirstActionableTitle
-            )
-            && controller.relationController.selfTestSelectedEdgeTitle
-                == realRelationWarmTiming.relationFirstActionableTitle
-        controller.relationController.selfTestDeselect()
-        let realRelationColdTimingFieldsValid =
-            realRelationColdTiming.relationFirstActionableMS > 0
-            && realRelationColdTiming.relationAllResultsMS
-                >= realRelationColdTiming.relationFirstActionableMS
-            && ["heuristic", "exact"].contains(
-                realRelationColdTiming.relationFirstActionableKind
-            )
-        let realRelationWarmTimingFieldsValid =
-            realRelationWarmTiming.relationFirstActionableMS > 0
-            && realRelationWarmTiming.relationAllResultsMS
-                >= realRelationWarmTiming.relationFirstActionableMS
-            && ["heuristic", "exact"].contains(
-                realRelationWarmTiming.relationFirstActionableKind
-            )
-        var reachedChecks = [
-            "realRelationTimingFileVisible": realRelationTimingFileVisible,
-            "realRelationColdTimingFieldsValid":
-                realRelationColdTimingFieldsValid,
-            "realRelationWarmTimingFieldsValid":
-                realRelationWarmTimingFieldsValid,
-            "realRelationColdFirstActionableSelectable":
-                realRelationColdSelectable,
-            "realRelationWarmFirstActionableSelectable":
-                realRelationWarmSelectable,
+        timed += [
+            check("realRelationColdFirstActionableSelectable", cold.selectsFirstRow(in: relations)),
+            check("realRelationWarmFirstActionableSelectable", warm.selectsFirstRow(in: relations)),
+            check("realRelationColdTimingFieldsValid", cold.isValid),
+            check("realRelationWarmTimingFieldsValid", warm.isValid),
         ]
-        emitExactStep(
-            "relation-timing",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "measurementScope": "real rust-analyzer",
-                "thresholdBasis":
-                    "structural-only; threshold pending host measurement",
-                "cold": [
-                    "relationFirstActionableMS":
-                        realRelationColdTiming.relationFirstActionableMS,
-                    "relationAllResultsMS":
-                        realRelationColdTiming.relationAllResultsMS,
-                    "relationFirstActionableKind":
-                        realRelationColdTiming.relationFirstActionableKind,
-                    "relationFirstActionableTitle":
-                        realRelationColdTiming.relationFirstActionableTitle,
-                    "relationCandidateEdgeCount":
-                        realRelationColdTiming.relationCandidateEdgeCount,
-                ],
-                "warm": [
-                    "relationFirstActionableMS":
-                        realRelationWarmTiming.relationFirstActionableMS,
-                    "relationAllResultsMS":
-                        realRelationWarmTiming.relationAllResultsMS,
-                    "relationFirstActionableKind":
-                        realRelationWarmTiming.relationFirstActionableKind,
-                    "relationFirstActionableTitle":
-                        realRelationWarmTiming.relationFirstActionableTitle,
-                    "relationCandidateEdgeCount":
-                        realRelationWarmTiming.relationCandidateEdgeCount,
-                ],
-                "coldHeuristicFirstObserved":
-                    realRelationColdTiming.relationFirstActionableKind
-                        == "heuristic",
-                "warmHeuristicFirstObserved":
-                    realRelationWarmTiming.relationFirstActionableKind
-                        == "heuristic",
-            ]
-        )
-        guard reachedChecks.values.allSatisfy({ $0 }),
-              controller.selectFileInSidebar(target.file),
-              waitUntil(timeout: 5, condition: {
-                  controller.displayedReaderFile?.standardizedFileURL
-                      == target.file.standardizedFileURL
-              })
-        else {
-            return ("failed:relation-timing", false, reachedChecks)
+        relations.selfTestDeselect()
+        run.report("relation-timing", [
+            "measurementScope": "real rust-analyzer",
+            "thresholdBasis": "structural-only; threshold pending host measurement",
+            "cold": cold.json,
+            "warm": warm.json,
+            "coldHeuristicFirstObserved": cold.firstActionableKind == "heuristic",
+            "warmHeuristicFirstObserved": warm.firstActionableKind == "heuristic",
+        ])
+        guard !timed.contains(false), controller.selfTestOpen(target.file) else {
+            return run.fail("relation-timing")
         }
 
+        func contextIsExact() -> Bool {
+            controller.selfTestContextProvenance?.contains("Exact") == true
+        }
+        let context = controller.contextController
         let contextStartedAt = ContinuousClock.now
         controller.selfTestReaderClick(offset: target.clickOffset, commandClick: false)
-        let contextVisible = waitUntil(timeout: 5, condition: {
-            controller.contextController.selfTestCandidateCount >= 1
-        })
-        let contextFirstActionableMS = contextVisible
-            ? milliseconds(since: contextStartedAt)
-            : 0
-        let fuzzyVisible = contextVisible
-            && controller.selfTestContextProvenance?.contains("Exact") == false
-        let fuzzyCount = controller.contextController.selfTestCandidateCount
-        emitExactStep(
-            "fuzzy",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: ["fuzzyVisibleBeforeExact": fuzzyVisible]
-        )
-        guard contextVisible else { return ("failed:context", false, [:]) }
+        let contextVisible = waitUntil { context.selfTestCandidateCount >= 1 }
+        let contextFirstActionableMS = contextVisible ? milliseconds(since: contextStartedAt) : 0
+        let fuzzyCount = context.selfTestCandidateCount
+        run.report("fuzzy", [
+            "fuzzyVisibleBeforeExact": contextVisible
+                && controller.selfTestContextProvenance?.contains("Exact") == false,
+        ])
+        guard contextVisible else { return run.fail("context") }
 
-        let finished = waitUntil(timeout: 45, condition: {
-            if controller.selfTestContextProvenance?.contains("Exact") == true {
-                return true
+        let finished = waitUntil(timeout: 45) {
+            if contextIsExact() { return true }
+            return switch coordinator.readiness {
+            case .off, .unavailable: true
+            case .preparing, .ready: false
             }
-            switch coordinator.readiness {
-            case .off, .unavailable:
-                return true
-            case .preparing, .ready:
-                return false
-            }
-        })
+        }
         if case .off(let reason) = coordinator.readiness {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer",
-                controller: controller,
-                extra: unreached.merging(["reason": reason]) { _, new in new }
-            )
-            return ("skipped:sandbox-unavailable", true, [:])
+            return skip("sandbox-unavailable", reason)
         }
         if case .unavailable(let reason) = coordinator.readiness {
-            emitExactStep(
-                "failed",
-                variant: "rust-analyzer",
-                controller: controller,
-                extra: ["reason": reason]
-            )
-            return ("failed:unavailable", false, [:])
+            return run.fail("unavailable", reason)
         }
-        let exactVisible = finished
-            && controller.selfTestContextProvenance?.contains("Exact") == true
-        let contextExactMS = exactVisible
-            ? milliseconds(since: contextStartedAt)
-            : 0
-        let fuzzyRetained = controller.contextController.selfTestCandidateCount >= fuzzyCount
-        emitExactStep(
-            "exact",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "contextFirstActionableMS": contextFirstActionableMS,
-                "contextExactMS": contextExactMS,
-            ]
-        )
+        let exactVisible = finished && contextIsExact()
+        let contextExactMS = exactVisible ? milliseconds(since: contextStartedAt) : 0
+        let fuzzyRetained = context.selfTestCandidateCount >= fuzzyCount
+        run.report("exact", [
+            "contextFirstActionableMS": contextFirstActionableMS,
+            "contextExactMS": contextExactMS,
+        ])
         guard exactVisible && fuzzyRetained,
               let signatureTraitOffset = target.signatureTraitOffset,
               let relationRootOffset = target.relationRootOffset,
-              controller.selectFileInSidebar(target.relationFile),
-              waitUntil(timeout: 5, condition: {
-                  controller.displayedReaderFile?.standardizedFileURL
-                      == target.relationFile.standardizedFileURL
-              })
-        else {
-            return ("failed:exact", false, [:])
-        }
+              controller.selfTestOpen(target.relationFile)
+        else { return run.fail("exact") }
 
-        func exactEdges() -> [(symbol: String, file: String)] {
-            exactRelationEdges(in: realModel).compactMap {
-                guard let file = $0.target?.path
-                else { return nil }
-                return ($0.title, file)
+        let tree = model.relationTree
+        /// Asks for one relation and waits for the verified edges it must have.
+        func reaches(
+            _ direction: RelationTreeModel.Direction,
+            at offset: UInt32,
+            root: String,
+            edges expected: [String: String],
+            step: String,
+            name: String
+        ) -> Bool {
+            func edges() -> [[String: String]] {
+                tree.selfTestVerifiedEdges.compactMap { edge in
+                    edge.target.map { ["symbol": edge.title, "file": $0.path] }
+                }
             }
+            controller.selfTestReaderRelation(offset: offset, direction: direction)
+            let reached = check(name, waitUntil(timeout: 45) {
+                tree.direction == direction && tree.root?.title == root
+                    && expected.allSatisfy { edges().contains(["symbol": $0, "file": $1]) }
+            })
+            run.report(reached ? step : "failed", [name: reached, "exactEdges": edges()])
+            return reached
         }
+        guard reaches(
+            .implementations, at: signatureTraitOffset, root: "Backend",
+            edges: ["ExactFixtureBackend": "src/lib.rs"],
+            step: "real-implementations", name: "textDocumentImplementationReached"
+        ) else { return run.fail("implementations") }
+        guard reaches(
+            .callers, at: definitionOffset, root: "answer",
+            edges: ["relation_root": "src/lib.rs", "main": "src/main.rs"],
+            step: "real-incoming-calls", name: "callHierarchyIncomingCallsReached"
+        ) else { return run.fail("incoming-calls") }
+        guard reaches(
+            .calls, at: relationRootOffset, root: "relation_root",
+            edges: ["answer": "src/lib.rs"],
+            step: "real-outgoing-calls", name: "callHierarchyOutgoingCallsReached"
+        ) else { return run.fail("outgoing-calls") }
 
-        controller.selfTestReaderRelation(
-            offset: signatureTraitOffset,
-            direction: .implementations
-        )
-        let implementationReached = waitUntil(timeout: 45, condition: {
-            realModel.relationTree.direction == .implementations
-                && realModel.relationTree.root?.title == "Backend"
-                && exactEdges().contains {
-                    $0 == ("ExactFixtureBackend", "src/lib.rs")
+        controller.selfTestReaderRelation(offset: definitionOffset, direction: .references)
+        let referencesReached = waitUntil(timeout: 45) {
+            tree.direction == .references
+                && tree.selfTestVerifiedEdges.contains {
+                    $0.target != nil && $0.title.hasPrefix("main.rs:")
                 }
-        })
-        emitExactStep(
-            implementationReached ? "real-implementations" : "failed",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "textDocumentImplementationReached": implementationReached,
-                "exactEdges": exactEdges().map {
-                    ["symbol": $0.symbol, "file": $0.file]
-                },
-            ]
-        )
-        reachedChecks["textDocumentImplementationReached"] =
-            implementationReached
-        guard implementationReached else {
-            return ("failed:implementations", false, reachedChecks)
         }
-
-        controller.selfTestReaderRelation(
-            offset: definitionOffset,
-            direction: .callers
+        run.report(
+            referencesReached ? "real-references" : "failed",
+            ["textDocumentReferencesReached": referencesReached]
         )
-        let incomingCallsReached = waitUntil(timeout: 45, condition: {
-            realModel.relationTree.direction == .callers
-                && realModel.relationTree.root?.title == "answer"
-                && exactEdges().contains {
-                    $0 == ("relation_root", "src/lib.rs")
-                }
-                && exactEdges().contains {
-                    $0 == ("main", "src/main.rs")
-                }
-        })
-        emitExactStep(
-            incomingCallsReached ? "real-incoming-calls" : "failed",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "callHierarchyIncomingCallsReached": incomingCallsReached,
-                "exactEdges": exactEdges().map {
-                    ["symbol": $0.symbol, "file": $0.file]
-                },
-            ]
-        )
-        reachedChecks["callHierarchyIncomingCallsReached"] =
-            incomingCallsReached
-        guard incomingCallsReached else {
-            return ("failed:incoming-calls", false, reachedChecks)
-        }
-
-        controller.selfTestReaderRelation(
-            offset: relationRootOffset,
-            direction: .calls
-        )
-        let outgoingCallsReached = waitUntil(timeout: 45, condition: {
-            realModel.relationTree.direction == .calls
-                && realModel.relationTree.root?.title == "relation_root"
-                && exactEdges().contains {
-                    $0 == ("answer", "src/lib.rs")
-                }
-        })
-        emitExactStep(
-            outgoingCallsReached ? "real-outgoing-calls" : "failed",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "callHierarchyOutgoingCallsReached": outgoingCallsReached,
-                "exactEdges": exactEdges().map {
-                    ["symbol": $0.symbol, "file": $0.file]
-                },
-            ]
-        )
-        reachedChecks["callHierarchyOutgoingCallsReached"] =
-            outgoingCallsReached
-        guard outgoingCallsReached else {
-            return ("failed:outgoing-calls", false, reachedChecks)
-        }
-
-        controller.selfTestReaderRelation(
-            offset: definitionOffset,
-            direction: .references
-        )
-        let exactReferencesVisible = waitUntil(timeout: 45, condition: {
-            realModel.relationTree.direction == .references
-                && exactEdges().contains { $0.symbol.hasPrefix("main.rs:") }
-        })
-        emitExactStep(
-            exactReferencesVisible ? "real-references" : "failed",
-            variant: "rust-analyzer",
-            controller: controller,
-            extra: [
-                "textDocumentReferencesReached": exactReferencesVisible,
-            ]
-        )
-        return exactReferencesVisible
-            ? ("passed", true, reachedChecks)
-            : ("failed:references", false, reachedChecks)
+        return referencesReached ? ("passed", true) : run.fail("references")
     }
 
-    private func runRealOfflineCoverageVariant(
-        root: URL
-    ) -> (status: String, passed: Bool) {
+    private func runRealOfflineCoverageVariant(root: URL) -> ExactSelfTestVariant.Outcome {
+        let run = ExactSelfTestVariant("rust-analyzer-offline")
         guard let executable = RustAnalyzerProvider.findExecutable() else {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer-offline",
-                controller: nil,
-                extra: ["reason": "rust-analyzer not installed"]
-            )
-            return ("skipped:not-installed", true)
+            return run.skip("not-installed", "rust-analyzer not installed")
         }
         let fixture: URL
         do {
-            fixture = try makeOfflineExactSelfTestFixture(
-                source: exactSelfTestFixtureRoot(root: root)
-            )
+            fixture = try makeOfflineExactSelfTestFixture(source: exactSelfTestFixtureRoot(root: root))
         } catch {
-            emitExactStep(
-                "failed",
-                variant: "rust-analyzer-offline",
-                controller: nil,
-                extra: ["reason": error.localizedDescription]
-            )
-            return ("failed:fixture", false)
+            return run.fail("fixture", error.localizedDescription)
         }
         defer { try? FileManager.default.removeItem(at: fixture) }
-        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(
-            "CodeInsightExactOfflineSelfTest-\(UUID().uuidString)",
-            isDirectory: true
-        )
+        let cache = selfTestTemporaryURL("CodeInsightExactOfflineSelfTest")
         defer { try? FileManager.default.removeItem(at: cache) }
         let observedDiagnostic = OSAllocatedUnfairLock(initialState: "")
         let coordinator = ExactCoordinator(
@@ -2362,129 +1275,63 @@ extension AppDelegate {
                     }
                 )
             },
-            snapshotFactory: { root, _ in
-                try ExactSelfTestDirectorySnapshot(root: root)
-            },
-            trustRegistry: TrustRegistry(
-                fileURL: cache.appendingPathComponent("trust.json")
-            )
+            snapshotFactory: ExactSelfTestDirectorySnapshot.factory,
+            trustRegistry: TrustRegistry(fileURL: cache.appendingPathComponent("trust.json"))
         )
-        let model = AppModel(
-            indexService: ExactSelfTestIndexService(),
-            exactCoordinator: coordinator
-        )
-        let controller = MainWindowController(
-            model: model,
-            settings: readerSettings,
-            offscreen: true
-        )
-        controller.showWindow(nil)
+        let (_, controller) = run.openWindow(coordinator, settings: readerSettings)
         defer { controller.close() }
         controller.openProject(root: fixture)
-        let prepared = waitUntil(timeout: 45, condition: {
-            switch coordinator.readiness {
-            case .ready, .off, .unavailable:
-                return true
-            case .preparing:
-                return false
-            }
-        })
-        if case .off(let reason) = coordinator.readiness {
-            emitExactStep(
-                "skipped",
-                variant: "rust-analyzer-offline",
-                controller: controller,
-                extra: ["reason": reason]
-            )
-            return ("skipped:sandbox-unavailable", true)
+        _ = waitUntil(timeout: 45) { coordinator.readiness != .preparing }
+        switch coordinator.readiness {
+        case .ready: break
+        case .off(let reason): return run.skip("sandbox-unavailable", reason)
+        case .unavailable(let reason): return run.fail("unavailable", reason)
+        case .preparing: return run.fail("readiness-timeout", "provider-readiness-timeout")
         }
-        if case .unavailable(let reason) = coordinator.readiness {
-            emitExactStep(
-                "failed",
-                variant: "rust-analyzer-offline",
-                controller: controller,
-                extra: ["reason": reason]
-            )
-            return ("failed:unavailable", false)
-        }
-        guard prepared else {
-            emitExactStep(
-                "failed",
-                variant: "rust-analyzer-offline",
-                controller: controller,
-                extra: ["reason": "provider-readiness-timeout"]
-            )
-            return ("failed:readiness-timeout", false)
-        }
-        let coverageObserved = waitUntil(timeout: 15, condition: {
-            coordinator.analysisEnvironment?.limitations.contains(
-                .dependenciesUnavailableOffline
-            ) == true
-        })
-        guard coverageObserved else {
+        guard waitUntil(timeout: 15, condition: {
+            coordinator.analysisEnvironment?.limitations.contains(.dependenciesUnavailableOffline) == true
+        }) else {
             let diagnostic = observedDiagnostic.withLock { $0.lowercased() }
+            func mentions(_ texts: String...) -> Bool { texts.contains(where: diagnostic.contains) }
             let offlineDiagnosticArrived =
-                (diagnostic.contains("--offline")
-                    || diagnostic.contains("offline mode")
-                    || diagnostic.contains("cargo_net_offline"))
-                && (diagnostic.contains("failed")
-                    || diagnostic.contains("no matching package")
-                    || diagnostic.contains("not found"))
-            emitExactStep(
-                offlineDiagnosticArrived ? "failed" : "skipped",
-                variant: "rust-analyzer-offline",
-                controller: controller,
-                extra: [
-                    "diagnosticsObserved": offlineDiagnosticArrived,
-                    "noDefinitionRequest": true,
-                    "reason": offlineDiagnosticArrived
-                        ? "offline-diagnostics-without-coverage"
-                        : "diagnostics-timeout",
-                ]
-            )
+                mentions("--offline", "offline mode", "cargo_net_offline")
+                && mentions("failed", "no matching package", "not found")
+            let extra: [String: Any] = [
+                "diagnosticsObserved": offlineDiagnosticArrived,
+                "noDefinitionRequest": true,
+            ]
             return offlineDiagnosticArrived
-                ? ("failed:coverage", false)
-                : ("skipped:diagnostics-timeout", true)
+                ? run.fail("coverage", "offline-diagnostics-without-coverage", extra)
+                : run.skip("diagnostics-timeout", "diagnostics-timeout", extra)
         }
-        let passed = waitUntil(timeout: 5, condition: {
+        let passed = waitUntil {
             let status = controller.selfTestExactStatusText
-            return status.contains("deps missing")
-                && status.contains("Safe")
-        })
-        emitExactStep(
-            passed ? "offline-coverage" : "failed",
-            variant: "rust-analyzer-offline",
-            controller: controller,
-            extra: ["noDefinitionRequest": true]
-        )
-        return (passed ? "passed" : "failed:coverage", passed)
+            return status.contains("deps missing") && status.contains("Safe")
+        }
+        run.report(passed ? "offline-coverage" : "failed", ["noDefinitionRequest": true])
+        return passed ? ("passed", true) : run.fail("coverage")
     }
 
-    private func emitExactStep(
+    fileprivate static func emitExactStep(
         _ step: String,
         variant: String,
         controller: MainWindowController?,
         extra: [String: Any] = [:]
     ) {
-        var object: [String: Any] = [
+        let context = controller?.contextController
+        let object: [String: Any] = [
             "step": step,
             "variant": variant,
-            "readerFile": (controller?.displayedReaderFile?.lastPathComponent as Any?)
-                ?? NSNull(),
-            "contextSummary": (controller?.contextController.selfTestSummary as Any?)
-                ?? NSNull(),
-            "contextProvenance": (controller?.selfTestContextProvenance as Any?)
-                ?? NSNull(),
-            "candidateCount": controller?.contextController.selfTestCandidateCount ?? 0,
-            "pinned": controller?.contextController.selfTestPinned ?? false,
+            "readerFile": orNull(controller?.displayedReaderFile?.lastPathComponent),
+            "contextSummary": orNull(context?.selfTestSummary),
+            "contextProvenance": orNull(controller?.selfTestContextProvenance),
+            "candidateCount": context?.selfTestCandidateCount ?? 0,
+            "pinned": context?.selfTestPinned ?? false,
             "exactGroupRowCount": controller?.relationController.selfTestExactGroupRowCount ?? 0,
-            "exactGroupTitle": (controller?.relationController.selfTestExactGroupTitle as Any?)
-                ?? NSNull(),
-            "exactStatusText": controller?.selfTestExactStatusText
-                ?? "Exact: unavailable",
+            "exactGroupTitle": NSNull(),
+            "exactStatusText": controller?.selfTestExactStatusText ?? "Exact: unavailable",
         ]
-        for (key, value) in extra { object[key] = value }
-        Self.writeJSON(object)
+        writeJSON(object.merging(extra) { _, new in new })
     }
 
     private func finishExactSelfTest(
@@ -2494,21 +1341,52 @@ extension AppDelegate {
         realOfflineCoverage: String = "not-run",
         error: String?
     ) -> Never {
-        let passed = error == nil
-            && !checks.isEmpty
-            && checks.values.allSatisfy { $0 }
+        let passed = error == nil && !checks.isEmpty && !checks.values.contains(false)
         var summary: [String: Any] = checks
         summary["passed"] = passed
         summary["realProvider"] = realProvider
         summary["realOfflineCoverage"] = realOfflineCoverage
         if let error { summary["error"] = error }
-        emitExactStep(
-            "summary",
-            variant: "all",
-            controller: controller,
-            extra: summary
-        )
+        Self.emitExactStep("summary", variant: "all", controller: controller, extra: summary)
         Self.exitSelfTest(channel: "exact", status: passed ? 0 : 1)
+    }
+}
+
+/// A second window over its own model and provider, and the lines it prints.
+@MainActor
+private final class ExactSelfTestVariant {
+    typealias Outcome = (status: String, passed: Bool)
+
+    private let name: String
+    private var controller: MainWindowController?
+
+    init(_ name: String) { self.name = name }
+
+    func openWindow(
+        _ coordinator: ExactCoordinator,
+        indexService: any IndexService = ExactSelfTestIndexService(),
+        settings: ReaderSettings
+    ) -> (AppModel, MainWindowController) {
+        let model = AppModel(indexService: indexService, exactCoordinator: coordinator)
+        let controller = MainWindowController(model: model, settings: settings, offscreen: true)
+        controller.showWindow(nil)
+        self.controller = controller
+        return (model, controller)
+    }
+
+    func report(_ step: String, _ extra: [String: Any] = [:]) {
+        AppDelegate.emitExactStep(step, variant: name, controller: controller, extra: extra)
+    }
+
+    func skip(_ status: String, _ reason: String, _ extra: [String: Any] = [:]) -> Outcome {
+        report("skipped", extra.merging(["reason": reason]) { _, new in new })
+        return ("skipped:" + status, true)
+    }
+
+    /// Prints a line only when there is a reason no earlier line gave.
+    func fail(_ status: String, _ reason: String? = nil, _ extra: [String: Any] = [:]) -> Outcome {
+        if let reason { report("failed", extra.merging(["reason": reason]) { _, new in new }) }
+        return ("failed:" + status, false)
     }
 }
 
@@ -2518,7 +1396,6 @@ struct ExactSelfTestTarget {
     let definition: ExactLocation
     let referenceLocations: [ExactLocation]
     let dependencyFile: URL
-    let dependencyBytes: [UInt8]
     let dependencyDefinition: ExactLocation
     let relationFile: URL
     let relationCallOffset: UInt32
@@ -2566,18 +1443,15 @@ struct ExactSelfTestDirectorySnapshot: Snapshot {
     let objectFormat = GitObjectFormat.sha1
     let sourceKind = SourceKind.untracked
     let configurationPaths = ["Cargo.toml"]
+    static let factory: ExactCoordinator.SnapshotFactory = { root, _ in
+        try ExactSelfTestDirectorySnapshot(root: root)
+    }
     private let root: URL
     private let files = ["src/lib.rs", "src/main.rs"]
 
     init(root: URL) throws {
         self.root = root.standardizedFileURL
-        for file in files {
-            _ = try Data(contentsOf: self.root.appendingPathComponent(file))
-        }
-        _ = try Data(
-            contentsOf: root.appendingPathComponent("Cargo.toml"),
-            options: .mappedIfSafe
-        )
+        for file in files + configurationPaths { _ = try readBytes(path: file) }
     }
 
     func listFiles() -> [(path: String, contentID: ContentID, fileMode: FileMode)] {
@@ -2588,43 +1462,35 @@ struct ExactSelfTestDirectorySnapshot: Snapshot {
     }
 
     func readBytes(path: String) throws -> [UInt8] {
-        if path == "Cargo.toml" {
-            return [UInt8](try Data(
-                contentsOf: root.appendingPathComponent(path),
-                options: .mappedIfSafe
-            ))
-        }
-        guard files.contains(path) else { throw GitError.missingPath(path) }
+        guard (files + configurationPaths).contains(path) else { throw GitError.missingPath(path) }
         return [UInt8](try Data(
             contentsOf: root.appendingPathComponent(path),
             options: .mappedIfSafe
         ))
     }
-
 }
 
+/// Gives the same prepared answers whatever it is asked.
 final class InProcessExactProvider: ExactProvider, @unchecked Sendable {
     let language: LanguageID = .rust
     let capabilities: ExactCapabilities
     let toolVersion = "in-process-fake-1"
     var dependencyRoots: [URL] = []
-    private let negotiatedCapabilities: ExactCapabilities
-    private let location: ExactLocation?
-    private let implementationLocations: [ExactLocation]?
-    private let referenceLocations: [ExactLocation]?
-    private let callHierarchyItems: [ExactCallHierarchyItem]?
-    private let incomingRelations: [ExactCallRelation]?
-    private let outgoingRelations: [ExactCallRelation]?
-    private let externalFile: String?
-    private let externalOffset: Int?
-    private let externalLocation: ExactLocation?
-    private let state: ExactSelfTestProviderState?
+    fileprivate let location: ExactLocation?
+    fileprivate let implementationLocations: [ExactLocation]?
+    fileprivate let referenceLocations: [ExactLocation]?
+    fileprivate let callHierarchyItems: [ExactCallHierarchyItem]?
+    fileprivate let incomingRelations: [ExactCallRelation]?
+    fileprivate let outgoingRelations: [ExactCallRelation]?
+    fileprivate let externalFile: String?
+    fileprivate let externalOffset: Int?
+    fileprivate let externalLocation: ExactLocation?
+    fileprivate let state: ExactSelfTestProviderState?
     private let limitations: Set<ExactAnalysisLimitation>?
 
     init(
         location: ExactLocation?,
         capabilities: ExactCapabilities = [.definition],
-        negotiatedCapabilities: ExactCapabilities? = nil,
         implementationLocations: [ExactLocation]? = nil,
         referenceLocations: [ExactLocation]? = nil,
         callHierarchyItems: [ExactCallHierarchyItem]? = nil,
@@ -2638,7 +1504,6 @@ final class InProcessExactProvider: ExactProvider, @unchecked Sendable {
     ) {
         self.location = location
         self.capabilities = capabilities
-        self.negotiatedCapabilities = negotiatedCapabilities ?? capabilities
         self.implementationLocations = implementationLocations
         self.referenceLocations = referenceLocations
         self.callHierarchyItems = callHierarchyItems
@@ -2651,26 +1516,54 @@ final class InProcessExactProvider: ExactProvider, @unchecked Sendable {
         self.limitations = limitations
     }
 
+    /// The answers the main window's checks expect from the exact fixture.
+    convenience init(fixture target: ExactSelfTestTarget?, state: ExactSelfTestProviderState) {
+        guard let target else {
+            self.init(location: nil, state: state)
+            return
+        }
+        func item(_ name: String, _ file: URL, _ location: ExactLocation) -> ExactCallHierarchyItem {
+            ExactCallHierarchyItem(
+                name: name,
+                kind: 12,
+                uri: file.absoluteString,
+                range: location,
+                selectionRange: location,
+                data: nil
+            )
+        }
+        let caller = item(
+            "exact_dependency_caller", target.dependencyFile, target.dependencyDefinition
+        )
+        self.init(
+            location: target.definition,
+            capabilities: [.definition, .implementations, .callHierarchy, .references],
+            implementationLocations: [target.dependencyDefinition],
+            referenceLocations: target.referenceLocations,
+            callHierarchyItems: [item("answer", target.relationFile, target.definition)],
+            incomingRelations: [ExactCallRelation(item: caller, callSites: (0...1).map {
+                ExactLocation(
+                    file: "src/lib.rs",
+                    byteOffset: Int(target.relationCallOffset) + $0,
+                    line: 1,
+                    column: 1 + $0
+                )
+            })],
+            outgoingRelations: [ExactCallRelation(item: caller, callSites: [])],
+            externalFile: "src/lib.rs",
+            externalOffset: target.externalCallOffset.map(Int.init),
+            externalLocation: target.dependencyDefinition,
+            state: state
+        )
+    }
+
     func prepare(
         snapshot: any Snapshot,
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession {
-        let ordinal = state?.recordPrepare(
-            trustMode: trustMode,
-            featureSelection: profile.featureSelection
-        )
-        return InProcessExactSession(
-            negotiatedCapabilities: negotiatedCapabilities,
-            location: location,
-            implementationLocations: implementationLocations,
-            referenceLocations: referenceLocations,
-            callHierarchyItems: callHierarchyItems,
-            incomingRelations: incomingRelations,
-            outgoingRelations: outgoingRelations,
-            externalFile: externalFile,
-            externalOffset: externalOffset,
-            externalLocation: externalLocation,
+        InProcessExactSession(
+            provider: self,
             attribution: ExactAttribution(
                 provider: "fake-exact",
                 toolVersion: toolVersion,
@@ -2685,87 +1578,51 @@ final class InProcessExactProvider: ExactProvider, @unchecked Sendable {
                 ),
                 generatedAt: Date(timeIntervalSince1970: 0)
             ),
-            ordinal: ordinal,
-            state: state
+            ordinal: state?.recordPrepare(
+                trustMode: trustMode,
+                featureSelection: profile.featureSelection
+            )
         )
     }
 }
 
 private final class InProcessExactSession: ExactSession, @unchecked Sendable {
-    let negotiatedCapabilities: ExactCapabilities
     let readiness: ExactReadiness = .ready
     let attribution: ExactAttribution
-    private let location: ExactLocation?
-    private let implementationLocations: [ExactLocation]?
-    private let referenceLocations: [ExactLocation]?
-    private let callHierarchyItems: [ExactCallHierarchyItem]?
-    private let incomingRelations: [ExactCallRelation]?
-    private let outgoingRelations: [ExactCallRelation]?
-    private let externalFile: String?
-    private let externalOffset: Int?
-    private let externalLocation: ExactLocation?
+    private let provider: InProcessExactProvider
     private let ordinal: Int?
-    private let state: ExactSelfTestProviderState?
 
-    init(
-        negotiatedCapabilities: ExactCapabilities,
-        location: ExactLocation?,
-        implementationLocations: [ExactLocation]?,
-        referenceLocations: [ExactLocation]?,
-        callHierarchyItems: [ExactCallHierarchyItem]?,
-        incomingRelations: [ExactCallRelation]?,
-        outgoingRelations: [ExactCallRelation]?,
-        externalFile: String?,
-        externalOffset: Int?,
-        externalLocation: ExactLocation?,
-        attribution: ExactAttribution,
-        ordinal: Int?,
-        state: ExactSelfTestProviderState?
-    ) {
-        self.negotiatedCapabilities = negotiatedCapabilities
-        self.location = location
-        self.implementationLocations = implementationLocations
-        self.referenceLocations = referenceLocations
-        self.callHierarchyItems = callHierarchyItems
-        self.incomingRelations = incomingRelations
-        self.outgoingRelations = outgoingRelations
-        self.externalFile = externalFile
-        self.externalOffset = externalOffset
-        self.externalLocation = externalLocation
+    init(provider: InProcessExactProvider, attribution: ExactAttribution, ordinal: Int?) {
+        self.provider = provider
         self.attribution = attribution
         self.ordinal = ordinal
-        self.state = state
     }
 
-    func definition(
-        file: String,
-        byteOffset: Int
-    ) throws -> ExactDefinitionQueryResult {
+    var negotiatedCapabilities: ExactCapabilities { provider.capabilities }
+
+    private func whenSupported<Answer>(
+        _ capability: ExactCapabilities,
+        _ answer: Answer?
+    ) -> Answer? {
+        negotiatedCapabilities.contains(capability) ? answer : nil
+    }
+
+    func definition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
         guard negotiatedCapabilities.contains(.definition) else {
             return .unavailable("definition unsupported")
         }
-        state?.recordDefinitionRequest()
-        let wasBlocked = state?.waitIfDefinitionIsBlocked() == true
-        defer {
-            if wasBlocked { state?.recordBlockedDefinitionReturned() }
+        provider.state?.recordDefinitionRequest()
+        func answer() -> ExactLocation? {
+            Thread.sleep(forTimeInterval: 0.25)
+            let isExternal = file == provider.externalFile && byteOffset == provider.externalOffset
+            return isExternal ? provider.externalLocation : provider.location
         }
-        Thread.sleep(forTimeInterval: 0.25)
-        if file == externalFile, byteOffset == externalOffset {
-            return .completed(externalLocation.map {
-                [ExactTarget(location: $0)]
-            } ?? [])
-        }
+        let location = if let gate = provider.state?.definition { gate.pass(answer) } else { answer() }
         return .completed(location.map { [ExactTarget(location: $0)] } ?? [])
     }
 
-    func implementations(
-        file: String,
-        byteOffset: Int
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.implementations) else {
-            return nil
-        }
-        return implementationLocations
+    func implementations(file: String, byteOffset: Int) throws -> [ExactLocation]? {
+        whenSupported(.implementations, provider.implementationLocations)
     }
 
     func references(
@@ -2773,403 +1630,189 @@ private final class InProcessExactSession: ExactSession, @unchecked Sendable {
         byteOffset: Int,
         includeDeclaration: Bool
     ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.references) else {
-            return nil
-        }
-        return referenceLocations
+        whenSupported(.references, provider.referenceLocations)
     }
 
-    func prepareCallHierarchy(
-        file: String,
-        byteOffset: Int
-    ) throws -> [ExactCallHierarchyItem]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return callHierarchyItems
+    func prepareCallHierarchy(file: String, byteOffset: Int) throws -> [ExactCallHierarchyItem]? {
+        whenSupported(.callHierarchy, provider.callHierarchyItems)
     }
 
-    func incomingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        state?.waitForNextRelationDelay()
-        let wasBlocked = state?.waitIfRelationIsBlocked() == true
-        defer {
-            if wasBlocked { state?.recordBlockedRelationReturned() }
-        }
-        return incomingRelations
+    func incomingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        calls(provider.incomingRelations)
     }
 
-    func outgoingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        state?.waitForNextRelationDelay()
-        let wasBlocked = state?.waitIfRelationIsBlocked() == true
-        defer {
-            if wasBlocked { state?.recordBlockedRelationReturned() }
-        }
-        return outgoingRelations
+    func outgoingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        calls(provider.outgoingRelations)
+    }
+
+    private func calls(_ relations: [ExactCallRelation]?) -> [ExactCallRelation]? {
+        guard negotiatedCapabilities.contains(.callHierarchy) else { return nil }
+        provider.state?.waitForNextRelationDelay()
+        provider.state?.relation.pass {}
+        return relations
     }
 
     func cancel() {}
     func close() {
-        if let ordinal { state?.recordClose(ordinal: ordinal) }
+        if let ordinal { provider.state?.recordClose(ordinal: ordinal) }
+    }
+}
+
+/// Holds the next request that arrives until the test releases it.
+final class ExactSelfTestGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var shouldBlockNext = false
+    private var blocked = false
+    private var returned = false
+
+    var isBlocked: Bool { condition.withLock { blocked } }
+    var hasReturned: Bool { condition.withLock { returned } }
+
+    func blockNext() {
+        condition.withLock { (shouldBlockNext, blocked, returned) = (true, false, false) }
+    }
+
+    func release() {
+        condition.withLock {
+            (shouldBlockNext, blocked) = (false, false)
+            condition.broadcast()
+        }
+    }
+
+    func pass<Answer>(_ answer: () -> Answer) -> Answer {
+        let wasBlocked = condition.withLock {
+            guard shouldBlockNext else { return false }
+            (shouldBlockNext, blocked) = (false, true)
+            while blocked { condition.wait() }
+            return true
+        }
+        defer { if wasBlocked { condition.withLock { returned = true } } }
+        return answer()
     }
 }
 
 final class ExactSelfTestProviderState: @unchecked Sendable {
-    private let lock = NSLock()
-    private var storedRoot: URL?
-    private var storedTrustModes: [String] = []
-    private var storedFeatureSelections: [FeatureSelection] = []
-    private var storedClosedSessions: Set<Int> = []
-    private var storedDefinitionRequestCount = 0
-    private var nextRelationDelay: TimeInterval = 0
-    private let definitionCondition = NSCondition()
-    private var shouldBlockNextDefinition = false
-    private var blockedDefinition = false
-    private var didReturnBlockedDefinition = false
-    private let relationCondition = NSCondition()
-    private var shouldBlockNextRelation = false
-    private var blockedRelation = false
-    private var didReturnBlockedRelation = false
+    private struct Record {
+        var root: URL?
+        var trustModes: [String] = []
+        var featureSelections: [FeatureSelection] = []
+        var closedSessions: Set<Int> = []
+        var definitionRequestCount = 0
+        var nextRelationDelay: TimeInterval = 0
+    }
+
+    let definition = ExactSelfTestGate()
+    let relation = ExactSelfTestGate()
+    private let record = OSAllocatedUnfairLock(initialState: Record())
 
     var root: URL? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return storedRoot
-        }
-        set {
-            lock.lock()
-            storedRoot = newValue
-            lock.unlock()
-        }
+        get { record.withLock { $0.root } }
+        set { record.withLock { $0.root = newValue } }
     }
+    var trustModes: [String] { record.withLock { $0.trustModes } }
+    var closedSessions: Set<Int> { record.withLock { $0.closedSessions } }
+    var featureSelections: [FeatureSelection] { record.withLock { $0.featureSelections } }
+    var definitionRequestCount: Int { record.withLock { $0.definitionRequestCount } }
 
-    var trustModes: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedTrustModes
-    }
-
-    var closedSessions: Set<Int> {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedClosedSessions
-    }
-
-    var featureSelections: [FeatureSelection] {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedFeatureSelections
-    }
-
-    var definitionRequestCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return storedDefinitionRequestCount
-    }
-
-    func recordDefinitionRequest() {
-        lock.lock()
-        storedDefinitionRequestCount += 1
-        lock.unlock()
-    }
+    func recordDefinitionRequest() { record.withLock { $0.definitionRequestCount += 1 } }
 
     func delayNextRelation(by delay: TimeInterval) {
-        lock.lock()
-        nextRelationDelay = min(max(delay, 0), 1)
-        lock.unlock()
+        record.withLock { $0.nextRelationDelay = delay }
     }
 
     func waitForNextRelationDelay() {
-        lock.lock()
-        let delay = nextRelationDelay
-        nextRelationDelay = 0
-        lock.unlock()
+        let delay = record.withLock { record in
+            defer { record.nextRelationDelay = 0 }
+            return record.nextRelationDelay
+        }
         if delay > 0 { Thread.sleep(forTimeInterval: delay) }
     }
 
-    var definitionIsBlocked: Bool {
-        definitionCondition.lock()
-        defer { definitionCondition.unlock() }
-        return blockedDefinition
-    }
-
-    var blockedDefinitionReturned: Bool {
-        definitionCondition.lock()
-        defer { definitionCondition.unlock() }
-        return didReturnBlockedDefinition
-    }
-
-    var relationIsBlocked: Bool {
-        relationCondition.lock()
-        defer { relationCondition.unlock() }
-        return blockedRelation
-    }
-
-    var blockedRelationReturned: Bool {
-        relationCondition.lock()
-        defer { relationCondition.unlock() }
-        return didReturnBlockedRelation
-    }
-
-    func recordPrepare(
-        trustMode: TrustMode,
-        featureSelection: FeatureSelection
-    ) -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let mode = switch trustMode {
-        case .safe: "safe"
-        case .trusted: "trusted"
+    func recordPrepare(trustMode: TrustMode, featureSelection: FeatureSelection) -> Int {
+        record.withLock {
+            $0.trustModes.append(trustMode == .safe ? "safe" : "trusted")
+            $0.featureSelections.append(featureSelection)
+            return $0.trustModes.count
         }
-        storedTrustModes.append(mode)
-        storedFeatureSelections.append(featureSelection)
-        return storedTrustModes.count
-    }
-
-    func blockNextDefinition() {
-        definitionCondition.lock()
-        shouldBlockNextDefinition = true
-        blockedDefinition = false
-        didReturnBlockedDefinition = false
-        definitionCondition.unlock()
-    }
-
-    func waitIfDefinitionIsBlocked() -> Bool {
-        definitionCondition.lock()
-        guard shouldBlockNextDefinition else {
-            definitionCondition.unlock()
-            return false
-        }
-        shouldBlockNextDefinition = false
-        blockedDefinition = true
-        definitionCondition.broadcast()
-        while blockedDefinition { definitionCondition.wait() }
-        definitionCondition.unlock()
-        return true
-    }
-
-    func releaseBlockedDefinition() {
-        definitionCondition.lock()
-        shouldBlockNextDefinition = false
-        blockedDefinition = false
-        definitionCondition.broadcast()
-        definitionCondition.unlock()
-    }
-
-    func recordBlockedDefinitionReturned() {
-        definitionCondition.lock()
-        didReturnBlockedDefinition = true
-        definitionCondition.broadcast()
-        definitionCondition.unlock()
-    }
-
-    func blockNextRelation() {
-        relationCondition.lock()
-        shouldBlockNextRelation = true
-        blockedRelation = false
-        didReturnBlockedRelation = false
-        relationCondition.unlock()
-    }
-
-    func waitIfRelationIsBlocked() -> Bool {
-        relationCondition.lock()
-        guard shouldBlockNextRelation else {
-            relationCondition.unlock()
-            return false
-        }
-        shouldBlockNextRelation = false
-        blockedRelation = true
-        relationCondition.broadcast()
-        while blockedRelation { relationCondition.wait() }
-        relationCondition.unlock()
-        return true
-    }
-
-    func releaseBlockedRelation() {
-        relationCondition.lock()
-        shouldBlockNextRelation = false
-        blockedRelation = false
-        relationCondition.broadcast()
-        relationCondition.unlock()
-    }
-
-    func recordBlockedRelationReturned() {
-        relationCondition.lock()
-        didReturnBlockedRelation = true
-        relationCondition.broadcast()
-        relationCondition.unlock()
     }
 
     func recordClose(ordinal: Int) {
-        lock.lock()
-        storedClosedSessions.insert(ordinal)
-        lock.unlock()
+        record.withLock { _ = $0.closedSessions.insert(ordinal) }
+    }
+}
+
+/// A fixture source file, and where the texts the checks look for start.
+private struct ExactSelfTestSource {
+    let file: URL
+    let path: String
+    let text: String
+
+    init?(_ file: URL, path: String) {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+        self.file = file
+        self.path = path
+        self.text = text
+    }
+
+    /// The offset of `text`, or of `name` inside its first occurrence.
+    func offset(of text: String, name: String? = nil, last: Bool = false) -> UInt32? {
+        guard var range = self.text.range(of: text, options: last ? .backwards : []) else { return nil }
+        if let name {
+            guard let inner = self.text[range].range(of: name) else { return nil }
+            range = inner
+        }
+        return UInt32(exactly: self.text[..<range.lowerBound].utf8.count)
+    }
+
+    func location(at offset: UInt32) -> ExactLocation? {
+        LineTable(bytes: Array(text.utf8)).lineColumn(at: offset).map {
+            ExactLocation(file: path, byteOffset: Int(offset), line: Int($0.line), column: Int($0.column))
+        }
+    }
+
+    func location(of text: String) -> ExactLocation? {
+        offset(of: text).flatMap(location(at:))
     }
 }
 
 func exactSelfTestTarget(root: URL) -> ExactSelfTestTarget? {
     let root = root.standardizedFileURL
-    let path = "src/main.rs"
-    let definitionPath = "src/lib.rs"
-    let file = root.appendingPathComponent(path)
-    let relationFile = root.appendingPathComponent(definitionPath)
-    let dependencyFile = root.deletingLastPathComponent()
-        .appendingPathComponent(
-            "fake-registry/registry/src/"
-                + "index.crates.io-1949cf8c6b5b557f/"
-                + "dependency-fixture-1.2.3/src/lib.rs"
-        )
-    guard let source = try? String(contentsOf: file, encoding: .utf8),
-          let click = source.range(of: "answer();", options: .backwards),
-          let definitionSource = try? String(
-              contentsOf: relationFile,
-              encoding: .utf8
+    let dependencyFile = root.deletingLastPathComponent().appendingPathComponent(
+        "fake-registry/registry/src/index.crates.io-1949cf8c6b5b557f/"
+            + "dependency-fixture-1.2.3/src/lib.rs"
+    )
+    guard let main = ExactSelfTestSource(
+              root.appendingPathComponent("src/main.rs"), path: "src/main.rs"
           ),
-          let definition = definitionSource.range(of: "answer"),
-          let relationCall = definitionSource.range(
-              of: "answer()",
-              options: .backwards
+          let library = ExactSelfTestSource(
+              root.appendingPathComponent("src/lib.rs"), path: "src/lib.rs"
           ),
-          let clickOffset = UInt32(exactly: source[..<click.lowerBound].utf8.count),
-          let definitionOffset = UInt32(exactly: definitionSource[
-              ..<definition.lowerBound
-          ].utf8.count),
-          let relationCallOffset = UInt32(exactly: definitionSource[
-              ..<relationCall.lowerBound
-          ].utf8.count),
-          let clickCoordinate = LineTable(bytes: Array(source.utf8))
-              .lineColumn(at: clickOffset),
-          let coordinate = LineTable(bytes: Array(definitionSource.utf8))
-              .lineColumn(at: definitionOffset),
-          let relationCallCoordinate = LineTable(
-              bytes: Array(definitionSource.utf8)
-          ).lineColumn(at: relationCallOffset)
+          let clickOffset = main.offset(of: "answer();", last: true),
+          let click = main.location(at: clickOffset),
+          let definition = library.location(of: "answer"),
+          let relationCallOffset = library.offset(of: "answer()", last: true),
+          let relationCall = library.location(at: relationCallOffset)
     else { return nil }
-    let relationRootOffset = definitionSource.range(
-        of: "pub fn relation_root"
-    ).flatMap {
-        definitionSource[$0].range(of: "relation_root")
-    }.flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let localReferenceDeclarationOffset = definitionSource.range(
-        of: "receiver = InferredReceiver::new()"
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let localReferenceUseOffset = definitionSource.range(
-        of: "receiver.inferred_edge()"
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let dependencyBytes: [UInt8]
-    let dependencyDefinition: ExactLocation
-    let resolvedDependencyFile: URL
-    if let bytes = try? [UInt8](Data(contentsOf: dependencyFile)),
-       let dependencySource = String(bytes: bytes, encoding: .utf8),
-       let dependencyRange = dependencySource.range(of: "dependency_target"),
-       let dependencyOffset = UInt32(exactly: dependencySource[
-           ..<dependencyRange.lowerBound
-       ].utf8.count),
-       let dependencyCoordinate = LineTable(bytes: bytes)
-           .lineColumn(at: dependencyOffset)
-    {
-        dependencyBytes = bytes
-        resolvedDependencyFile = dependencyFile
-        dependencyDefinition = ExactLocation(
-            file: dependencyFile.path,
-            byteOffset: Int(dependencyOffset),
-            line: Int(dependencyCoordinate.line),
-            column: Int(dependencyCoordinate.column)
-        )
-    } else {
-        dependencyBytes = Array(definitionSource.utf8)
-        resolvedDependencyFile = relationFile
-        dependencyDefinition = ExactLocation(
-            file: definitionPath,
-            byteOffset: Int(definitionOffset),
-            line: Int(coordinate.line),
-            column: Int(coordinate.column)
-        )
-    }
-    let signatureTraitOffset = definitionSource.range(
-        of: "pub trait Backend"
-    ).flatMap {
-        definitionSource[$0].range(of: "Backend")
-    }.flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let externalRootOffset = definitionSource.range(of: "dependency_call").flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let externalCallOffset = definitionSource.range(
-        of: "values.len()",
-        options: .backwards
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let typedReceiverRootOffset = definitionSource.range(
-        of: "typed_receiver_call"
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let inferredReceiverRootOffset = definitionSource.range(
-        of: "inferred_receiver_call"
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
-    let traitObjectReceiverRootOffset = definitionSource.range(
-        of: "trait_object_receiver_call"
-    ).flatMap {
-        UInt32(exactly: definitionSource[..<$0.lowerBound].utf8.count)
-    }
+    let dependency = ExactSelfTestSource(dependencyFile, path: dependencyFile.path)
+        .flatMap { $0.location(of: "dependency_target") }
     return ExactSelfTestTarget(
-        file: file,
+        file: main.file,
         clickOffset: clickOffset,
-        definition: ExactLocation(
-            file: definitionPath,
-            byteOffset: Int(definitionOffset),
-            line: Int(coordinate.line),
-            column: Int(coordinate.column)
-        ),
-        referenceLocations: [
-            ExactLocation(
-                file: path,
-                byteOffset: Int(clickOffset),
-                line: Int(clickCoordinate.line),
-                column: Int(clickCoordinate.column)
-            ),
-            ExactLocation(
-                file: definitionPath,
-                byteOffset: Int(relationCallOffset),
-                line: Int(relationCallCoordinate.line),
-                column: Int(relationCallCoordinate.column)
-            ),
-        ],
-        dependencyFile: resolvedDependencyFile,
-        dependencyBytes: dependencyBytes,
-        dependencyDefinition: dependencyDefinition,
-        relationFile: relationFile,
+        definition: definition,
+        referenceLocations: [click, relationCall],
+        dependencyFile: dependency == nil ? library.file : dependencyFile,
+        dependencyDefinition: dependency ?? definition,
+        relationFile: library.file,
         relationCallOffset: relationCallOffset,
-        relationRootOffset: relationRootOffset,
-        localReferenceDeclarationOffset: localReferenceDeclarationOffset,
-        localReferenceUseOffset: localReferenceUseOffset,
-        signatureTraitOffset: signatureTraitOffset,
-        externalRootOffset: externalRootOffset,
-        externalCallOffset: externalCallOffset,
-        typedReceiverRootOffset: typedReceiverRootOffset,
-        inferredReceiverRootOffset: inferredReceiverRootOffset,
-        traitObjectReceiverRootOffset: traitObjectReceiverRootOffset
+        relationRootOffset: library.offset(of: "pub fn relation_root", name: "relation_root"),
+        localReferenceDeclarationOffset: library.offset(of: "receiver = InferredReceiver::new()"),
+        localReferenceUseOffset: library.offset(of: "receiver.inferred_edge()"),
+        signatureTraitOffset: library.offset(of: "pub trait Backend", name: "Backend"),
+        externalRootOffset: library.offset(of: "dependency_call"),
+        externalCallOffset: library.offset(of: "values.len()", last: true),
+        typedReceiverRootOffset: library.offset(of: "typed_receiver_call"),
+        inferredReceiverRootOffset: library.offset(of: "inferred_receiver_call"),
+        traitObjectReceiverRootOffset: library.offset(of: "trait_object_receiver_call")
     )
 }
 
@@ -3181,10 +1824,7 @@ func exactSelfTestFixtureRoot(root: URL) -> URL {
 }
 
 private func makeOfflineExactSelfTestFixture(source: URL) throws -> URL {
-    let destination = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "CodeInsightExactOfflineFixture-\(UUID().uuidString)",
-        isDirectory: true
-    )
+    let destination = selfTestTemporaryURL("CodeInsightExactOfflineFixture")
     try FileManager.default.copyItem(at: source, to: destination)
     let manifestURL = destination.appendingPathComponent("Cargo.toml")
     var manifest = try String(contentsOf: manifestURL, encoding: .utf8)
@@ -3198,42 +1838,14 @@ private func makeOfflineExactSelfTestFixture(source: URL) throws -> URL {
 }
 
 private func makeHistoricalExactSelfTestRepository() throws -> URL {
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(
-        "CodeInsightExactHistoryFixture-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    do {
-        try FileManager.default.createDirectory(
-            at: root.appendingPathComponent("src"),
-            withIntermediateDirectories: true
-        )
-        try Data(
-            "[package]\nname='history'\nversion='0.1.0'\nedition='2021'\n".utf8
-        ).write(to: root.appendingPathComponent("Cargo.toml"))
-        try Data(
-            "use history::answer;\nfn main() { let _ = answer(); }\n".utf8
-        ).write(to: root.appendingPathComponent("src/main.rs"))
-        try Data("pub fn answer() -> u8 { 1 }\n".utf8)
-            .write(to: root.appendingPathComponent("src/lib.rs"))
-        try exactSelfTestGit(root, "init", "-q")
-        try exactSelfTestGit(root, "config", "user.name", "CodeInsight Tests")
-        try exactSelfTestGit(
-            root,
-            "config",
-            "user.email",
-            "tests@codeinsight.invalid"
-        )
-        try exactSelfTestGit(root, "add", "-A")
-        try exactSelfTestGit(root, "commit", "-q", "-m", "definition line 1")
-        try Data("// moved\n// again\npub fn answer() -> u8 { 2 }\n".utf8)
-            .write(to: root.appendingPathComponent("src/lib.rs"))
-        try exactSelfTestGit(root, "add", "-A")
-        try exactSelfTestGit(root, "commit", "-q", "-m", "definition line 3")
-        return root
-    } catch {
-        try? FileManager.default.removeItem(at: root)
-        throw error
-    }
+    try makeSelfTestRepository("CodeInsightExactHistoryFixture", commits: [
+        ("definition line 1", [
+            "Cargo.toml": "[package]\nname='history'\nversion='0.1.0'\nedition='2021'\n",
+            "src/main.rs": "use history::answer;\nfn main() { let _ = answer(); }\n",
+            "src/lib.rs": "pub fn answer() -> u8 { 1 }\n",
+        ]),
+        ("definition line 3", ["src/lib.rs": "// moved\n// again\npub fn answer() -> u8 { 2 }\n"]),
+    ])
 }
 
 @MainActor
