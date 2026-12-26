@@ -20,7 +20,6 @@ struct ReaderViewportState {
         case source(UInt32)
         case foldPlaceholder(FoldID)
         case documentStart
-        case documentEnd
     }
 
     /// Horizontal bookkeeping (D3.5): the current legal clip origin plus the
@@ -34,9 +33,6 @@ struct ReaderViewportState {
     var surfaceFileURL: URL?
     var projectionRevision: Int
     var anchor: Anchor
-    /// UTF-16 display offset of the anchored character under the projection
-    /// identified by `projectionRevision`.
-    var anchorDisplayLocation: Int
     /// Distance from the anchor row's reference point (top of its first
     /// visual row) to the top of the visible viewport, in text view points
     /// (D3.2). Positive when the anchor sits below the viewport top.
@@ -49,7 +45,6 @@ struct ReaderViewportState {
     /// Primary selection (symbol occurrence / find hit) identity so the
     /// custom emphasis can be re-established after the restore.
     var primarySelectionRange: NSRange?
-    var findSelectionIndex: Int?
     /// Source byte offset of the current-line marker, so the highlighted
     /// logical line survives the reflow regardless of how it was set
     /// (click, reveal, or keyboard caret).

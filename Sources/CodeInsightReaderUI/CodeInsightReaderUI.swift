@@ -107,7 +107,7 @@ public final class ReaderTextView {
             }
         }
     }
-    private var occurrenceSelectionByteOffset: UInt32?
+    package private(set) var symbolOccurrenceByteOffset: UInt32?
     /// Highlighted names and their color slots, shared by the project window.
     private var highlightedNames: [String: UInt8] = [:]
     private var queryHits: (hits: [(range: ByteRange, condition: Int)], contentID: ContentID?) = ([], nil)
@@ -144,7 +144,7 @@ public final class ReaderTextView {
     /// Escape in focus mode: the host leaves focus itself when set.
     package var onFocusEscape: (() -> Bool)?
     private var findMatchByteRanges: [ByteRange]?
-    private var findSelectionIndex: Int?
+    package private(set) var selectedFindMatchIndex: Int?
     private(set) var foldOverridesByScope: [FoldScopeKey: FoldOverrides] = [:]
     private var activeFoldScope: FoldScopeKey?
     package private(set) var readingHeightLevel: ReadingHeightLevel = .full
@@ -174,7 +174,7 @@ public final class ReaderTextView {
     /// The fold whose handle is currently hovered, identified by FoldID so
     /// the hover matches the row the pointer actually hits (C4/D2.3), never
     /// a whole-column state.
-    private var foldGutterHoveredID: FoldID?
+    package private(set) var foldGutterHoveredFoldID: FoldID?
     private(set) var navigationLandingLine: Int?
     private var navigationMarkerGeneration = 0
     private var nativeSelectedTextAttributes: [NSAttributedString.Key: Any] = [:]
@@ -296,9 +296,9 @@ public final class ReaderTextView {
             // It still needs the native selection background and anchor semantics.
             if primarySelectionRange != nil {
                 emphasize(nil)
-                if let document = displayedDocument, let occurrenceSelectionByteOffset {
+                if let document = displayedDocument, let symbolOccurrenceByteOffset {
                     setOccurrences(visibleRanges(
-                        of: preparedOccurrences(in: document, at: occurrenceSelectionByteOffset)
+                        of: preparedOccurrences(in: document, at: symbolOccurrenceByteOffset)
                     ))
                 }
             }
@@ -364,7 +364,7 @@ public final class ReaderTextView {
             guard let self, !self.readerWorkStopped, !self.isCommittingProjection,
                   let layoutManager = self.view.textLayoutManager
             else { return }
-            self.foldGutterHoveredID = nil
+            self.foldGutterHoveredFoldID = nil
             // Scrolls issued by a reflow restore are programmatic and each
             // one must not re-run viewport validation: right after a
             // container-width change that validation costs a full layout
@@ -467,10 +467,10 @@ public final class ReaderTextView {
             identifierPreparationState = .ready
             refreshHighlights()
             refreshBracketMatch()
-            if let pending = pendingOccurrenceActivation, pending == occurrenceSelectionByteOffset {
+            if let pending = pendingOccurrenceActivation, pending == symbolOccurrenceByteOffset {
                 pendingOccurrenceActivation = nil
                 finishOccurrenceActivation(at: pending)
-            } else if occurrenceSelectionByteOffset != nil {
+            } else if symbolOccurrenceByteOffset != nil {
                 refreshOccurrenceRendering()
             }
             return true
@@ -536,7 +536,7 @@ public final class ReaderTextView {
         if let findMatchByteRanges {
             let label = localized("reader.overview.find")
             for range in findMatchByteRanges { add(.occurrence, range.lowerBound, label) }
-        } else if let offset = occurrenceSelectionByteOffset, let index = preparedIdentifierIndex {
+        } else if let offset = symbolOccurrenceByteOffset, let index = preparedIdentifierIndex {
             let label = index.name(at: offset) ?? ""
             for range in preparedOccurrences(in: document, at: offset) { add(.occurrence, range.lowerBound, label) }
         }
@@ -687,7 +687,7 @@ public final class ReaderTextView {
     /// The identifier at the caret, or at the active click occurrence.
     public var identifierAtCaret: String? {
         guard let index = preparedIdentifierIndex else { return nil }
-        if let offset = occurrenceSelectionByteOffset, let name = index.name(at: offset) { return name }
+        if let offset = symbolOccurrenceByteOffset, let name = index.name(at: offset) { return name }
         // Read the live selection: accessibility and programmatic moves
         // never pass through the mouse/keyboard hooks that track the caret.
         guard let offset = selectedByteOffset ?? caretByteOffset
@@ -716,7 +716,7 @@ public final class ReaderTextView {
         guard let ranges = preparedIdentifierIndex?.occurrences(named: name),
               let first = ranges.first, let last = ranges.last
         else { return false }
-        let caret = occurrenceSelectionByteOffset ?? caretByteOffset ?? 0
+        let caret = symbolOccurrenceByteOffset ?? caretByteOffset ?? 0
         let target = backwards
             ? (ranges.last { $0.lowerBound < caret } ?? last)
             : (ranges.first { $0.lowerBound > caret } ?? first)
@@ -755,7 +755,7 @@ public final class ReaderTextView {
     /// highlight color; a thin ring marks the clicked group instead.
     private func drawHighlightRings(_ dirtyRect: NSRect) {
         guard findMatchByteRanges == nil,
-              let offset = occurrenceSelectionByteOffset,
+              let offset = symbolOccurrenceByteOffset,
               let name = preparedIdentifierIndex?.name(at: offset),
               let slot = highlightedNames[name],
               let viewport = viewportDisplayRange()
@@ -1003,178 +1003,103 @@ public final class ReaderTextView {
     }
 
     package static func projectorSelfTestChecks() -> [String: Bool] {
-        do {
-            let source = "fn outer() {\n    let emoji = \"😀\";\n}\n"
-            let bytes = Array(source.utf8)
-            let document = try DocumentLoader(source: { _ in bytes })
-                .load(file: URL(fileURLWithPath: "/projector-self-test.rs"))
-                .document
-            guard let fold = document.foldRegions.first(where: {
-                $0.kind == .declaration
-            }) else { return ["fixtureFoldExists": false] }
-            let reader = ReaderTextView()
-            guard let identity = project(
-                document: document,
-                renderedFoldIDs: [],
-                attributes: reader.baseAttributes,
-                theme: reader.theme
-            ),
-            let folded = project(
-                document: document,
-                renderedFoldIDs: [fold.id],
-                attributes: reader.baseAttributes,
-                theme: reader.theme
-            ) else { return ["projectionBuilds": false] }
-            let placeholder = (folded.attributed.string as NSString).range(
-                of: "\u{FFFC}"
-            )
-            let copied = folded.map.sourceRanges(forDisplay: placeholder)
-            let visible = folded.map.visibleSourceRanges(forDisplay: placeholder)
-            return [
-                "fixtureFoldExists": true,
-                "identityTextMatches": identity.attributed.string == source,
-                "identityLengthMatches": identity.attributed.length
-                    == identity.map.projectedUTF16Length,
-                "foldedLengthMatches": folded.attributed.length
-                    == folded.map.projectedUTF16Length,
-                "singlePlaceholder": placeholder.location != NSNotFound
-                    && (folded.attributed.string as NSString)
-                        .components(separatedBy: "\u{FFFC}").count == 2,
-                "hiddenMapsToFold": folded.map.displayPosition(
-                    ofByte: fold.bodyRange.lowerBound
-                ) == .hidden(fold.id),
-                "placeholderMapsToFold": folded.map.sourcePosition(
-                    ofDisplay: placeholder.location
-                ) == .placeholder(fold.id),
-                "copyExpandsHiddenSource": copied == [fold.bodyRange],
-                "viewportSkipsHiddenSource": visible == [],
-            ]
-        } catch {
-            return ["projectorSelfTestThrew": false]
+        let source = "fn outer() {\n    let emoji = \"😀\";\n}\n"
+        guard let document = selfTestDocument(source) else { return ["projectorSelfTestThrew": false] }
+        guard let fold = document.foldRegions.first(where: { $0.kind == .declaration })
+        else { return ["fixtureFoldExists": false] }
+        let reader = ReaderTextView()
+        func projected(_ folds: Set<FoldID>) -> (attributed: NSMutableAttributedString, map: ReaderProjection)? {
+            project(document: document, renderedFoldIDs: folds, attributes: reader.baseAttributes, theme: reader.theme)
+                .map { ($0.attributed, $0.map) }
         }
+        guard let identity = projected([]), let folded = projected([fold.id]) else { return ["projectionBuilds": false] }
+        let text = folded.attributed.string as NSString
+        let placeholder = text.range(of: "\u{FFFC}")
+        return [
+            "fixtureFoldExists": true,
+            "identityTextMatches": identity.attributed.string == source,
+            "identityLengthMatches": identity.attributed.length == identity.map.projectedUTF16Length,
+            "foldedLengthMatches": folded.attributed.length == folded.map.projectedUTF16Length,
+            "singlePlaceholder": placeholder.location != NSNotFound
+                && text.components(separatedBy: "\u{FFFC}").count == 2,
+            "hiddenMapsToFold": folded.map.displayPosition(ofByte: fold.bodyRange.lowerBound) == .hidden(fold.id),
+            "placeholderMapsToFold": folded.map.sourcePosition(ofDisplay: placeholder.location) == .placeholder(fold.id),
+            "copyExpandsHiddenSource": folded.map.sourceRanges(forDisplay: placeholder) == [fold.bodyRange],
+            "viewportSkipsHiddenSource": folded.map.visibleSourceRanges(forDisplay: placeholder) == [],
+        ]
+    }
+
+    private static func selfTestDocument(_ source: String) -> ReaderDocument? {
+        try? DocumentLoader(source: { _ in Array(source.utf8) }).load(file: URL(fileURLWithPath: "/self-test.rs")).document
     }
 
     package static func foldSelfTestChecks() -> [String: Bool] {
-        do {
-            let source = """
-                mod outer {
-                    fn inner() {
-                        let one = 1;
-                        let two = 2;
-                        let three = one + two;
-                    }
-                }
-                """
-            let bytes = Array(source.utf8)
-            let file = URL(fileURLWithPath: "/fold-self-test.rs")
-            let document = try DocumentLoader(source: { _ in bytes })
-                .load(file: file).document
-            guard let outer = document.foldRegions.first(where: {
-                $0.kind == .container
-            }), let inner = document.foldRegions.first(where: {
-                $0.kind == .declaration
-            }) else { return ["fixtureFoldsExist": false] }
-
-            let reader = ReaderTextView()
-            let scrollView = NSScrollView(
-                frame: NSRect(x: 0, y: 0, width: 480, height: 180)
-            )
-            scrollView.documentView = reader.view
-            reader.view.frame = scrollView.contentView.bounds
-            let window = NSWindow(
-                contentRect: scrollView.frame,
-                styleMask: [.borderless],
-                backing: .buffered,
-                defer: false
-            )
-            window.contentView = scrollView
-            reader.apply(settings: ReaderSettings(lineNumbers: false))
-            reader.display(document: document, fileURL: file)
-
-            _ = reader.toggleFold(id: inner.id)
-            _ = reader.toggleFold(id: outer.id)
-            let maximalOnly = reader.renderedFoldIDs == [outer.id]
-            _ = reader.toggleFold(id: outer.id)
-            let nestedStatePreserved = reader.logicalFoldIDs == [inner.id]
-                && reader.renderedFoldIDs == [inner.id]
-            let rulerWithoutNumbersOrDiff = scrollView.hasVerticalRuler
-                && reader.diffMarkers.isEmpty
-
-            reader.view.textLayoutManager?.textViewportLayoutController
-                .layoutViewport()
-            window.displayIfNeeded()
-            var providers: [NSTextAttachmentViewProvider] = []
-            if let manager = reader.view.textLayoutManager,
-               let content = manager.textContentManager
-            {
-                manager.enumerateTextLayoutFragments(
-                    from: content.documentRange.location,
-                    options: [.ensuresLayout]
-                ) { fragment in
-                    providers.append(
-                        contentsOf: fragment.textAttachmentViewProviders
-                    )
-                    return true
+        guard let document = selfTestDocument("""
+            mod outer {
+                fn inner() {
+                    let one = 1;
+                    let two = 2;
+                    let three = one + two;
                 }
             }
-            let providerView = providers.first?.view
-            let initialSize = providerView?.bounds.size
-            reader.setFoldMatchCount(3, for: inner.id)
-            let threeSize = providerView?.bounds.size
-            reader.setFoldMatchCount(999, for: inner.id)
-            let countWidthIsFixed = initialSize != nil
-                && initialSize == threeSize
-                && threeSize == providerView?.bounds.size
-            let lineHeight = reader.view.textLayoutManager?
-                .textLayoutFragment(for: .zero)?.layoutFragmentFrame.height ?? 0
-            // The 22pt chip target intentionally overhangs the text line.
-            let attachmentFitsLine = (providerView?.bounds.height ?? .infinity)
-                <= max(lineHeight, 22)
-            let axReadable = providerView?.accessibilityLabel()?
-                .contains(localizedFormat("reader.collapsed.lines", Int64(inner.summary.hiddenLineCount))) == true
-            let providerYieldsHitTesting = providerView.map {
-                $0.hitTest(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY)) == nil
-            } ?? false
-            let placeholder = (reader.view.string as NSString).range(of: "\u{FFFC}")
-            let placeholderIsOneUTF16 = placeholder.location != NSNotFound
-                && placeholder.length == 1
-            let viewportSkipsPlaceholder = reader.displayMap?
-                .visibleSourceRanges(forDisplay: placeholder) == []
+            """) else { return ["foldSelfTestThrew": false] }
+        guard let outer = document.foldRegions.first(where: { $0.kind == .container }),
+              let inner = document.foldRegions.first(where: { $0.kind == .declaration })
+        else { return ["fixtureFoldsExist": false] }
+        let file = URL(fileURLWithPath: "/fold-self-test.rs")
+        let reader = ReaderTextView()
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 480, height: 180))
+        scrollView.documentView = reader.view
+        reader.view.frame = scrollView.contentView.bounds
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        reader.apply(settings: ReaderSettings(lineNumbers: false))
+        reader.display(document: document, fileURL: file)
 
-            reader.display(
-                document: document,
-                fileURL: URL(fileURLWithPath: "/other-fold-self-test.rs")
-            )
-            let newPairStartsEmpty = reader.logicalFoldIDs.isEmpty
-            reader.display(document: document, fileURL: file)
-            let oldPairReturns = reader.logicalFoldIDs == [inner.id]
+        var checks = ["fixtureFoldsExist": true]
+        reader.toggleFold(id: inner.id)
+        reader.toggleFold(id: outer.id)
+        checks["maximalRenderedOnly"] = reader.renderedFoldIDs == [outer.id]
+        reader.toggleFold(id: outer.id)
+        checks["nestedLogicalStatePreserved"] = reader.logicalFoldIDs == [inner.id] && reader.renderedFoldIDs == [inner.id]
+        checks["rulerVisibleForFoldingOnly"] = scrollView.hasVerticalRuler && reader.diffMarkers.isEmpty
 
-            if let offset = reader.displayMap?.placeholderOffset(for: inner.id) {
-                reader.activate(atCharacterIndex: offset)
+        reader.layoutViewport()
+        window.displayIfNeeded()
+        var providers: [NSTextAttachmentViewProvider] = []
+        if let manager = reader.view.textLayoutManager, let content = manager.textContentManager {
+            manager.enumerateTextLayoutFragments(from: content.documentRange.location, options: [.ensuresLayout]) {
+                providers += $0.textAttachmentViewProviders
+                return true
             }
-            let attachmentActivationExpands = !reader.renderedFoldIDs.contains(
-                inner.id
-            )
-            withExtendedLifetime(window) {}
-            return [
-                "fixtureFoldsExist": true,
-                "maximalRenderedOnly": maximalOnly,
-                "nestedLogicalStatePreserved": nestedStatePreserved,
-                "pairIsolationStartsEmpty": newPairStartsEmpty,
-                "oldPairOverridesReturn": oldPairReturns,
-                "attachmentProviderCreated": providers.count == 1,
-                "attachmentCountWidthFixed": countWidthIsFixed,
-                "attachmentFitsLineHeight": attachmentFitsLine,
-                "attachmentAXReadable": axReadable,
-                "attachmentYieldsHitTesting": providerYieldsHitTesting,
-                "attachmentActivationExpands": attachmentActivationExpands,
-                "singleUTF16Placeholder": placeholderIsOneUTF16,
-                "viewportSkipsPlaceholder": viewportSkipsPlaceholder,
-                "rulerVisibleForFoldingOnly": rulerWithoutNumbersOrDiff,
-            ]
-        } catch {
-            return ["foldSelfTestThrew": false]
         }
+        let chip = providers.first?.view
+        checks["attachmentProviderCreated"] = providers.count == 1
+        let widths = [0, 3, 999].map { count in
+            if count > 0 { reader.setFoldMatchCount(count, for: inner.id) }
+            return chip?.bounds.size
+        }
+        checks["attachmentCountWidthFixed"] = chip != nil && widths.allSatisfy { $0 == widths[0] }
+        let lineHeight = reader.view.textLayoutManager?.textLayoutFragment(for: .zero)?.layoutFragmentFrame.height ?? 0
+        // The 22pt chip target intentionally overhangs the text line.
+        checks["attachmentFitsLineHeight"] = (chip?.bounds.height ?? .infinity) <= max(lineHeight, 22)
+        checks["attachmentAXReadable"] = chip?.accessibilityLabel()?
+            .contains(localizedFormat("reader.collapsed.lines", Int64(inner.summary.hiddenLineCount))) == true
+        checks["attachmentYieldsHitTesting"] = chip.map {
+            $0.hitTest(NSPoint(x: $0.bounds.midX, y: $0.bounds.midY)) == nil
+        } ?? false
+        let placeholder = (reader.view.string as NSString).range(of: "\u{FFFC}")
+        checks["singleUTF16Placeholder"] = placeholder.location != NSNotFound && placeholder.length == 1
+        checks["viewportSkipsPlaceholder"] = reader.displayMap?.visibleSourceRanges(forDisplay: placeholder) == []
+
+        reader.display(document: document, fileURL: URL(fileURLWithPath: "/other-fold-self-test.rs"))
+        checks["pairIsolationStartsEmpty"] = reader.logicalFoldIDs.isEmpty
+        reader.display(document: document, fileURL: file)
+        checks["oldPairOverridesReturn"] = reader.logicalFoldIDs == [inner.id]
+        if let offset = reader.displayMap?.placeholderOffset(for: inner.id) { reader.activate(atCharacterIndex: offset) }
+        checks["attachmentActivationExpands"] = !reader.renderedFoldIDs.contains(inner.id)
+        withExtendedLifetime(window) {}
+        return checks
     }
 
     public func display(document: ReaderDocument, fileURL: URL? = nil) {
@@ -1259,9 +1184,9 @@ public final class ReaderTextView {
         indentGuideCache = nil
         drawnIndentGuides = []
         declarationKindsByLine = [:]
-        occurrenceSelectionByteOffset = nil
+        symbolOccurrenceByteOffset = nil
         findMatchByteRanges = nil
-        findSelectionIndex = nil
+        selectedFindMatchIndex = nil
         emphasize(nil)
         currentLineNumber = nil
         occurrenceCount = 0
@@ -1270,7 +1195,7 @@ public final class ReaderTextView {
         visibleDeclarationMarkerLines = []
         clearProjectionSelection()
         latentViewportAnchor = nil
-        foldGutterHoveredID = nil
+        foldGutterHoveredFoldID = nil
         navigationLandingLine = nil
         navigationMarkerGeneration += 1
         // Any pending reflow restore and its corrections die here (D3.6), and
@@ -1726,7 +1651,7 @@ public final class ReaderTextView {
     }
 
     private func captureProjectionSelections() -> [ByteRange] {
-        let actual = view.selectedRanges.map(\.rangeValue)
+        let actual = selectedRanges
         if let latent = latentProjectionSelection, latent.displayRanges == actual {
             return latent.sourceRanges
         }
@@ -1774,7 +1699,7 @@ public final class ReaderTextView {
         }
         if projectionSelectionUsesPrimaryStyle,
            let selected = sources.first, sources.count == 1,
-           let focused = occurrenceSelectionByteOffset,
+           let focused = symbolOccurrenceByteOffset,
            findMatchByteRanges == nil,
            selected.contains(focused),
            case .visible = displayMap?.displayPosition(ofByte: selected.lowerBound),
@@ -1785,7 +1710,7 @@ public final class ReaderTextView {
         }
         // AppKit may merge several hidden selections into one placeholder.
         // Match its actual normalized ranges, but retain every original endpoint.
-        latentProjectionSelection = (sources, view.selectedRanges.map(\.rangeValue))
+        latentProjectionSelection = (sources, selectedRanges)
         latentSelectionAnchor = sources.first.flatMap { first in
             guard case .hidden(let id) = displayMap?.displayPosition(ofByte: first.lowerBound) else { return nil }
             return LatentFoldAnchor(byteOffset: first.lowerBound, foldID: id)
@@ -1794,8 +1719,7 @@ public final class ReaderTextView {
 
     private func copiedSourceRanges(for ranges: [NSRange]) -> [ByteRange]? {
         if let latent = latentProjectionSelection,
-           view.selectedRanges.map(\.rangeValue) == latent.displayRanges,
-           ranges == latent.displayRanges {
+           selectedRanges == latent.displayRanges, ranges == latent.displayRanges {
             return latent.sourceRanges.filter { $0.length > 0 }
         }
         guard let map = displayMap else { return nil }
@@ -1812,7 +1736,7 @@ public final class ReaderTextView {
 
     private func sourceTextForCurrentSelections() -> String? {
         guard !isCommittingProjection, let document = displayedDocument,
-              let ranges = copiedSourceRanges(for: view.selectedRanges.map(\.rangeValue)),
+              let ranges = copiedSourceRanges(for: selectedRanges),
               !ranges.isEmpty else { return nil }
         return ranges.compactMap(document.text).joined()
     }
@@ -1860,7 +1784,6 @@ public final class ReaderTextView {
         switch state.anchor {
         case .source(let offset): byte = offset
         case .documentStart: byte = 0
-        case .documentEnd: byte = UInt32(clamping: document.bytes.count)
         case .foldPlaceholder(let id):
             guard let fold = document.foldTopology?.region(for: id) else { return false }
             byte = fold.bodyRange.lowerBound
@@ -1906,10 +1829,9 @@ public final class ReaderTextView {
         // source anchor instead of sampling the intermediate layout again.
         if let pending = pendingReflowState ?? widthReflowCapturedState, pending.contentID == document.contentID {
             var updated = pending
-            updated.selectedRanges = currentSelectedRanges()
+            updated.selectedRanges = selectedRanges
             updated.selectionAffinity = view.selectionAffinity
             updated.primarySelectionRange = primarySelectionRange
-            updated.findSelectionIndex = findSelectionIndex
             updated.currentLineByteOffset = currentLineByteOffset(in: document)
             updated.horizontal = currentHorizontalState()
             return updated
@@ -1985,14 +1907,12 @@ public final class ReaderTextView {
             surfaceFileURL: activeFoldScope?.file,
             projectionRevision: projectionRevision,
             anchor: anchor,
-            anchorDisplayLocation: anchorLocation,
             offsetFromViewportTop: anchor == .documentStart
                 ? 0
                 : anchorRowRect.minY - visible.minY,
-            selectedRanges: currentSelectedRanges(),
+            selectedRanges: selectedRanges,
             selectionAffinity: view.selectionAffinity,
             primarySelectionRange: primarySelectionRange,
-            findSelectionIndex: findSelectionIndex,
             currentLineByteOffset: currentLineByteOffset(in: document),
             horizontal: currentHorizontalState()
         )
@@ -2009,9 +1929,7 @@ public final class ReaderTextView {
         lastViewportRestoreLimitation = reason
     }
 
-    private func currentSelectedRanges() -> [NSRange] {
-        view.selectedRanges.compactMap(\.rangeValue)
-    }
+    private var selectedRanges: [NSRange] { view.selectedRanges.map(\.rangeValue) }
 
     private func currentHorizontalState() -> ReaderViewportState.HorizontalState {
         let originX = view.enclosingScrollView?.contentView.bounds.minX ?? 0
@@ -2044,8 +1962,6 @@ public final class ReaderTextView {
             return displayMap?.placeholderOffset(for: foldID)
         case .documentStart:
             return 0
-        case .documentEnd:
-            return displayMap.map { max(0, $0.projectedUTF16Length) }
         }
     }
 
@@ -2065,7 +1981,7 @@ public final class ReaderTextView {
             restoreHorizontalPosition(state.horizontal)
             return
         }
-        restoreHorizontalPosition(state.horizontal, anchorGeometry: placeViewportAnchor(from: state, in: document))
+        restoreHorizontalPosition(state.horizontal, showing: placeViewportAnchor(from: state, in: document))
     }
 
     private func restoreSelection(from state: ReaderViewportState) {
@@ -2157,16 +2073,13 @@ public final class ReaderTextView {
 
     /// Places the anchor's visual row at the captured offset from the
     /// viewport top (D3.3): `newScrollY = newAnchorY - savedOffset`, clamped
-    /// to the clip view's legal range. Returns the anchor's row rect (for
-    /// vertical bookkeeping) and the anchor character's own rect in text
-    /// view coordinates; the character rect, not the row rect, drives the
-    /// horizontal visibility nudge — an unwrapped row can span many
-    /// viewport widths.
-    @discardableResult
+    /// to the clip view's legal range. Returns the anchor character's own
+    /// rect in text view coordinates, for the horizontal visibility nudge:
+    /// an unwrapped row can span many viewport widths.
     private func placeViewportAnchor(
         from state: ReaderViewportState,
         in document: ReaderDocument
-    ) -> (rowRect: NSRect, characterRect: NSRect)? {
+    ) -> NSRect? {
         guard let scrollView = view.enclosingScrollView,
               let location = anchorDisplayLocation(
                   for: state.anchor,
@@ -2205,7 +2118,7 @@ public final class ReaderTextView {
         scroll(scrollView, y: rowRect.minY - state.offsetFromViewportTop)
         measureAnchorError(ReaderViewportGeometry.rowRect(containingDisplayLocation: location, in: view),
                            state: state, in: scrollView)
-        return (rowRect, characterRect(at: location, inRow: rowRect))
+        return characterRect(at: location, inRow: rowRect)
     }
 
     private func measureAnchorError(_ achieved: NSRect?, state: ReaderViewportState, in scrollView: NSScrollView) {
@@ -2260,7 +2173,7 @@ public final class ReaderTextView {
     /// viewport); off → on scrolls to the legal start and keeps the stash.
     private func restoreHorizontalPosition(
         _ horizontal: ReaderViewportState.HorizontalState,
-        anchorGeometry: (rowRect: NSRect, characterRect: NSRect)? = nil
+        showing characterRect: NSRect? = nil
     ) {
         guard let scrollView = view.enclosingScrollView else { return }
         let clipView = scrollView.contentView
@@ -2276,7 +2189,7 @@ public final class ReaderTextView {
         scroll(toX: x)
         // Minimal horizontal adjustment so the anchor CHARACTER stays
         // visible; the row itself may span many viewport widths.
-        guard let characterRect = anchorGeometry?.characterRect else { return }
+        guard let characterRect else { return }
         let visible = view.visibleRect
         if characterRect.maxX > visible.maxX {
             scroll(toX: min(max(x + (characterRect.maxX - visible.maxX), minX), maxX))
@@ -2361,9 +2274,7 @@ public final class ReaderTextView {
         isRestoringViewport = true
         defer { isRestoringViewport = false }
         let oldX = clipView.bounds.minX
-        restoreHorizontalPosition(
-            state.horizontal, anchorGeometry: (rowRect, characterRect(at: location, inRow: rowRect))
-        )
+        restoreHorizontalPosition(state.horizontal, showing: characterRect(at: location, inRow: rowRect))
         lastViewportAnchorErrorPt = abs(desiredOriginY - clipView.bounds.minY)
         guard abs(desiredOriginY - clipView.bounds.minY) > 0.5 else {
             if abs(oldX - clipView.bounds.minX) > 0.5 { viewportRestorePassCount += 1 }
@@ -2399,7 +2310,7 @@ public final class ReaderTextView {
     /// several frame changes per resize; only the first captures, while the
     /// geometry is still the old stable one.
     private func captureStateForWidthChange(previousViewportWidth: CGFloat) {
-        foldGutterHoveredID = nil
+        foldGutterHoveredFoldID = nil
         guard !readerWorkStopped, !isCommittingProjection, wrapLines,
               !isRestoringViewport,
               widthReflowCapturedState == nil
@@ -2697,7 +2608,7 @@ public final class ReaderTextView {
         fontEnvironmentRevision = environmentRevision
         lineNumbers = settings.lineNumbers
         wrapLines = settings.wrapLines
-        foldGutterHoveredID = nil
+        foldGutterHoveredFoldID = nil
         applyThemeColors()
 
         viewportStateGeneration += 1
@@ -2853,8 +2764,7 @@ public final class ReaderTextView {
 
     /// The ruler and its columns come and go with their marks; retiles and redraws it.
     private func refreshGutter() {
-        guard let scrollView = view.enclosingScrollView ?? scrollView else { return }
-        configureGutter(in: scrollView, lineNumbers: lineNumbers)
+        if let scrollView = view.enclosingScrollView ?? scrollView { installDiffGutter(in: scrollView) }
     }
 
     public func installDiffGutter(in scrollView: NSScrollView) {
@@ -2908,9 +2818,6 @@ public final class ReaderTextView {
     /// text view coordinates, one per visible visual-row fragment.
     package private(set) var lastPrimarySelectionSegmentsForTesting: [NSRect] = []
 
-    /// The currently hovered fold handle, if any (D2.3).
-    package var foldGutterHoveredFoldID: FoldID? { foldGutterHoveredID }
-
     package func setFoldGutterHoverForTesting(_ point: NSPoint?) {
         guard let ruler else { return }
         updateFoldHover(at: point, in: ruler)
@@ -2930,7 +2837,7 @@ public final class ReaderTextView {
             clearOccurrences()
             return 0
         }
-        occurrenceSelectionByteOffset = byteOffset
+        symbolOccurrenceByteOffset = byteOffset
         guard identifierPreparationState == .ready else {
             pendingOccurrenceActivation = byteOffset
             emphasize(nil)
@@ -2947,7 +2854,7 @@ public final class ReaderTextView {
         guard let document = displayedDocument else { return 0 }
         let occurrenceRanges = preparedOccurrences(in: document, at: byteOffset)
         let ranges = visibleRanges(of: occurrenceRanges)
-        occurrenceSelectionByteOffset = ranges.isEmpty ? nil : byteOffset
+        symbolOccurrenceByteOffset = ranges.isEmpty ? nil : byteOffset
         let location = visibleDisplayOffset(forByte: byteOffset)
         let selected = location.flatMap { location in
             ranges.first { NSLocationInRange(location, $0) }
@@ -2965,27 +2872,19 @@ public final class ReaderTextView {
     public func clearOccurrences() {
         clearProjectionSelection()
         pendingOccurrenceActivation = nil
-        occurrenceSelectionByteOffset = nil
+        symbolOccurrenceByteOffset = nil
         emphasize(nil)
         placeCaret(at: view.selectedRange().location)
         setOccurrences([])
         refreshFoldExposures()
     }
 
-    package var symbolOccurrenceByteOffset: UInt32? {
-        occurrenceSelectionByteOffset
-    }
-
     package var findMatchCount: Int {
         findMatchByteRanges?.count ?? 0
     }
 
-    package var selectedFindMatchIndex: Int? {
-        findSelectionIndex
-    }
-
     package var selectedFindMatchRange: ByteRange? {
-        guard let index = findSelectionIndex, let ranges = findMatchByteRanges, ranges.indices.contains(index)
+        guard let index = selectedFindMatchIndex, let ranges = findMatchByteRanges, ranges.indices.contains(index)
         else { return nil }
         return ranges[index]
     }
@@ -2996,17 +2895,17 @@ public final class ReaderTextView {
     ) {
         pendingOccurrenceActivation = nil
         findMatchByteRanges = ranges
-        findSelectionIndex = selectedIndex.flatMap {
+        selectedFindMatchIndex = selectedIndex.flatMap {
             ranges.indices.contains($0) ? $0 : nil
         }
-        occurrenceSelectionByteOffset = nil
+        symbolOccurrenceByteOffset = nil
         refreshOccurrenceRendering()
     }
 
     package func clearFindMatches(restoringSymbolAt byteOffset: UInt32?) {
         findMatchByteRanges = nil
-        findSelectionIndex = nil
-        occurrenceSelectionByteOffset = byteOffset
+        selectedFindMatchIndex = nil
+        symbolOccurrenceByteOffset = byteOffset
         emphasize(nil)
         refreshOccurrenceRendering()
     }
@@ -3022,7 +2921,7 @@ public final class ReaderTextView {
         openFolds(at: range.lowerBound)
         guard let displayRange = displayMap?.project(byteRange: range)?.visible.first
         else { return false }
-        findSelectionIndex = index
+        selectedFindMatchIndex = index
         emphasize(displayRange)
         view.setSelectedRange(displayRange)
         updateCurrentLine(byteOffset: range.lowerBound)
@@ -3062,7 +2961,7 @@ public final class ReaderTextView {
     /// The innermost declaration around the caret, for asking with nothing selected.
     public var caretSymbolSpan: SourceSpan? {
         guard let document = displayedDocument,
-              let caret = sourceByteOffset(forDisplay: view.selectedRange().location),
+              let caret = selectedByteOffset,
               let facet = ReadingPlan.enclosingAssociatedFacets(at: caret, in: document).last,
               let text = document.text(in: facet.range)
         else { return nil }
@@ -3233,7 +3132,7 @@ public final class ReaderTextView {
         let index = view.characterIndex(for: screenPoint)
         guard index != NSNotFound, index < backingTextStorage.length else { return nil }
         if let lastHoverTarget, lastHoverTarget.screenRect.contains(screenPoint),
-           let offset = sourceByteOffset(forDisplay: index),
+           let offset = byteOffset(forCharacterIndex: index),
            lastHoverTarget.byteRange.contains(offset)
         {
             return lastHoverTarget
@@ -3242,7 +3141,7 @@ public final class ReaderTextView {
         // actually over that glyph counts.
         let glyph = view.firstRect(forCharacterRange: NSRange(location: index, length: 1), actualRange: nil)
         guard glyph.insetBy(dx: -0.5, dy: -1).contains(screenPoint),
-              let offset = sourceByteOffset(forDisplay: index),
+              let offset = byteOffset(forCharacterIndex: index),
               let range = hoverIdentifierRange(at: offset, in: document)
         else { return nil }
         let target = hoverTarget(for: range)
@@ -3261,10 +3160,7 @@ public final class ReaderTextView {
 
     /// The hover target at the caret or the start of the selection.
     public func hoverTargetAtSelection() -> ReaderHoverTarget? {
-        guard let offset = sourceByteOffset(forDisplay: view.selectedRange().location) else {
-            return nil
-        }
-        return hoverTarget(atByteOffset: offset)
+        selectedByteOffset.flatMap(hoverTarget(atByteOffset:))
     }
 
     private func hoverTarget(for range: ByteRange) -> ReaderHoverTarget? {
@@ -3286,8 +3182,9 @@ public final class ReaderTextView {
     }
 
     public func byteOffset(forCharacterIndex index: Int) -> UInt32? {
-        guard !isCommittingProjection else { return nil }
-        return sourceByteOffset(forDisplay: index)
+        guard !isCommittingProjection, case .source(let offset) = displayMap?.sourcePosition(ofDisplay: index)
+        else { return nil }
+        return offset
     }
 
     /// The first line on screen. With `topInset`, the first line visible
@@ -3331,7 +3228,7 @@ public final class ReaderTextView {
         let lineStart = (backingTextStorage.mutableString).lineRange(
             for: NSRange(location: location, length: 0)
         ).location
-        guard let byteOffset = sourceByteOffset(forDisplay: lineStart) else { return nil }
+        guard let byteOffset = byteOffset(forCharacterIndex: lineStart) else { return nil }
         return (byteOffset, max(0, controller.viewportBounds.minY - firstTop))
     }
 
@@ -3361,24 +3258,13 @@ public final class ReaderTextView {
         return offset
     }
 
-    private func sourceByteOffset(forDisplay displayOffset: Int) -> UInt32? {
-        guard !isCommittingProjection, case .source(let offset) = displayMap?.sourcePosition(
-            ofDisplay: displayOffset
-        ) else { return nil }
-        return offset
-    }
-
     func sourceText(forDisplaySelection range: NSRange) -> String? {
         guard !isCommittingProjection, range.length > 0,
               let document = displayedDocument,
               let ranges = displayMap?.sourceRanges(forDisplay: range)
         else { return nil }
-        var source = ""
-        for range in ranges {
-            guard let text = document.text(in: range) else { return nil }
-            source += text
-        }
-        return source
+        let texts = ranges.compactMap(document.text)
+        return texts.count == ranges.count ? texts.joined() : nil
     }
 
     /// Where `fragment` starts, as a display offset.
@@ -3387,7 +3273,7 @@ public final class ReaderTextView {
     }
 
     private func sourceByteOffset(of fragment: NSTextLayoutFragment) -> UInt32? {
-        displayOffset(of: fragment).flatMap(sourceByteOffset(forDisplay:))
+        displayOffset(of: fragment).flatMap(byteOffset(forCharacterIndex:))
     }
 
     private func activate(atCharacterIndex index: Int) {
@@ -3445,13 +3331,13 @@ public final class ReaderTextView {
                            updateLayout: updateLayout)
             return
         }
-        guard let occurrenceSelectionByteOffset else {
+        guard let symbolOccurrenceByteOffset else {
             refreshFoldExposures(in: document)
             setOccurrences([], updateLayout: updateLayout)
             return
         }
-        let occurrenceRanges = preparedOccurrences(in: document, at: occurrenceSelectionByteOffset)
-        if identifierPreparationState == .ready, occurrenceRanges.isEmpty { self.occurrenceSelectionByteOffset = nil }
+        let occurrenceRanges = preparedOccurrences(in: document, at: symbolOccurrenceByteOffset)
+        if identifierPreparationState == .ready, occurrenceRanges.isEmpty { self.symbolOccurrenceByteOffset = nil }
         refreshFoldExposures(
             in: document,
             occurrenceRanges: occurrenceRanges
@@ -3471,7 +3357,7 @@ public final class ReaderTextView {
     ) {
         guard !foldAttachments.isEmpty, let document = document ?? displayedDocument else { return }
         let matchCounts = foldedCounts(findMatchByteRanges ?? [])
-        let occurrenceCounts = foldedCounts(occurrenceRanges ?? occurrenceSelectionByteOffset.map {
+        let occurrenceCounts = foldedCounts(occurrenceRanges ?? symbolOccurrenceByteOffset.map {
             preparedOccurrences(in: document, at: $0)
         } ?? [])
         for (id, attachment) in foldAttachments {
@@ -3771,7 +3657,7 @@ public final class ReaderTextView {
                 }
             }
             if let fold = visibleFoldsByLine[line],
-               foldGutterHoveredID == fold.id
+               foldGutterHoveredFoldID == fold.id
             {
                 drawFoldChevron(
                     collapsed: renderedFoldIDs.contains(fold.id),
@@ -3843,8 +3729,8 @@ public final class ReaderTextView {
 
     func updateFoldHover(at point: NSPoint?, in ruler: NSRulerView) {
         let next = point.flatMap { foldLine(at: $0, in: ruler) }.flatMap { visibleFoldsByLine[$0]?.id }
-        guard next != foldGutterHoveredID else { return }
-        foldGutterHoveredID = next
+        guard next != foldGutterHoveredFoldID else { return }
+        foldGutterHoveredFoldID = next
         ruler.needsDisplay = true
     }
 
