@@ -529,7 +529,7 @@ public final class ExactCoordinator {
         let language = analysisProfile.language
         try validateExactLanguage(language)
         let profilePrefix = profileRoot == "." ? "" : profileRoot
-        guard profilePrefix.isEmpty || safeRelativeComponents(profilePrefix) else {
+        guard profilePrefix.isEmpty || profilePrefix.isPlainRelativePath else {
             throw ExactError.invalidPath(profileRoot)
         }
         let root = projectURL.standardizedFileURL
@@ -1410,7 +1410,7 @@ public final class ExactCoordinator {
         file: String,
         source: Active
     ) -> String? {
-        guard safeRelativeComponents(file) else { return nil }
+        guard file.isPlainRelativePath else { return nil }
         guard !source.profilePrefix.isEmpty else { return file }
         return file.hasPrefix("\(source.profilePrefix)/")
             ? String(file.dropFirst(source.profilePrefix.count + 1))
@@ -1436,7 +1436,7 @@ public final class ExactCoordinator {
                 file = path
             }
         } else {
-            guard safeRelativeComponents(file) else { return nil }
+            guard file.isPlainRelativePath else { return nil }
             if !isInUnit(file) { file = "\(prefix)/\(file)" }
         }
         return ExactLocation(
@@ -1485,12 +1485,6 @@ private func validateExactLanguage(_ language: LanguageID) throws {
                 localizedFormat("model.exact.unsupportedLanguage", String(describing: language)),
         ])
     }
-}
-
-/// A project-relative path without empty, `.` or `..` components.
-private func safeRelativeComponents(_ file: String) -> Bool {
-    !file.split(separator: "/", omittingEmptySubsequences: false)
-        .contains { $0 == "." || $0 == ".." || $0.isEmpty }
 }
 
 private func profileRootURL(

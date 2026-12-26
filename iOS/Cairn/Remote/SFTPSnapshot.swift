@@ -78,9 +78,7 @@ struct SFTPSnapshot: Snapshot {
     }
 
     private static func valid(_ relative: String) -> Bool {
-        !relative.utf8.contains(0) && !relative.contains("\\") &&
-            relative.split(separator: "/", omittingEmptySubsequences: false)
-                .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
+        !relative.utf8.contains(0) && !relative.contains("\\") && relative.isPlainRelativePath
     }
 
     func readFile(_ path: String) throws -> [UInt8]? {

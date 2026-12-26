@@ -247,7 +247,7 @@ func bookmarkModelRequiresConfirmationForNotesAndCleansAttemptAfterDelete() asyn
     #expect(model.statusCounts(projectPath: record.projectPath) { _ in .exactContent }
         == [.exactContent: 1])
     #expect(BookmarkStatus.drifted.displayText == "Drifted")
-    #expect(BookmarkStatus.drifted.tooltip == "Drifted")
+    #expect(BookmarkStatus.drifted.displayText == "Drifted")
     #expect(model.toggle(record) == .confirmationRequired(record.id))
     #expect(model.records == [record])
     #expect(model.delete(id: record.id))

@@ -87,6 +87,15 @@ public struct ProjectPathRules: Equatable, Sendable {
     }
 }
 
+public extension StringProtocol {
+    /// Whether this is a relative path of plain names: no component is empty, `.` or `..`.
+    var isPlainRelativePath: Bool {
+        // UTF-8 slices: splitting every path of a large project into characters took 15 ms.
+        utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) }
+    }
+}
+
 public extension URL {
     /// This file's path from `root` down; empty for `root` itself, nil outside it. Links are not followed.
     func path(under root: URL) -> String? {

@@ -13,7 +13,7 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
         public let followUp: String?
 
         fileprivate var valid: Bool {
-            !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+            path.isPlainRelativePath
                 && startLine > 0 && startLine <= endLine
                 && [title, explanation, connection].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         }

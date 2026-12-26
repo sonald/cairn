@@ -19,43 +19,23 @@ package final class SharedBookmarkStore {
     /// newer schema…): the file on disk may hold records memory lacks, so
     /// it must never be overwritten in this process (§8.1).
     @ObservationIgnored package private(set) var loadFailed = false
-    @ObservationIgnored private var observers: [UUID: @MainActor () -> Void] = [:]
+    @ObservationIgnored private var observers: [@MainActor () -> Void] = []
 
-    package init(fileURL: URL) {
-        self.store = BookmarkStore(fileURL: fileURL)
-        load()
+    package convenience init(fileURL: URL) {
+        self.init(store: BookmarkStore(fileURL: fileURL))
     }
 
-    package init(store: BookmarkStore?) {
+    /// Without a store the records stay in memory, for tests that never touch disk.
+    /// Loads from disk exactly once, here. A later reload would clobber a
+    /// dirty in-memory table with stale disk contents (§8.1).
+    package init(store: BookmarkStore? = nil) {
         self.store = store
-        if store != nil { load() }
-    }
-
-    /// An empty in-memory store for tests that never touch disk.
-    package init() {
-        self.store = nil
-    }
-
-    /// Loads from disk exactly once, at creation. A later reload would
-    /// clobber a dirty in-memory table with stale disk contents (§8.1).
-    private func load() {
         guard let store else { return }
         do {
             records = try store.load()
-            storageError = nil
-            rescueBytes = nil
-            isDirty = false
-        } catch let error as BookmarkStoreError {
-            records = []
-            storageError = error
-            rescueBytes = try? store.rawBytes()
-            isDirty = false
-            loadFailed = true
         } catch {
-            records = []
-            storageError = .unreadable
+            storageError = error as? BookmarkStoreError ?? .unreadable
             rescueBytes = try? store.rawBytes()
-            isDirty = false
             loadFailed = true
         }
     }
@@ -65,67 +45,25 @@ package final class SharedBookmarkStore {
     /// must not `await` between reading `records` and committing.
     @discardableResult
     package func commit(_ candidate: [BookmarkRecord]) -> Bool {
-        guard let store else {
-            records = candidate
-            storageError = nil
-            rescueBytes = nil
-            isDirty = false
-            notifyObservers()
-            return true
-        }
-        guard !loadFailed else {
-            notifyObservers()
-            return false
-        }
+        defer { for observer in observers { observer() } }
+        guard !loadFailed else { return false }
         do {
-            try store.replace(candidate)
-            records = candidate
+            try store?.replace(candidate)
             storageError = nil
-            rescueBytes = nil
-            isDirty = false
-            notifyObservers()
-            return true
-        } catch let error as BookmarkStoreError {
-            guard error == .writeFailed else {
-                storageError = error
-                notifyObservers()
-                return false
-            }
-            // Write failed: the newest in-memory table stays authoritative
-            // and dirty; the next commit retries from it (§8.1).
-            records = candidate
-            storageError = error
-            isDirty = true
-            notifyObservers()
-            return true
         } catch {
-            storageError = .writeFailed
-            records = candidate
-            isDirty = true
-            notifyObservers()
-            return true
+            let failure = error as? BookmarkStoreError ?? .writeFailed
+            storageError = failure
+            guard failure == .writeFailed else { return false }
         }
+        // After a failed write the newest in-memory table stays authoritative
+        // and dirty; the next commit retries from it (§8.1).
+        records = candidate
+        isDirty = storageError != nil
+        return true
     }
 
-    /// Registers a per-window change callback; returns the removal token.
-    @discardableResult
-    package func addObserver(
-        _ observer: @escaping @MainActor () -> Void
-    ) -> UUID {
-        let token = UUID()
-        observers[token] = observer
-        return token
-    }
-
-    package func removeObserver(_ token: UUID) {
-        observers.removeValue(forKey: token)
-    }
-
-    private func notifyObservers() {
-        for observer in observers.values {
-            observer()
-        }
-    }
+    /// Registers a per-window change callback.
+    package func addObserver(_ observer: @escaping @MainActor () -> Void) { observers.append(observer) }
 }
 
 package enum BookmarkStatus: Hashable, Sendable {
@@ -157,8 +95,6 @@ package enum BookmarkStatus: Hashable, Sendable {
         case .notEvaluated: localized("model.bookmark.unevaluated")
         }
     }
-
-    package var tooltip: String { displayText }
 
     package static func evaluate(
         record: BookmarkRecord,
@@ -246,23 +182,15 @@ package enum BookmarkReanchorResult: Equatable, Sendable {
 package final class BookmarkModel {
     package struct AttemptMessage: Equatable, Sendable {
         package let id: UUID
-        package let workspaceGeneration: UInt64
-        package let attemptGeneration: UInt64
         package let message: String
     }
 
     package private(set) var lastAttemptMessage: AttemptMessage?
-    /// Records and persistence state come from the shared store when one
-    /// is attached; otherwise this per-model array serves storeless tests.
-    @ObservationIgnored private var localRecords: [BookmarkRecord] = []
-    package var records: [BookmarkRecord] {
-        get { sharedStore?.records ?? localRecords }
-        set { localRecords = newValue }
-    }
-
-    package var storageError: BookmarkStoreError? {
-        sharedStore?.storageError
-    }
+    package var records: [BookmarkRecord] { sharedStore.records }
+    package var storageError: BookmarkStoreError? { sharedStore.storageError }
+    package var loadFailed: Bool { sharedStore.loadFailed }
+    package var rescueBytes: Data? { sharedStore.rescueBytes }
+    package var isDirty: Bool { sharedStore.isDirty }
 
     /// Why bookmarks could not be read or saved, for the panel and the command.
     package var storageMessage: String? {
@@ -273,16 +201,6 @@ package final class BookmarkModel {
             localizedFormat("model.bookmark.full", Int64(BookmarkStore.maximumRecordCount))
         default: localized("model.bookmark.saveFailure")
         }
-    }
-
-    package var loadFailed: Bool { sharedStore?.loadFailed ?? false }
-
-    package var rescueBytes: Data? {
-        sharedStore?.rescueBytes
-    }
-
-    package var isDirty: Bool {
-        sharedStore?.isDirty ?? false
     }
 
     /// Fired when the shared records changed (any window, including this
@@ -297,35 +215,16 @@ package final class BookmarkModel {
         generation: UInt64,
         workspaceGeneration: UInt64
     )?
-    @ObservationIgnored private let sharedStore: SharedBookmarkStore?
+    @ObservationIgnored private let sharedStore: SharedBookmarkStore
 
-    package init(store: BookmarkStore? = nil) {
-        if let store {
-            let shared = SharedBookmarkStore(store: store)
-            self.sharedStore = shared
-            registerSharedObserver()
-        } else {
-            self.sharedStore = nil
-        }
+    package convenience init(store: BookmarkStore? = nil) {
+        self.init(sharedStore: SharedBookmarkStore(store: store))
     }
 
     package init(sharedStore: SharedBookmarkStore) {
         self.sharedStore = sharedStore
-        registerSharedObserver()
-    }
-
-    /// The stored closure only weakly captures this model, so a deallocated
-    /// window's entry is inert without explicit removal.
-    private func registerSharedObserver() {
-        guard let sharedStore else { return }
-        sharedStore.addObserver { [weak self] in
-            self?.onSharedRecordsChanged?()
-        }
-    }
-
-    package func reload() {
-        guard sharedStore == nil else { return }
-        records = []
+        // Weak, so a deallocated window's entry is inert without removal.
+        sharedStore.addObserver { [weak self] in self?.onSharedRecordsChanged?() }
     }
 
     package func filteredRecords(projectPath: String, query: String = "") -> [BookmarkRecord] {
@@ -415,77 +314,48 @@ package final class BookmarkModel {
               let target = lineTarget(in: document, requestedLine: line)
         else { return .unsupportedSnapshot }
         let facet = BookmarkRecord.symbol(in: document, line: target.line)
-        let replacement = BookmarkRecord(
-            id: existing.id,
-            projectPath: existing.projectPath,
-            snapshot: existing.snapshot,
-            path: existing.path,
-            contentID: document.contentID,
-            byteOffset: target.byteOffset,
-            line: target.line,
-            symbolName: facet?.name,
-            symbolKind: facet?.kind.rawValue,
-            context: BookmarkRecord.context(in: document, line: target.line),
-            note: existing.note,
-            updatedAt: updatedAt
-        )
+        var replacement = existing
+        replacement.contentID = document.contentID
+        replacement.byteOffset = target.byteOffset
+        replacement.line = target.line
+        replacement.symbolName = facet?.name
+        replacement.symbolKind = facet?.kind.rawValue
+        replacement.context = BookmarkRecord.context(in: document, line: target.line)
+        replacement.updatedAt = updatedAt
         if replacement.toggleKey == existing.toggleKey { return .unchanged }
-        if let conflict = records.first(where: {
-            $0.id != existing.id && $0.toggleKey == replacement.toggleKey
-        }) {
-            return .conflict(conflict.id)
-        }
+        if let conflict = conflict(with: replacement) { return .conflict(conflict.id) }
         var candidate = records
         candidate[index] = replacement
-        guard commit(candidate) else { return .rejected }
+        guard sharedStore.commit(candidate) else { return .rejected }
         clearAttempt(for: id)
         return .updated
     }
 
+    private func conflict(with record: BookmarkRecord) -> BookmarkRecord? {
+        records.first { $0.id != record.id && $0.toggleKey == record.toggleKey }
+    }
+
+    private func edit(_ id: UUID, _ change: (inout BookmarkRecord) -> Void) -> Bool {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
+        var candidate = records
+        change(&candidate[index])
+        return sharedStore.commit(candidate)
+    }
+
     @discardableResult
     package func update(_ record: BookmarkRecord) -> Bool {
-        guard let index = records.firstIndex(where: { $0.id == record.id }) else {
-            return false
-        }
-        guard !records.contains(where: {
-            $0.id != record.id && $0.toggleKey == record.toggleKey
-        }) else { return false }
-        var candidate = records
-        candidate[index] = record
-        return commit(candidate)
+        conflict(with: record) == nil && edit(record.id) { $0 = record }
     }
 
     @discardableResult
-    package func updateNote(id: UUID, text: String) -> Bool {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
-        var candidate = records
-        let record = candidate[index]
-        candidate[index] = BookmarkRecord(
-            id: record.id, projectPath: record.projectPath, snapshot: record.snapshot,
-            path: record.path, contentID: record.contentID, byteOffset: record.byteOffset,
-            line: record.line, symbolName: record.symbolName, symbolKind: record.symbolKind,
-            context: record.context, note: text, updatedAt: record.updatedAt
-        )
-        return commit(candidate)
-    }
+    package func updateNote(id: UUID, text: String) -> Bool { edit(id) { $0.note = text } }
 
     @discardableResult
-    package func finalizeNote(id: UUID, updatedAt: Date = .now) -> Bool {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
-        var candidate = records
-        let record = candidate[index]
-        candidate[index] = BookmarkRecord(
-            id: record.id, projectPath: record.projectPath, snapshot: record.snapshot,
-            path: record.path, contentID: record.contentID, byteOffset: record.byteOffset,
-            line: record.line, symbolName: record.symbolName, symbolKind: record.symbolKind,
-            context: record.context, note: record.note, updatedAt: updatedAt
-        )
-        return commit(candidate)
-    }
+    package func finalizeNote(id: UUID, updatedAt: Date = .now) -> Bool { edit(id) { $0.updatedAt = updatedAt } }
 
     package func toggle(_ record: BookmarkRecord) -> BookmarkToggleResult {
         guard let existing = records.first(where: { $0.toggleKey == record.toggleKey }) else {
-            return commit(records + [record]) ? .added : .rejected
+            return sharedStore.commit(records + [record]) ? .added : .rejected
         }
         guard existing.note.isEmpty else { return .confirmationRequired(existing.id) }
         return delete(id: existing.id) ? .deleted : .rejected
@@ -493,25 +363,16 @@ package final class BookmarkModel {
 
     @discardableResult
     package func delete(id: UUID) -> Bool {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return false }
-        var candidate = records
-        candidate.remove(at: index)
-        guard commit(candidate) else { return false }
+        guard records.contains(where: { $0.id == id }),
+              sharedStore.commit(records.filter { $0.id != id })
+        else { return false }
         clearAttempt(for: id)
         return true
     }
 
     @discardableResult
     package func importBookmarks(_ merged: [BookmarkRecord]) -> Bool {
-        (merged == records || commit(merged)) && !isDirty
-    }
-
-    private func commit(_ candidate: [BookmarkRecord]) -> Bool {
-        guard let sharedStore else {
-            records = candidate
-            return true
-        }
-        return sharedStore.commit(candidate)
+        (merged == records || sharedStore.commit(merged)) && !isDirty
     }
 
     package func workspaceDidChange(to generation: UInt64) {
@@ -567,12 +428,7 @@ package final class BookmarkModel {
                   active.generation == attemptGeneration
             else { return }
             if let message {
-                self.lastAttemptMessage = AttemptMessage(
-                    id: record.id,
-                    workspaceGeneration: active.workspaceGeneration,
-                    attemptGeneration: attemptGeneration,
-                    message: message
-                )
+                self.lastAttemptMessage = AttemptMessage(id: record.id, message: message)
             }
             self.bookmarkJumpTask = nil
             self.activeAttempt = nil

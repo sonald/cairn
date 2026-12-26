@@ -160,9 +160,7 @@ public struct ExactProfileKey: Hashable, Sendable {
         pathPrefix: String = ""
     ) throws {
         let isRoot = pathPrefix.isEmpty || pathPrefix == "."
-        guard isRoot || pathPrefix.split(separator: "/", omittingEmptySubsequences: false)
-            .allSatisfy({ !["", ".", ".."].contains($0) })
-        else { throw ExactError.invalidPath(pathPrefix) }
+        guard isRoot || pathPrefix.isPlainRelativePath else { throw ExactError.invalidPath(pathPrefix) }
         try self.init(
             language: language, featureSelection: featureSelection, path: { isRoot ? $0 : "\(pathPrefix)/\($0)" }
         ) { try snapshot.readBytes(path: isRoot ? $0 : "\(pathPrefix)/\($0)") }

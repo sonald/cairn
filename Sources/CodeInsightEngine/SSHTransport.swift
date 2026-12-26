@@ -325,10 +325,10 @@ public final class SSHTransport: @unchecked Sendable {
             if line == "err" { return nil }
             let fields = line.split(separator: " ")
             guard fields.count == 4, fields[0] == "ok", let size = UInt64(fields[1]),
-                  let digest = Self.bytes(hex: fields[2]), digest.count == 32
+                  let contentID = ContentID(transferHex: String(fields[2]))
             else { throw Failure.remote("unexpected hash answer") }
             return FileFacts(
-                contentID: ContentID(algorithm: 1, bytes: digest), size: size,
+                contentID: contentID, size: size,
                 fileMode: fields[3] == "1" ? .lfsPointer : .regular)
         }
     }
@@ -611,22 +611,8 @@ public final class SSHTransport: @unchecked Sendable {
         return Int(text.dropFirst(3)).flatMap { $0 >= 0 ? $0 : nil }
     }
 
-    private static func bytes(hex: Substring) -> [UInt8]? {
-        var result: [UInt8] = []
-        var index = hex.startIndex
-        while index < hex.endIndex {
-            let next = hex.index(index, offsetBy: 2, limitedBy: hex.endIndex) ?? hex.endIndex
-            guard let byte = UInt8(hex[index..<next], radix: 16) else { return nil }
-            result.append(byte)
-            index = next
-        }
-        return result
-    }
-
     private static func checkAbsolute(_ path: String) throws {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false).dropFirst()
-        guard path.hasPrefix("/"), path.count > 1, !path.contains("\0"),
-              !components.contains(where: { $0 == ".." || $0 == "." || $0.isEmpty })
+        guard path.hasPrefix("/"), !path.contains("\0"), path.dropFirst().isPlainRelativePath
         else { throw Failure.invalidTarget("path \(path)") }
     }
 

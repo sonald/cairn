@@ -116,7 +116,7 @@ package enum SessionCodec {
                 // Invalid or duplicate entries degrade to omission.
                 highlights: HighlightedNames(restoring: try value(.storedHighlights) ?? []).entries,
                 // A bad pane degrades to no split instead of failing the session.
-                referencePane: pane.flatMap { (try? validateProjectPath($0.path)) == nil ? nil : $0 },
+                referencePane: pane.flatMap { $0.path.isPlainRelativePath ? $0 : nil },
                 queryHistory: (try value(.storedQueryHistory) as [QueryState]? ?? []).filter { $0.text.utf8.count <= 16_384 },
                 lastQuery: (try value(.lastQuery) as QueryState?).flatMap { $0.text.utf8.count <= 16_384 ? $0 : nil }
             )
@@ -366,11 +366,7 @@ package enum SessionCodec {
     }
 
     fileprivate static func validateProjectPath(_ path: String) throws {
-        let components = path.split(separator: "/", omittingEmptySubsequences: false)
-        guard !path.hasPrefix("/"),
-              !components.isEmpty,
-              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
-        else { throw CodecError.invalid }
+        guard path.isPlainRelativePath else { throw CodecError.invalid }
     }
 
     private static func validateAnchor(_ anchor: Anchor?) throws {

@@ -99,7 +99,7 @@ final class RemoteAnalysis {
         let prefix = unit.paths.resolve(unit.analysisProfile.projectRoot)
         if prefix.isEmpty || prefix == "." { return "" }
         guard path.hasPrefix(prefix + "/"),
-              prefix.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+              prefix.isPlainRelativePath
         else { throw ExactError.invalidPath(path) }
         return prefix
     }

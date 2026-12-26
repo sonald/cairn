@@ -104,14 +104,11 @@ public struct ReadingTransfer: Codable, Hashable, Sendable {
     private func validate() throws {
         let invalid = CocoaError(.fileReadCorruptFile)
         func location(_ path: String, _ revision: String?, _ line: Int, _ offset: Int, _ digest: String?) throws {
-            guard !path.isEmpty, path.utf8.count <= 4096, !path.contains("\0"), !path.contains("\\"),
-                  path.split(separator: "/", omittingEmptySubsequences: false)
-                    .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }),
+            guard path.utf8.count <= 4096, !path.contains("\0"), !path.contains("\\"),
+                  path.isPlainRelativePath,
                   (1...Int(UInt32.max)).contains(line), (-1...Int(UInt32.max)).contains(offset),
-                  digest == nil || ContentID(transferHex: digest) != nil else { throw invalid }
-            if let revision {
-                guard [40, 64].contains(revision.utf8.count), revision.utf8.allSatisfy(Self.isHex) else { throw invalid }
-            }
+                  digest == nil || ContentID(transferHex: digest) != nil, revision?.isObjectID ?? true
+            else { throw invalid }
         }
         guard version == 1, project.utf8.count <= 1024,
               bookmarks.count <= 10000, collections.count <= 1000 else { throw invalid }
@@ -139,18 +136,20 @@ public struct ReadingTransfer: Codable, Hashable, Sendable {
             }
         }
     }
+}
 
-    fileprivate static func isHex(_ byte: UInt8) -> Bool {
-        (48...57).contains(byte) || (97...102).contains(byte)
-    }
+extension String {
+    fileprivate var isLowercaseHex: Bool { utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
+
+    /// Whether this is a full Git object name, SHA-1 or SHA-256.
+    public var isObjectID: Bool { [40, 64].contains(utf8.count) && isLowercaseHex }
 }
 
 extension ContentID {
     public var transferHex: String { bytes.hex }
 
     public init?(transferHex: String?) {
-        guard let transferHex, transferHex.utf8.count == 64,
-              transferHex.utf8.allSatisfy(ReadingTransfer.isHex) else { return nil }
+        guard let transferHex, transferHex.utf8.count == 64, transferHex.isLowercaseHex else { return nil }
         let digits = Array(transferHex.utf8)
         func value(_ digit: UInt8) -> UInt8 { digit < 58 ? digit - 48 : digit - 87 }
         self.init(algorithm: 1, bytes: stride(from: 0, to: 64, by: 2).map {

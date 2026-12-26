@@ -20,14 +20,14 @@ package struct BookmarkRecord: Codable, Equatable, Sendable {
     package let projectPath: String
     package let snapshot: SnapshotAnchor
     package let path: String
-    package let contentID: ContentID
-    package let byteOffset: UInt32
-    package let line: UInt32
-    package let symbolName: String?
-    package let symbolKind: String?
-    package let context: [String]?
-    package let note: String
-    package let updatedAt: Date
+    package var contentID: ContentID
+    package var byteOffset: UInt32
+    package var line: UInt32
+    package var symbolName: String?
+    package var symbolKind: String?
+    package var context: [String]?
+    package var note: String
+    package var updatedAt: Date
 
     package init(
         id: UUID,
@@ -93,18 +93,13 @@ package struct BookmarkStore {
     }
 
     package func load() throws -> [BookmarkRecord] {
-        let file: FileHandle
-        do {
-            file = try FileHandle(forReadingFrom: fileURL)
-        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
-            return []
-        } catch {
-            throw BookmarkStoreError.unreadable
-        }
-        defer { try? file.close() }
         let data: Data
         do {
+            let file = try FileHandle(forReadingFrom: fileURL)
+            defer { try? file.close() }
             data = try file.read(upToCount: Self.fileCap + 1) ?? Data()
+        } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+            return []
         } catch {
             throw BookmarkStoreError.unreadable
         }
@@ -182,7 +177,7 @@ package struct BookmarkStore {
               bookmark.projectPath == URL(fileURLWithPath: bookmark.projectPath)
                 .standardizedFileURL.path,
               byteCount(bookmark.projectPath) <= Self.maximumPathBytes,
-              validRelativePath(bookmark.path),
+              bookmark.path.isPlainRelativePath,
               byteCount(bookmark.path) <= Self.maximumPathBytes,
               bookmark.symbolName.map({ byteCount($0) <= Self.maximumPathBytes }) ?? true,
               bookmark.symbolKind.map({ byteCount($0) <= Self.maximumPathBytes }) ?? true,
@@ -192,22 +187,8 @@ package struct BookmarkStore {
               bookmark.contentID.bytes.count == 32
         else { throw BookmarkStoreError.invalidRecord }
 
-        if case .commit(let fullOID) = bookmark.snapshot,
-           !validFullOID(fullOID) {
+        if case .commit(let fullOID) = bookmark.snapshot, !fullOID.isObjectID {
             throw BookmarkStoreError.invalidRecord
-        }
-    }
-
-    private func validRelativePath(_ path: String) -> Bool {
-        guard !path.isEmpty, !path.hasPrefix("/") else { return false }
-        return path.split(separator: "/", omittingEmptySubsequences: false)
-            .allSatisfy { !$0.isEmpty && $0 != "." && $0 != ".." }
-    }
-
-    private func validFullOID(_ oid: String) -> Bool {
-        guard oid.utf8.count == 40 || oid.utf8.count == 64 else { return false }
-        return oid.utf8.allSatisfy { byte in
-            (48...57).contains(byte) || (97...102).contains(byte)
         }
     }
 

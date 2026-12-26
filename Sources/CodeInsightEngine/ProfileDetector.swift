@@ -86,16 +86,7 @@ enum ProfileDetector {
 
     private static func validateRelativePaths(_ paths: [String]) throws {
         for path in paths {
-            guard !path.isEmpty,
-                  !path.hasPrefix("/"),
-                  !path.contains("//"),
-                  // UTF-8 slices: Foundation's `components(separatedBy:)`
-                  // on every path was 15 ms of each codex commit switch.
-                  !path.utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
-                      .contains(where: {
-                          $0.isEmpty || $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8)
-                      })
-            else {
+            guard path.isPlainRelativePath else {
                 throw CocoaError(.fileReadInvalidFileName, userInfo: [
                     NSLocalizedFailureReasonErrorKey: "invalid relative path for project unit root: \(path)",
                 ])
