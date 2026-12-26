@@ -37,8 +37,8 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
         sourceText: source, contentID: contentID, revision: nil, capturedAt: Date(timeIntervalSince1970: 0),
         sourceKind: .worktreeCaptured, inspector: inspector, caveat: nil)
     func model() -> AppModel {
-        AppModel(sessionURL: session, recentProjectsStore: recents,
-            exactCoordinator: ExactCoordinator(providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        AppModel(sessionURL: session,
+            exactCoordinator: ExactCoordinator(providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
                                                sandboxAvailable: { false }))
     }
     let originalModel = model()
@@ -48,13 +48,13 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
     original.openProject(root: project)
     try #require(await readonlyHostWait { originalModel.snapshotPhase == .fullReady })
     originalModel.tabStrip.openReadingSet(title: "Frozen native restore", excerpts: [excerpt])
-    original.renderForSelfTest()
+    original.render()
     let originalRoot = try #require(original.window?.contentViewController)
     try #require(await readonlyHostWait {
         original.window?.contentView?.layoutSubtreeIfNeeded()
         return readonlyHostReaders(originalRoot).contains { readonlyHostHasLayout($0, source: source) }
     })
-    let originalHost = try #require(readonlyHostReaders(originalRoot).first { $0.selfTestReadingSetTextViews.first?.string == source })
+    let originalHost = try #require(readonlyHostReaders(originalRoot).first { $0.readingSetView.selfTestTextViews.first?.string == source })
     try readonlyAssertFrozenDraw(originalHost, source: source, name: "frozen-before-close", contentID: contentID)
     try originalModel.writeSessionCheckpoint(panelPreset: .reading)
     original.close()
@@ -82,13 +82,13 @@ func readonlyFrozenReadingSetRestoresAndDrawsCapturedSourceAfterWindowClose() as
     #expect(excerpts.first?.contentID == contentID)
     #expect(excerpts.first?.byteRange == excerpt.byteRange)
     #expect(original.window !== restored.window)
-    restored.renderForSelfTest()
+    restored.render()
     let restoredRoot = try #require(restored.window?.contentViewController)
     try #require(await readonlyHostWait {
         restored.window?.contentView?.layoutSubtreeIfNeeded()
         return readonlyHostReaders(restoredRoot).contains { readonlyHostHasLayout($0, source: source) }
     })
-    let restoredHost = try #require(readonlyHostReaders(restoredRoot).first { $0.selfTestReadingSetTextViews.first?.string == source })
+    let restoredHost = try #require(readonlyHostReaders(restoredRoot).first { $0.readingSetView.selfTestTextViews.first?.string == source })
     try readonlyAssertFrozenDraw(restoredHost, source: source, name: "frozen-after-restore", contentID: contentID)
 }
 
@@ -99,8 +99,8 @@ private func readonlyHostReaders(_ controller: NSViewController) -> [ReaderViewC
 
 @MainActor
 private func readonlyHostHasLayout(_ host: ReaderViewController, source: String) -> Bool {
-    guard let text = host.selfTestReadingSetTextViews.first, text.string == source,
-          let surface = host.selfTestReadingSetSurface as? ReadingSetView else { return false }
+    let surface = host.readingSetView
+    guard let text = surface.selfTestTextViews.first, text.string == source else { return false }
     return !surface.selfTestLayoutPending && surface.selfTestMeasurementCount > 0
         && !text.visibleRect.intersection(text.bounds).isEmpty
 }
@@ -117,7 +117,7 @@ private func readonlyHostWait(_ condition: () -> Bool) async -> Bool {
 
 @MainActor
 private func readonlyAssertFrozenDraw(_ host: ReaderViewController, source: String, name: String, contentID: ContentID) throws {
-    let text = try #require(host.selfTestReadingSetTextViews.first)
+    let text = try #require(host.readingSetView.selfTestTextViews.first)
     #expect(text.string == source)
     #expect(!text.isEditable)
     #expect(text.textLayoutManager != nil)
@@ -127,17 +127,17 @@ private func readonlyAssertFrozenDraw(_ host: ReaderViewController, source: Stri
     defer { board.releaseGlobally() }
     try #require(text.writeSelection(to: board, types: text.writablePasteboardTypes))
     #expect(board.string(forType: .string) == "中文")
-    let surface = host.selfTestReadingSetSurface
+    let surface = host.readingSetView
     surface.layoutSubtreeIfNeeded()
     let visible = surface.visibleRect.intersection(surface.bounds)
     try #require(!visible.isEmpty)
-    let before = host.selfTestReadingSetDrawCount
+    let before = host.readingSetView.selfTestDrawCount
     let bitmap = try #require(surface.bitmapImageRepForCachingDisplay(in: visible))
     surface.cacheDisplay(in: visible, to: bitmap)
-    #expect(host.selfTestReadingSetDrawCount > before)
+    #expect(host.readingSetView.selfTestDrawCount > before)
     try #require(bitmap.pixelsWide > 0 && bitmap.pixelsHigh > 0)
     try readonlyCaptureSurfaceEvidence(name, textView: text, expectedSource: source,
         provenance: ["sourceScope": "restored-frozen-excerpt", "path": "main.rs",
             "capturedContentID": contentID.bytes.map { String(format: "%02x", $0) }.joined()],
-        drawView: surface, drawCount: { host.selfTestReadingSetDrawCount })
+        drawView: surface, drawCount: { host.readingSetView.selfTestDrawCount })
 }

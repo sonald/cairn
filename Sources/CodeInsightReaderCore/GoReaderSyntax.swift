@@ -15,42 +15,12 @@ func goReaderIsKeyword(_ value: String) -> Bool {
     goKeywords.contains(value)
 }
 
-func goReaderHighlightWithFolds(
-    bytes: [UInt8],
-    shouldCancel: (() -> Bool)? = nil
-) throws -> (
-    spans: [HighlightSpan],
-    outlineFacets: [OutlineFacet],
-    folds: [FoldRegion],
-    bindings: [BindingRecord],
-    referencesByBinding: [[CodeInsightCore.ByteRange]]
-) {
-    guard
-        let language = tree_sitter_go(),
-        let parser = Parser(language: language)
-    else { throw ReaderSyntaxError.parserUnavailable }
-    let tree = try parseReaderTree(parser, bytes, shouldCancel: shouldCancel)
-
-    var walk = GoReaderWalk(bytes: bytes)
+func goReaderHighlightWithFolds(bytes: [UInt8], shouldCancel: (() -> Bool)? = nil) throws -> ReaderSyntax {
+    let tree = try readerTree(tree_sitter_go(), bytes, shouldCancel: shouldCancel)
+    var walk = ReaderWalk(bytes: bytes)
     walk.visit(tree.rootNode, role: nil, owner: nil, depth: 0, foldDepth: 0, inFunction: false)
     try checkReaderCancellation(shouldCancel)
-    let folds = walk.candidates.resolve(
-        outlineFacets: walk.facets,
-        observer: nil as (@Sendable (Double, Int, Int) -> Void)?
-    )
-    let references = goLocalReferences(in: tree, bytes: bytes)
-    try checkReaderCancellation(shouldCancel)
-    var spans = walk.spans
-    appendLocalBindingHighlights(
-        bindings: references.bindings,
-        referencesByBinding: references.referencesByBinding,
-        spans: &spans
-    )
-    spans.sort {
-        ($0.range.lowerBound, $0.range.upperBound, $0.kind.rawValue)
-            < ($1.range.lowerBound, $1.range.upperBound, $1.kind.rawValue)
-    }
-    return (spans, walk.facets, folds, references.bindings, references.referencesByBinding)
+    return try walk.finish(goLocalReferences(in: tree, bytes: bytes), shouldCancel: shouldCancel)
 }
 
 /// Where a body's fold header starts and what kind of fold it is, passed from
@@ -59,16 +29,7 @@ private typealias FoldOwner = (headerStart: UInt32, kind: FoldKind)
 
 /// One recursive pass for spans, outline facets and fold candidates; it runs
 /// on `DocumentLoader`'s large-stack thread like the Python and TypeScript walks.
-private struct GoReaderWalk {
-    let bytes: [UInt8]
-    var spans: [HighlightSpan] = []
-    var facets: [OutlineFacet] = []
-    var candidates = FoldCandidateAccumulator()
-
-    init(bytes: [UInt8]) {
-        self.bytes = bytes
-    }
-
+private extension ReaderWalk {
     mutating func visit(
         _ node: Node,
         role: HighlightKind?,
@@ -79,7 +40,7 @@ private struct GoReaderWalk {
     ) {
         let kind = node.kind
         if let region = contentRegionKind(nodeKind: kind, language: .go) {
-            emit(node, region == .comment ? .comment : .string)
+            markToken(node, region == .comment ? .comment : .string)
             if region == .comment { foldBlockComment(node, foldDepth: foldDepth) }
             return
         }
@@ -91,17 +52,17 @@ private struct GoReaderWalk {
             case "package_identifier": .declarationEmphasis
             default: nil
             }
-            if let highlight = role ?? fallback { emit(node, highlight) }
+            if let highlight = role ?? fallback { markToken(node, highlight) }
             return
         case "int_literal", "float_literal", "imaginary_literal":
-            emit(node, .number)
+            markToken(node, .number)
             return
         case "true", "false", "nil", "iota":
-            emit(node, .keyword)
+            markToken(node, .keyword)
             return
         default:
             if !node.isNamed {
-                if goKeywords.contains(kind) { emit(node, .keyword) }
+                if goKeywords.contains(kind) { markToken(node, .keyword) }
                 return
             }
         }
@@ -109,21 +70,13 @@ private struct GoReaderWalk {
         // Whatever lies inside a fold sits one level deeper, so the topology
         // stays a tree; a node that folds nothing leaves its children at its
         // depth, so top-level functions, types and groups are siblings.
-        let childFoldDepth = visitFold(node, owner: owner, foldDepth: foldDepth).map { $0 + 1 } ?? foldDepth
+        let childFoldDepth = foldDepth + (visitFold(node, owner: owner, foldDepth: foldDepth) ? 1 : 0)
         if !inFunction { appendFacets(node, depth: depth) }
 
         let named = node.namedChildren
-        if named.count >= 2 {
-            candidates.appendRuns(
-                in: named, matching: { $0.kind == "comment" },
-                kind: .comment, foldDepth: childFoldDepth, bytes: bytes
-            )
-            if kind == "source_file" {
-                candidates.appendRuns(
-                    in: named, matching: { $0.kind == "import_declaration" },
-                    kind: .imports, foldDepth: childFoldDepth, bytes: bytes
-                )
-            }
+        candidates.appendRuns(in: named, of: ["comment"], kind: .comment, foldDepth: childFoldDepth)
+        if kind == "source_file" {
+            candidates.appendRuns(in: named, of: ["import_declaration"], kind: .imports, foldDepth: childFoldDepth)
         }
 
         let nameRange = node.child(namedField: "name")?.byteRange
@@ -205,109 +158,58 @@ private struct GoReaderWalk {
         }
     }
 
-    private mutating func emit(_ node: Node, _ kind: HighlightKind) {
-        let range = coreRange(node)
-        guard range.lowerBound < range.upperBound else { return }
-        spans.append(HighlightSpan(range: range, kind: kind))
+    mutating func markToken(_ node: Node, _ kind: HighlightKind) {
+        if node.byteRange.lowerBound < node.byteRange.upperBound { mark(node, kind) }
     }
 
     // MARK: Folds
 
-    /// Appends the candidates `node` owns and returns their fold depth.
-    private mutating func visitFold(_ node: Node, owner: FoldOwner?, foldDepth: Int) -> Int? {
+    /// Appends the candidate `node` owns; whether it folds.
+    mutating func visitFold(_ node: Node, owner: FoldOwner?, foldDepth: Int) -> Bool {
         let start = node.byteRange.lowerBound
         let headerStart = owner?.headerStart ?? start
         switch node.kind {
-        case "block":
+        case "block", "literal_value":
             // Function and statement bodies fold from their owner's header.
-            return braced(
-                owner?.kind ?? .block, headerStart: headerStart,
-                open: node.byteRange.lowerBound, close: node.byteRange.upperBound - 1,
-                foldDepth: foldDepth
-            )
-        case "literal_value":
-            return braced(
-                .block, headerStart: headerStart,
-                open: node.byteRange.lowerBound, close: node.byteRange.upperBound - 1,
-                foldDepth: foldDepth
+            return candidates.appendBraced(
+                node.kind == "block" ? owner?.kind ?? .block : .block,
+                from: headerStart, body: node.byteRange, foldDepth: foldDepth
             )
         case "struct_type":
             guard let list = node.namedChildren.first(where: { $0.kind == "field_declaration_list" })
-            else { return nil }
-            return braced(
-                .container, headerStart: headerStart,
-                open: list.byteRange.lowerBound, close: list.byteRange.upperBound - 1,
+            else { return false }
+            return candidates.appendBraced(.container, from: headerStart, body: list.byteRange, foldDepth: foldDepth)
+        case "interface_type":
+            guard let braces = delimiters(of: node, open: "{", close: "}") else { return false }
+            return candidates.appendBraced(.container, from: headerStart, body: braces, foldDepth: foldDepth)
+        case "expression_switch_statement", "type_switch_statement", "select_statement":
+            guard let braces = delimiters(of: node, open: "{", close: "}") else { return false }
+            return candidates.appendBraced(.block, from: start, body: braces, foldDepth: foldDepth)
+        case "expression_case", "type_case", "communication_case", "default_case":
+            guard let colon = (0..<node.childCount).lazy.compactMap({ node.child(at: $0) }).first(where: { $0.kind == ":" })
+            else { return false }
+            candidates.append(
+                .block, from: start, split: colon.byteRange.upperBound, to: node.byteRange.upperBound,
                 foldDepth: foldDepth
             )
-        case "interface_type":
-            guard let braces = delimiters(of: node, open: "{", close: "}") else { return nil }
-            return braced(
-                .container, headerStart: headerStart,
-                open: braces.open, close: braces.close, foldDepth: foldDepth
-            )
-        case "expression_switch_statement", "type_switch_statement", "select_statement":
-            guard let braces = delimiters(of: node, open: "{", close: "}") else { return nil }
-            return braced(.block, headerStart: start, open: braces.open, close: braces.close, foldDepth: foldDepth)
-        case "expression_case", "type_case", "communication_case", "default_case":
-            var colon: UInt32?
-            for index in 0..<node.childCount {
-                if let child = node.child(at: index), child.kind == ":" {
-                    colon = child.byteRange.upperBound
-                    break
-                }
-            }
-            guard let colon else { return nil }
-            candidates.appendCandidate(
-                kind: .block,
-                headerRange: CodeInsightCore.ByteRange(lowerBound: start, upperBound: colon),
-                bodyRange: CodeInsightCore.ByteRange(lowerBound: colon, upperBound: node.byteRange.upperBound),
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
-            return foldDepth
+            return true
         case "import_declaration", "const_declaration", "var_declaration", "type_declaration":
             let list = node.namedChildren.first {
                 $0.kind == "import_spec_list" || $0.kind == "var_spec_list"
             }
-            guard let parens = delimiters(of: list ?? node, open: "(", close: ")") else { return nil }
-            candidates.appendCandidate(
-                kind: node.kind == "import_declaration" ? .imports : .container,
-                headerRange: CodeInsightCore.ByteRange(lowerBound: start, upperBound: parens.open + 1),
-                bodyRange: CodeInsightCore.ByteRange(lowerBound: parens.open + 1, upperBound: parens.close),
-                foldDepth: foldDepth,
-                bytes: bytes
+            guard let parens = delimiters(of: list ?? node, open: "(", close: ")") else { return false }
+            candidates.append(
+                node.kind == "import_declaration" ? .imports : .container,
+                from: start, split: parens.lowerBound + 1, to: parens.upperBound - 1, foldDepth: foldDepth
             )
-            return foldDepth
+            return true
         default:
-            return nil
+            return false
         }
     }
 
-    /// Folds between `{` at `open` and `}` at `close`; the header ends after `{`.
-    private mutating func braced(
-        _ kind: FoldKind,
-        headerStart: UInt32,
-        open: UInt32,
-        close: UInt32,
-        foldDepth: Int
-    ) -> Int? {
-        guard open < close,
-              Int(close) < bytes.count,
-              bytes[Int(open)] == UInt8(ascii: "{"),
-              bytes[Int(close)] == UInt8(ascii: "}")
-        else { return nil }
-        candidates.appendCandidate(
-            kind: kind,
-            headerRange: CodeInsightCore.ByteRange(lowerBound: headerStart, upperBound: open + 1),
-            bodyRange: CodeInsightCore.ByteRange(lowerBound: open + 1, upperBound: close),
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
-        return foldDepth
-    }
-
     /// A `/* … */` spanning lines folds to its first line.
-    private mutating func foldBlockComment(_ node: Node, foldDepth: Int) {
+    mutating func foldBlockComment(_ node: Node, foldDepth: Int) {
         let lower = Int(node.byteRange.lowerBound)
         let upper = min(Int(node.byteRange.upperBound), bytes.count)
         guard upper - lower > 4, bytes[lower + 1] == UInt8(ascii: "*"),
@@ -318,26 +220,25 @@ private struct GoReaderWalk {
             kind: .comment,
             headerRange: CodeInsightCore.ByteRange(lowerBound: UInt32(lower), upperBound: UInt32(lineEnd)),
             bodyRange: CodeInsightCore.ByteRange(lowerBound: UInt32(newline + 1), upperBound: UInt32(upper)),
-            foldDepth: foldDepth,
-            bytes: bytes
+            foldDepth: foldDepth
         )
     }
 
-    /// The first `open` and last `close` token among `node`'s direct children.
-    private func delimiters(of node: Node, open: String, close: String) -> (open: UInt32, close: UInt32)? {
+    /// From the first `open` to the last `close` token among `node`'s direct children.
+    func delimiters(of node: Node, open: String, close: String) -> TreeSitterKit.ByteRange? {
         var first: UInt32?
-        var last: UInt32?
+        var end: UInt32?
         for index in 0..<node.childCount {
             guard let child = node.child(at: index) else { continue }
             if first == nil, child.kind == open { first = child.byteRange.lowerBound }
-            if child.kind == close { last = child.byteRange.lowerBound }
+            if child.kind == close { end = child.byteRange.upperBound }
         }
-        guard let first, let last, first < last else { return nil }
-        return (first, last)
+        guard let first, let end, first + 1 < end else { return nil }
+        return TreeSitterKit.ByteRange(lowerBound: first, upperBound: end)
     }
 
     /// `type T …` rather than `type ( … )`; `var` keeps its parentheses in a list node.
-    private func isSingleSpec(_ declaration: Node) -> Bool {
+    func isSingleSpec(_ declaration: Node) -> Bool {
         !declaration.namedChildren.contains { $0.kind == "var_spec_list" }
             && delimiters(of: declaration, open: "(", close: ")") == nil
     }
@@ -346,7 +247,7 @@ private struct GoReaderWalk {
 
     /// Package-level declarations, struct fields and interface methods, with
     /// the kinds `OutlineKind.init(_:isMethod:)` gives the indexed Go symbols.
-    private mutating func appendFacets(_ node: Node, depth: Int) {
+    mutating func appendFacets(_ node: Node, depth: Int) {
         switch node.kind {
         case "function_declaration", "method_declaration":
             appendFacet(
@@ -364,7 +265,7 @@ private struct GoReaderWalk {
                 appendFacet(.field, name: type.flatMap(embeddedTypeName), range: node, depth: depth)
             }
             for name in names {
-                appendFacet(.field, name: name, range: node, depth: depth, detail: type.map(text) ?? "")
+                appendFacet(.field, name: name, range: node, depth: depth, detail: type.map(flatText) ?? "")
             }
         case "type_declaration":
             let single = isSingleSpec(node)
@@ -375,9 +276,9 @@ private struct GoReaderWalk {
                 case ("type_spec", "interface_type"): .trait
                 default: .typeAlias
                 }
-                let parameters = spec.child(namedField: "type_parameters").map(text) ?? ""
+                let parameters = spec.child(namedField: "type_parameters").map(flatText) ?? ""
                 let detail = kind == .typeAlias
-                    ? parameters + (spec.kind == "type_alias" ? " = " : " ") + (type.map(text) ?? "")
+                    ? parameters + (spec.kind == "type_alias" ? " = " : " ") + (type.map(flatText) ?? "")
                     : parameters
                 appendFacet(
                     kind, name: spec.child(namedField: "name"), range: single ? node : spec,
@@ -388,7 +289,7 @@ private struct GoReaderWalk {
             let single = isSingleSpec(node)
             let list = node.namedChildren.first { $0.kind == "var_spec_list" } ?? node
             for spec in list.namedChildren where spec.kind == "const_spec" || spec.kind == "var_spec" {
-                let detail = spec.child(namedField: "type").map(text) ?? ""
+                let detail = spec.child(namedField: "type").map(flatText) ?? ""
                 for name in spec.namedChildren where name.kind == "identifier" {
                     appendFacet(
                         node.kind == "const_declaration" ? .const : .variable,
@@ -401,7 +302,7 @@ private struct GoReaderWalk {
         }
     }
 
-    private mutating func appendFacet(
+    mutating func appendFacet(
         _ kind: OutlineKind,
         name: Node?,
         range: Node,
@@ -409,7 +310,7 @@ private struct GoReaderWalk {
         detail: String = ""
     ) {
         guard let name, name.byteRange.lowerBound < name.byteRange.upperBound else { return }
-        let value = text(name)
+        let value = flatText(name)
         guard !value.isEmpty else { return }
         facets.append(OutlineFacet(
             kind: kind,
@@ -422,15 +323,15 @@ private struct GoReaderWalk {
     }
 
     /// `[T any](xs []T) error` for functions, methods and interface methods.
-    private func signatureDetail(_ node: Node) -> String {
+    func signatureDetail(_ node: Node) -> String {
         let parameters = ["type_parameters", "parameters"]
-            .compactMap { node.child(namedField: $0).map(text) }.joined()
+            .compactMap { node.child(namedField: $0).map(flatText) }.joined()
         guard let result = node.child(namedField: "result") else { return parameters }
-        return parameters + " " + text(result)
+        return parameters + " " + flatText(result)
     }
 
     /// `*pkg.Base` → `Base`: an embedded field is named by its type.
-    private func embeddedTypeName(_ node: Node) -> Node? {
+    func embeddedTypeName(_ node: Node) -> Node? {
         switch node.kind {
         case "type_identifier": node
         case "qualified_type": node.child(namedField: "name")
@@ -439,16 +340,6 @@ private struct GoReaderWalk {
         }
     }
 
-    private func text(_ node: Node) -> String {
-        goText(bytes, node).split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-}
-
-private func goText(_ bytes: [UInt8], _ node: Node) -> String {
-    let lower = Int(node.byteRange.lowerBound)
-    let upper = min(Int(node.byteRange.upperBound), bytes.count)
-    guard lower <= upper else { return "" }
-    return String(decoding: bytes[lower..<upper], as: UTF8.self)
 }
 
 // MARK: - Local bindings
@@ -458,57 +349,25 @@ private func goText(_ bytes: [UInt8], _ node: Node) -> String {
 private func goLocalReferences(
     in tree: Tree,
     bytes: [UInt8]
-) -> (
-    bindings: [BindingRecord],
-    referencesByBinding: [[CodeInsightCore.ByteRange]]
-) {
-    let names = Interner<NameID>()
-    var bindings: [BindingRecord] = []
-    var references: [[CodeInsightCore.ByteRange]] = []
-    var scopes: [[String: Int]] = [[:]]
-    var scopeIDs: [UInt32] = [0]
-    var nextScopeID: UInt32 = 1
+) -> (bindings: [BindingRecord], referencesByBinding: [[CodeInsightCore.ByteRange]]) {
+    var locals = LocalScopes(bytes: bytes)
     /// Per enclosing composite literal: map, slice and array keys are expressions.
     var keysAreExpressions: [Bool] = []
 
     /// `reusing`: `a, err := f()` assigns an `err` already declared in this scope.
     func declare(_ node: Node, kind: BindingKind, reusing: Bool = false) {
-        guard scopes.count > 1, node.kind == "identifier" else { return }
-        let name = goText(bytes, node)
-        guard name != "_" else { return }
-        if reusing, scopes[scopes.count - 1][name] != nil {
-            reference(node)
-            return
-        }
-        bindings.append(BindingRecord(
-            scopeID: ScopeID(rawValue: scopeIDs[scopeIDs.count - 1]),
-            localNameID: names.intern(name),
-            space: .value,
-            kind: kind,
-            declarationRange: coreRange(node),
-            targetHint: nil
-        ))
-        references.append([])
-        scopes[scopes.count - 1][name] = bindings.count - 1
-    }
-
-    func reference(_ node: Node) {
-        let name = goText(bytes, node)
-        for scope in scopes.reversed() {
-            if let index = scope[name] {
-                references[index].append(coreRange(node))
-                return
-            }
+        guard locals.isInsideScope, node.kind == "identifier", text(node, in: bytes) != "_" else { return }
+        if reusing, locals.isDeclaredHere(node) {
+            locals.reference(node)
+        } else {
+            locals.declare(node, kind: kind)
         }
     }
 
     func scoped(_ body: () -> Void) {
-        scopes.append([:])
-        scopeIDs.append(nextScopeID)
-        nextScopeID += 1
+        locals.enter()
         body()
-        scopes.removeLast()
-        scopeIDs.removeLast()
+        locals.leave()
     }
 
     func declareNames(in list: Node?, kind: BindingKind, reusing: Bool = false) {
@@ -584,12 +443,12 @@ private func goLocalReferences(
             // Names in function types and type parameter lists are not locals.
             return
         case "identifier":
-            reference(node)
+            locals.reference(node)
         default:
             node.namedChildren.forEach(visit)
         }
     }
 
     visit(tree.rootNode)
-    return (bindings, references)
+    return (locals.bindings, locals.referencesByBinding)
 }

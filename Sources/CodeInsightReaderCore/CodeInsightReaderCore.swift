@@ -199,6 +199,12 @@ public final class ReaderDocument: Sendable {
     /// so `localBindings` itself is not sorted.
     private let localBindingIndicesByDeclaration: [Int]
 
+    /// The source under `range`; nil when the range ends past the file.
+    package func text(in range: CodeInsightCore.ByteRange) -> String? {
+        guard Int(range.upperBound) <= bytes.count else { return nil }
+        return String(decoding: bytes[range.indices], as: UTF8.self)
+    }
+
     package init(
         bytes: [UInt8],
         languageMode: LanguageMode = LanguageMode(language: .rust),
@@ -249,30 +255,8 @@ public final class ReaderDocument: Sendable {
         bytes: [UInt8],
         languageMode: LanguageMode = LanguageMode(language: .rust),
         contentID: ContentID? = nil,
-        lineTable: LineTable,
-        byteUTF16Map: ByteUTF16Map,
-        highlightSpans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        localBindings: [BindingRecord] = [],
-        referencesByBinding: [[CodeInsightCore.ByteRange]] = []
-    ) {
-        self.init(
-            bytes: bytes,
-            languageMode: languageMode,
-            contentID: contentID,
-            lineTable: lineTable,
-            byteUTF16Map: byteUTF16Map,
-            highlightSpans: highlightSpans,
-            outlineFacets: outlineFacets,
-            foldRegions: [],
-            localBindings: localBindings,
-            referencesByBinding: referencesByBinding
-        )
-    }
-
-    public convenience init(
-        bytes: [UInt8],
-        languageMode: LanguageMode = LanguageMode(language: .rust),
+        lineTable: LineTable? = nil,
+        byteUTF16Map: ByteUTF16Map? = nil,
         highlightSpans: [HighlightSpan] = [],
         outlineFacets: [OutlineFacet] = [],
         localBindings: [BindingRecord] = [],
@@ -281,10 +265,12 @@ public final class ReaderDocument: Sendable {
         self.init(
             bytes: bytes,
             languageMode: languageMode,
-            lineTable: LineTable(bytes: bytes),
-            byteUTF16Map: ByteUTF16Map(validUTF8: bytes),
+            contentID: contentID,
+            lineTable: lineTable ?? LineTable(bytes: bytes),
+            byteUTF16Map: byteUTF16Map ?? ByteUTF16Map(validUTF8: bytes),
             highlightSpans: highlightSpans,
             outlineFacets: outlineFacets,
+            foldRegions: [],
             localBindings: localBindings,
             referencesByBinding: referencesByBinding
         )
@@ -305,37 +291,20 @@ public final class ReaderDocument: Sendable {
         references: [CodeInsightCore.ByteRange]
     )? {
         let order = localBindingIndicesByDeclaration
-        var low = 0
-        var high = order.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localBindings[order[middle]].declarationRange.lowerBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
+        let nextDeclaration = order.sortedIndex {
+            localBindings[$0].declarationRange.lowerBound > byteOffset
+        }
+        if nextDeclaration > 0 {
+            let index = order[nextDeclaration - 1]
+            if localBindings[index].declarationRange.contains(byteOffset) {
+                return (index, localBindings[index], referencesByBinding[index])
             }
         }
-        if low > 0,
-           localBindings[order[low - 1]].declarationRange.contains(byteOffset)
-        {
-            let index = order[low - 1]
-            return (index, localBindings[index], referencesByBinding[index])
-        }
-
-        low = 0
-        high = localReferenceRanges.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localReferenceRanges[middle].lowerBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        guard low > 0,
-              localReferenceRanges[low - 1].contains(byteOffset)
+        let nextReference = localReferenceRanges.sortedIndex { $0.lowerBound > byteOffset }
+        guard nextReference > 0,
+              localReferenceRanges[nextReference - 1].contains(byteOffset)
         else { return nil }
-        let index = localReferenceBindingIndices[low - 1]
+        let index = localReferenceBindingIndices[nextReference - 1]
         return (index, localBindings[index], referencesByBinding[index])
     }
 
@@ -347,42 +316,12 @@ public final class ReaderDocument: Sendable {
         bindingIndex: Int,
         kind: BindingKind
     )] {
-        let lower = viewport.lowerBound > buffer
-            ? viewport.lowerBound - buffer
-            : 0
-        let upper = UInt32(min(
-            UInt64(UInt32.max),
-            UInt64(viewport.upperBound) + UInt64(buffer)
-        ))
-        guard lower < upper else { return [] }
-
-        var low = 0
-        var high = localReferenceRanges.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localReferenceRanges[middle].upperBound <= lower {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-
-        var result: [(
-            range: CodeInsightCore.ByteRange,
-            bindingIndex: Int,
-            kind: BindingKind
-        )] = []
-        for referenceIndex in low..<localReferenceRanges.count {
-            let range = localReferenceRanges[referenceIndex]
-            guard range.lowerBound < upper else { break }
-            let bindingIndex = localReferenceBindingIndices[referenceIndex]
-            result.append((
-                range,
-                bindingIndex,
-                localBindings[bindingIndex].kind
-            ))
-        }
-        return result
+        let viewport = widened(viewport, by: buffer)
+        guard !viewport.isEmpty else { return [] }
+        let first = localReferenceRanges.sortedIndex { $0.upperBound > viewport.lowerBound }
+        return zip(localReferenceRanges[first...], localReferenceBindingIndices[first...])
+            .prefix { $0.0.lowerBound < viewport.upperBound }
+            .map { ($0, $1, localBindings[$1].kind) }
     }
 
     /// Compatibility entry point: builds synchronously. Interactive readers use prepared data.
@@ -452,26 +391,6 @@ public enum ReaderSyntaxError: Error, Sendable {
     case parseFailed
 }
 
-/// Parses for a Reader syntax pass. With `shouldCancel`, parsing halts early
-/// and a cancelled pass throws `CancellationError` instead of `parseFailed`.
-func parseReaderTree(
-    _ parser: Parser,
-    _ bytes: [UInt8],
-    shouldCancel: (() -> Bool)?
-) throws -> Tree {
-    guard let shouldCancel else {
-        guard let tree = parser.parse(bytes) else {
-            throw ReaderSyntaxError.parseFailed
-        }
-        return tree
-    }
-    guard let tree = parser.parse(bytes, shouldCancel: shouldCancel) else {
-        if shouldCancel() { throw CancellationError() }
-        throw ReaderSyntaxError.parseFailed
-    }
-    return tree
-}
-
 /// Checked between the phases of a Reader syntax pass.
 func checkReaderCancellation(_ shouldCancel: (() -> Bool)?) throws {
     if shouldCancel?() == true { throw CancellationError() }
@@ -486,6 +405,11 @@ public struct RustHighlighter: Sendable {
     ]
     private static let numbers: Set<String> = [
         "integer_literal", "float_literal", "boolean_literal",
+    ]
+    private static let foldScopes: Set<String> = [
+        "function_item", "if_expression", "else_clause", "for_expression", "loop_expression",
+        "while_expression", "async_block", "unsafe_block", "const_block", "try_block", "gen_block",
+        "closure_expression", "match_expression", "match_arm",
     ]
     private static let types: Set<String> = [
         "type_identifier", "primitive_type",
@@ -505,39 +429,22 @@ public struct RustHighlighter: Sendable {
         bindings: [BindingRecord],
         referencesByBinding: [[CodeInsightCore.ByteRange]]
     ) {
-        let highlighted = try highlightWithFolds(bytes: bytes)
-        return (
-            highlighted.spans,
-            highlighted.outlineFacets,
-            highlighted.bindings,
-            highlighted.referencesByBinding
-        )
+        let (spans, facets, _, bindings, references) = try highlightWithFolds(bytes: bytes)
+        return (spans, facets, bindings, references)
     }
 
     package func highlightWithFolds(
         bytes: [UInt8],
         resolutionObserver: (@Sendable (Double, Int, Int) -> Void)? = nil,
         shouldCancel: (() -> Bool)? = nil
-    ) throws -> (
-        spans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        folds: [FoldRegion],
-        bindings: [BindingRecord],
-        referencesByBinding: [[CodeInsightCore.ByteRange]]
-    ) {
-        guard
-            let language = tree_sitter_rust(),
-            let parser = Parser(language: language)
-        else { throw ReaderSyntaxError.parserUnavailable }
+    ) throws -> ReaderSyntax {
         #if DEBUG
         RustExtractor.parseObserver?()
         #endif
-        let tree = try parseReaderTree(parser, bytes, shouldCancel: shouldCancel)
+        let tree = try readerTree(tree_sitter_rust(), bytes, shouldCancel: shouldCancel)
 
-        var spans: [HighlightSpan] = []
+        var walk = ReaderWalk(bytes: bytes)
         var roles: [Range<UInt32>: HighlightKind] = [:]
-        var facets: [OutlineFacet] = []
-        var foldCandidates = FoldCandidateAccumulator()
         var stack: [(
             node: Node,
             depth: Int,
@@ -562,19 +469,14 @@ public struct RustHighlighter: Sendable {
                       let name = node.namedChildren.first.flatMap(callableName) {
                 roles[name.byteRange.lowerBound..<name.byteRange.upperBound] = .attribute
             }
-            foldCandidates.visit(
-                node: node,
-                foldDepth: current.foldDepth,
-                bytes: bytes
-            )
+            walk.candidates.visit(node: node, foldDepth: current.foldDepth)
             let highlight: HighlightKind?
             if let role = roles[node.byteRange.lowerBound..<node.byteRange.upperBound] {
                 highlight = role
             } else if kind == "field_identifier" {
                 highlight = .property
             } else if contentRegionKind(nodeKind: kind, language: .rust) == .comment {
-                let range = coreRange(node)
-                highlight = text(in: bytes, range: range).map {
+                highlight = text(node, in: bytes).map {
                     CommentContentKind.classify($0) == .figure
                         ? .commentFigure
                         : .comment
@@ -592,7 +494,7 @@ public struct RustHighlighter: Sendable {
             }
 
             if let highlight {
-                spans.append(HighlightSpan(range: coreRange(node), kind: highlight))
+                walk.mark(node, highlight)
                 continue
             }
 
@@ -606,13 +508,13 @@ public struct RustHighlighter: Sendable {
             if let outline {
                 let nameRange = coreRange(outline.nameNode)
                 if let highlight = declarationHighlightKind(for: outline.kind) {
-                    spans.append(HighlightSpan(range: nameRange, kind: highlight))
+                    walk.mark(outline.nameNode, highlight)
                     declarationNameRange = nameRange
                 }
                 // Outline data belongs to this existing highlighter walk. Parsing
                 // again through RustExtractor would duplicate the large-file cost.
-                if let name = text(in: bytes, range: nameRange) {
-                    facets.append(OutlineFacet(
+                if let name = text(outline.nameNode, in: bytes) {
+                    walk.facets.append(OutlineFacet(
                         kind: outline.kind,
                         name: name,
                         range: coreRange(node),
@@ -623,33 +525,10 @@ public struct RustHighlighter: Sendable {
                 }
             }
 
-            let isContainer = kind == "impl_item"
-                || kind == "trait_item"
-                || kind == "struct_item"
-                || kind == "enum_item"
-                || kind == "enum_variant"
-                || (kind == "mod_item" && node.namedChildren.contains {
-                    $0.kind == "declaration_list"
-                })
+            let isContainer = ["impl_item", "trait_item", "struct_item", "enum_item", "enum_variant"].contains(kind)
+                || (kind == "mod_item" && node.namedChildren.contains { $0.kind == "declaration_list" })
             let childDepth = current.depth + (isContainer ? 1 : 0)
-            let createsFoldScope = isContainer
-                || kind == "struct_item"
-                || kind == "enum_item"
-                || kind == "function_item"
-                || kind == "if_expression"
-                || kind == "else_clause"
-                || kind == "for_expression"
-                || kind == "loop_expression"
-                || kind == "while_expression"
-                || kind == "async_block"
-                || kind == "unsafe_block"
-                || kind == "const_block"
-                || kind == "try_block"
-                || kind == "gen_block"
-                || kind == "closure_expression"
-                || kind == "match_expression"
-                || kind == "match_arm"
-            let childFoldDepth = current.foldDepth + (createsFoldScope ? 1 : 0)
+            let childFoldDepth = current.foldDepth + (isContainer || Self.foldScopes.contains(kind) ? 1 : 0)
             let childMember: OutlineKind?
             switch kind {
             case "impl_item":
@@ -673,30 +552,9 @@ public struct RustHighlighter: Sendable {
             }
         }
         try checkReaderCancellation(shouldCancel)
-        let references = RustExtractor().localReferences(
-            tree: tree,
-            bytes: bytes
-        )
-        try checkReaderCancellation(shouldCancel)
-        appendLocalBindingHighlights(
-            bindings: references.bindings,
-            referencesByBinding: references.referencesByBinding,
-            spans: &spans
-        )
-        spans.sort {
-            ($0.range.lowerBound, $0.range.upperBound, $0.kind.rawValue)
-                < ($1.range.lowerBound, $1.range.upperBound, $1.kind.rawValue)
-        }
-        let folds = foldCandidates.resolve(
-            outlineFacets: facets,
-            observer: resolutionObserver
-        )
-        return (
-            spans,
-            facets,
-            folds,
-            references.bindings,
-            references.referencesByBinding
+        return try walk.finish(
+            RustExtractor().localReferences(tree: tree, bytes: bytes),
+            observer: resolutionObserver, shouldCancel: shouldCancel
         )
     }
 
@@ -727,52 +585,27 @@ public struct RustHighlighter: Sendable {
         parentKind: String?,
         member: OutlineKind?
     ) -> (kind: OutlineKind, nameNode: Node)? {
-        let kind: OutlineKind
-        let nameNode: Node?
-        switch nodeKind {
-        case "function_item", "function_signature_item":
-            kind = parentKind == "declaration_list"
-                && (member == .impl || member == .trait)
-                ? .method
-                : .fn
-            nameNode = node.namedChildren.first {
-                $0.kind == "identifier" || $0.kind == "metavariable"
-            }
-        case "struct_item":
-            kind = .struct
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "enum_item":
-            kind = .enum
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "trait_item":
-            kind = .trait
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "impl_item":
-            guard let nameNode = implementedTypeName(in: node) else { return nil }
-            return (.impl, nameNode)
-        case "mod_item":
-            kind = .mod
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "const_item":
-            kind = .const
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "static_item":
-            kind = .static
-            nameNode = node.namedChildren.first { $0.kind == "identifier" }
-        case "type_item":
-            kind = .typeAlias
-            nameNode = node.namedChildren.first { $0.kind == "type_identifier" }
-        case "field_declaration":
-            kind = .field
-            nameNode = node.child(namedField: "name")
-        case "enum_variant":
-            kind = .enumMember
-            nameNode = node.child(namedField: "name")
-        default:
-            return nil
+        func named(_ kind: OutlineKind, _ nameKinds: String...) -> (kind: OutlineKind, nameNode: Node)? {
+            node.namedChildren.first { nameKinds.contains($0.kind) }.map { (kind, $0) }
         }
-        guard let nameNode else { return nil }
-        return (kind, nameNode)
+        return switch nodeKind {
+        case "function_item", "function_signature_item":
+            named(
+                parentKind == "declaration_list" && (member == .impl || member == .trait) ? .method : .fn,
+                "identifier", "metavariable"
+            )
+        case "struct_item": named(.struct, "type_identifier")
+        case "enum_item": named(.enum, "type_identifier")
+        case "trait_item": named(.trait, "type_identifier")
+        case "type_item": named(.typeAlias, "type_identifier")
+        case "impl_item": implementedTypeName(in: node).map { (.impl, $0) }
+        case "mod_item": named(.mod, "identifier")
+        case "const_item": named(.const, "identifier")
+        case "static_item": named(.static, "identifier")
+        case "field_declaration": node.child(namedField: "name").map { (.field, $0) }
+        case "enum_variant": node.child(namedField: "name").map { (.enumMember, $0) }
+        default: nil
+        }
     }
 
     private func callableName(in node: Node) -> Node? {
@@ -789,7 +622,7 @@ public struct RustHighlighter: Sendable {
     private func outlineDetail(node: Node, kind: OutlineKind, bytes: [UInt8]) -> String {
         func source(_ child: Node?) -> String {
             guard let child else { return "" }
-            return text(in: bytes, range: coreRange(child))?
+            return text(child, in: bytes)?
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ") ?? ""
         }
         let detail: String
@@ -837,67 +670,34 @@ public struct RustHighlighter: Sendable {
         return nil
     }
 
-    private func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
-        CodeInsightCore.ByteRange(
-            lowerBound: node.byteRange.lowerBound,
-            upperBound: node.byteRange.upperBound
-        )
-    }
+}
 
-    private func text(in bytes: [UInt8], range: CodeInsightCore.ByteRange) -> String? {
-        let lower = Int(range.lowerBound)
-        let upper = Int(range.upperBound)
-        guard upper <= bytes.count else { return nil }
-        return String(bytes: bytes[lower..<upper], encoding: .utf8)
-    }
+/// `viewport` and `buffer` bytes on each side of it.
+private func widened(_ viewport: Range<UInt32>, by buffer: UInt32) -> Range<UInt32> {
+    let (upper, overflows) = viewport.upperBound.addingReportingOverflow(buffer)
+    return (viewport.lowerBound > buffer ? viewport.lowerBound - buffer : 0)..<(overflows ? .max : upper)
 }
 
 public enum ViewportGating {
     public static func spans(
         _ spans: [HighlightSpan],
-        intersectingBytes viewport: Range<UInt32>,
+        intersecting viewport: CodeInsightCore.ByteRange,
         buffer: UInt32
     ) -> [HighlightSpan] {
-        Self.spans(
-            spans,
-            intersecting: CodeInsightCore.ByteRange(
-                lowerBound: viewport.lowerBound,
-                upperBound: viewport.upperBound
-            ),
-            buffer: buffer
-        )
+        Self.spans(spans, intersectingBytes: viewport.lowerBound..<viewport.upperBound, buffer: buffer)
     }
 
     public static func spans(
         _ spans: [HighlightSpan],
-        intersecting viewport: CodeInsightCore.ByteRange,
+        intersectingBytes viewport: Range<UInt32>,
         buffer: UInt32
     ) -> [HighlightSpan] {
-        let lower = viewport.lowerBound > buffer ? viewport.lowerBound - buffer : 0
-        let upper = UInt32(min(
-            UInt64(UInt32.max),
-            UInt64(viewport.upperBound) + UInt64(buffer)
-        ))
-        let buffered = CodeInsightCore.ByteRange(lowerBound: lower, upperBound: upper)
-        guard buffered.lowerBound < buffered.upperBound else { return [] }
-
-        var low = 0
-        var high = spans.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if spans[middle].range.upperBound <= buffered.lowerBound {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-
-        var result: [HighlightSpan] = []
-        for span in spans[low...] {
-            guard span.range.lowerBound < buffered.upperBound else { break }
-            if span.range.overlaps(buffered) { result.append(span) }
-        }
-        return result
+        let viewport = widened(viewport, by: buffer)
+        guard !viewport.isEmpty else { return [] }
+        let first = spans.sortedIndex { $0.range.upperBound > viewport.lowerBound }
+        return spans[first...]
+            .prefix { $0.range.lowerBound < viewport.upperBound }
+            .filter { $0.range.upperBound > viewport.lowerBound && $0.range.length > 0 }
     }
 }
 
@@ -907,33 +707,17 @@ public struct DocumentLoader: Sendable {
     private let source: ContentSource
     private let foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)?
 
-    public init(source: @escaping ContentSource = { file in
-        Array(try Data(contentsOf: file, options: .mappedIfSafe))
-    }) {
-        self.source = source
-        foldResolutionObserver = nil
-    }
-
-    package init(
-        source: @escaping ContentSource,
-        foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)?
+    public init(
+        source: @escaping ContentSource = { Array(try Data(contentsOf: $0, options: .mappedIfSafe)) },
+        foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)? = nil
     ) {
         self.source = source
         self.foldResolutionObserver = foldResolutionObserver
     }
 
     public func load(
-        file: URL
-    ) throws -> (document: ReaderDocument, tier: FileTier) {
-        try load(
-            file: file,
-            languageMode: LanguageMode(language: .rust)
-        )
-    }
-
-    public func load(
         file: URL,
-        languageMode: LanguageMode
+        languageMode: LanguageMode = LanguageMode(language: .rust)
     ) throws -> (document: ReaderDocument, tier: FileTier) {
         try Self.requireSupported(languageMode)
         let bytes = try source(file)
@@ -956,39 +740,11 @@ public struct DocumentLoader: Sendable {
             analysisPhase: .plain
         )
 
-        if tier == .regular {
-            let highlighted = try Self.highlightWithFolds(
-                bytes: bytes,
-                languageMode: languageMode,
-                resolutionObserver: foldResolutionObserver
-            )
-            return (ReaderDocument(
-                bytes: bytes,
-                languageMode: languageMode,
-                contentID: contentID,
-                lineTable: lineTable,
-                byteUTF16Map: map,
-                highlightSpans: highlighted.spans,
-                outlineFacets: highlighted.outlineFacets,
-                foldRegions: highlighted.folds,
-                localBindings: highlighted.bindings,
-                referencesByBinding: highlighted.referencesByBinding,
-                analysisPhase: .syntax
-            ), tier)
-        }
-
-        return (plain, tier)
+        return (tier == .regular ? try loadSyntax(for: plain) : plain, tier)
     }
 
     private static func requireSupported(_ languageMode: LanguageMode) throws {
-        switch languageMode.language {
-        case .rust, .python, .go, .swift:
-            return
-        case .typescript:
-            try requireSupportedTypeScriptReaderMode(languageMode)
-        case .javascript:
-            return
-        }
+        if languageMode.language == .typescript { try requireSupportedTypeScriptReaderMode(languageMode) }
     }
 
     package func loadSyntax(
@@ -1022,78 +778,28 @@ public struct DocumentLoader: Sendable {
         languageMode: LanguageMode,
         resolutionObserver: (@Sendable (Double, Int, Int) -> Void)?,
         shouldCancel: (() -> Bool)? = nil
-    ) throws -> (
-        spans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        folds: [FoldRegion],
-        bindings: [BindingRecord],
-        referencesByBinding: [[CodeInsightCore.ByteRange]]
-    ) {
-        switch languageMode.language {
+    ) throws -> ReaderSyntax {
+        try requireSupported(languageMode)
+        return switch languageMode.language {
         case .rust:
-            return try RustHighlighter().highlightWithFolds(
-                bytes: bytes,
-                resolutionObserver: resolutionObserver,
-                shouldCancel: shouldCancel
+            try RustHighlighter().highlightWithFolds(
+                bytes: bytes, resolutionObserver: resolutionObserver, shouldCancel: shouldCancel
             )
-        case .python:
-            try Self.requireSupported(languageMode)
-            return try onLargeStack {
-                try pythonReaderHighlightWithFolds(
-                    bytes: bytes,
-                    shouldCancel: shouldCancel
-                )
-            }
-        case .typescript:
-            try Self.requireSupported(languageMode)
-            return try onLargeStack {
-                try typeScriptReaderHighlightWithFolds(
-                    bytes: bytes,
-                    mode: languageMode,
-                    shouldCancel: shouldCancel
-                )
-            }
         case .swift:
-            return try swiftReaderSyntax(bytes: bytes, shouldCancel: shouldCancel)
+            try swiftReaderSyntax(bytes: bytes, shouldCancel: shouldCancel)
+        case .python:
+            try onLargeStack { try pythonReaderHighlightWithFolds(bytes: bytes, shouldCancel: shouldCancel) }
         case .go:
-            return try onLargeStack {
-                try goReaderHighlightWithFolds(
-                    bytes: bytes,
-                    shouldCancel: shouldCancel
-                )
-            }
-        case .javascript:
-            // Read as TSX for colour, folds and outline; the document keeps
-            // `.javascript`, so identifier analysis, the index and Exact stay off.
-            return try onLargeStack {
+            try onLargeStack { try goReaderHighlightWithFolds(bytes: bytes, shouldCancel: shouldCancel) }
+        case .typescript, .javascript:
+            // JavaScript's document keeps `.javascript`, so identifier
+            // analysis, the index and Exact stay off.
+            try onLargeStack {
                 try typeScriptReaderHighlightWithFolds(
-                    bytes: bytes,
-                    mode: LanguageMode(language: .typescript, variant: "tsx"),
-                    shouldCancel: shouldCancel
+                    bytes: bytes, mode: languageMode.parsed, shouldCancel: shouldCancel
                 )
             }
         }
-    }
-
-    /// The Python, TypeScript and Go walks recurse once per syntax node, and a
-    /// long `+` chain nests thousands deep; the Rust highlighter keeps its
-    /// own stack. Cooperative and Dispatch threads have 512 KB stacks, so
-    /// the walk runs on a thread with a large stack while the caller waits,
-    /// and the loader stays synchronous.
-    private static func onLargeStack<T>(_ body: @escaping () throws -> T) throws -> T {
-        let work = UncheckedSendable(body)
-        let outcome = UncheckedSendable<Result<T, Error>?>(nil)
-        let finished = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            outcome.value = Result { try work.value() }
-            finished.signal()
-        }
-        thread.name = "CodeInsight.DocumentLoader.syntax"
-        thread.qualityOfService = .userInitiated
-        thread.stackSize = 64 << 20
-        thread.start()
-        finished.wait()
-        return try outcome.value!.get()
     }
 
     /// Builds syntax off the caller's thread. Cancelling the returned task
@@ -1132,10 +838,30 @@ extension DocumentLoader {
 }
 #endif
 
-/// Carries a non-Sendable value across the one thread hop in
-/// `DocumentLoader.onLargeStack`; the caller blocks until the thread is done,
-/// so nothing is shared concurrently.
-private final class UncheckedSendable<Value>: @unchecked Sendable {
-    var value: Value
-    init(_ value: Value) { self.value = value }
+extension LanguageMode {
+    /// The mode the source is parsed in: JavaScript reads as TSX.
+    var parsed: LanguageMode {
+        language == .javascript ? LanguageMode(language: .typescript, variant: "tsx") : self
+    }
+}
+
+/// Runs `body` on a thread with a large stack while the caller waits: the
+/// Python, TypeScript and Go walks and extractors recurse once per syntax
+/// node, a long `+` chain nests thousands deep, and cooperative and Dispatch
+/// threads have 512 KB stacks. (The Rust highlighter keeps its own stack.)
+/// Nothing is shared concurrently, as the caller blocks until the thread ends.
+func onLargeStack<T>(_ body: @escaping () throws -> T) throws -> T {
+    nonisolated(unsafe) let work = body
+    nonisolated(unsafe) var outcome: Result<T, Error>?
+    let finished = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        outcome = Result { try work() }
+        finished.signal()
+    }
+    thread.name = "CodeInsight.ReaderCore.syntax"
+    thread.qualityOfService = .userInitiated
+    thread.stackSize = 64 << 20
+    thread.start()
+    finished.wait()
+    return try outcome!.get()
 }

@@ -20,21 +20,14 @@ public struct GoExtractor: LanguageExtractor, Sendable {
     ) throws -> (index: ContentIndex, containsErrorNodes: Bool) {
         try requireSupported(key.languageMode)
         guard let tree = parse(bytes) else {
-            throw CocoaError(.featureUnsupported, userInfo: [
-                NSLocalizedFailureReasonErrorKey: "Go parser unavailable or parse failed",
-            ])
+            throw extractionError("Go parser unavailable or parse failed")
         }
-        let index = GoIndexBuilder(
-            bytes: bytes,
-            names: interner.names,
-            strings: interner.strings
-        ).build(key: key, root: tree.rootNode)
+        let index = GoIndexBuilder(bytes: bytes, interner: interner).build(key: key, root: tree.rootNode)
         return (index, tree.rootNode.hasError)
     }
 
     /// Every `identifier`, `type_identifier`, `field_identifier` and
-    /// `package_identifier` spelled `name`. Explicit stack: project search
-    /// runs this on a cooperative thread.
+    /// `package_identifier` spelled `name`.
     public func identifierRanges(
         named name: String,
         in bytes: [UInt8],
@@ -42,20 +35,9 @@ public struct GoExtractor: LanguageExtractor, Sendable {
     ) throws -> [CodeInsightCore.ByteRange] {
         try requireSupported(mode)
         guard let tree = parse(bytes) else { return [] }
-        let name = Array(name.utf8)
-        var hits: [CodeInsightCore.ByteRange] = []
-        var pending = [tree.rootNode]
-        while let node = pending.popLast() {
-            let range = node.byteRange
-            if Self.identifierKinds.contains(node.kind),
-               range.upperBound - range.lowerBound == UInt32(name.count),
-               bytes[Int(range.lowerBound)..<Int(range.upperBound)].elementsEqual(name)
-            {
-                hits.append(coreRange(node))
-            }
-            pending.append(contentsOf: node.namedChildren.reversed())
-        }
-        return hits
+        return TreeSitterKit.identifierRanges(
+            named: name, under: tree.rootNode, in: bytes, where: Self.identifierKinds.contains
+        )
     }
 
     private static let identifierKinds: Set<String> = [
@@ -69,10 +51,7 @@ public struct GoExtractor: LanguageExtractor, Sendable {
 
     private func requireSupported(_ mode: LanguageMode) throws {
         guard mode.language == .go, mode.variant == nil else {
-            throw CocoaError(.featureUnsupported, userInfo: [
-                NSLocalizedFailureReasonErrorKey:
-                    "GoExtractor only supports Go; got \(mode.language) \(mode.variant ?? "")",
-            ])
+            throw extractionError("GoExtractor only supports Go; got \(mode.language) \(mode.variant ?? "")")
         }
     }
 }
@@ -101,11 +80,7 @@ let goPrimitiveNames: Set<String> = [
     "uint", "uint8", "uint16", "uint32", "uint64", "uintptr", "any", "comparable",
 ]
 
-private func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
-    CodeInsightCore.ByteRange(lowerBound: node.byteRange.lowerBound, upperBound: node.byteRange.upperBound)
-}
-
-private final class GoIndexBuilder {
+private final class GoIndexBuilder: ContentIndexBuilder {
     enum Work {
         case visit(Node)
         case popScope
@@ -114,91 +89,21 @@ private final class GoIndexBuilder {
         case run(() -> Void)
     }
 
-    let bytes: [UInt8]
-    let names: Interner<NameID>
-    let strings: Interner<StringID>
-
-    var scopes: [ScopeRecord] = []
-    var scopeStack: [ScopeID] = []
-    var bindings: [BindingRecord] = []
-    var regions: [ExecutableRegionRecord] = []
-    var regionStack: [ExecutableRegionID] = []
-    var symbols: [DeclarationFacet] = []
-    var implRelations: [ImplRelation] = []
-    var supertypes: [SupertypeRelation] = []
-    var calls: [UnresolvedCall] = []
-    var imports: [ImportBinding] = []
-    /// The facet whose body a closure belongs to.
-    var facetStack: [UInt32] = []
     /// Names an unaliased or aliased import binds; `name.F()` is qualified.
     var importNames: Set<String> = []
     /// Type parameter names in force, innermost last.
     var typeParameterStack: [Set<String>] = []
     var work: [Work] = []
 
-    init(bytes: [UInt8], names: Interner<NameID>, strings: Interner<StringID>) {
-        self.bytes = bytes
-        self.names = names
-        self.strings = strings
-    }
-
     func build(key: ContentIndexKey, root: Node) -> ContentIndex {
-        let moduleScope = pushScope(root, kind: .module, parent: nil)
-        pushRegion(root, kind: .moduleInitializer, scope: moduleScope, facet: nil)
-        for child in root.namedChildren {
-            topLevel(child)
+        build(key: key, root: root) {
+            root.namedChildren.forEach(topLevel)
+            drain()
         }
-        drain()
-        return ContentIndex(
-            key: key,
-            scopes: scopes,
-            bindings: bindings,
-            executableRegions: regions,
-            symbols: symbols,
-            implRelations: implRelations,
-            supertypes: supertypes,
-            calls: calls,
-            imports: imports,
-            exports: [],
-            lineTable: LineTable(bytes: bytes),
-            regions: contentRegions(in: root, language: .go)
-        )
-    }
-
-    // MARK: Text
-
-    func text(_ node: Node) -> String? {
-        let lower = Int(node.byteRange.lowerBound)
-        let upper = Int(node.byteRange.upperBound)
-        guard lower <= upper, upper <= bytes.count else { return nil }
-        return String(bytes: bytes[lower..<upper], encoding: .utf8)
-    }
-
-    func fingerprint(_ lower: UInt32, _ upper: UInt32) -> ContentID? {
-        guard lower <= upper, upper <= bytes.count else { return nil }
-        return ContentID.sha256(of: Array(bytes[Int(lower)..<Int(upper)]))
     }
 
     func visibility(_ name: String) -> DeclarationVisibility {
         name.first.map { $0.isUppercase } == true ? .public : .private
-    }
-
-    // MARK: Scopes and regions
-
-    @discardableResult
-    func pushScope(_ node: Node, kind: ScopeKind, parent: ScopeID?) -> ScopeID {
-        let id = ScopeID(rawValue: UInt32(scopes.count))
-        scopes.append(ScopeRecord(id: id, parent: parent, kind: kind, range: coreRange(node)))
-        scopeStack.append(id)
-        return id
-    }
-
-    func pushRegion(_ node: Node, kind: ExecutableRegionKind, scope: ScopeID, facet: UInt32?) {
-        let id = ExecutableRegionID(rawValue: UInt32(regions.count))
-        regions.append(ExecutableRegionRecord(
-            id: id, kind: kind, range: coreRange(node), enclosingScopeID: scope, associatedFacetIndex: facet
-        ))
-        regionStack.append(id)
     }
 
     /// Runs queued work until the stack is empty. Nothing recurses through
@@ -207,11 +112,11 @@ private final class GoIndexBuilder {
         while let item = work.popLast() {
             switch item {
             case let .visit(node): visit(node)
-            case .popScope: _ = scopeStack.popLast()
-            case .popRegion: _ = regionStack.popLast()
+            case .popScope: popScope()
+            case .popRegion: popRegion()
             case .popFacet:
-                _ = facetStack.popLast()
-                _ = typeParameterStack.popLast()
+                facetStack.removeLast()
+                typeParameterStack.removeLast()
             case let .run(action): action()
             }
         }
@@ -225,32 +130,16 @@ private final class GoIndexBuilder {
 
     // MARK: Declarations
 
-    func appendFacet(
-        kind: DeclarationKind,
-        space: SymbolSpace,
-        name: Node,
-        range: Node,
-        body: Node?,
-        parent: UInt32?,
+    @discardableResult
+    func declare(
+        _ kind: DeclarationKind, name: Node, range: Node, body: Node? = nil, parent: UInt32? = nil,
         typeRef: TypeRef? = nil
     ) -> UInt32? {
         guard let nameString = text(name), nameString != "_" else { return nil }
-        let index = UInt32(symbols.count)
-        let signatureEnd = body?.byteRange.lowerBound ?? range.byteRange.upperBound
-        symbols.append(DeclarationFacet(
-            symbolGroupID: SymbolGroupID(rawValue: index),
-            space: space,
-            kind: kind,
-            nameID: names.intern(nameString),
-            range: coreRange(range),
-            nameRange: coreRange(name),
-            parentFacetIndex: parent,
-            signatureFingerprint: fingerprint(range.byteRange.lowerBound, signatureEnd),
-            bodyFingerprint: body.flatMap { fingerprint($0.byteRange.lowerBound, $0.byteRange.upperBound) },
-            typeRef: typeRef,
-            visibility: visibility(nameString)
-        ))
-        return index
+        return appendFacet(
+            kind, space: [.goStruct, .goInterface, .goType].contains(kind) ? .type : .value,
+            name: name, range: range, body: body, parent: parent, typeRef: typeRef, visibility: visibility(nameString)
+        )
     }
 
     func topLevel(_ node: Node) {
@@ -291,7 +180,6 @@ private final class GoIndexBuilder {
         guard let pathNode = spec.child(namedField: "path"), let raw = text(pathNode), raw.count >= 2 else { return }
         let path = String(raw.dropFirst().dropLast())
         let alias = spec.child(namedField: "name")
-        let moduleScope = ScopeID(rawValue: 0)
         let kind: ImportKind
         var flags: ImportFlags = []
         var local: String?
@@ -305,25 +193,10 @@ private final class GoIndexBuilder {
             kind = .module
             local = alias.flatMap(text) ?? goAssumedPackageName(importPath: path)
         }
-        imports.append(ImportBinding(
-            moduleSpecifier: strings.intern(path),
-            importedName: nil,
-            localName: local.map(names.intern),
-            kind: kind,
-            flags: flags,
-            scopeID: moduleScope,
-            range: coreRange(spec)
-        ))
+        appendImport(spec, from: path, local: local, kind: kind, flags: flags)
         if let local, !local.isEmpty {
             importNames.insert(local)
-            bindings.append(BindingRecord(
-                scopeID: moduleScope,
-                localNameID: names.intern(local),
-                space: .namespace,
-                kind: .importBinding,
-                declarationRange: coreRange(alias ?? pathNode),
-                targetHint: nil
-            ))
+            appendBinding(alias ?? pathNode, name: local, scope: scope, space: .namespace, kind: .importBinding)
         }
     }
 
@@ -335,7 +208,7 @@ private final class GoIndexBuilder {
         default: .goType
         }
         let body: Node? = kind == .goType ? nil : type
-        guard let facet = appendFacet(kind: kind, space: .type, name: name, range: range, body: body, parent: nil)
+        guard let facet = declare(kind, name: name, range: range, body: body)
         else { return }
         let typeParameters = typeParameterNames(spec.child(namedField: "type_parameters"))
         typeParameterStack.append(typeParameters)
@@ -348,9 +221,7 @@ private final class GoIndexBuilder {
         } else if kind == .goInterface {
             for element in type.namedChildren {
                 if element.kind == "method_elem", let methodName = element.child(namedField: "name") {
-                    _ = appendFacet(
-                        kind: .goMethod, space: .value, name: methodName, range: element, body: nil, parent: facet
-                    )
+                    declare(.goMethod, name: methodName, range: element, parent: facet)
                 } else if element.kind == "type_elem",
                           element.namedChildren.count == 1,
                           let head = typeHead(element.namedChildren[0])
@@ -368,36 +239,18 @@ private final class GoIndexBuilder {
         if names.isEmpty {
             // An embedded field is named after its type.
             guard let head else { return }
-            _ = appendFacet(
-                kind: .goField, space: .value, name: head, range: field, body: nil, parent: parent,
-                typeRef: typeRef(head)
-            )
+            declare(.goField, name: head, range: field, parent: parent, typeRef: typeRef(head))
             appendSupertype(head, facet: parent)
             return
         }
         for name in names {
-            _ = appendFacet(
-                kind: .goField, space: .value, name: name, range: field, body: nil, parent: parent,
-                typeRef: head.map(typeRef)
-            )
+            declare(.goField, name: name, range: field, parent: parent, typeRef: head.map(typeRef))
         }
-    }
-
-    func appendSupertype(_ head: Node, facet: UInt32) {
-        guard let name = text(head) else { return }
-        supertypes.append(SupertypeRelation(facetIndex: facet, nameID: names.intern(name), nameRange: coreRange(head)))
     }
 
     func recordPackageValue(_ spec: Node, range: Node, isConst: Bool) {
         let declared = namedChildren(of: spec, field: "name").filter { $0.kind == "identifier" }
-        var facets: [UInt32] = []
-        for name in declared {
-            if let facet = appendFacet(
-                kind: isConst ? .goConst : .goVar, space: .value, name: name, range: range, body: nil, parent: nil
-            ) {
-                facets.append(facet)
-            }
-        }
+        let facets = declared.compactMap { declare(isConst ? .goConst : .goVar, name: $0, range: range) }
         guard let value = spec.child(namedField: "value") else { return }
         // A closure assigned to a single package variable belongs to it.
         if facets.count == 1 {
@@ -416,9 +269,7 @@ private final class GoIndexBuilder {
         let isMethod = node.kind == "method_declaration"
         guard let name = node.child(namedField: "name") else { return }
         let body = node.child(namedField: "body")
-        guard let facet = appendFacet(
-            kind: isMethod ? .goMethod : .goFunction, space: .value, name: name, range: node, body: body, parent: nil
-        ) else {
+        guard let facet = declare(isMethod ? .goMethod : .goFunction, name: name, range: node, body: body) else {
             if let body { schedule([body]) }
             return
         }
@@ -453,7 +304,7 @@ private final class GoIndexBuilder {
         if let receiver, let receiverName = receiver.child(namedField: "name"), let receiverHead,
            let typeName = text(receiverHead)
         {
-            appendBinding(
+            bind(
                 receiverName, scope: scope, kind: .param,
                 typeRef: .selfType(coreRange(receiverHead)),
                 hint: UnresolvedSymbolRef(nameID: names.intern(typeName), hintKind: .unqualified)
@@ -481,7 +332,7 @@ private final class GoIndexBuilder {
             // `...T` is a slice of T: no methods on the binding itself.
             let declared = parameter.kind == "parameter_declaration" ? type.map(declaredType) : nil
             for name in namedChildren(of: parameter, field: "name") {
-                appendBinding(name, scope: scope, kind: .param, typeRef: declared?.typeRef, hint: declared?.hint)
+                bind(name, scope: scope, kind: .param, typeRef: declared?.typeRef, hint: declared?.hint)
             }
         }
     }
@@ -566,23 +417,15 @@ private final class GoIndexBuilder {
 
     // MARK: Bindings
 
-    func appendBinding(
+    func bind(
         _ name: Node,
         scope: ScopeID,
         kind: BindingKind,
         typeRef: TypeRef? = nil,
         hint: UnresolvedSymbolRef? = nil
     ) {
-        guard name.kind == "identifier", let string = text(name), string != "_" else { return }
-        bindings.append(BindingRecord(
-            scopeID: scope,
-            localNameID: names.intern(string),
-            space: .value,
-            kind: kind,
-            declarationRange: coreRange(name),
-            targetHint: hint,
-            typeRef: typeRef
-        ))
+        guard name.kind == "identifier", text(name) != "_" else { return }
+        appendBinding(name, scope: scope, kind: kind, typeRef: typeRef, hint: hint)
     }
 
     /// `a, b := x, y` / `var a, b = x, y`: one value per name gives each its
@@ -592,7 +435,7 @@ private final class GoIndexBuilder {
         let spelled = declared.map(declaredType)
         for (offset, name) in left.enumerated() {
             let typed = spelled ?? (left.count == values.count ? constructedType(values[offset]) : (nil, nil))
-            appendBinding(name, scope: scope, kind: .letBinding, typeRef: typed.typeRef, hint: typed.hint)
+            bind(name, scope: scope, kind: .letBinding, typeRef: typed.typeRef, hint: typed.hint)
         }
     }
 
@@ -651,8 +494,7 @@ private final class GoIndexBuilder {
     }
 
     func recordCall(_ node: Node) {
-        guard let region = regionStack.last,
-              var function = node.child(namedField: "function") ?? node.child(namedField: "type")
+        guard var function = node.child(namedField: "function") ?? node.child(namedField: "type")
         else { return }
         // `F[int](x)` names `F`.
         if function.kind == "index_expression", let operand = function.child(namedField: "operand") {
@@ -692,18 +534,10 @@ private final class GoIndexBuilder {
         default:
             return
         }
-        guard let callName = text(name) else { return }
-        calls.append(UnresolvedCall(
-            regionID: region,
-            nameID: names.intern(callName),
-            range: coreRange(node),
-            nameRange: coreRange(name),
-            syntacticKind: kind,
-            qualifierRange: qualifier.map(coreRange),
-            receiverRange: receiver.map(coreRange),
-            argumentCount: node.kind == "type_conversion_expression"
-                ? 1 : node.child(namedField: "arguments").flatMap { UInt16(exactly: $0.namedChildren.count) }
-        ))
+        appendCall(
+            node, name: name, kind: kind, qualifier: qualifier, receiver: receiver,
+            argumentCount: node.kind == "type_conversion_expression" ? 1 : nil
+        )
     }
 
     /// The children a repeated field (`a, b int`) names.

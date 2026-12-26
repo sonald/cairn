@@ -57,7 +57,7 @@ VARIABLES
     closeWaitsRestart,  \* BOOLEAN: (FixRestartTracking) closeTask awaits restartSession
     closeWaitsClear,    \* BOOLEAN: (FixClearCheckoutsChain) closeTask awaits clearCheckouts
 
-    \* In-flight prepareSupported task (L728-1110)
+    \* In-flight prepare task
     prepPC,             \* "idle" | "awaitTrust" | "detached" | "commit"
     prepSlot,           \* Slots
     prepEpoch,          \* 0..MaxEpoch
@@ -66,21 +66,21 @@ VARIABLES
     prepCancelled,      \* BOOLEAN
     prepSid,            \* OptSession (created or warm-switched session)
 
-    \* In-flight revokeTrust task (L1200-1242)
+    \* In-flight revokeTrust task
     revokePC,           \* "idle" | "stopping" | "awaitClose"
 
-    \* In-flight restartSession task (L1611-1632)
+    \* In-flight restartSession task
     restartPC,          \* "idle" | "detached" | "commit"
     restartPrevSid,     \* OptSession
     restartNewSid,      \* OptSession
     restartSlot,        \* Slots
     restartTrust,       \* TrustModes
 
-    \* In-flight clearCheckouts task (L1292-1313)
+    \* In-flight clearCheckouts task
     clearPC,            \* "idle" | "awaitPrior" | "executing"
     clearSessions,      \* SUBSET SessionIDs
 
-    \* In-flight shutdown / shutdownAndWait task (L568-596, 657-661)
+    \* In-flight shutdown / shutdownAndWait task
     shutdownPC          \* "idle" | "closing" | "done"
 
 vars == <<
@@ -151,7 +151,7 @@ Init ==
     /\ shutdownPC = "idle"
 
 -----------------------------------------------------------------------------
-(* 1. invalidate(generation:) — ExactCoordinator.swift:535-560 *)
+(* 1. invalidate(generation:) — ExactCoordinator.swift *)
 (* Parks active in its slot, cancels prepareTask, clears prepareRoot,
    chains previous prepare into closeTask. Does NOT bump slotEpoch. *)
 
@@ -177,9 +177,9 @@ Invalidate ==
        >>
 
 -----------------------------------------------------------------------------
-(* 2. prepareSupported(slot:) — ExactCoordinator.swift:728-1110 *)
+(* 2. prepare — ExactCoordinator.swift *)
 
-(* L740-795: Refused when suspended or under maintenance; invalidates prior
+(* Refused when suspended or under maintenance; invalidates prior
    generation and awaits priorClose before querying trustRegistry. *)
 PrepareStart(s) ==
     /\ shutdownPC = "idle"
@@ -209,12 +209,12 @@ PrepareStart(s) ==
         clearPC, clearSessions, shutdownPC
        >>
 
-(* L796-830: Reads trustRegistry, checks epoch/cancel, takes slot candidate
+(* Reads trustRegistry, checks epoch/cancel, takes slot candidate
    into takenSessions, records takenEpoch = slotEpoch, enters Task.detached. *)
 PrepareQueryTrustAndTake ==
     /\ prepPC = "awaitTrust"
     /\ IF epoch /= prepEpoch \/ prepCancelled
-       THEN \* Cancelled/superseded before taking slot (L798-801)
+       THEN \* Cancelled/superseded before taking slot
             /\ prepPC' = "idle"
             /\ UNCHANGED <<
                 nextSid, sessions, checkoutDir,
@@ -252,7 +252,7 @@ PrepareQueryTrustAndTake ==
                     clearPC, clearSessions, shutdownPC
                    >>
 
-(* L832-1057: Detached utility work — warm-switches candidate if trust matches,
+(* Detached utility work — warm-switches candidate if trust matches,
    otherwise closes candidate and cold-starts a new session (creating checkout
    dir if prepSlot = "checkout"). Note: detached work is non-cancellable. *)
 PrepareDetachedWork ==
@@ -297,7 +297,7 @@ PrepareDetachedWork ==
                           clearPC, clearSessions, shutdownPC
                          >>
 
-(* L1058-1108: Back on @MainActor.
+(* Back on @MainActor.
    Checks slotEpoch == prepSlotEpoch; if equal, stores session into slots[prepSlot]
    even when superseded (parks it!). If slotEpoch changed, closes session. *)
 PrepareCommit ==
@@ -306,7 +306,7 @@ PrepareCommit ==
     /\ closeWaitsPrepare' = FALSE
     /\ prepPC' = "idle"
     /\ IF slotEpoch /= prepSlotEpoch
-       THEN \* Every slot closed meanwhile (L1059-1064): close prepared session
+       THEN \* Every slot closed meanwhile: close prepared session
             /\ sessions' = MarkClosing({prepSid})
             /\ closeQueue' = closeQueue \cup {prepSid}
             /\ UNCHANGED <<slots, active, prepareRootSet>>
@@ -314,7 +314,7 @@ PrepareCommit ==
             /\ IF epoch = prepEpoch /\ ~prepCancelled
                THEN /\ active' = prepSid
                     /\ prepareRootSet' = FALSE
-               ELSE \* Superseded: session waits in its slot (L1070-1074)
+               ELSE \* Superseded: session waits in its slot
                     UNCHANGED <<active, prepareRootSet>>
             /\ UNCHANGED <<sessions, closeQueue>>
     /\ UNCHANGED <<
@@ -328,7 +328,7 @@ PrepareCommit ==
        >>
 
 -----------------------------------------------------------------------------
-(* 3. releaseStandby — ExactCoordinator.swift:632-648 *)
+(* 3. releaseStandby — ExactCoordinator.swift *)
 (* Evicts a parked (non-active) slot and closes it in an UNTRACKED detached task
    unless FixStandbyCloseChain is enabled. *)
 
@@ -351,7 +351,7 @@ ReleaseStandby(s) ==
               >>
 
 -----------------------------------------------------------------------------
-(* 4. revokeTrust / stopWorkspaces — ExactCoordinator.swift:1200-1242 *)
+(* 4. revokeTrust / stopWorkspaces — ExactCoordinator.swift *)
 
 (* Suspend new prepares and write the registry before stopping anything.
    TrustRevocation.tla covers why the write goes first. *)
@@ -372,7 +372,7 @@ RevokeBegin ==
         clearPC, clearSessions, shutdownPC
        >>
 
-(* L1228-1242: stopWorkspaces.
+(* stopWorkspaces.
    In CURRENT code: only checks `slots.values` and `prepareRoot`!
    If `invalidate()` cleared `prepareRoot` while a detached prepare held a
    session outside `slots`, `stopWorkspaces` returns early without bumping
@@ -440,7 +440,7 @@ RevokeFinish ==
        >>
 
 -----------------------------------------------------------------------------
-(* 5. restartSession — ExactCoordinator.swift:1611-1632 *)
+(* 5. restartSession — ExactCoordinator.swift *)
 (* Triggered when an in-flight definition/relations query hits a helper crash.
    In CURRENT code: NOT tracked in prepareTask or closeTask! *)
 
@@ -510,7 +510,7 @@ RestartCommit ==
        >>
 
 -----------------------------------------------------------------------------
-(* 6. clearCheckouts — ExactCoordinator.swift:1292-1313 *)
+(* 6. clearCheckouts — ExactCoordinator.swift *)
 (* In CURRENT code: awaits prior close/prepare, then runs detached close +
    checkoutStore.release/removeAll WITHOUT updating closeTask or maintenance! *)
 
@@ -581,7 +581,7 @@ ClearExecute ==
        >>
 
 -----------------------------------------------------------------------------
-(* 7. shutdown / shutdownAndWait — ExactCoordinator.swift:568-596, 657-661 *)
+(* 7. shutdown / shutdownAndWait — ExactCoordinator.swift *)
 
 ShutdownBegin ==
     /\ shutdownPC = "idle"

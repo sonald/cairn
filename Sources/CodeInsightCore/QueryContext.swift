@@ -102,7 +102,7 @@ public struct AnalysisProfileID: Hashable, Sendable {
         // Changing it changes profile identity for every supported language.
         let fields = [
             "codeinsight.analysis-profile.v1",
-            language.profileIdentityName,
+            language.displayName.lowercased(),
             projectUnitName,
             configFingerprint.lowercased(),
             environmentFingerprint.lowercased(),
@@ -199,19 +199,6 @@ public struct AnalysisProfile: Sendable {
             edition: nil,
             trustMode: .safe
         )
-    }
-}
-
-private extension LanguageID {
-    var profileIdentityName: String {
-        switch self {
-        case .rust: "rust"
-        case .python: "python"
-        case .typescript: "typescript"
-        case .javascript: "javascript"
-        case .go: "go"
-        case .swift: "swift"
-        }
     }
 }
 

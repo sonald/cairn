@@ -365,7 +365,7 @@ func readonlyProjectionStalePreparedTargetCannotOverwriteNewDocumentOrAnalysis()
         #expect(reader.projectionFallbackCount == fallbacks)
         #expect(reader.displayedBytes == replacementBytes)
         #expect(reader.view.string == String(decoding: replacementBytes, as: UTF8.self))
-        #expect(reader.logicalFoldIDsForTesting.isEmpty)
+        #expect(reader.logicalFoldIDs.isEmpty)
         #expect(reader.byteOffset(forCharacterIndex: 0) == 0)
     }
 
@@ -382,7 +382,7 @@ func readonlyProjectionStalePreparedTargetCannotOverwriteNewDocumentOrAnalysis()
     #expect(reader.projectionCommitRejectionReason == "stale-target")
     #expect(reader.projectionFallbackCount == 0)
     #expect(reader.view.string == String(decoding: original.bytes, as: UTF8.self))
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor @Test

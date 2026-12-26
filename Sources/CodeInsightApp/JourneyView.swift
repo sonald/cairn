@@ -167,11 +167,10 @@ struct JourneyView: View {
     }
 
     @ViewBuilder private var status: some View {
-        switch blocker {
-        case .needsKey, .needsSettings:
+        if blocker?.isInSettings == true {
             Button(localized("ai.openSettings")) { panel?.onShowSettings?() }
-        case .helperMissing: Text(localized("ai.helper.missing"))
-        default: EmptyView()
+        } else if blocker == .helperMissing {
+            Text(localized("ai.helper.missing"))
         }
         switch model.state {
         case .failed(let message): retry(localized("ai.status.failed") + " " + reason(message))
@@ -189,13 +188,7 @@ struct JourneyView: View {
         case "noDraft": localized("journey.noDraft")
         case "stale": localized("journey.stale")
         case "roundLimit": localized("journey.limit")
-        case "contextLimit": localized("ai.error.contextLimit")
-        case "helperMissing": localized("ai.helper.missing")
-        case "chatgptSignIn", "chatgptPlanNotShared": AISettingsView.describe(message)
-        case let value where value.contains("subscription_sharing_usage_limit_exceeded"): localized("ai.error.chatgptUsageLimit")
-        case AIHelper.exitedMessage: localized("ai.error.helperExited")
-        case AIHelper.streamEndedMessage: localized("ai.error.streamEnded")
-        default: message
+        default: AISettingsView.describe(message)
         }
     }
 

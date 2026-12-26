@@ -8,89 +8,93 @@ public struct ThemePalette: Equatable, Sendable {
 
     public let variant: Variant
 
-    let background: UInt32
-    let foreground: UInt32
-    let lineNumber: UInt32
-    let currentLine: UInt32
-    let occurrence: UInt32
+    public let background: UInt32
+    public let foreground: UInt32
+    public let lineNumber: UInt32
+    public let currentLine: UInt32
+    public let occurrence: UInt32
 
-    // Syntax. `comment` also colors comment figures; `macro` also colors attributes.
-    let keyword: UInt32
-    let comment: UInt32
-    let string: UInt32
-    let number: UInt32
-    let functionName: UInt32
-    let declarationTitle: UInt32
-    let functionCall: UInt32
-    let declarationEmphasis: UInt32
-    let typeName: UInt32
-    let property: UInt32
-    let parameter: UInt32
-    let macro: UInt32
-    let enumMember: UInt32
-    let localBinding: UInt32
+    // Syntax. Other kinds share these; see `syntax`.
+    public let keyword: UInt32
+    public let comment: UInt32
+    public let string: UInt32
+    public let number: UInt32
+    public let functionName: UInt32
+    public let functionCall: UInt32
+    public let typeName: UInt32
+    public let property: UInt32
+    public let parameter: UInt32
+    public let macro: UInt32
 
-    let diffAdded: UInt32
-    let diffRemoved: UInt32
-    let diffChanged: UInt32
+    public let diffAdded: UInt32
+    public let diffRemoved: UInt32
+    public let diffChanged: UInt32
 
     /// Six highlighted-name slot fills and their overview-ruler marks.
-    let highlights: [UInt32]
-    let overviewHighlights: [UInt32]
-    let overviewOccurrence: UInt32
+    public let highlights: [UInt32]
+    public let overviewHighlights: [UInt32]
+    public let overviewOccurrence: UInt32
     /// Four project-search condition colors.
-    let queryConditions: [UInt32]
+    public let queryConditions: [UInt32]
 
-    let chrome: UInt32
-    let chromeHeader: UInt32
-    let chromeDivider: UInt32
-    let chromeSelection: UInt32
-    let accent: UInt32
-    let chromeSecondary: UInt32
-    let chromeTertiary: UInt32
-    let chipBackground: UInt32
-    let chipForeground: UInt32
+    public let chrome: UInt32
+    public let chromeHeader: UInt32
+    public let chromeDivider: UInt32
+    public let chromeSelection: UInt32
+    public let accent: UInt32
+    public let chromeSecondary: UInt32
+    public let chromeTertiary: UInt32
+    public let chipForeground: UInt32
 
-    let verified: UInt32
-    let inferred: UInt32
-    let unresolved: UInt32
-    let unresolvedBorder: UInt32
-    let warning: UInt32
-    let warningBorder: UInt32
-    let amberMark: UInt32
-    let amberSoft: UInt32
-    let hist: UInt32
-    let histSoft: UInt32
-    let histReader: UInt32
-    let mossSoft: UInt32
-    let slateSoft: UInt32
-    let rustSoft: UInt32
+    public let verified: UInt32
+    public let inferred: UInt32
+    public let unresolved: UInt32
+    public let warning: UInt32
+    public let warningBorder: UInt32
+    public let amberMark: UInt32
+    public let amberSoft: UInt32
+    public let hist: UInt32
+    public let histSoft: UInt32
+    public let histReader: UInt32
+    public let mossSoft: UInt32
+    public let slateSoft: UInt32
+    public let rustSoft: UInt32
 
-    let warningFillAlpha: Double
-    let primarySelectionFillAlpha: Double
-    let verifiedFillAlpha: Double
-    let inferredFillAlpha: Double
+    public let warningFillAlpha: Double
+    public let primarySelectionFillAlpha: Double
 
-    func syntax(_ kind: HighlightKind) -> UInt32 {
+    public func syntax(_ kind: HighlightKind) -> UInt32 {
         switch kind {
         case .keyword: keyword
         case .comment, .commentFigure: comment
         case .string: string
         case .number: number
         case .functionName: functionName
-        case .declarationTitle: declarationTitle
         case .functionCall: functionCall
-        case .declarationEmphasis: declarationEmphasis
-        case .typeName: typeName
+        case .typeName, .declarationTitle, .enumMember: typeName
         case .property: property
         case .parameter: parameter
         case .macro, .attribute: macro
-        case .enumMember: enumMember
-        case .localBinding: localBinding
+        case .declarationEmphasis, .localBinding: foreground
         }
     }
 
-    func diff(_ kind: DiffCore.MarkerKind) -> UInt32 {
+    /// Background of highlighted-name slot `slot` (1...6). The amber family
+    /// stays reserved for the click occurrence highlight.
+    public func highlight(slot: UInt8) -> UInt32 { highlights[Self.index(ofSlot: slot)] }
+
+    /// Overview-ruler mark of highlight slot `slot`: the fill's hue at a
+    /// strength that stays visible as a 3pt mark.
+    public func overviewHighlight(slot: UInt8) -> UInt32 { overviewHighlights[Self.index(ofSlot: slot)] }
+
+    private static func index(ofSlot slot: UInt8) -> Int {
+        Int((max(slot, 1) - 1) % ReaderTheme.highlightSlotCount)
+    }
+
+    /// Zero-based inclusion condition color for result markers and underlines.
+    public func queryCondition(_ index: Int) -> UInt32 { queryConditions[max(0, index) % 4] }
+
+    public func diff(_ kind: DiffCore.MarkerKind) -> UInt32 {
         switch kind {
         case .added: diffAdded
         case .removed: diffRemoved
@@ -112,15 +116,11 @@ extension ThemePalette {
         string: 0x4D7030,
         number: 0x8A5610,
         functionName: 0x111715,
-        declarationTitle: 0x2D5D77,
         functionCall: 0x24443B,
-        declarationEmphasis: 0x1B211F,
         typeName: 0x2D5D77,
         property: 0x38403C,
         parameter: 0x4B544F,
         macro: 0x6A5594,
-        enumMember: 0x2D5D77,
-        localBinding: 0x1B211F,
         diffAdded: 0x4E8A4A,
         diffRemoved: 0xB0513A,
         diffChanged: 0xC98A2E,
@@ -135,12 +135,10 @@ extension ThemePalette {
         accent: 0x2B5849,
         chromeSecondary: 0x5C645F,
         chromeTertiary: 0x6E756F,
-        chipBackground: 0xE7E3DA,
         chipForeground: 0x5C645F,
         verified: 0x2B5849,
         inferred: 0x3A5873,
         unresolved: 0x9B3D27,
-        unresolvedBorder: 0x9B3D27,
         warning: 0x8A5610,
         warningBorder: 0xC98A2E,
         amberMark: 0xC98A2E,
@@ -152,9 +150,7 @@ extension ThemePalette {
         slateSoft: 0xDFE6ED,
         rustSoft: 0xF4DFD7,
         warningFillAlpha: 0.10,
-        primarySelectionFillAlpha: 0.13,
-        verifiedFillAlpha: 0.12,
-        inferredFillAlpha: 0.12
+        primarySelectionFillAlpha: 0.13
     )
 
     static let dark = ThemePalette(
@@ -169,15 +165,11 @@ extension ThemePalette {
         string: 0xAACB8C,
         number: 0xE6AE5A,
         functionName: 0xF4F2EA,
-        declarationTitle: 0x93C4DE,
         functionCall: 0xCFE3D8,
-        declarationEmphasis: 0xE7E5DD,
         typeName: 0x93C4DE,
         property: 0xC7C9C1,
         parameter: 0xB9BDB5,
         macro: 0xBCA9E8,
-        enumMember: 0x93C4DE,
-        localBinding: 0xE7E5DD,
         diffAdded: 0x79B873,
         diffRemoved: 0xE0826A,
         diffChanged: 0xE6AE5A,
@@ -192,12 +184,10 @@ extension ThemePalette {
         accent: 0x8CC6A9,
         chromeSecondary: 0x9BA29B,
         chromeTertiary: 0x858C85,
-        chipBackground: 0x1D221F,
         chipForeground: 0x9BA29B,
         verified: 0x8CC6A9,
         inferred: 0xA3BDD6,
         unresolved: 0xE8927A,
-        unresolvedBorder: 0xE8927A,
         warning: 0xE6AE5A,
         warningBorder: 0x7A5A2C,
         amberMark: 0xE6AE5A,
@@ -209,9 +199,7 @@ extension ThemePalette {
         slateSoft: 0x21303D,
         rustSoft: 0x3E241E,
         warningFillAlpha: 0.15,
-        primarySelectionFillAlpha: 0.20,
-        verifiedFillAlpha: 0.16,
-        inferredFillAlpha: 0.18
+        primarySelectionFillAlpha: 0.20
     )
 
     static let siClassic = ThemePalette(
@@ -226,15 +214,11 @@ extension ThemePalette {
         string: 0x8B1A1A,
         number: 0xA0522D,
         functionName: 0x000000,
-        declarationTitle: 0x006A6A,
         functionCall: 0x1A1A1A,
-        declarationEmphasis: 0x111111,
         typeName: 0x006A6A,
         property: 0x2E2E2E,
         parameter: 0x3A3A3A,
         macro: 0x7A1F7A,
-        enumMember: 0x006A6A,
-        localBinding: 0x111111,
         diffAdded: 0x2E7D32,
         diffRemoved: 0xA01E1E,
         diffChanged: 0xC9A227,
@@ -249,12 +233,10 @@ extension ThemePalette {
         accent: 0x1D3A8F,
         chromeSecondary: 0x555555,
         chromeTertiary: 0x6B6B6B,
-        chipBackground: 0xE0E0DA,
         chipForeground: 0x555555,
         verified: 0x1D3A8F,
         inferred: 0x4A4A7A,
         unresolved: 0xA01E1E,
-        unresolvedBorder: 0xA01E1E,
         warning: 0x8A6100,
         warningBorder: 0xC9A227,
         amberMark: 0xC9A227,
@@ -266,8 +248,6 @@ extension ThemePalette {
         slateSoft: 0xE6E6F0,
         rustSoft: 0xF7DEDE,
         warningFillAlpha: 0.12,
-        primarySelectionFillAlpha: 0.12,
-        verifiedFillAlpha: 0.15,
-        inferredFillAlpha: 0.13
+        primarySelectionFillAlpha: 0.12
     )
 }

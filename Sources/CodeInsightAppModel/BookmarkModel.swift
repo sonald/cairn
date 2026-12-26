@@ -194,7 +194,7 @@ package enum BookmarkEligibility: Equatable, Sendable {
     case eligible
     case unavailable(Reason)
 
-    package enum Reason: Equatable, Sendable {
+    package enum Reason: Error, Equatable, Sendable {
         case empty
         case readingSet
         case dependency
@@ -384,23 +384,7 @@ package final class BookmarkModel {
     }
 
     private func markdownEscape(_ text: String) -> String {
-        text.replacingOccurrences(of: "\\", with: "\\\\")
-            .replacingOccurrences(of: "`", with: "\\`")
-            .replacingOccurrences(of: "*", with: "\\*")
-            .replacingOccurrences(of: "_", with: "\\_")
-            .replacingOccurrences(of: "[", with: "\\[")
-            .replacingOccurrences(of: "]", with: "\\]")
-            .replacingOccurrences(of: "#", with: "\\#")
-            .replacingOccurrences(of: ">", with: "\\>")
-            .replacingOccurrences(of: "|", with: "\\|")
-            .replacingOccurrences(of: "{", with: "\\{")
-            .replacingOccurrences(of: "}", with: "\\}")
-            .replacingOccurrences(of: "(", with: "\\(")
-            .replacingOccurrences(of: ")", with: "\\)")
-            .replacingOccurrences(of: "+", with: "\\+")
-            .replacingOccurrences(of: "-", with: "\\-")
-            .replacingOccurrences(of: ".", with: "\\.")
-            .replacingOccurrences(of: "!", with: "\\!")
+        text.map { ##"\`*_[]#>|{}()+-.!"##.contains($0) ? "\\\($0)" : String($0) }.joined()
     }
 
     package func attemptMessage(for id: UUID) -> String? {
@@ -540,7 +524,7 @@ package final class BookmarkModel {
         workspaceGeneration: UInt64,
         evaluate: @escaping @Sendable () async -> BookmarkStatus
     ) {
-        beginAttemptMessage(for: record, workspaceGeneration: workspaceGeneration) {
+        beginStrictJump(for: record, workspaceGeneration: workspaceGeneration) { _ in
             (await evaluate()).attemptMessage
         }
     }
@@ -550,44 +534,7 @@ package final class BookmarkModel {
         workspaceGeneration: UInt64,
         message: String
     ) {
-        beginAttemptMessage(for: record, workspaceGeneration: workspaceGeneration) {
-            message
-        }
-    }
-
-    private func beginAttemptMessage(
-        for record: BookmarkRecord,
-        workspaceGeneration: UInt64,
-        evaluate: @escaping @Sendable () async -> String?
-    ) {
-        bookmarkJumpTask?.cancel()
-        bookmarkAttemptGeneration &+= 1
-        let attemptGeneration = bookmarkAttemptGeneration
-        activeAttempt = (record.id, attemptGeneration, workspaceGeneration)
-        lastAttemptMessage = nil
-        bookmarkJumpTask = Task { [weak self] in
-            let message = await evaluate()
-            guard !Task.isCancelled,
-                  let self,
-                  self.workspaceGeneration == workspaceGeneration,
-                  self.bookmarkAttemptGeneration == attemptGeneration,
-                  self.activeAttempt?.id == record.id,
-                  self.activeAttempt?.generation == attemptGeneration
-            else { return }
-            guard let message else {
-                self.bookmarkJumpTask = nil
-                self.activeAttempt = nil
-                return
-            }
-            self.lastAttemptMessage = AttemptMessage(
-                id: record.id,
-                workspaceGeneration: workspaceGeneration,
-                attemptGeneration: attemptGeneration,
-                message: message
-            )
-            self.bookmarkJumpTask = nil
-            self.activeAttempt = nil
-        }
+        beginStrictJump(for: record, workspaceGeneration: workspaceGeneration) { _ in message }
     }
 
     package func clearAttempt(for id: UUID? = nil) {

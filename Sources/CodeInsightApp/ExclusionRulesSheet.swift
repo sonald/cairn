@@ -31,18 +31,14 @@ final class ExclusionRulesSheet: NSWindowController {
     }
 
     private func configure(lines: [String]) {
-        let title = NSTextField(labelWithString: localized("rules.title"))
-        title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let explanation = NSTextField(wrappingLabelWithString: localized("rules.explain"))
-        explanation.font = .systemFont(ofSize: 12)
-        explanation.textColor = .secondaryLabelColor
-        let defaults = NSTextField(wrappingLabelWithString: localizedFormat(
+        let title = NSTextField.label(localized("rules.title"), size: 15, weight: .semibold)
+        let explanation = NSTextField.label(localized("rules.explain"), size: 12, color: .secondaryLabelColor, wraps: true)
+        let defaults = NSTextField.label(localizedFormat(
             "rules.defaults",
             Self.list(ProjectPathRules.alwaysSkippedDirectories + ProjectPathRules.defaultSkippedDirectories),
             Self.list(ProjectPathRules.outputDirectories)
-        ))
+        ), color: .secondaryLabelColor, wraps: true)
         defaults.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        defaults.textColor = .secondaryLabelColor
 
         editor.string = lines.joined(separator: "\n")
         editor.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
@@ -58,35 +54,18 @@ final class ExclusionRulesSheet: NSWindowController {
         scroll.documentView = editor
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
-        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
 
         let cancel = NSButton(title: localized("rules.cancel"), target: self, action: #selector(cancel(_:)))
         cancel.applyKeyChord(KeyChord(modifiers: [], key: .special(.escape)))
         let save = NSButton(title: localized("rules.save"), target: self, action: #selector(save(_:)))
         save.applyKeyChord(KeyChord(modifiers: [], key: .special(.return)))
-        let buttons = NSStackView(views: [NSView(), cancel, save])
-        buttons.orientation = .horizontal
-        buttons.spacing = 8
-
-        let stack = NSStackView(views: [title, explanation, defaults, scroll, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
-        stack.translatesAutoresizingMaskIntoConstraints = false
+        let buttons = NSStackView(.horizontal, [NSView(), cancel, save], spacing: 8)
+        let stack = NSStackView(.vertical, [title, explanation, defaults, scroll, buttons], spacing: 10, alignment: .leading,
+                                insets: NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16))
+        stack.stretch([explanation, defaults, scroll, buttons], inset: 32)
         let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 140),
-            buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            explanation.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-            defaults.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32),
-        ])
+        content.fill(with: stack)
         window?.contentView = content
         window?.initialFirstResponder = editor
     }

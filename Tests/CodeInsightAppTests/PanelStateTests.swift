@@ -93,7 +93,7 @@ func bookmarkPanelShowsASheetWhenAnExportCannotBeWritten() throws {
     let window = try #require(panel.window)
 
     let unwritable = directory.appendingPathComponent("missing/raw-copy.json")
-    #expect(!panel.exportRawCopy(to: unwritable))
+    #expect(!panel.export(model.bookmarkModel.rescueBytes, to: unwritable))
     let sheet = try #require(window.attachedSheet)
     #expect(sheet.contentView?.subviews.isEmpty == false)
     window.endSheet(sheet)

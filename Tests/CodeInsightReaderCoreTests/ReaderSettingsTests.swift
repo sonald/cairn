@@ -11,32 +11,32 @@ func readerThemePaletteMeetsRequiredContrastRatios() {
             var settings = ReaderSettings(theme: entry.theme)
             settings.quietSyntax = quiet
             let theme = ReaderTheme(settings: settings)
-            let selection = "\(entry.theme.id) quiet=\(quiet)"
+            let selection = "\(entry.theme.rawValue) quiet=\(quiet)"
             for isDark in [false, true] {
                 let checks: [(String, UInt32, UInt32, Double)] = [
-                    ("foreground/background", theme.foregroundRGB(isDark: isDark), theme.backgroundRGB(isDark: isDark), 4.5),
-                    ("chromeSecondary/chrome", theme.chromeSecondaryRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 4.5),
-                    ("verified/chrome", theme.verifiedRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 4.5),
-                    ("verified/mossSoft", theme.verifiedRGB(isDark: isDark), theme.mossSoftRGB(isDark: isDark), 4.5),
-                    ("inferred/chrome", theme.inferredRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 4.5),
-                    ("inferred/slateSoft", theme.inferredRGB(isDark: isDark), theme.slateSoftRGB(isDark: isDark), 4.5),
-                    ("unresolved/chrome", theme.unresolvedRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 4.5),
-                    ("unresolved/rustSoft", theme.unresolvedRGB(isDark: isDark), theme.rustSoftRGB(isDark: isDark), 4.5),
-                    ("warning/chrome", theme.warningRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 4.5),
-                    ("warning/amberSoft", theme.warningRGB(isDark: isDark), theme.amberSoftRGB(isDark: isDark), 4.5),
-                    ("hist/histSoft", theme.histRGB(isDark: isDark), theme.histSoftRGB(isDark: isDark), 4.5),
-                    ("lineNumber/background", theme.lineNumberRGB(isDark: isDark), theme.backgroundRGB(isDark: isDark), 3.0),
-                    ("chromeTertiary/chrome", theme.chromeTertiaryRGB(isDark: isDark), theme.chromeRGB(isDark: isDark), 3.0),
+                    ("foreground/background", theme.palette(isDark: isDark).foreground, theme.palette(isDark: isDark).background, 4.5),
+                    ("chromeSecondary/chrome", theme.palette(isDark: isDark).chromeSecondary, theme.palette(isDark: isDark).chrome, 4.5),
+                    ("verified/chrome", theme.palette(isDark: isDark).verified, theme.palette(isDark: isDark).chrome, 4.5),
+                    ("verified/mossSoft", theme.palette(isDark: isDark).verified, theme.palette(isDark: isDark).mossSoft, 4.5),
+                    ("inferred/chrome", theme.palette(isDark: isDark).inferred, theme.palette(isDark: isDark).chrome, 4.5),
+                    ("inferred/slateSoft", theme.palette(isDark: isDark).inferred, theme.palette(isDark: isDark).slateSoft, 4.5),
+                    ("unresolved/chrome", theme.palette(isDark: isDark).unresolved, theme.palette(isDark: isDark).chrome, 4.5),
+                    ("unresolved/rustSoft", theme.palette(isDark: isDark).unresolved, theme.palette(isDark: isDark).rustSoft, 4.5),
+                    ("warning/chrome", theme.palette(isDark: isDark).warning, theme.palette(isDark: isDark).chrome, 4.5),
+                    ("warning/amberSoft", theme.palette(isDark: isDark).warning, theme.palette(isDark: isDark).amberSoft, 4.5),
+                    ("hist/histSoft", theme.palette(isDark: isDark).hist, theme.palette(isDark: isDark).histSoft, 4.5),
+                    ("lineNumber/background", theme.palette(isDark: isDark).lineNumber, theme.palette(isDark: isDark).background, 3.0),
+                    ("chromeTertiary/chrome", theme.palette(isDark: isDark).chromeTertiary, theme.palette(isDark: isDark).chrome, 3.0),
                 ]
-                let background = theme.backgroundRGB(isDark: isDark)
+                let background = theme.palette(isDark: isDark).background
                 let syntaxKinds: [HighlightKind] = [
                     .comment, .keyword, .string, .number, .functionName, .typeName, .property, .macro,
                 ]
                 let syntaxChecks = syntaxKinds.map {
-                    ("\($0)/background", theme.rgb(for: $0, isDark: isDark), background, 3.0)
+                    ("\($0)/background", theme.palette(isDark: isDark).syntax($0), background, 3.0)
                 }
                 let slotChecks = (UInt8(1)...ReaderTheme.highlightSlotCount).map {
-                    ("highlight\($0)/background", theme.highlightRGB(slot: $0, isDark: isDark), background, 1.15)
+                    ("highlight\($0)/background", theme.palette(isDark: isDark).highlight(slot: $0), background, 1.15)
                 }
                 for (name, foreground, background, minimum) in checks + syntaxChecks + slotChecks {
                     let ratio = contrastRatio(foreground, background)
@@ -52,17 +52,17 @@ func readerThemePaletteMeetsRequiredContrastRatios() {
     // Spot values the base16 mapping prototype produced (2026-10-09):
     // contrast alone would not catch a reversed blend or the wrong toning target.
     func mapped(_ id: String, quiet: Bool = true) -> ReaderTheme {
-        var settings = ReaderSettings(theme: .init(id: id))
+        var settings = ReaderSettings(theme: .init(rawValue: id))
         settings.quietSyntax = quiet
         return ReaderTheme(settings: settings)
     }
-    #expect(mapped("base16:catppuccin-latte").warningRGB(isDark: false) == 0x715E56)
-    #expect(mapped("base16:catppuccin-latte").rgb(for: .functionName, isDark: false) == 0x4C4F69)
-    #expect(mapped("base16:solarized-light").chromeSecondaryRGB(isDark: false) == 0x576C73)
+    #expect(mapped("base16:catppuccin-latte").palette(isDark: false).warning == 0x715E56)
+    #expect(mapped("base16:catppuccin-latte").palette(isDark: false).syntax(.functionName) == 0x4C4F69)
+    #expect(mapped("base16:solarized-light").palette(isDark: false).chromeSecondary == 0x576C73)
     // Nord tones toward base06, not its cyan base07.
-    #expect(mapped("base16:nord").inferredRGB(isDark: true) == 0x9FB8CF)
-    #expect(mapped("base16:dracula").unresolvedRGB(isDark: true) == 0xFF7676)
-    #expect(mapped("base16:nord", quiet: false).rgb(for: .property, isDark: true) == 0xBF616A)
+    #expect(mapped("base16:nord").palette(isDark: true).inferred == 0x9FB8CF)
+    #expect(mapped("base16:dracula").palette(isDark: true).unresolved == 0xFF7676)
+    #expect(mapped("base16:nord", quiet: false).palette(isDark: true).syntax(.property) == 0xBF616A)
 }
 
 private func contrastRatio(_ first: UInt32, _ second: UInt32) -> Double {
@@ -127,9 +127,9 @@ func readerSettingsValidateStoredThemeIdsAndTheAutoPair() throws {
     #expect(fresh.autoDarkTheme == .dark)
 
     var chosen = fresh
-    chosen.theme = .init(id: "base16:nord")
-    chosen.autoLightTheme = .init(id: "base16:catppuccin-latte")
-    chosen.autoDarkTheme = .init(id: "base16:catppuccin-mocha")
+    chosen.theme = .init(rawValue: "base16:nord")
+    chosen.autoLightTheme = .init(rawValue: "base16:catppuccin-latte")
+    chosen.autoDarkTheme = .init(rawValue: "base16:catppuccin-mocha")
     chosen.quietSyntax = false
     chosen.save(to: defaults)
     #expect(ReaderSettings(defaults: defaults) == chosen)
@@ -148,10 +148,10 @@ func readerSettingsValidateStoredThemeIdsAndTheAutoPair() throws {
 
     // Auto resolves through the pair: Latte under light, Mocha under dark.
     var auto = ReaderSettings()
-    auto.autoLightTheme = .init(id: "base16:catppuccin-latte")
-    auto.autoDarkTheme = .init(id: "base16:catppuccin-mocha")
+    auto.autoLightTheme = .init(rawValue: "base16:catppuccin-latte")
+    auto.autoDarkTheme = .init(rawValue: "base16:catppuccin-mocha")
     let theme = ReaderTheme(settings: auto)
     #expect(theme.variant == nil)
-    #expect(theme.backgroundRGB(isDark: false) == 0xEFF1F5)
-    #expect(theme.backgroundRGB(isDark: true) == 0x1E1E2E)
+    #expect(theme.palette(isDark: false).background == 0xEFF1F5)
+    #expect(theme.palette(isDark: true).background == 0x1E1E2E)
 }

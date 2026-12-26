@@ -9,499 +9,208 @@ import Observation
 final class RelationWindowController: NSViewController,
     NSOutlineViewDataSource, NSOutlineViewDelegate, NSSplitViewDelegate
 {
-    private enum InspectorMode {
-        case live(RelationTreeModel.Node)
-        case frozen(
-            ReadingSetExcerpt.FrozenInspectorDisplay,
-            onOpenFormerCandidate: (() -> Void)?
-        )
-    }
-    var onOpen: ((RelationTreeModel.Node) -> Void)?
-    var onTreeChange: (() -> Void)?
-    var onOpenReadingSet: ((String, [ReadingSetExcerpt], [String]) -> Void)?
-
-    private let model: RelationTreeModel
-    private let directionControl = NSSegmentedControl(
-        labels: [localized("relation.callers"), localized("relation.calls"), localized("relation.implements"), localized("relation.references")],
-        trackingMode: .selectOne,
-        target: nil,
-        action: nil
-    )
-    private let outlineView = RelationOutlineView()
-    private let scrollView = NSScrollView()
-    private let container = NSView()
-    private let headerSurface = NSView()
-    private let contentSplit = NSSplitView()
-    private let listPane = NSView()
-    private let inspectorView = ResolutionInspectorView()
-    private let inspectButton = NSButton()
-    private let readingSetButton = NSButton()
-    private let pathButton = NSButton()
-    private weak var pinnedNode: RelationTreeModel.Node?
-    private let placeholderLabel = NSTextField(
-        labelWithString:
-            localized("relation.hint")
-    )
-    private var currentTarget: ReferenceTarget?
-    private var currentDocument: ReaderDocument?
-    private var layoutPassCount = 0
-    private var selfTestOpenSelectionCount = 0
-    private var wholeTreeReloadCount = 0
-    private var nodeReloadCount = 0
-    private var theme = ReaderTheme(settings: ReaderSettings())
-    private var inspectorMode: InspectorMode?
-    private var frozenInspectorGeneration: UInt64?
-    private var inspectorSplitFraction: CGFloat = 0.5
-    private var adjustingInspectorSplit = false
-    private let verificationReadiness: () -> ExactCoordinator.Readiness
-    private let capturedSource: (
-        String
-    ) -> (
+    typealias Node = RelationTreeModel.Node
+    typealias Source = (
         contentID: ContentID,
         bytes: [UInt8],
         sourceKind: ReadingSetExcerpt.SourceKind,
         revision: String?
-    )?
+    )
+
+    private enum InspectorMode {
+        case live(Node)
+        /// Goes away with the tree of its `generation`.
+        case frozen(
+            ReadingSetExcerpt.FrozenInspectorDisplay, generation: UInt64,
+            onOpenFormerCandidate: (() -> Void)?
+        )
+    }
+
+    private static let directions: [(direction: RelationTreeModel.Direction, title: String, empty: String)] = [
+        (.callers, localized("relation.callers"), localized("relation.empty.callers")),
+        (.calls, localized("relation.calls"), localized("relation.empty.calls")),
+        (.implementations, localized("relation.implements"), localized("relation.empty.implementations")),
+        (.references, localized("relation.references"), localized("relation.empty.references")),
+    ]
+
+    var onOpen: ((Node) -> Void)?
+    var onTreeChange: (() -> Void)?
+    var onOpenReadingSet: ((String, [ReadingSetExcerpt], [String]) -> Void)?
+
+    private let model: RelationTreeModel
+    let directionControl = NSSegmentedControl(
+        labels: RelationWindowController.directions.map { $0.title }, trackingMode: .selectOne, target: nil, action: nil)
+    let outlineView = RelationOutlineView()
+    let scrollView = NSScrollView()
+    private let headerSurface = NSView()
+    private let contentSplit = NSSplitView()
+    let listPane = NSView()
+    let inspectorView = ResolutionInspectorView()
+    let inspectButton = NSButton()
+    let readingSetButton = NSButton()
+    private let pathButton = NSButton()
+    private weak var pinnedNode: Node?
+    let placeholderLabel = NSTextField.label(size: 12, color: .secondaryLabelColor, truncating: .byWordWrapping)
+    private var currentTarget: ReferenceTarget?
+    private var currentDocument: ReaderDocument?
+    private var theme = ReaderTheme(settings: ReaderSettings())
+    private var inspectorMode: InspectorMode?
+    private var inspectorReplacesList = false
+    private var inspectorSplitFraction: CGFloat = 0.5
+    private var adjustingInspectorSplit = false
+    private let verificationReadiness: () -> ExactCoordinator.Readiness
+    private let capturedSource: (String) -> Source?
     private let languageMode: (String) -> LanguageMode?
 
     func apply(settings: ReaderSettings) {
         theme = ReaderTheme(settings: settings)
         guard isViewLoaded else { return }
-        container.layer?.backgroundColor = theme.chromeColor.cgColor
-        headerSurface.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        listPane.layer?.backgroundColor = theme.chromeColor.cgColor
-        contentSplit.layer?.backgroundColor = theme.chromeDividerColor.cgColor
-        directionControl.selectedSegmentBezelColor = theme.accentColor
-        outlineView.backgroundColor = theme.chromeColor
+        applyColors()
         inspectorView.apply(theme: theme)
         for row in 0..<outlineView.numberOfRows {
             (outlineView.rowView(atRow: row, makeIfNecessary: false)
-                as? ThemeSelectionRowView)?.selectionColor = theme.chromeSelectionColor
-            guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node,
-                  let cell = outlineView.view(atColumn: 0, row: row, makeIfNecessary: false)
-                    as? RelationCellView
-            else { continue }
-            cell.display(node, theme: theme)
+                as? ThemedRowView)?.selectionColor = theme.chromeSelectionColor
+            guard let node = node(at: row) else { continue }
+            (outlineView.view(atColumn: 0, row: row, makeIfNecessary: false) as? RelationCellView)?
+                .display(node, theme: theme)
         }
         view.needsDisplay = true
     }
 
-    var selfTestPlaceholderText: String? {
-        loadViewIfNeeded()
-        return placeholderLabel.stringValue
-    }
-    var selfTestPlaceholderVisible: Bool {
-        loadViewIfNeeded()
-        return placeholderLabel.selfTestIsVisibleInWindow
-    }
-    var selfTestTreeVisible: Bool {
-        loadViewIfNeeded()
-        return scrollView.selfTestIsVisibleInWindow
-    }
-    var selfTestInspectorButtonTitle: String {
-        loadViewIfNeeded()
-        return inspectButton.title
-    }
-    var selfTestReadingSetButtonState: (String, Bool, String) {
-        loadViewIfNeeded()
-        return (
-            readingSetButton.title,
-            readingSetButton.isEnabled,
-            readingSetButton.accessibilityLabel() ?? ""
-        )
-    }
-    func selfTestOpenAsReadingSet() { openAsReadingSet(nil) }
-    var selfTestInspectorIsFrozen: Bool {
-        if case .frozen = inspectorMode { return true }
-        return false
+    private func applyColors() {
+        view.paint(theme.chromeColor)
+        headerSurface.paint(theme.chromeHeaderColor)
+        listPane.paint(theme.chromeColor)
+        contentSplit.paint(theme.chromeDividerColor)
+        directionControl.selectedSegmentBezelColor = theme.accentColor
+        outlineView.backgroundColor = theme.chromeColor
     }
 
-    var selfTestExactGroupTitle: String? {
-        nil
-    }
+    // MARK: Self-test read points
 
-    var selfTestExactGroupRowCount: Int {
-        selfTestVisibleEdgeNodes(inGroup: "Exact").count
-    }
+    private(set) var layoutPassCount = 0
+    private(set) var openSelectionCount = 0
+    private(set) var wholeTreeReloadCount = 0
+    private(set) var nodeReloadCount = 0
+    var isInspectorFrozen: Bool { if case .frozen = inspectorMode { true } else { false } }
+    var isInspectorShown: Bool { !inspectorView.isHidden && !inspectorView.frame.isEmpty }
+    var selfTestVisibleRect: NSRect { scrollView.contentView.documentVisibleRect }
+    var selfTestSelectedEdgeTitle: String? { selectedEdge?.title }
 
-    var selfTestExactGroupFrame: NSRect {
-        selfTestVisibleEdgeFrames(inGroup: "Exact").first ?? .zero
-    }
-
-    var selfTestHeuristicGroupFrame: NSRect {
-        selfTestVisibleEdgeFrames(inGroup: "Strong").first ?? .zero
-    }
-
-    var selfTestReferenceGroupTitle: String? {
-        if let row = selfTestGroupRow(titlePrefix: localized("relation.references")),
-           let node = outlineView.item(atRow: row) as? RelationTreeModel.Node
-        {
-            return node.title
-        }
-        return selfTestPossibleDisclosureItem?.title
+    /// The References group, or the possible matches that stand in for it.
+    var selfTestReferenceGroup: Node? {
+        nodes.first { $0.kind == .group && $0.title.hasPrefix(Self.directions[3].title) } ?? group(.possible)
     }
 
     var selfTestReferenceGroupFrame: NSRect {
-        let group = selfTestGroupFrame(titlePrefix: localized("relation.references"))
-        if group != .zero { return group }
-        let disclosure = selfTestPossibleDisclosureFrame
-        if disclosure != .zero { return disclosure }
-        return selfTestVisibleEdgeFrames(inGroup: localized("relation.references")).first ?? .zero
+        let frame = rowFrame(of: selfTestReferenceGroup)
+        return frame == .zero ? rowFrame(of: selfTestEdges(inGroup: "References").first) : frame
     }
 
-    var selfTestDirectionSegmentFrames: [NSRect] {
-        selfTestSegmentFrames
+    /// Screen frames of the direction segments, as assistive tools see them.
+    var selfTestSegmentFrames: [NSRect] {
+        (directionControl.cell?.accessibilityChildren() ?? []).compactMap {
+            ($0 as AnyObject).accessibilityFrame?()
+        }
     }
 
-    var selfTestRelationsVisibleRect: NSRect {
-        guard isViewLoaded else { return .zero }
-        return scrollView.contentView.documentVisibleRect
+    /// The row at `frame` is on screen over its whole height.
+    func selfTestShows(_ frame: NSRect) -> Bool {
+        let visible = selfTestVisibleRect.intersection(frame)
+        return !scrollView.isHidden && !frame.isEmpty && visible.width > 0
+            && visible.height >= frame.height - 0.5
     }
 
-    var selfTestExactGroupVisibleWithGeometry: Bool {
-        selfTestFrameIsVisible(selfTestExactGroupFrame)
+    func selfTestCell(for node: Node?) -> RelationCellView? {
+        let row = node.map(outlineView.row(forItem:)) ?? -1
+        guard row >= 0 else { return nil }
+        return outlineView.view(atColumn: 0, row: row, makeIfNecessary: true) as? RelationCellView
     }
 
-    var selfTestExactAndHeuristicGroupsDoNotOverlap: Bool {
-        let exact = selfTestExactGroupFrame
-        let heuristic = selfTestHeuristicGroupFrame
-        return exact.width > 0
-            && heuristic.width > 0
-            && exact.intersection(heuristic).isEmpty
+    func selfTestCell(titled title: String) -> RelationCellView? {
+        selfTestCell(for: selfTestEdges().first { $0.title == title })
     }
 
-    var selfTestReferenceGroupVisibleWithGeometry: Bool {
-        selfTestFrameIsVisible(selfTestReferenceGroupFrame)
-    }
-
-    var selfTestReferenceSegmentVisibleWithGeometry: Bool {
-        let frames = selfTestSegmentFrames
-        guard frames.count == 4 else { return false }
-        let frame = frames[3]
-        return directionControl.segmentCount == 4
-            && directionControl.label(forSegment: 3) == localized("relation.references")
-            && directionControl.selfTestIsVisibleInWindow
-            && frame.width > 0
-            && frame.height > 0
-            && selfTestDirectionControlScreenFrame.contains(frame)
-    }
-
-    var selfTestReferenceSegmentDoesNotOverlapOtherDirections: Bool {
-        let frames = selfTestSegmentFrames
-        guard frames.count == 4 else { return false }
-        let reference = frames[3]
-        return reference.width > 0
-            && (0..<3).allSatisfy {
-                let other = frames[$0]
-                return other.width > 0 && reference.intersection(other).isEmpty
+    /// The edges on screen in the group with this title, or of this
+    /// certainty where the tree has no such group; "" is all of them.
+    func selfTestEdges(inGroup title: String = "") -> [Node] {
+        if !title.isEmpty, let group = nodes.first(where: { $0.kind == .group && $0.title.hasPrefix(title) }) {
+            return (group.children ?? []).filter { $0.kind == .edge && outlineView.row(forItem: $0) >= 0 }
+        }
+        func members(of group: Node?) -> Set<ObjectIdentifier> {
+            Set((group?.children ?? []).map(ObjectIdentifier.init))
+        }
+        let direct = members(of: model.root), possible = members(of: group(.possible))
+        return nodes.filter { node in
+            guard node.kind == .edge else { return false }
+            return switch title {
+            case "Exact": node.certainty == .exact
+            case "Strong":
+                node.certainty != .exact && node.certainty != .unresolved && direct.contains(ObjectIdentifier(node))
+            case "References", Self.directions[3].title: model.direction == .references
+            case "Possible", "Probable": possible.contains(ObjectIdentifier(node))
+            default: true
             }
-    }
-
-    var selfTestExternalGroupTitle: String? {
-        selfTestVisibleEdgeNodes(inGroup: "").first {
-            $0.certainty == .unresolved
-        }?.subtitle
-    }
-
-    func selfTestVisibleEdgeTitles(inGroup titlePrefix: String) -> [String] {
-        selfTestVisibleEdgeNodes(inGroup: titlePrefix).map(\.title)
-    }
-
-    func selfTestVisibleEdgeSubtitle(
-        titled title: String,
-        inGroup titlePrefix: String
-    ) -> String? {
-        selfTestVisibleEdgeNodes(inGroup: titlePrefix).first {
-            $0.title == title
-        }?.subtitle
-    }
-
-    func selfTestAccessibility(
-        titled title: String,
-        inGroup titlePrefix: String
-    ) -> (
-        label: String,
-        value: String,
-        role: String,
-        valueSettable: Bool
-    )? {
-        guard let cell = selfTestCell(titled: title, inGroup: titlePrefix)
-        else { return nil }
-        return (
-            cell.accessibilityLabel() ?? "",
-            cell.accessibilityValue() as? String ?? "",
-            cell.accessibilityRole()?.rawValue ?? "",
-            cell.isAccessibilitySelectorAllowed(
-                NSSelectorFromString("setAccessibilityValue:")
-            )
-        )
-    }
-
-    func selfTestVisibleEdgeFrames(inGroup titlePrefix: String) -> [NSRect] {
-        selfTestVisibleEdgeNodes(inGroup: titlePrefix).compactMap {
-            let row = outlineView.row(forItem: $0)
-            return row >= 0 ? outlineView.rect(ofRow: row) : nil
         }
     }
 
-    var selfTestExactAndReferenceGroupsDoNotOverlap: Bool {
-        let exact = selfTestExactGroupFrame
-        let references = selfTestReferenceGroupFrame
-        return exact.width > 0
-            && references.width > 0
-            && exact.intersection(references).isEmpty
+    func selfTestVisibleEdgeTitles(inGroup title: String) -> [String] {
+        selfTestEdges(inGroup: title).map(\.title)
     }
 
-    var selfTestResultsAndDirectionControlDoNotOverlap: Bool {
-        guard isViewLoaded else { return false }
-        return scrollView.frame.width > 0
-            && directionControl.frame.width > 0
-            && scrollView.frame.intersection(
-                directionControl.convert(directionControl.bounds, to: view)
-            ).isEmpty
-    }
-
-    var selfTestLayoutPasses: Int { layoutPassCount }
-    var selfTestWholeTreeReloads: Int { wholeTreeReloadCount }
-    var selfTestNodeReloads: Int { nodeReloadCount }
-
-    func selfTestSelectEdge(titled title: String) -> Bool {
-        guard isViewLoaded else { return false }
-        for row in 0..<outlineView.numberOfRows {
-            guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node,
-                  node.kind == .edge,
-                  node.title == title
-            else { continue }
-            outlineView.selectRowIndexes(
-                IndexSet(integer: row),
-                byExtendingSelection: false
-            )
-            selectSelection(outlineView)
-            return true
-        }
-        return false
-    }
-
-    func selfTestExpandEdge(titled title: String) -> Bool {
-        guard isViewLoaded else { return false }
-        for row in 0..<outlineView.numberOfRows {
-            guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node,
-                  node.kind == .edge,
-                  node.title == title,
-                  node.isExpandable
-            else { continue }
-            outlineView.expandItem(node)
-            return true
-        }
-        return false
-    }
-
-    var selfTestPossibleDisclosureTitle: String? {
-        selfTestPossibleDisclosureItem?.title
-    }
-
-    var selfTestPossibleDisclosureDisplayText: [String] {
-        guard let item = selfTestPossibleDisclosureItem else { return [] }
-        let row = outlineView.row(forItem: item)
-        return (outlineView.view(atColumn: 0, row: row, makeIfNecessary: true)
-            as? RelationCellView)?.selfTestTitleAndCount ?? []
-    }
-
-    var selfTestCorrectedDisclosureDisplayText: [String] {
-        guard let item = model.root?.children?.first(where: {
-            $0.kind == .group
-                && $0.candidateGroup == .corrected
-        }) else { return [] }
-        let row = outlineView.row(forItem: item)
-        return (outlineView.view(atColumn: 0, row: row, makeIfNecessary: true)
-            as? RelationCellView)?.selfTestTitleAndCount ?? []
-    }
-
-    var selfTestPossibleDisclosureFrame: NSRect {
-        guard let item = selfTestPossibleDisclosureItem else { return .zero }
-        let row = outlineView.row(forItem: item)
-        return row >= 0 ? outlineView.rect(ofRow: row) : .zero
-    }
-
-    func selfTestExpandPossibleMatches() -> Bool {
-        guard let item = selfTestPossibleDisclosureItem else { return false }
-        outlineView.expandItem(item)
-        return outlineView.isItemExpanded(item)
-    }
-
-    func selfTestScrollPossibleMatchToVisible(at index: Int) -> Bool {
-        guard let item = selfTestPossibleDisclosureItem,
-              let children = item.children,
-              children.indices.contains(index)
-        else { return false }
-        let row = outlineView.row(forItem: children[index])
-        guard row >= 0 else { return false }
-        outlineView.scrollRowToVisible(row)
-        validateVisiblePossibleRows()
-        return outlineView.rect(ofRow: row)
-            .intersects(scrollView.contentView.documentVisibleRect)
+    func selfTestVisibleEdgeFrames(inGroup title: String) -> [NSRect] {
+        selfTestEdges(inGroup: title).map(rowFrame(of:))
     }
 
     func selfTestVisibleText() -> [String] {
-        guard isViewLoaded else { return [] }
-        return (0..<outlineView.numberOfRows).compactMap { row in
-            guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node
-            else { return nil }
-            return [node.title, node.subtitle, node.badge]
-                .compactMap { $0 }
-                .joined(separator: " ")
-        }
+        nodes.map { [$0.title, $0.subtitle, $0.badge].compactMap { $0 }.joined(separator: " ") }
     }
 
-    func selfTestBadgeFrame(titled title: String) -> NSRect {
-        guard let cell = selfTestCell(titled: title, inGroup: "")
-            as? RelationCellView
-        else { return .zero }
-        return cell.selfTestBadgeFrame(in: outlineView)
+    func selfTestSelectEdge(titled title: String) -> Bool {
+        guard let node = selfTestEdges().first(where: { $0.title == title }) else { return false }
+        return selfTestSelect(node)
     }
 
-    func selfTestBadgeLabelFrame(titled title: String) -> NSRect {
-        guard let cell = selfTestCell(titled: title, inGroup: "")
-            as? RelationCellView
-        else { return .zero }
-        return cell.selfTestBadgeLabelFrame(in: outlineView)
-    }
-
-    func selfTestBadgeCornerRadius(titled title: String) -> CGFloat {
-        (selfTestCell(titled: title, inGroup: "") as? RelationCellView)?
-            .selfTestBadgeCornerRadius ?? 0
-    }
-
-    func selfTestDeselect() {
-        guard isViewLoaded else { return }
-        outlineView.selectRowIndexes([], byExtendingSelection: false)
-        selectSelection(outlineView)
-    }
-
-    var selfTestSelectedEdgeTitle: String? {
-        guard isViewLoaded,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node,
-              node.kind == .edge
-        else { return nil }
-        return node.title
-    }
-
-    var selfTestLastAccessibilityNotification: String? {
-        outlineView.lastAccessibilityNotification?.rawValue
-    }
-
-    var selfTestAccessibilityNotificationCount: Int {
-        outlineView.accessibilityNotificationCount
-    }
-
-    var selfTestOpenCount: Int {
-        selfTestOpenSelectionCount
-    }
-
-    var selfTestListPaneHidden: Bool { listPane.isHidden }
-    var selfTestInspectorVisible: Bool {
-        let frame = selfTestInspectorFrame
-        return frame.width > 0 && frame.height > 0
-    }
-
-    var selfTestInspectorFrame: NSRect {
-        inspectorView.isHidden
-            ? .zero : inspectorView.convert(inspectorView.bounds, to: view)
-    }
-
-    var selfTestRelationListFrame: NSRect {
-        listPane.convert(listPane.bounds, to: view)
-    }
-
-    var selfTestInspectorText: [String] {
-        inspectorView.selfTestVisibleText
-    }
-
-    var selfTestInspectorAuditVisible: Bool {
-        inspectorView.selfTestAuditVisible
-    }
-
-    var selfTestInspectorAccessibility: (String, String, String, Bool) {
-        inspectorView.selfTestAccessibility
-    }
-
-    func selfTestClickBadge(titled title: String) -> Bool {
-        guard let cell = selfTestCell(titled: title, inGroup: "")
-            as? RelationCellView
-        else { return false }
-        cell.selfTestInspect()
-        return true
-    }
-
-    func selfTestToggleInspectorAudit() {
-        inspectorView.selfTestToggleAudit()
-    }
-
-    func selfTestSelectCorrectedCandidate(titled title: String) -> Bool {
-        guard let group = model.root?.children?.first(where: {
-            $0.kind == .group
-                && $0.candidateGroup == .corrected
-        }), let node = group.children?.first(where: { $0.title == title })
-        else { return false }
-        outlineView.expandItem(group)
-        let row = outlineView.row(forItem: node)
-        guard row >= 0 else { return false }
-        outlineView.selectRowIndexes(
-            IndexSet(integer: row),
-            byExtendingSelection: false
-        )
+    func selfTestSelect(_ node: Node) -> Bool {
+        guard select(node) else { return false }
         selectSelection(nil)
         return true
     }
 
-    func selfTestOpenFormerCandidate() {
-        inspectorView.selfTestOpenFormerCandidate()
+    func selfTestDeselect() {
+        outlineView.deselectAll(nil)
+        selectSelection(nil)
     }
 
-    func selfTestCloseInspector() { hideInspector() }
+    func selfTestExpandPossibleMatches() -> Bool {
+        guard let group = group(.possible) else { return false }
+        outlineView.expandItem(group)
+        return outlineView.isItemExpanded(group)
+    }
 
-    func selfTestPressKey(_ keyCode: UInt16) -> Bool {
-        let characters = switch keyCode {
+    func selfTestScrollPossibleMatchToVisible(at index: Int) -> Bool {
+        guard let children = group(.possible)?.children, children.indices.contains(index),
+              outlineView.row(forItem: children[index]) >= 0
+        else { return false }
+        outlineView.scrollRowToVisible(outlineView.row(forItem: children[index]))
+        validateVisiblePossibleRows()
+        return rowFrame(of: children[index]).intersects(selfTestVisibleRect)
+    }
+
+    func selfTestClickBadge(titled title: String) -> Bool {
+        selfTestCell(titled: title)?.badge.onClick?() != nil
+    }
+
+    func selfTestPressKey(_ keyCode: UInt16, _ characters: String = "", _ modifiers: NSEvent.ModifierFlags = []) -> Bool {
+        let typed = switch keyCode {
         case 125: String(UnicodeScalar(NSDownArrowFunctionKey)!)
         case 126: String(UnicodeScalar(NSUpArrowFunctionKey)!)
         case 36, 76: "\r"
-        default: ""
+        default: characters
         }
-        guard isViewLoaded,
-              let event = NSEvent.keyEvent(
-                  with: .keyDown,
-                  location: .zero,
-                  modifierFlags: [],
-                  timestamp: 0,
-                  windowNumber: view.window?.windowNumber ?? 0,
-                  context: nil,
-                  characters: characters,
-                  charactersIgnoringModifiers: characters,
-                  isARepeat: false,
-                  keyCode: keyCode
-              )
+        guard let event = NSEvent.selfTestKeyDown(typed, code: keyCode, modifiers: modifiers, in: view.window)
         else { return false }
         view.window?.makeFirstResponder(outlineView)
-        outlineView.keyDown(with: event)
-        return true
-    }
-
-    func selfTestPressInspectorShortcut() -> Bool {
-        guard isViewLoaded,
-              let event = NSEvent.keyEvent(
-                  with: .keyDown,
-                  location: .zero,
-                  modifierFlags: .command,
-                  timestamp: 0,
-                  windowNumber: view.window?.windowNumber ?? 0,
-                  context: nil,
-                  characters: "i",
-                  charactersIgnoringModifiers: "i",
-                  isARepeat: false,
-                  keyCode: 34
-              )
-        else { return false }
         outlineView.keyDown(with: event)
         return true
     }
@@ -511,140 +220,43 @@ final class RelationWindowController: NSViewController,
         directionChanged(directionControl)
     }
 
-    func selfTestOpenSelection() {
-        openSelection(outlineView)
+    // MARK: Nodes and rows
+
+    private var nodes: [Node] { (0..<outlineView.numberOfRows).compactMap(node(at:)) }
+    private var selectedNode: Node? { node(at: outlineView.selectedRow) }
+    private var selectedEdge: Node? { selectedNode.flatMap { $0.kind == .edge ? $0 : nil } }
+
+    private func node(at row: Int) -> Node? { row < 0 ? nil : outlineView.item(atRow: row) as? Node }
+
+    func group(_ kind: Node.CandidateGroup) -> Node? {
+        model.root?.children?.first { $0.kind == .group && $0.candidateGroup == kind }
     }
 
-    private var selfTestPossibleDisclosureItem: RelationTreeModel.Node? {
-        possibleDisclosureItem
+    /// Zero for a node without a row.
+    func rowFrame(of node: Node?) -> NSRect {
+        let row = node.map(outlineView.row(forItem:)) ?? -1
+        return row >= 0 ? outlineView.rect(ofRow: row) : .zero
     }
 
-    private var possibleDisclosureItem: RelationTreeModel.Node? {
-        guard isViewLoaded else { return nil }
-        return model.root?.children?.first {
-            $0.kind == .group
-                && $0.candidateGroup == .possible
-        }
+    /// False for a node without a row.
+    @discardableResult
+    private func select(_ node: Node) -> Bool {
+        let row = outlineView.row(forItem: node)
+        guard row >= 0 else { return false }
+        outlineView.selectRowIndexes([row], byExtendingSelection: false)
+        return true
     }
 
-    private func selfTestGroupRow(titlePrefix: String) -> Int? {
-        guard isViewLoaded else { return nil }
-        return (0..<outlineView.numberOfRows).first { row in
-            guard let node = outlineView.item(atRow: row) as? RelationTreeModel.Node
-            else { return false }
-            return node.kind == .group && node.title.hasPrefix(titlePrefix)
-        }
+    private func segment(for direction: RelationTreeModel.Direction) -> Int {
+        Self.directions.firstIndex { $0.direction == direction } ?? 0
     }
 
-    private func selfTestGroupFrame(titlePrefix: String) -> NSRect {
-        guard let row = selfTestGroupRow(titlePrefix: titlePrefix) else {
-            return .zero
-        }
-        return outlineView.rect(ofRow: row)
-    }
-
-    private func selfTestCell(
-        titled title: String,
-        inGroup titlePrefix: String
-    ) -> NSTableCellView? {
-        guard let child = selfTestVisibleEdgeNodes(inGroup: titlePrefix).first(
-            where: { $0.title == title }
-        )
-        else { return nil }
-        let childRow = outlineView.row(forItem: child)
-        return outlineView.view(
-            atColumn: 0,
-            row: childRow,
-            makeIfNecessary: true
-        ) as? NSTableCellView
-    }
-
-    private func selfTestVisibleEdgeNodes(
-        inGroup titlePrefix: String
-    ) -> [RelationTreeModel.Node] {
-        guard isViewLoaded else { return [] }
-        if !titlePrefix.isEmpty,
-           let row = selfTestGroupRow(titlePrefix: titlePrefix),
-           let group = outlineView.item(atRow: row) as? RelationTreeModel.Node
-        {
-            return group.children?.filter {
-                $0.kind == .edge && outlineView.row(forItem: $0) >= 0
-            } ?? []
-        }
-        let possibleRows = Set(
-            (selfTestPossibleDisclosureItem?.children ?? []).map(ObjectIdentifier.init)
-        )
-        let directRows = Set(
-            (model.root?.children ?? [])
-                .filter { $0.kind == .edge }
-                .map(ObjectIdentifier.init)
-        )
-        return (0..<outlineView.numberOfRows).compactMap { row in
-            guard let node = outlineView.item(atRow: row)
-                    as? RelationTreeModel.Node,
-                  node.kind == .edge
-            else { return nil }
-            return switch titlePrefix {
-            case "Exact": node.certainty == .exact ? node : nil
-            case "Strong":
-                node.certainty != .exact && node.certainty != .unresolved
-                    && directRows.contains(ObjectIdentifier(node)) ? node : nil
-            case "References", localized("relation.references"):
-                model.direction == .references ? node : nil
-            case "Possible", "Probable":
-                possibleRows.contains(ObjectIdentifier(node)) ? node : nil
-            default: node
-            }
-        }
-    }
-
-    private var selfTestSegmentFrames: [NSRect] {
-        guard isViewLoaded else { return [] }
-        return (directionControl.cell?.accessibilityChildren() ?? []).compactMap {
-            guard let object = $0 as? NSObject else { return nil }
-            let selector = NSSelectorFromString("accessibilityFrame")
-            guard object.responds(to: selector) else { return nil }
-            typealias FrameGetter =
-                @convention(c) (AnyObject, Selector) -> NSRect
-            let getter = unsafeBitCast(
-                object.method(for: selector),
-                to: FrameGetter.self
-            )
-            return getter(object, selector)
-        }
-    }
-
-    private var selfTestDirectionControlScreenFrame: NSRect {
-        guard isViewLoaded, let window = directionControl.window else {
-            return .zero
-        }
-        return window.convertToScreen(
-            directionControl.convert(directionControl.bounds, to: nil)
-        )
-    }
-
-    private func selfTestFrameIsVisible(_ frame: NSRect) -> Bool {
-        guard !scrollView.isHidden, frame.width > 0, frame.height > 0 else {
-            return false
-        }
-        let intersection = selfTestRelationsVisibleRect.intersection(frame)
-        return intersection.width > 0
-            && intersection.height >= frame.height - 0.5
-    }
+    // MARK: Set-up
 
     init(
         model: RelationTreeModel,
-        verificationReadiness: @escaping () -> ExactCoordinator.Readiness = {
-            .off("no project")
-        },
-        capturedSource: @escaping (
-            String
-        ) -> (
-            contentID: ContentID,
-            bytes: [UInt8],
-            sourceKind: ReadingSetExcerpt.SourceKind,
-            revision: String?
-        )? = { _ in nil },
+        verificationReadiness: @escaping () -> ExactCoordinator.Readiness = { .off("no project") },
+        capturedSource: @escaping (String) -> Source? = { _ in nil },
         languageMode: @escaping (String) -> LanguageMode?
     ) {
         self.model = model
@@ -660,122 +272,46 @@ final class RelationWindowController: NSViewController,
         }
     }
 
-    private static let directionTitles = [
-        localized("relation.callers"), localized("relation.calls"),
-        localized("relation.implements"), localized("relation.references"),
-    ]
-
-    /// Result count of the direction on screen; other directions are not
-    /// queried, so they keep their plain titles rather than a guessed number.
-    private func updateDirectionCount() {
-        let active = segment(for: model.direction)
-        let count = model.root.map(Self.edgeCount(under:)) ?? 0
-        for (index, title) in Self.directionTitles.enumerated() {
-            let label = index == active && model.root != nil && count > 0
-                ? "\(title) \(count > 99 ? "99+" : String(count))"
-                : title
-            if directionControl.label(forSegment: index) != label {
-                directionControl.setLabel(label, forSegment: index)
-            }
-        }
-    }
-
-    private static func edgeCount(under node: RelationTreeModel.Node) -> Int {
-        (node.children ?? []).reduce(0) { total, child in
-            total + (child.kind == .edge ? 1 : 0) + (child.kind == .group ? edgeCount(under: child) : 0)
-        }
-    }
-
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
     override func loadView() {
+        view = NSView()
         directionControl.selectedSegment = segment(for: model.direction)
-        directionControl.target = self
-        directionControl.action = #selector(directionChanged(_:))
-        directionControl.selectedSegmentBezelColor = theme.accentColor
+        directionControl.act(on: self, #selector(directionChanged(_:)))
         directionControl.font = .systemFont(ofSize: 12)
-        directionControl.translatesAutoresizingMaskIntoConstraints = false
 
-        let column = NSTableColumn(identifier: .init("Relation"))
-        outlineView.addTableColumn(column)
-        outlineView.outlineTableColumn = column
-        outlineView.headerView = nil
-        outlineView.dataSource = self
-        outlineView.delegate = self
-        outlineView.target = self
-        outlineView.action = #selector(selectSelection(_:))
+        outlineView.makeList("Relation", label: localized("relation.title"), owner: self)
+        outlineView.act(on: self, #selector(selectSelection(_:)))
         outlineView.doubleAction = #selector(openSelection(_:))
         outlineView.openSelection = { [weak self] in self?.openSelection(nil) }
-        outlineView.inspectSelection = { [weak self] in
-            self?.inspectSelection(nil)
-        }
-        outlineView.selectionChanged = { [weak self] in
-            self?.selectSelection(nil)
-        }
-        // Custom keeps AppKit from overriding the cell fonts; row heights come from the delegate.
-        outlineView.rowSizeStyle = .custom
-        outlineView.style = .plain
-        outlineView.intercellSpacing = .zero
+        outlineView.inspectSelection = { [weak self] in self?.inspectSelection(nil) }
+        outlineView.selectionChanged = { [weak self] in self?.selectSelection(nil) }
         outlineView.indentationPerLevel = 12
-        outlineView.selectionHighlightStyle = .regular
-        outlineView.backgroundColor = .clear
-        outlineView.usesAlternatingRowBackgroundColors = false
-
-        scrollView.documentView = outlineView
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
+        scrollView.show(outlineView, autohides: true)
         scrollView.scrollerStyle = .overlay
         scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
         scrollView.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(visibleBoundsChanged(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: scrollView.contentView
+            self, selector: #selector(visibleBoundsChanged(_:)),
+            name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
-
-        placeholderLabel.font = .systemFont(ofSize: 12)
-        placeholderLabel.textColor = .secondaryLabelColor
         placeholderLabel.alignment = .center
-        placeholderLabel.lineBreakMode = .byWordWrapping
         placeholderLabel.maximumNumberOfLines = 0
-        placeholderLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        inspectButton.image = NSImage(
-            systemSymbolName: "info.circle",
-            accessibilityDescription: localized("relation.inspector.show")
-        )
-        inspectButton.title = localized("relation.inspector")
-        inspectButton.imagePosition = .imageLeading
-        inspectButton.font = .systemFont(ofSize: 12, weight: .semibold)
-        inspectButton.bezelStyle = .accessoryBarAction
-        inspectButton.isBordered = true
-        inspectButton.toolTip = localized("relation.inspector.shortcut")
-        inspectButton.setAccessibilityLabel(localized("relation.inspector.show"))
-        inspectButton.target = self
-        inspectButton.action = #selector(inspectSelection(_:))
-        inspectButton.isEnabled = false
-        inspectButton.translatesAutoresizingMaskIntoConstraints = false
-
-        readingSetButton.title = localized("relation.freeze")
-        readingSetButton.image = NSImage(
-            systemSymbolName: "text.badge.plus",
-            accessibilityDescription: localized("relation.freeze.title")
-        )
-        readingSetButton.imagePosition = .imageLeading
-        readingSetButton.font = .systemFont(ofSize: 12, weight: .semibold)
-        readingSetButton.bezelStyle = .accessoryBarAction
-        readingSetButton.setAccessibilityLabel(localized("relation.freeze.title"))
-        readingSetButton.toolTip =
-            localized("relation.freeze.help")
-        readingSetButton.target = self
-        readingSetButton.action = #selector(openAsReadingSet(_:))
+        pathButton.configure(symbol: "pin", help: localized("relation.pin"), bezel: .accessoryBarAction,
+                             target: self, action: #selector(togglePath))
+        readingSetButton.configure(
+            title: localized("relation.freeze"), symbol: "text.badge.plus", label: localized("relation.freeze.title"),
+            help: localized("relation.freeze.help"), size: 12, weight: .semibold, bezel: .accessoryBarAction,
+            target: self, action: #selector(openAsReadingSet(_:)))
+        inspectButton.configure(
+            title: localized("relation.inspector"), symbol: "info.circle", label: localized("relation.inspector.show"),
+            help: localized("relation.inspector.shortcut"), size: 12, weight: .semibold, bezel: .accessoryBarAction,
+            target: self, action: #selector(inspectSelection(_:)))
         readingSetButton.isEnabled = false
-        readingSetButton.translatesAutoresizingMaskIntoConstraints = false
+        inspectButton.isEnabled = false
 
         contentSplit.isVertical = true
         contentSplit.dividerStyle = .thin
@@ -783,98 +319,55 @@ final class RelationWindowController: NSViewController,
         contentSplit.arrangesAllSubviews = false
         contentSplit.setAccessibilityLabel(localized("relation.split"))
         contentSplit.toolTip = localized("relation.split.hint")
-        contentSplit.wantsLayer = true
-        contentSplit.layer?.backgroundColor = theme.chromeDividerColor.cgColor
-        contentSplit.translatesAutoresizingMaskIntoConstraints = false
         contentSplit.addArrangedSubview(listPane)
         contentSplit.addSubview(inspectorView)
         inspectorView.isHidden = true
-        listPane.wantsLayer = true
-        listPane.layer?.backgroundColor = theme.chromeColor.cgColor
-        listPane.addSubview(scrollView)
-        listPane.addSubview(placeholderLabel)
         inspectorView.onClose = { [weak self] in self?.hideInspector() }
-        inspectorView.onOpenFormerCandidate = { [weak self] in
-            self?.openInspectedFormerCandidate()
-        }
+        inspectorView.onOpenFormerCandidate = { [weak self] in self?.openInspectedFormerCandidate() }
 
-        container.wantsLayer = true
-        container.layer?.backgroundColor = theme.chromeColor.cgColor
-        headerSurface.wantsLayer = true
-        headerSurface.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        headerSurface.translatesAutoresizingMaskIntoConstraints = false
-        headerSurface.addSubview(directionControl)
-        pathButton.bezelStyle = .accessoryBarAction
-        pathButton.image = NSImage(systemSymbolName: "pin", accessibilityDescription: localized("relation.pin"))
-        pathButton.toolTip = localized("relation.pin")
-        pathButton.target = self
-        pathButton.action = #selector(togglePath)
-        pathButton.translatesAutoresizingMaskIntoConstraints = false
-        headerSurface.addSubview(pathButton)
-        headerSurface.addSubview(readingSetButton)
-        headerSurface.addSubview(inspectButton)
-        container.addSubview(headerSurface)
-        container.addSubview(contentSplit)
+        view.place(headerSurface, top: 0, sides: 0)
+        view.place(contentSplit, below: headerSurface, top: 6, sides: 0, bottom: 0)
+        headerSurface.place(directionControl, top: 8, sides: 8)
+        headerSurface.place(inspectButton, below: directionControl, top: 6, trailing: 8, bottom: 8, height: 22)
+        headerSurface.place(readingSetButton, below: directionControl, top: 6, height: 22)
+        headerSurface.place(pathButton)
+        listPane.fill(with: scrollView)
+        listPane.place(placeholderLabel, centerX: 0, centerY: 0)
         NSLayoutConstraint.activate([
-            headerSurface.topAnchor.constraint(equalTo: container.topAnchor),
-            headerSurface.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            headerSurface.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            directionControl.topAnchor.constraint(equalTo: headerSurface.topAnchor, constant: 8),
-            directionControl.leadingAnchor.constraint(
-                equalTo: headerSurface.leadingAnchor,
-                constant: 8
-            ),
-            directionControl.trailingAnchor.constraint(
-                equalTo: headerSurface.trailingAnchor,
-                constant: -8
-            ),
             pathButton.trailingAnchor.constraint(equalTo: readingSetButton.leadingAnchor, constant: -4),
             pathButton.centerYAnchor.constraint(equalTo: readingSetButton.centerYAnchor),
-            readingSetButton.trailingAnchor.constraint(
-                equalTo: inspectButton.leadingAnchor,
-                constant: -6
-            ),
-            readingSetButton.topAnchor.constraint(
-                equalTo: directionControl.bottomAnchor, constant: 6
-            ),
+            readingSetButton.trailingAnchor.constraint(equalTo: inspectButton.leadingAnchor, constant: -6),
             readingSetButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 104),
-            readingSetButton.heightAnchor.constraint(equalToConstant: 22),
-            inspectButton.trailingAnchor.constraint(
-                equalTo: headerSurface.trailingAnchor,
-                constant: -8
-            ),
-            inspectButton.topAnchor.constraint(
-                equalTo: directionControl.bottomAnchor, constant: 6
-            ),
             inspectButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 82),
-            inspectButton.heightAnchor.constraint(equalToConstant: 22),
-            headerSurface.bottomAnchor.constraint(equalTo: inspectButton.bottomAnchor, constant: 8),
-            contentSplit.topAnchor.constraint(
-                equalTo: headerSurface.bottomAnchor,
-                constant: 6
-            ),
-            contentSplit.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            contentSplit.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            contentSplit.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            scrollView.topAnchor.constraint(equalTo: listPane.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: listPane.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: listPane.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: listPane.bottomAnchor),
-            placeholderLabel.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            placeholderLabel.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
-            placeholderLabel.leadingAnchor.constraint(
-                greaterThanOrEqualTo: listPane.leadingAnchor,
-                constant: 16
-            ),
-            placeholderLabel.trailingAnchor.constraint(
-                lessThanOrEqualTo: listPane.trailingAnchor,
-                constant: -16
-            ),
+            placeholderLabel.leadingAnchor.constraint(greaterThanOrEqualTo: listPane.leadingAnchor, constant: 16),
+            placeholderLabel.trailingAnchor.constraint(lessThanOrEqualTo: listPane.trailingAnchor, constant: -16),
         ])
-        view = container
+        applyColors()
         render()
         observe()
     }
+
+    /// Result count of the direction on screen; other directions are not
+    /// queried, so they keep their plain titles rather than a guessed number.
+    private func updateDirectionCount() {
+        let active = segment(for: model.direction)
+        let count = model.root.map(Self.edgeCount(under:)) ?? 0
+        for (index, entry) in Self.directions.enumerated() {
+            let label = index == active && count > 0
+                ? "\(entry.title) \(count > 99 ? "99+" : String(count))" : entry.title
+            if directionControl.label(forSegment: index) != label {
+                directionControl.setLabel(label, forSegment: index)
+            }
+        }
+    }
+
+    private static func edgeCount(under node: Node) -> Int {
+        (node.children ?? []).reduce(0) { total, child in
+            total + (child.kind == .edge ? 1 : 0) + (child.kind == .group ? edgeCount(under: child) : 0)
+        }
+    }
+
+    // MARK: List and inspector side by side
 
     override func viewDidLayout() {
         super.viewDidLayout()
@@ -883,27 +376,19 @@ final class RelationWindowController: NSViewController,
         updateInspectorLayoutMode()
     }
 
-    @ObservationIgnored private var inspectorReplacesList = false
-
     /// §3.1: the list and the inspector sit side by side only when the
     /// right area fits list ≥280pt, inspector ≥300pt, and the divider;
     /// otherwise the inspector replaces the list and Close brings the list
     /// back with its selection and scroll position. Hysteresis keeps width
     /// crossings from oscillating.
     private func updateInspectorLayoutMode() {
-        if inspectorView.isHidden {
-            inspectorReplacesList = false
-        } else {
-            let minimum: CGFloat = inspectorReplacesList ? 628 : 604
-            inspectorReplacesList = contentSplit.bounds.width < minimum
-        }
+        inspectorReplacesList = !inspectorView.isHidden
+            && contentSplit.bounds.width < (inspectorReplacesList ? 628 : 604)
         listPane.isHidden = inspectorReplacesList
         let visiblePanes: [NSView] = [listPane, inspectorView].filter { !$0.isHidden }
         guard contentSplit.arrangedSubviews != visiblePanes else { return }
         adjustingInspectorSplit = true
-        for pane in contentSplit.arrangedSubviews {
-            contentSplit.removeArrangedSubview(pane)
-        }
+        contentSplit.arrangedSubviews.forEach(contentSplit.removeArrangedSubview)
         visiblePanes.forEach(contentSplit.addArrangedSubview)
         layoutInspectorPanes()
         adjustingInspectorSplit = false
@@ -915,13 +400,14 @@ final class RelationWindowController: NSViewController,
         contentSplit.adjustSubviews()
         if contentSplit.arrangedSubviews.count == 2 {
             let available = contentSplit.bounds.width - contentSplit.dividerThickness
-            contentSplit.setPosition(
-                min(max(available * inspectorSplitFraction, 280), available - 300),
-                ofDividerAt: 0
-            )
+            contentSplit.setPosition(clampedDivider(available * inspectorSplitFraction), ofDividerAt: 0)
         }
         adjustingInspectorSplit = wasAdjusting
         fitOutlineWidthToVisibleRect()
+    }
+
+    private func clampedDivider(_ position: CGFloat) -> CGFloat {
+        min(max(position, 280), contentSplit.bounds.width - contentSplit.dividerThickness - 300)
     }
 
     func splitView(_ splitView: NSSplitView, resizeSubviewsWithOldSize oldSize: NSSize) {
@@ -937,7 +423,7 @@ final class RelationWindowController: NSViewController,
     func splitView(_ splitView: NSSplitView, constrainSplitPosition proposedPosition: CGFloat,
                    ofSubviewAt dividerIndex: Int) -> CGFloat {
         let available = splitView.bounds.width - splitView.dividerThickness
-        let position = min(max(proposedPosition, 280), available - 300)
+        let position = clampedDivider(proposedPosition)
         if !adjustingInspectorSplit, available > 0 {
             inspectorSplitFraction = position / available
         }
@@ -954,6 +440,8 @@ final class RelationWindowController: NSViewController,
         min(proposedMaximum, splitView.bounds.width - splitView.dividerThickness - 300)
     }
 
+    // MARK: Tree
+
     func setRoot(
         target: ReferenceTarget,
         direction: RelationTreeModel.Direction,
@@ -963,11 +451,7 @@ final class RelationWindowController: NSViewController,
         currentTarget = target
         currentDocument = document
         directionControl.selectedSegment = segment(for: direction)
-        let loadTask = model.setRoot(
-            target: target,
-            direction: direction,
-            document: document
-        )
+        let loadTask = model.setRoot(target: target, direction: direction, document: document)
         if model.root == nil {
             currentTarget = nil
             currentDocument = nil
@@ -980,146 +464,91 @@ final class RelationWindowController: NSViewController,
         let generation = model.generation
         Task { [weak self, weak root] in
             if let loadTask { await loadTask.value }
-            guard let self, let root,
-                  model.generation == generation,
-                  model.root === root
-            else { return }
+            guard let self, let root, model.generation == generation, model.root === root else { return }
             reloadNode(root)
             onTreeChange?()
         }
     }
 
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        numberOfChildrenOfItem item: Any?
-    ) -> Int {
-        guard let node = item as? RelationTreeModel.Node else {
-            return model.root == nil ? 0 : 1
-        }
+    func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
+        guard let node = item as? Node else { return model.root == nil ? 0 : 1 }
         return node.children?.count ?? 0
     }
 
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        child index: Int,
-        ofItem item: Any?
-    ) -> Any {
-        guard let node = item as? RelationTreeModel.Node else {
-            return model.root!
-        }
-        return node.children![index]
+    func outlineView(_ outlineView: NSOutlineView, child index: Int, ofItem item: Any?) -> Any {
+        (item as? Node)?.children![index] ?? model.root!
     }
 
     func outlineView(_ outlineView: NSOutlineView, isItemExpandable item: Any) -> Bool {
-        guard let node = item as? RelationTreeModel.Node else { return false }
+        guard let node = item as? Node else { return false }
         return node.isExpandable || node.children?.isEmpty == false
     }
 
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        viewFor tableColumn: NSTableColumn?,
-        item: Any
-    ) -> NSView? {
-        guard let node = item as? RelationTreeModel.Node else { return nil }
+    func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
+        guard let node = item as? Node else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("RelationCell")
         let cell = outlineView.makeView(withIdentifier: identifier, owner: self)
             as? RelationCellView ?? RelationCellView()
         cell.identifier = identifier
-        cell.onInspect = { [weak self, weak node] in
-            guard let node else { return }
-            self?.inspectBadge(for: node)
+        cell.badge.onClick = { [weak self, weak node] in
+            if let node { self?.inspectBadge(for: node) }
         }
         cell.display(node, theme: theme)
         return cell
     }
 
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        rowViewForItem item: Any
-    ) -> NSTableRowView? {
-        let identifier = NSUserInterfaceItemIdentifier("ThemeSelectionRow")
-        let row = outlineView.makeView(withIdentifier: identifier, owner: self)
-            as? ThemeSelectionRowView ?? ThemeSelectionRowView()
-        row.identifier = identifier
-        row.selectionColor = theme.chromeSelectionColor
-        return row
+    func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        outlineView.themedRow(theme.chromeSelectionColor)
     }
 
-    func outlineView(
-        _ outlineView: NSOutlineView,
-        heightOfRowByItem item: Any
-    ) -> CGFloat {
-        guard let node = item as? RelationTreeModel.Node else { return 22 }
-        return switch node.kind {
+    func outlineView(_ outlineView: NSOutlineView, heightOfRowByItem item: Any) -> CGFloat {
+        switch (item as? Node)?.kind {
         case .edge, .root: 44
-        case .group, .truncated, .loading, .error, .evidenceLine: 22
+        default: 22
         }
     }
 
+    /// The first press pins the selected edge; the next one goes back to it,
+    /// or lets go of it when it is already selected or gone.
     @objc private func togglePath() {
         if let pinnedNode {
-            var path: [RelationTreeModel.Node] = []
-            var next: RelationTreeModel.Node? = pinnedNode
-            while let node = next {
-                path.append(node)
-                next = node.parent
-            }
-            if path.last === model.root && outlineView.item(atRow: outlineView.selectedRow) as? RelationTreeModel.Node !== pinnedNode {
+            let path = Array(sequence(first: pinnedNode, next: \.parent))
+            if path.last === model.root, selectedNode !== pinnedNode {
                 for node in path.dropFirst().reversed() { outlineView.expandItem(node) }
-                let row = outlineView.row(forItem: pinnedNode)
-                if row >= 0 {
-                    outlineView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-                    outlineView.scrollRowToVisible(row)
+                if select(pinnedNode) {
+                    outlineView.scrollRowToVisible(outlineView.selectedRow)
                     return
                 }
             }
             clearPin()
-        } else if outlineView.selectedRow >= 0,
-                  let node = outlineView.item(atRow: outlineView.selectedRow) as? RelationTreeModel.Node,
-                  node.kind == .edge {
+        } else if let node = selectedEdge {
             pinnedNode = node
-            var names = [node.title]
-            var parent = node.parent
-            while let current = parent {
-                if current.kind != .group { names.append(current.title) }
-                parent = current.parent
-            }
-            pathButton.image = NSImage(systemSymbolName: "pin.fill", accessibilityDescription: localized("relation.returnPath"))
-            pathButton.toolTip = localized("relation.returnPath") + "\n" + names.reversed().joined(separator: " → ")
+            let names = sequence(first: node, next: \.parent).filter { $0.kind != .group }.map(\.title)
+            pathButton.configure(
+                symbol: "pin.fill", label: localized("relation.returnPath"),
+                help: localized("relation.returnPath") + "\n" + names.reversed().joined(separator: " → "))
         }
     }
 
     private func clearPin() {
         pinnedNode = nil
-        pathButton.image = NSImage(systemSymbolName: "pin", accessibilityDescription: localized("relation.pin"))
-        pathButton.toolTip = localized("relation.pin")
+        pathButton.configure(symbol: "pin", help: localized("relation.pin"))
     }
 
     @objc private func selectSelection(_ sender: Any?) {
         outlineView.postSelectedRowsChanged()
-        guard outlineView.selectedRow >= 0,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node,
-              node.kind == .edge
-        else {
-            inspectButton.isEnabled = false
-            model.clearSelection()
-            return
-        }
-        inspectButton.isEnabled = node.explanation != nil
-        if node.isCorrectedCandidate { return }
-        model.select(node)
-        guard node.representsLocation, node.target != nil else { return }
-        onOpen?(node)
+        let edge = selectedEdge
+        inspectButton.isEnabled = edge?.explanation != nil
+        guard let edge else { return model.clearSelection() }
+        if edge.isCorrectedCandidate { return }
+        model.select(edge)
+        if edge.representsLocation, edge.target != nil { onOpen?(edge) }
     }
 
     func outlineViewItemWillExpand(_ notification: Notification) {
-        guard let node = notification.userInfo?["NSObject"]
-                as? RelationTreeModel.Node,
-              node.isExpandable,
-              node.children == nil
+        guard let node = notification.userInfo?["NSObject"] as? Node,
+              node.isExpandable, node.children == nil
         else { return }
-
         let generation = model.generation
         Task { [weak self, weak node] in
             guard let self, let node else { return }
@@ -1136,148 +565,149 @@ final class RelationWindowController: NSViewController,
     }
 
     func outlineViewItemDidExpand(_ notification: Notification) {
-        guard let node = notification.userInfo?["NSObject"]
-                as? RelationTreeModel.Node,
-              node.kind == .group,
-              node.candidateGroup != nil
-        else { return }
-        validateVisiblePossibleRows()
+        if isCandidateGroup(notification) { validateVisiblePossibleRows() }
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {
-        guard let node = notification.userInfo?["NSObject"]
-                as? RelationTreeModel.Node,
-              node.kind == .group,
-              node.candidateGroup != nil
-        else { return }
-        model.cancelPossibleValidation()
+        if isCandidateGroup(notification) { model.cancelPossibleValidation() }
+    }
+
+    private func isCandidateGroup(_ notification: Notification) -> Bool {
+        let node = notification.userInfo?["NSObject"] as? Node
+        return node?.kind == .group && node?.candidateGroup != nil
     }
 
     @objc private func visibleBoundsChanged(_ notification: Notification) {
         validateVisiblePossibleRows()
     }
 
+    /// Checks the possible matches on screen first, then the ones after and
+    /// before them, one batch at a time.
     private func validateVisiblePossibleRows() {
-        guard let disclosure = possibleDisclosureItem,
-              outlineView.isItemExpanded(disclosure)
-        else { return }
-        let rows = disclosure.children ?? []
+        guard let group = group(.possible), outlineView.isItemExpanded(group) else { return }
+        let rows = group.children ?? []
         let visibleRect = scrollView.contentView.documentVisibleRect
-        let visibleIndexes = rows.indices.filter { index in
-            let row = outlineView.row(forItem: rows[index])
-            guard row >= 0 else { return false }
-            let intersection = outlineView.rect(ofRow: row)
-                .intersection(visibleRect)
-            return intersection.width > 0 && intersection.height > 0
-        }
-        guard let firstVisible = visibleIndexes.first,
-              let lastVisible = visibleIndexes.last
-        else { return }
-        var prioritized = visibleIndexes.map { rows[$0] }
-        if prioritized.count < RelationTreeModel.possibleValidationBatchSize {
-            let nearby = rows.indices.filter { $0 > lastVisible }
-                + rows.indices.reversed().filter { $0 < firstVisible }
-            prioritized += nearby.map { rows[$0] }
-        }
-        model.validatePossible(
-            Array(prioritized.prefix(
-                RelationTreeModel.possibleValidationBatchSize
-            ))
-        )
+        let visible = rows.indices.filter { !rowFrame(of: rows[$0]).intersection(visibleRect).isEmpty }
+        guard let first = visible.first, let last = visible.last else { return }
+        let order = visible + rows.indices.filter { $0 > last } + rows.indices.reversed().filter { $0 < first }
+        model.validatePossible(order.prefix(RelationTreeModel.possibleValidationBatchSize).map { rows[$0] })
     }
 
     @objc private func directionChanged(_ sender: NSSegmentedControl) {
-        let target = model.selectedRelationSymbol.map(ReferenceTarget.engine)
-            ?? currentTarget
-        guard let target else { return }
+        guard let target = model.selectedRelationSymbol.map(ReferenceTarget.engine) ?? currentTarget else { return }
         setRoot(
             target: target,
-            direction: direction(for: sender.selectedSegment),
+            direction: Self.directions[max(0, sender.selectedSegment)].direction,
             document: currentDocument
         )
     }
 
-    @objc private func openSelection(_ sender: Any?) {
-        guard outlineView.selectedRow >= 0,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node,
-              node.kind == .edge,
-              node.target != nil
-        else { return }
-        if node.isCorrectedCandidate {
-            showInspector(for: node)
-            return
+    /// Return (no sender) also opens an edge that a click has already opened.
+    @objc func openSelection(_ sender: Any?) {
+        guard let edge = selectedEdge, edge.target != nil else { return }
+        if edge.isCorrectedCandidate { return showInspector(for: edge) }
+        if !edge.representsLocation || sender == nil {
+            openSelectionCount += 1
+            onOpen?(edge)
         }
-        if !node.representsLocation || sender == nil {
-            selfTestOpenSelectionCount += 1
-            onOpen?(node)
-        }
-        guard let symbol = node.symbol,
-              symbol.localKind == .declarationFacet
-        else { return }
+        guard let symbol = edge.symbol, symbol.localKind == .declarationFacet else { return }
         setRoot(target: .engine(symbol), direction: model.direction)
     }
 
+    private func observe() {
+        observing({
+            _ = model.generation
+            _ = model.root
+            _ = model.direction
+        }, changed: { [weak self] in
+            self?.render()
+            self?.observe()
+        })
+    }
+
+    private func render() {
+        if case let .frozen(_, generation, _) = inspectorMode, generation != model.generation { hideInspector() }
+        directionControl.selectedSegment = segment(for: model.direction)
+        updateDirectionCount()
+        readingSetButton.isEnabled = !readingSetNodes().isEmpty
+        if model.root == nil {
+            currentTarget = nil
+            currentDocument = nil
+            if case .live = inspectorMode { hideInspector() }
+        }
+        reloadWholeTree()
+    }
+
+    private func reloadWholeTree() {
+        guard isViewLoaded else { return }
+        let pinnedRoot = pinnedNode.flatMap { Array(sequence(first: $0, next: \.parent)).last }
+        if pinnedRoot !== model.root { clearPin() }
+        wholeTreeReloadCount += 1
+        outlineView.reloadData()
+        fitOutlineWidthToVisibleRect()
+        let root = model.root
+        if let root { outlineView.expandItem(root) }
+        placeholderLabel.stringValue = root == nil
+            ? localized("relation.hint") : Self.directions[segment(for: model.direction)].empty
+        let isEmpty = root.map { $0.kind == .root && ($0.children?.isEmpty ?? !$0.isExpandable) } ?? true
+        placeholderLabel.isHidden = !isEmpty
+        scrollView.isHidden = isEmpty
+    }
+
+    private func reloadNode(_ node: Node) {
+        guard isViewLoaded else { return }
+        let selected = selectedNode
+        let visibleOrigin = scrollView.contentView.bounds.origin
+        nodeReloadCount += 1
+        outlineView.reloadItem(node, reloadChildren: true)
+        outlineView.expandItem(node)
+        for child in node.children ?? [] where child.kind == .group && child.candidateGroup == nil {
+            outlineView.expandItem(child)
+        }
+        fitOutlineWidthToVisibleRect()
+        if let selected { select(selected) }
+        if case .live(let inspected) = inspectorMode, inspected === node || inspected === selected {
+            refreshInspector()
+        }
+        readingSetButton.isEnabled = !readingSetNodes().isEmpty
+        scrollView.contentView.scroll(to: visibleOrigin)
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
+
+    private func fitOutlineWidthToVisibleRect() {
+        let width = scrollView.contentView.documentVisibleRect.width
+        guard width > 0, outlineView.frame.width != width else { return }
+        outlineView.setFrameSize(NSSize(width: width, height: outlineView.frame.height))
+    }
+
+    // MARK: Inspector
+
     @objc private func inspectSelection(_ sender: Any?) {
-        guard outlineView.selectedRow >= 0,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node,
-              node.kind == .edge
-        else { return }
-        showInspector(for: node)
+        if let selectedEdge { showInspector(for: selectedEdge) }
     }
 
-    var canInspectSelection: Bool {
-        guard outlineView.selectedRow >= 0,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node
-        else { return false }
-        return node.kind == .edge && node.explanation != nil
+    var canInspectSelection: Bool { selectedEdge?.explanation != nil }
+
+    func showSelectedInspector() {
+        if canInspectSelection { inspectSelection(nil) }
     }
 
-    @discardableResult
-    func showSelectedInspector() -> Bool {
-        guard canInspectSelection,
-              let node = outlineView.item(atRow: outlineView.selectedRow)
-                as? RelationTreeModel.Node
-        else { return false }
-        showInspector(for: node)
-        return !inspectorView.isHidden
-    }
-
-    private func showInspector(for node: RelationTreeModel.Node) {
-        guard let explanation = node.explanation,
-              let context = model.relationQueryContexts[explanation.contextID],
-              let source = node.target.flatMap({ capturedSource($0.path) }),
-              let display = makeInspectorDisplay(
-                  node: node,
-                  context: context,
-                  correctedTitles: correctedTitles(for: node),
-                  readiness: verificationReadiness(),
-                  sourceKind: source.sourceKind,
-                  revision: source.revision,
-                  contentID: source.contentID,
-                  capturedAt: Date(),
-                  atCapture: false
-              )
-        else { return }
+    private func showInspector(for node: Node) {
+        guard let display = frozenInspectorDisplay(for: node, atCapture: false) else { return }
         inspectorMode = .live(node)
+        openInspector()
+        inspectorView.display(display, certainty: node.certainty, theme: theme)
+        updateInspectorLayoutMode()
+    }
+
+    private func openInspector() {
         inspectorView.isHidden = false
         view.layoutSubtreeIfNeeded()
         updateInspectorLayoutMode()
-        inspectorView.displayLive(display, certainty: node.certainty, theme: theme)
-        updateInspectorLayoutMode()
     }
 
-    private func inspectBadge(for node: RelationTreeModel.Node) {
-        let row = outlineView.row(forItem: node)
-        if row >= 0 {
-            outlineView.selectRowIndexes(
-                IndexSet(integer: row),
-                byExtendingSelection: false
-            )
-            outlineView.postSelectedRowsChanged()
-        }
+    private func inspectBadge(for node: Node) {
+        if select(node) { outlineView.postSelectedRowsChanged() }
         inspectButton.isEnabled = node.explanation != nil
         showInspector(for: node)
     }
@@ -1285,38 +715,23 @@ final class RelationWindowController: NSViewController,
     func refreshInspector() {
         switch inspectorMode {
         case .live(let node): showInspector(for: node)
-        case .frozen(let display, let action):
-            inspectorView.displayFrozen(
-                display,
-                canOpenFormerCandidate: action != nil,
-                theme: theme
-            )
+        case let .frozen(display, _, action):
+            inspectorView.displayCapture(display, canOpenFormerCandidate: action != nil, theme: theme)
         case nil: break
         }
     }
 
     func showFrozenInspector(
-        _ display: ReadingSetExcerpt.FrozenInspectorDisplay,
-        onOpenFormerCandidate: (() -> Void)? = nil
+        _ display: ReadingSetExcerpt.FrozenInspectorDisplay, onOpenFormerCandidate: (() -> Void)? = nil
     ) {
         loadViewIfNeeded()
-        frozenInspectorGeneration = model.generation
-        inspectorMode = .frozen(
-            display,
-            onOpenFormerCandidate: onOpenFormerCandidate
-        )
-        inspectorView.isHidden = false
-        view.layoutSubtreeIfNeeded()
-        updateInspectorLayoutMode()
-        inspectorView.displayFrozen(
-            display,
-            canOpenFormerCandidate: onOpenFormerCandidate != nil,
-            theme: theme
-        )
+        inspectorMode = .frozen(display, generation: model.generation, onOpenFormerCandidate: onOpenFormerCandidate)
+        openInspector()
+        refreshInspector()
     }
 
     func frozenInspectorDisplay(
-        for node: RelationTreeModel.Node
+        for node: Node, atCapture: Bool = true
     ) -> ReadingSetExcerpt.FrozenInspectorDisplay? {
         guard let explanation = node.explanation,
               let context = model.relationQueryContexts[explanation.contextID],
@@ -1330,12 +745,12 @@ final class RelationWindowController: NSViewController,
             sourceKind: source.sourceKind,
             revision: source.revision,
             contentID: source.contentID,
-            capturedAt: Date()
+            capturedAt: Date(),
+            atCapture: atCapture
         )
     }
 
-    private func hideInspector() {
-        frozenInspectorGeneration = nil
+    func hideInspector() {
         inspectorMode = nil
         guard !inspectorView.isHidden else { return }
         inspectorView.isHidden = true
@@ -1345,298 +760,123 @@ final class RelationWindowController: NSViewController,
 
     private func openInspectedFormerCandidate() {
         switch inspectorMode {
-        case .live(let node) where node.isCorrectedCandidate:
-            onOpen?(node)
-        case .frozen(_, let action): action?()
+        case .live(let node) where node.isCorrectedCandidate: onOpen?(node)
+        case .frozen(_, _, let action): action?()
         default: break
         }
     }
 
-    private func correctedTitles(
-        for node: RelationTreeModel.Node
-    ) -> [String] {
-        guard let refs = node.explanation?.reconciliationRefs else { return [] }
-        let reconciliationIDs = Set(refs.compactMap { reference in
-            if case .correctedCandidate = reference.role {
-                return reference.reconciliationID
-            }
-            return nil
-        })
-        guard !reconciliationIDs.isEmpty else { return [] }
-        return (model.root?.children ?? []).filter {
-            $0.kind == .group
-                && $0.candidateGroup == .corrected
-        }.flatMap { $0.children ?? [] }.filter { candidate in
-            guard case .conflict(_, let reference) =
-                    candidate.explanation?.primaryTrace
-            else { return false }
-            return reconciliationIDs.contains(reference.reconciliationID)
+    /// The corrected candidates that lost to `node`.
+    private func correctedTitles(for node: Node) -> [String] {
+        let corrections = Set((node.explanation?.reconciliationRefs ?? []).filter {
+            if case .correctedCandidate = $0.role { true } else { false }
+        }.map(\.reconciliationID))
+        return (group(.corrected)?.children ?? []).filter { candidate in
+            guard case .conflict(_, let reference) = candidate.explanation?.primaryTrace else { return false }
+            return corrections.contains(reference.reconciliationID)
         }.map(\.title)
     }
 
-    private func observe() {
-        withObservationTracking {
-            _ = model.generation
-            _ = model.root
-            _ = model.direction
-        } onChange: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.render()
-                self.observe()
-            }
-        }
-    }
+    // MARK: Reading set
 
-    private func render() {
-        if case .frozen = inspectorMode, frozenInspectorGeneration != model.generation {
-            hideInspector()
-        }
-        directionControl.selectedSegment = segment(for: model.direction)
-        updateDirectionCount()
-        readingSetButton.isEnabled = !readingSetNodes().isEmpty
-        if model.root == nil {
-            currentTarget = nil
-            currentDocument = nil
-            if case .live = inspectorMode { hideInspector() }
-        }
-        reloadWholeTree()
-    }
-
-    @objc private func openAsReadingSet(_ sender: Any?) {
+    @objc func openAsReadingSet(_ sender: Any?) {
         let nodes = readingSetNodes()
         guard !nodes.isEmpty else { return }
         var excerpts: [ReadingSetExcerpt] = []
         var skippedReasons: [String] = []
         for node in nodes {
             // The cap counts excerpts shown, not nodes skipped on the way.
-            guard excerpts.count < 50 else {
-                skippedReasons.append("display cap (50 excerpts)")
-                continue
-            }
-            guard let explanation = node.explanation,
-                  let context = model.relationQueryContexts[explanation.contextID]
-            else {
-                skippedReasons.append("relation evidence is unavailable")
-                continue
-            }
-            guard let source = node.target.flatMap({ capturedSource($0.path) })
-            else {
-                skippedReasons.append("recorded source is unreadable")
-                continue
-            }
-            guard let target = node.target,
-                  let languageMode = languageMode(target.path)
-            else {
-                skippedReasons.append("recorded source language is unsupported")
-                continue
-            }
-            guard let excerpt = makeReadingSetExcerpt(
-                role: readingSetRole(for: node),
-                node: node,
-                context: context,
-                correctedTitles: correctedTitles(for: node),
-                readiness: verificationReadiness(),
-                languageMode: languageMode,
-                bytes: source.bytes,
-                contentID: source.contentID,
-                revision: source.revision,
-                sourceKind: source.sourceKind
-            ) else {
-                skippedReasons.append("recorded excerpt could not be frozen")
-                continue
-            }
-            excerpts.append(excerpt)
+            let (excerpt, reason) = excerpts.count < 50 ? freeze(node) : (nil, "display cap (50 excerpts)")
+            if let excerpt { excerpts.append(excerpt) } else { skippedReasons.append(reason) }
         }
-        onOpenReadingSet?(
-            model.root?.title ?? localized("relation.title"),
-            excerpts,
-            skippedReasons
-        )
+        onOpenReadingSet?(model.root?.title ?? localized("relation.title"), excerpts, skippedReasons)
     }
 
-    private func readingSetNodes() -> [RelationTreeModel.Node] {
-        guard let root = model.root else { return [] }
-        var result: [RelationTreeModel.Node] = []
-        func visit(_ node: RelationTreeModel.Node) {
-            if (node.kind == .edge || node.kind == .root),
-               node.target != nil,
-               node.explanation != nil
-            {
-                result.append(node)
-            }
-            (node.children ?? []).forEach(visit)
-        }
-        visit(root)
-        return result
+    /// The excerpt of `node`, or why it has none.
+    private func freeze(_ node: Node) -> (ReadingSetExcerpt?, String) {
+        guard let explanation = node.explanation,
+              let context = model.relationQueryContexts[explanation.contextID]
+        else { return (nil, "relation evidence is unavailable") }
+        guard let target = node.target, let source = capturedSource(target.path)
+        else { return (nil, "recorded source is unreadable") }
+        guard let languageMode = languageMode(target.path)
+        else { return (nil, "recorded source language is unsupported") }
+        return (makeReadingSetExcerpt(
+            role: readingSetRole(for: node),
+            node: node,
+            context: context,
+            correctedTitles: correctedTitles(for: node),
+            readiness: verificationReadiness(),
+            languageMode: languageMode,
+            bytes: source.bytes,
+            contentID: source.contentID,
+            revision: source.revision,
+            sourceKind: source.sourceKind
+        ), "recorded excerpt could not be frozen")
     }
 
-    func readingSetRole(for node: RelationTreeModel.Node) -> String {
+    private func readingSetNodes() -> [Node] {
+        func visit(_ node: Node) -> [Node] {
+            let isShown = (node.kind == .edge || node.kind == .root) && node.target != nil && node.explanation != nil
+            return (isShown ? [node] : []) + (node.children ?? []).flatMap(visit)
+        }
+        return model.root.map(visit) ?? []
+    }
+
+    func readingSetRole(for node: Node) -> String {
         if node.kind == .root { return "DEFINITION" }
         return switch model.direction {
-        case .callers:
-            node.certainty == .exact ? "VERIFIED CALLER" : "INFERRED CALLER"
+        case .callers: node.certainty == .exact ? "VERIFIED CALLER" : "INFERRED CALLER"
         case .calls: "CALL"
         case .implementations: "IMPLEMENTATION"
         case .references: "REFERENCE"
         }
     }
-
-    private func reloadWholeTree() {
-        guard isViewLoaded else { return }
-        var origin = pinnedNode
-        while let parent = origin?.parent { origin = parent }
-        if origin !== model.root { clearPin() }
-        wholeTreeReloadCount += 1
-        outlineView.reloadData()
-        fitOutlineWidthToVisibleRect()
-        if let root = model.root {
-            outlineView.expandItem(root)
-            placeholderLabel.stringValue = switch model.direction {
-            case .callers: localized("relation.empty.callers")
-            case .calls: localized("relation.empty.calls")
-            case .implementations: localized("relation.empty.implementations")
-            case .references: localized("relation.empty.references")
-            }
-            let showsPlaceholder = root.kind == .root
-                && (root.children?.isEmpty == true
-                    || (!root.isExpandable && root.children == nil))
-            placeholderLabel.isHidden = !showsPlaceholder
-            scrollView.isHidden = showsPlaceholder
-        } else {
-            placeholderLabel.stringValue = localized("relation.hint")
-            placeholderLabel.isHidden = false
-            scrollView.isHidden = true
-        }
-    }
-
-    private func reloadNode(_ node: RelationTreeModel.Node) {
-        guard isViewLoaded else { return }
-        let selectedItem = outlineView.item(atRow: outlineView.selectedRow)
-            as? RelationTreeModel.Node
-        let visibleOrigin = scrollView.contentView.bounds.origin
-        nodeReloadCount += 1
-        outlineView.reloadItem(node, reloadChildren: true)
-        expandLoadedGroups(under: node)
-        if let selectedItem {
-            let row = outlineView.row(forItem: selectedItem)
-            if row >= 0 {
-                outlineView.selectRowIndexes(
-                    IndexSet(integer: row),
-                    byExtendingSelection: false
-                )
-            }
-        }
-        if inspectedNode === node || inspectedNode === selectedItem {
-            refreshInspector()
-        }
-        readingSetButton.isEnabled = !readingSetNodes().isEmpty
-        scrollView.contentView.scroll(to: visibleOrigin)
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-    }
-
-    private var inspectedNode: RelationTreeModel.Node? {
-        guard case .live(let node) = inspectorMode else { return nil }
-        return node
-    }
-
-    private func expandLoadedGroups(under node: RelationTreeModel.Node) {
-        outlineView.expandItem(node)
-        for child in node.children ?? []
-            where child.kind == .group && child.candidateGroup == nil
-        {
-            outlineView.expandItem(child)
-        }
-        fitOutlineWidthToVisibleRect()
-    }
-
-    private func fitOutlineWidthToVisibleRect() {
-        let width = scrollView.contentView.documentVisibleRect.width
-        guard width > 0, outlineView.frame.width != width else { return }
-        outlineView.setFrameSize(NSSize(
-            width: width,
-            height: outlineView.frame.height
-        ))
-    }
-
-    private func segment(for direction: RelationTreeModel.Direction) -> Int {
-        switch direction {
-        case .callers: 0
-        case .calls: 1
-        case .implementations: 2
-        case .references: 3
-        }
-    }
-
-    private func direction(for segment: Int) -> RelationTreeModel.Direction {
-        switch segment {
-        case 1: .calls
-        case 2: .implementations
-        case 3: .references
-        default: .callers
-        }
-    }
 }
 
 @MainActor
-private final class RelationOutlineView: NSOutlineView {
+final class RelationOutlineView: NSOutlineView {
     var openSelection: (() -> Void)?
     var inspectSelection: (() -> Void)?
     var selectionChanged: (() -> Void)?
-    private(set) var lastAccessibilityNotification:
-        NSAccessibility.Notification?
+    private(set) var lastAccessibilityNotification: NSAccessibility.Notification?
     private(set) var accessibilityNotificationCount = 0
 
     func postSelectedRowsChanged() {
         lastAccessibilityNotification = .selectedRowsChanged
         accessibilityNotificationCount += 1
-        NSAccessibility.post(
-            element: self,
-            notification: .selectedRowsChanged
-        )
+        NSAccessibility.post(element: self, notification: .selectedRowsChanged)
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command),
-           event.charactersIgnoringModifiers?.lowercased() == "i"
-        {
+        if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "i" {
             inspectSelection?()
         } else if event.keyCode == 36 || event.keyCode == 76 {
             openSelection?()
         } else {
             let selectedRowBeforeKey = selectedRow
             super.keyDown(with: event)
-            if selectedRow != selectedRowBeforeKey {
-                selectionChanged?()
-            }
+            if selectedRow != selectedRowBeforeKey { selectionChanged?() }
         }
     }
 }
 
-@MainActor
-private final class InspectableBadgeView: NSStackView {
-    var onClick: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        onClick?()
-    }
-}
-
+/// A short tag in a list row or a header, hidden while it has no text.
 @MainActor
 final class RelationChipView: NSStackView {
-    private let label = NSTextField(labelWithString: "")
+    var onClick: (() -> Void)?
+    let label: NSTextField
     private let dashedBorder = CAShapeLayer()
 
-    init() {
+    init(font: NSFont = .systemFont(ofSize: 9.5, weight: .medium), inset: CGFloat = 5, cornerRadius: CGFloat = 4) {
+        label = NSTextField(labelWithString: "")
         super.init(frame: .zero)
         orientation = .horizontal
         alignment = .centerY
-        edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-        wantsLayer = true
-        layer?.cornerRadius = 4
-        label.font = .systemFont(ofSize: 9.5, weight: .medium)
+        edgeInsets = NSEdgeInsets(top: 1, left: inset, bottom: 1, right: inset)
+        resists(compression: .required, hugging: .required)
+        paint(nil, cornerRadius: cornerRadius)
+        label.font = font
         addArrangedSubview(label)
         dashedBorder.fillColor = NSColor.clear.cgColor
         dashedBorder.lineWidth = 1
@@ -1648,13 +888,22 @@ final class RelationChipView: NSStackView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    var text: String { label.stringValue }
+    override func mouseDown(with event: NSEvent) {
+        if let onClick { onClick() } else { super.mouseDown(with: event) }
+    }
 
     override var intrinsicContentSize: NSSize {
         let size = label.intrinsicContentSize
         return NSSize(
             width: size.width + edgeInsets.left + edgeInsets.right,
             height: size.height + edgeInsets.top + edgeInsets.bottom
+        )
+    }
+
+    func display(_ text: String?, as style: CairnBadgeView.Style, _ theme: ReaderTheme, dashed: Bool = false) {
+        let colors = CairnBadgeView.colors(for: style, theme: theme)
+        display(
+            text, foreground: colors.text, background: colors.fill, border: colors.border ?? colors.fill, dashed: dashed
         )
     }
 
@@ -1688,191 +937,115 @@ final class RelationChipView: NSStackView {
     }
 }
 
-@MainActor
-private final class InspectorDocumentView: NSView {
-    override var isFlipped: Bool { true }
+extension ReadingSetExcerpt.FrozenInspectorDisplay.Badge {
+    var style: CairnBadgeView.Style {
+        switch self {
+        case .verified: .verified
+        case .inferred: .inferred
+        case .unresolved: .unresolved
+        }
+    }
+}
+
+/// A titled paragraph of the inspector.
+private final class InspectorSection: NSStackView {
+    let title: NSTextField
+    let body = NSTextField.label(size: 12.5, wraps: true)
+
+    init(_ title: String, insets: NSEdgeInsets = NSEdgeInsets()) {
+        self.title = .label(title, size: 10.5, weight: .semibold)
+        super.init(frame: .zero)
+        orientation = .vertical
+        alignment = .leading
+        spacing = 4
+        edgeInsets = insets
+        addArrangedSubview(self.title)
+        addArrangedSubview(body)
+        stretch([body], inset: insets.left + insets.right)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    /// Hides the section while there is nothing to say.
+    func show(_ text: String) {
+        body.stringValue = text
+        isHidden = text.isEmpty
+    }
+
+    func apply(title titleColor: NSColor, body bodyColor: NSColor) {
+        title.textColor = titleColor
+        body.textColor = bodyColor
+    }
+
+    var selfTestVisibleText: [String] { isHidden ? [] : [title.stringValue, body.stringValue] }
 }
 
 @MainActor
-private final class ResolutionInspectorView: NSView {
+final class ResolutionInspectorView: NSView {
     var onClose: (() -> Void)?
     var onOpenFormerCandidate: (() -> Void)?
 
     private let header = NSView()
-    private let headerTitle = NSTextField(labelWithString: localized("relation.inspector.title"))
+    private let headerTitle = NSTextField.label(localized("relation.inspector.title"), size: 12, weight: .semibold)
     private let captureChip = RelationChipView()
-    private let closeButton = NSButton()
-    private let scrollView = NSScrollView()
-    private let documentView = InspectorDocumentView()
-    private let content = NSStackView()
-    private let nodeTitle = NSTextField(labelWithString: "")
+    private let nodeTitle = NSTextField.label(truncating: .byTruncatingMiddle)
     /// Certainty beside the title; only a live node carries one.
-    private let stones = CertaintyStonesView(
-        certainty: .possible,
-        theme: ReaderTheme(settings: ReaderSettings())
-    )
+    private let stones = CertaintyStonesView(certainty: .possible, theme: ReaderTheme(settings: ReaderSettings()))
     private let badge = RelationChipView()
     private let why = NSTextField(wrappingLabelWithString: "")
-    private let sourceTitle = NSTextField(labelWithString: localized("relation.inspector.source"))
-    private let sourceBody = NSTextField(wrappingLabelWithString: "")
-    private let sourceSection = NSStackView()
-    private let verificationTitle = NSTextField(labelWithString: localized("relation.inspector.verification"))
-    private let verificationBody = NSTextField(wrappingLabelWithString: "")
-    private let verificationSection = NSStackView()
-    private let correctionTitle = NSTextField(labelWithString: localized("relation.inspector.corrected"))
-    private let correctionBody = NSTextField(wrappingLabelWithString: "")
-    private let correctionSection = NSStackView()
-    private let availabilityTitle = NSTextField(
-        labelWithString: localized("relation.inspector.availability")
-    )
-    private let availabilityBody = NSTextField(wrappingLabelWithString: "")
-    private let availabilitySection = NSStackView()
-    private let environmentTitle = NSTextField(
-        labelWithString: localized("relation.inspector.environment")
-    )
-    private let environmentBody = NSTextField(wrappingLabelWithString: "")
-    private let environmentSection = NSStackView()
-    private let auditButton = NSButton(title: localized("relation.audit.show"), target: nil, action: nil)
-    private let auditStack = NSStackView()
-    private let formerCandidateButton = NSButton(
-        title: localized("relation.former.open"),
-        target: nil,
-        action: nil
-    )
+    private let source = InspectorSection(localized("relation.inspector.source"))
+    private let verification = InspectorSection(localized("relation.inspector.verification"))
+    private let correction = InspectorSection(
+        localized("relation.inspector.corrected"), insets: NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12))
+    private let availability = InspectorSection(localized("relation.inspector.availability"))
+    private let environment = InspectorSection(localized("relation.inspector.environment"))
+    private let formerCandidateButton = NSButton()
+    private let auditButton = NSButton()
+    let auditStack = NSStackView(.vertical, [], spacing: 0, alignment: .leading)
     private var theme = ReaderTheme(settings: ReaderSettings())
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        header.wantsLayer = true
-        header.translatesAutoresizingMaskIntoConstraints = false
-        headerTitle.font = .systemFont(ofSize: 12, weight: .semibold)
-        headerTitle.translatesAutoresizingMaskIntoConstraints = false
-        closeButton.image = NSImage(
-            systemSymbolName: "xmark",
-            accessibilityDescription: localized("relation.inspector.close")
-        )
-        closeButton.isBordered = false
-        closeButton.bezelStyle = .accessoryBarAction
-        closeButton.toolTip = localized("relation.inspector.close")
-        closeButton.setAccessibilityLabel(localized("relation.inspector.close"))
-        closeButton.target = self
-        closeButton.action = #selector(closeInspector(_:))
-        closeButton.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(headerTitle)
-        header.addSubview(captureChip)
-        header.addSubview(closeButton)
-
-        scrollView.documentView = documentView
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        documentView.translatesAutoresizingMaskIntoConstraints = false
-        content.orientation = .vertical
-        content.alignment = .leading
-        content.spacing = 14
-        content.translatesAutoresizingMaskIntoConstraints = false
-        documentView.addSubview(content)
+        let closeButton = NSButton()
+        closeButton.configure(symbol: "xmark", help: localized("relation.inspector.close"), bezel: .accessoryBarAction,
+                              bordered: false, target: self, action: #selector(closeInspector(_:)))
+        header.place(headerTitle, leading: 10, centerY: 0)
+        header.place(captureChip, centerY: 0)
+        header.place(closeButton, trailing: 8, centerY: 0, width: 20, height: 20)
 
         nodeTitle.font = .monospacedSystemFont(ofSize: 13.5, weight: .semibold)
-        nodeTitle.lineBreakMode = .byTruncatingMiddle
-        nodeTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        nodeTitle.setContentHuggingPriority(.required, for: .horizontal)
-        let identitySpacer = NSView()
-        identitySpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        nodeTitle.resists(compression: .defaultLow, hugging: .required)
+        badge.resists(hugging: .required)
         stones.isHidden = true
-        let identity = NSStackView(views: [stones, nodeTitle, badge, identitySpacer])
-        identity.orientation = .horizontal
-        identity.alignment = .centerY
-        identity.spacing = 8
+        let spacer = NSView()
+        spacer.resists(hugging: .defaultLow)
+        let identity = NSStackView(.horizontal, [stones, nodeTitle, badge, spacer], spacing: 8, alignment: .centerY)
         why.font = cairnSerifFont(ofSize: 16)
-        correctionSection.wantsLayer = true
-        correctionSection.layer?.cornerRadius = 8
-        correctionSection.edgeInsets = NSEdgeInsets(top: 10, left: 12, bottom: 10, right: 12)
-        configure(section: sourceSection, title: sourceTitle, body: sourceBody)
-        configure(
-            section: verificationSection,
-            title: verificationTitle,
-            body: verificationBody
-        )
-        configure(
-            section: correctionSection,
-            title: correctionTitle,
-            body: correctionBody
-        )
-        configure(
-            section: availabilitySection,
-            title: availabilityTitle,
-            body: availabilityBody
-        )
-        configure(
-            section: environmentSection,
-            title: environmentTitle,
-            body: environmentBody
-        )
-        auditButton.bezelStyle = .inline
-        auditButton.font = .systemFont(ofSize: 12, weight: .medium)
-        auditButton.target = self
-        auditButton.action = #selector(toggleAudit(_:))
-        auditButton.setAccessibilityLabel(localized("relation.audit.accessibility"))
-        formerCandidateButton.bezelStyle = .inline
-        formerCandidateButton.font = .systemFont(ofSize: 12, weight: .medium)
-        formerCandidateButton.target = self
-        formerCandidateButton.action = #selector(openFormerCandidate(_:))
-        formerCandidateButton.setAccessibilityLabel(localized("relation.former.open"))
-        auditStack.orientation = .vertical
-        auditStack.alignment = .leading
-        auditStack.spacing = 0
+        formerCandidateButton.configure(
+            title: localized("relation.former.open"), label: localized("relation.former.open"), bezel: .inline,
+            target: self, action: #selector(openFormerCandidate(_:)))
+        auditButton.configure(
+            title: localized("relation.audit.show"), label: localized("relation.audit.accessibility"), bezel: .inline,
+            target: self, action: #selector(toggleAudit(_:)))
         auditStack.isHidden = true
-        [
-            identity,
-            why,
-            sourceSection,
-            verificationSection,
-            correctionSection,
-            availabilitySection,
-            environmentSection,
-            formerCandidateButton,
-            auditButton,
-            auditStack,
-        ].forEach(content.addArrangedSubview)
+        let paragraphs: [NSView] = [identity, why, source, verification, correction, availability, environment]
+        let content = NSStackView(
+            .vertical, paragraphs + [formerCandidateButton, auditButton, auditStack], spacing: 14, alignment: .leading)
+        content.stretch(paragraphs + [auditStack])
 
-        addSubview(header)
-        addSubview(scrollView)
+        let document = FlippedView()
+        document.fill(with: content, inset: 12)
+        document.translatesAutoresizingMaskIntoConstraints = false
+        let scrollView = NSScrollView()
+        scrollView.show(document, autohides: true)
+        scrollView.scrollerStyle = .overlay
+        scrollView.borderType = .noBorder
+        place(header, top: 0, sides: 0, height: 34)
+        place(scrollView, below: header, sides: 0, bottom: 0)
         NSLayoutConstraint.activate([
-            header.topAnchor.constraint(equalTo: topAnchor),
-            header.leadingAnchor.constraint(equalTo: leadingAnchor),
-            header.trailingAnchor.constraint(equalTo: trailingAnchor),
-            header.heightAnchor.constraint(equalToConstant: 34),
-            headerTitle.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 10),
-            headerTitle.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             captureChip.leadingAnchor.constraint(equalTo: headerTitle.trailingAnchor, constant: 8),
-            captureChip.centerYAnchor.constraint(equalTo: header.centerYAnchor),
             captureChip.trailingAnchor.constraint(lessThanOrEqualTo: closeButton.leadingAnchor, constant: -8),
-            closeButton.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -8),
-            closeButton.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-            closeButton.widthAnchor.constraint(equalToConstant: 20),
-            closeButton.heightAnchor.constraint(equalToConstant: 20),
-            scrollView.topAnchor.constraint(equalTo: header.bottomAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
-            content.topAnchor.constraint(equalTo: documentView.topAnchor, constant: 12),
-            content.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 12),
-            content.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -12),
-            content.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -12),
-            identity.widthAnchor.constraint(equalTo: content.widthAnchor),
-            why.widthAnchor.constraint(equalTo: content.widthAnchor),
-            sourceSection.widthAnchor.constraint(equalTo: content.widthAnchor),
-            verificationSection.widthAnchor.constraint(equalTo: content.widthAnchor),
-            correctionSection.widthAnchor.constraint(equalTo: content.widthAnchor),
-            availabilitySection.widthAnchor.constraint(equalTo: content.widthAnchor),
-            environmentSection.widthAnchor.constraint(equalTo: content.widthAnchor),
-            auditStack.widthAnchor.constraint(equalTo: content.widthAnchor),
+            document.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
         ])
         setAccessibilityRole(.group)
         setAccessibilityLabel(localized("relation.inspector.title"))
@@ -1883,360 +1056,145 @@ private final class ResolutionInspectorView: NSView {
     }
 
     var selfTestVisibleText: [String] {
-        var values: [String] = [
-            captureChip.isHidden ? nil : captureChip.text,
-            nodeTitle.stringValue,
-            badge.text,
-            why.stringValue,
-            sourceSection.isHidden ? nil : sourceTitle.stringValue,
-            sourceSection.isHidden ? nil : sourceBody.stringValue,
-            verificationSection.isHidden ? nil : verificationTitle.stringValue,
-            verificationSection.isHidden ? nil : verificationBody.stringValue,
-            correctionSection.isHidden ? nil : correctionTitle.stringValue,
-            correctionSection.isHidden ? nil : correctionBody.stringValue,
-            availabilityTitle.stringValue,
-            availabilityBody.stringValue,
-            environmentSection.isHidden ? nil : environmentTitle.stringValue,
-            environmentSection.isHidden ? nil : environmentBody.stringValue,
-            formerCandidateButton.isHidden ? nil : formerCandidateButton.title,
-            auditButton.title,
-        ].compactMap { $0 }
-        if !auditStack.isHidden {
-            values.append(contentsOf: auditStack.arrangedSubviews.flatMap { row in
-                (row as? NSStackView)?.arrangedSubviews.compactMap {
-                    ($0 as? NSTextField)?.stringValue
-                } ?? []
-            })
+        [captureChip.isHidden ? "" : captureChip.label.stringValue,
+         nodeTitle.stringValue, badge.label.stringValue, why.stringValue]
+            + [source, verification, correction, availability, environment].flatMap(\.selfTestVisibleText)
+            + [formerCandidateButton.isHidden ? "" : formerCandidateButton.title, auditButton.title]
+            + (auditStack.isHidden ? [] : auditLabels.flatMap { [$0.key.stringValue, $0.value.stringValue] })
+    }
+
+    private var auditLabels: [(key: NSTextField, value: NSTextField)] {
+        auditStack.arrangedSubviews.compactMap { row in
+            let labels = row.subviews.compactMap { $0 as? NSTextField }
+            return labels.count == 2 ? (key: labels[0], value: labels[1]) : nil
         }
-        return values
     }
-
-    var selfTestAuditVisible: Bool { !auditStack.isHidden }
-
-    var selfTestAccessibility: (String, String, String, Bool) {
-        (
-            accessibilityLabel() ?? "",
-            accessibilityValue() as? String ?? "",
-            accessibilityRole()?.rawValue ?? "",
-            isAccessibilitySelectorAllowed(
-                NSSelectorFromString("setAccessibilityValue:")
-            )
-        )
-    }
-
-    func selfTestToggleAudit() { toggleAudit(nil) }
-    func selfTestOpenFormerCandidate() { openFormerCandidate(nil) }
 
     func apply(theme: ReaderTheme) {
         self.theme = theme
-        layer?.backgroundColor = theme.chromeColor.cgColor
-        header.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        headerTitle.textColor = theme.foregroundColor
-        nodeTitle.textColor = theme.foregroundColor
+        paint(theme.chromeColor)
+        header.paint(theme.chromeHeaderColor)
+        for label in [headerTitle, nodeTitle, why] { label.textColor = theme.foregroundColor }
         stones.update(certainty: stones.certainty, theme: theme)
-        why.textColor = theme.foregroundColor
-        correctionSection.layer?.backgroundColor = theme.rustSoftColor.cgColor
-        for label in [
-            sourceTitle,
-            verificationTitle,
-            correctionTitle,
-            availabilityTitle,
-            environmentTitle,
-        ] {
-            label.textColor = label === correctionTitle
-                ? theme.unresolvedColor : theme.chromeSecondaryColor
-        }
-        verificationTitle.textColor = theme.verifiedColor
-        [sourceBody, verificationBody, correctionBody, availabilityBody,
-         environmentBody].forEach { $0.textColor = theme.foregroundColor }
+        correction.paint(theme.rustSoftColor, cornerRadius: 8)
+        source.apply(title: theme.chromeSecondaryColor, body: theme.foregroundColor)
+        verification.apply(title: theme.verifiedColor, body: theme.foregroundColor)
+        correction.apply(title: theme.unresolvedColor, body: theme.foregroundColor)
+        availability.apply(title: theme.chromeSecondaryColor, body: theme.foregroundColor)
+        environment.apply(title: theme.chromeSecondaryColor, body: theme.foregroundColor)
         styleButton(auditButton, color: theme.accentColor)
         styleButton(formerCandidateButton, color: theme.warningColor)
-        for row in auditStack.arrangedSubviews.compactMap({ $0 as? NSStackView }) {
-            (row.arrangedSubviews.first as? NSTextField)?.textColor =
-                theme.chromeSecondaryColor
-            (row.arrangedSubviews.last as? NSTextField)?.textColor =
-                theme.foregroundColor
+        for (key, value) in auditLabels {
+            key.textColor = theme.chromeSecondaryColor
+            value.textColor = theme.foregroundColor
         }
     }
 
-    func displayLive(
-        _ display: ReadingSetExcerpt.FrozenInspectorDisplay,
-        certainty: Certainty?,
-        theme: ReaderTheme
-    ) {
-        if let certainty {
-            stones.update(certainty: certainty, theme: theme)
-        }
+    func display(_ display: ReadingSetExcerpt.FrozenInspectorDisplay, certainty: Certainty?, theme: ReaderTheme) {
+        if let certainty { stones.update(certainty: certainty, theme: theme) }
         stones.isHidden = certainty == nil
-        displayNormalized(
-            display,
-            atCapture: false,
-            canOpenFormerCandidate: display.formerCandidateAvailable,
-            theme: theme
-        )
+        captureChip.isHidden = true
+        setAccessibilityLabel(localizedFormat("relation.inspector.node", display.nodeTitle))
+        fill(display, canOpenFormerCandidate: true, theme: theme)
     }
 
-    func displayFrozen(
-        _ display: ReadingSetExcerpt.FrozenInspectorDisplay,
-        canOpenFormerCandidate: Bool,
-        theme: ReaderTheme
+    /// A capture stores no certainty, so the stones stay hidden.
+    func displayCapture(
+        _ display: ReadingSetExcerpt.FrozenInspectorDisplay, canOpenFormerCandidate: Bool, theme: ReaderTheme
     ) {
-        // A capture stores no certainty, so the stones stay hidden.
         stones.isHidden = true
-        displayNormalized(
-            display,
-            atCapture: true,
-            canOpenFormerCandidate: canOpenFormerCandidate,
-            theme: theme
-        )
+        captureChip.display(
+            localized("relation.capture"), foreground: theme.chromeSecondaryColor, background: .clear,
+            border: theme.chromeTertiaryColor, dashed: true)
+        setAccessibilityLabel(localizedFormat("relation.inspector.node.capture", display.nodeTitle))
+        fill(display, canOpenFormerCandidate: canOpenFormerCandidate, theme: theme)
     }
 
-    private func displayNormalized(
-        _ display: ReadingSetExcerpt.FrozenInspectorDisplay,
-        atCapture: Bool,
-        canOpenFormerCandidate: Bool,
-        theme: ReaderTheme
+    private func fill(
+        _ display: ReadingSetExcerpt.FrozenInspectorDisplay, canOpenFormerCandidate: Bool, theme: ReaderTheme
     ) {
-        if atCapture {
-            captureChip.display(
-                localized("relation.capture"),
-                foreground: theme.chromeSecondaryColor,
-                background: .clear,
-                border: theme.chromeTertiaryColor,
-                dashed: true
-            )
-        } else {
-            captureChip.isHidden = true
-        }
         nodeTitle.stringValue = display.nodeTitle
         nodeTitle.toolTip = display.nodeTitle
-        switch display.badge {
-        case .verified:
-            badge.display(
-                display.badge.displayText,
-                foreground: theme.verifiedColor,
-                background: theme.mossSoftColor,
-                border: theme.mossSoftColor
-            )
-        case .inferred:
-            badge.display(
-                display.badge.displayText,
-                foreground: theme.inferredColor,
-                background: theme.slateSoftColor,
-                border: theme.slateSoftColor
-            )
-        case .unresolved:
-            badge.display(
-                display.badge.displayText,
-                foreground: theme.unresolvedColor,
-                background: .clear,
-                border: theme.unresolvedBorderColor
-            )
-        }
+        badge.display(display.badge.displayText, as: display.badge.style, theme)
         why.stringValue = display.why
-        sourceBody.stringValue = display.sourceBody
-        sourceSection.isHidden = display.sourceBody.isEmpty
-        verificationTitle.stringValue = display.verificationTitle
-        verificationBody.stringValue = display.verificationBody
-        verificationSection.isHidden = display.verificationBody.isEmpty
-        correctionBody.stringValue = display.correctionBody
-        correctionSection.isHidden = display.correctionBody.isEmpty
-        availabilityBody.stringValue = display.availabilityBody
-        environmentBody.stringValue = display.environmentBody
-        environmentSection.isHidden = display.environmentBody.isEmpty
+        source.show(display.sourceBody)
+        verification.title.stringValue = display.verificationTitle
+        verification.show(display.verificationBody)
+        correction.show(display.correctionBody)
+        availability.body.stringValue = display.availabilityBody
+        environment.show(display.environmentBody)
         formerCandidateButton.isHidden = !display.formerCandidateAvailable
-        formerCandidateButton.isEnabled = display.formerCandidateAvailable
-            && canOpenFormerCandidate
+        formerCandidateButton.isEnabled = display.formerCandidateAvailable && canOpenFormerCandidate
         auditStack.isHidden = true
         auditButton.title = localized("relation.audit.show")
-        rebuildAudit(
-            display.auditRows.map { ($0.label, $0.value) },
-            theme: theme
-        )
-        setAccessibilityLabel(
-            atCapture
-                ? localizedFormat("relation.inspector.node.capture", display.nodeTitle)
-                : localizedFormat("relation.inspector.node", display.nodeTitle)
-        )
+        auditStack.removeAll()
+        for row in display.auditRows { addAuditRow(row.label, row.value) }
         setAccessibilityValue(display.accessibilityValue)
         apply(theme: theme)
     }
 
+    private func addAuditRow(_ key: String, _ value: String) {
+        let keyLabel = NSTextField.label(key, size: 11.5)
+        keyLabel.fix(width: 130)
+        let valueLabel = NSTextField(wrappingLabelWithString: value)
+        valueLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+        valueLabel.resists(compression: .defaultLow)
+        let row = NSStackView(.horizontal, [keyLabel, valueLabel], spacing: 8, alignment: .firstBaseline,
+                              insets: NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0))
+        auditStack.addArrangedSubview(row)
+        auditStack.stretch([row])
+    }
+
     @objc private func closeInspector(_ sender: Any?) { onClose?() }
 
-    @objc private func openFormerCandidate(_ sender: Any?) {
-        onOpenFormerCandidate?()
-    }
+    @objc private func openFormerCandidate(_ sender: Any?) { onOpenFormerCandidate?() }
 
-    @objc private func toggleAudit(_ sender: Any?) {
+    @objc func toggleAudit(_ sender: Any?) {
         auditStack.isHidden.toggle()
-        auditButton.title = auditStack.isHidden
-            ? localized("relation.audit.show") : localized("relation.audit.hide")
+        auditButton.title = localized(auditStack.isHidden ? "relation.audit.show" : "relation.audit.hide")
         auditButton.setAccessibilityLabel(auditButton.title)
         styleButton(auditButton, color: theme.accentColor)
-    }
-
-    private func configure(
-        section: NSStackView,
-        title: NSTextField,
-        body: NSTextField
-    ) {
-        section.orientation = .vertical
-        section.alignment = .leading
-        section.spacing = 4
-        title.font = .systemFont(ofSize: 10.5, weight: .semibold)
-        body.font = .systemFont(ofSize: 12.5)
-        section.addArrangedSubview(title)
-        section.addArrangedSubview(body)
-        body.widthAnchor.constraint(
-            equalTo: section.widthAnchor,
-            constant: -(section.edgeInsets.left + section.edgeInsets.right)
-        ).isActive = true
     }
 
     private func styleButton(_ button: NSButton, color: NSColor) {
         button.attributedTitle = NSAttributedString(
             string: button.title,
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-                .foregroundColor: color,
-            ]
+            attributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: color]
         )
     }
-
-    private func rebuildAudit(
-        _ rows: [(String, String)],
-        theme: ReaderTheme
-    ) {
-        auditStack.arrangedSubviews.forEach {
-            auditStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
-        for (key, value) in rows {
-            let keyLabel = NSTextField(labelWithString: key)
-            keyLabel.font = .systemFont(ofSize: 11.5)
-            keyLabel.textColor = theme.chromeSecondaryColor
-            keyLabel.widthAnchor.constraint(equalToConstant: 130).isActive = true
-            let valueLabel = NSTextField(wrappingLabelWithString: value)
-            valueLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            valueLabel.textColor = theme.foregroundColor
-            valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            let row = NSStackView(views: [keyLabel, valueLabel])
-            row.orientation = .horizontal
-            row.alignment = .firstBaseline
-            row.spacing = 8
-            row.edgeInsets = NSEdgeInsets(top: 5, left: 0, bottom: 5, right: 0)
-            auditStack.addArrangedSubview(row)
-            row.widthAnchor.constraint(equalTo: auditStack.widthAnchor).isActive = true
-        }
-    }
-
 }
 
 @MainActor
-private final class RelationCellView: NSTableCellView {
-    var onInspect: (() -> Void)?
-    private let titleLabel = NSTextField(labelWithString: "")
-    private let countLabel = NSTextField(labelWithString: "")
-    private let countPill = NSStackView()
-    private let locationLabel = NSTextField(labelWithString: "")
-    private let dispatchLabel = NSTextField(labelWithString: "")
-    private let dispatchChip = NSStackView()
+final class RelationCellView: NSTableCellView {
+    let badge = RelationChipView(font: .systemFont(ofSize: 10, weight: .semibold))
+    private let titleLabel = NSTextField.label(truncating: .byTruncatingMiddle)
+    private let countChip = RelationChipView(font: .systemFont(ofSize: 10, weight: .semibold), inset: 7, cornerRadius: 20)
+    private let locationLabel = NSTextField.label(truncating: .byTruncatingMiddle)
+    private let dispatchChip = RelationChipView(font: .monospacedSystemFont(ofSize: 9.5, weight: .medium))
     private let scopeChip = RelationChipView()
     private let caveatChip = RelationChipView()
     private let correctedChip = RelationChipView()
-    private let modifiersLabel = NSTextField(labelWithString: "")
-    private let badgeLabel = NSTextField(labelWithString: "")
-    private let badgePill = InspectableBadgeView()
-    private let spinner = NSProgressIndicator()
+    private let modifiersLabel = NSTextField.label(size: 11, truncating: .byTruncatingTail)
+    private let spinner = NSProgressIndicator.spinner()
     private let stones = CertaintyStonesView(
-        certainty: .possible,
-        theme: ReaderTheme(settings: ReaderSettings()),
-        size: 14
-    )
+        certainty: .possible, theme: ReaderTheme(settings: ReaderSettings()), size: 14)
+    /// What only some kinds of row show.
+    private var details: [NSView] {
+        [locationLabel, dispatchChip, scopeChip, caveatChip, correctedChip, modifiersLabel, countChip, stones]
+    }
 
     init() {
         super.init(frame: .zero)
-        titleLabel.lineBreakMode = .byTruncatingMiddle
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        locationLabel.lineBreakMode = .byTruncatingMiddle
-        locationLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        dispatchLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        modifiersLabel.lineBreakMode = .byTruncatingTail
-        modifiersLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-
-        dispatchChip.orientation = .horizontal
-        dispatchChip.alignment = .centerY
-        dispatchChip.edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-        dispatchChip.setContentHuggingPriority(.required, for: .horizontal)
-        dispatchChip.setContentCompressionResistancePriority(.required, for: .horizontal)
-        dispatchChip.wantsLayer = true
-        dispatchChip.layer?.cornerRadius = 4
-        dispatchChip.layer?.borderWidth = 1
-        dispatchChip.addArrangedSubview(dispatchLabel)
-        badgePill.orientation = .horizontal
-        badgePill.alignment = .centerY
-        badgePill.edgeInsets = NSEdgeInsets(top: 1, left: 5, bottom: 1, right: 5)
-        badgePill.setContentHuggingPriority(.required, for: .horizontal)
-        badgePill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        badgePill.wantsLayer = true
-        badgePill.layer?.cornerRadius = 4
-        badgePill.addArrangedSubview(badgeLabel)
-        badgePill.onClick = { [weak self] in self?.onInspect?() }
-        NSLayoutConstraint.activate([
-            badgePill.widthAnchor.constraint(
-                equalTo: badgeLabel.widthAnchor,
-                constant: 10
-            ),
-            badgePill.heightAnchor.constraint(
-                equalTo: badgeLabel.heightAnchor,
-                constant: 2
-            ),
-        ])
-        countPill.orientation = .horizontal
-        countPill.alignment = .centerY
-        countPill.edgeInsets = NSEdgeInsets(top: 1, left: 7, bottom: 1, right: 7)
-        countPill.setContentHuggingPriority(.required, for: .horizontal)
-        countPill.setContentCompressionResistancePriority(.required, for: .horizontal)
-        countPill.wantsLayer = true
-        countPill.layer?.cornerRadius = 20
-        countPill.addArrangedSubview(countLabel)
-        let detail = NSStackView(views: [
-            locationLabel,
-            dispatchChip,
-            scopeChip,
-            caveatChip,
-            correctedChip,
-            modifiersLabel,
-        ])
-        detail.orientation = .horizontal
-        detail.alignment = .centerY
-        detail.spacing = 5
-        let titleRow = NSStackView(views: [titleLabel, countPill])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 7
-        let labels = NSStackView(views: [titleRow, detail])
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 1
-        let row = NSStackView(views: [spinner, stones, labels, badgePill])
-        row.orientation = .horizontal
-        row.alignment = .top
-        row.spacing = 7
-        row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
-        NSLayoutConstraint.activate([
-            spinner.widthAnchor.constraint(equalToConstant: 14),
-            spinner.heightAnchor.constraint(equalToConstant: 14),
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
+        locationLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+        for label in [titleLabel, locationLabel, modifiersLabel] { label.resists(compression: .defaultLow) }
+        spinner.fix(width: 14, height: 14)
+        let detail = NSStackView(
+            .horizontal, [locationLabel, dispatchChip, scopeChip, caveatChip, correctedChip, modifiersLabel],
+            spacing: 5, alignment: .centerY)
+        let title = NSStackView(.horizontal, [titleLabel, countChip], spacing: 7, alignment: .centerY)
+        let labels = NSStackView(.vertical, [title, detail], spacing: 1, alignment: .leading)
+        let row = NSStackView(.horizontal, [spinner, stones, labels, badge], spacing: 7, alignment: .top)
+        place(row, leading: 4, trailing: 10, centerY: 0)
         textField = titleLabel
     }
 
@@ -2244,164 +1202,89 @@ private final class RelationCellView: NSTableCellView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    var selfTestTitleAndCount: [String] { [titleLabel.stringValue, countChip.label.stringValue] }
+
     func display(_ node: RelationTreeModel.Node, theme: ReaderTheme) {
-        titleLabel.toolTip = node.title
-        spinner.stopAnimation(nil)
-        spinner.isHidden = true
-        locationLabel.isHidden = true
-        dispatchChip.isHidden = true
-        scopeChip.isHidden = true
-        caveatChip.isHidden = true
-        correctedChip.isHidden = true
-        modifiersLabel.isHidden = true
-        countPill.isHidden = true
-        stones.isHidden = true
-        titleLabel.textColor = theme.foregroundColor
-        locationLabel.textColor = theme.chromeSecondaryColor
-        dispatchLabel.textColor = theme.chromeSecondaryColor
-        dispatchChip.layer?.backgroundColor = NSColor.clear.cgColor
-        dispatchChip.layer?.borderColor = theme.chromeDividerColor.cgColor
-        modifiersLabel.textColor = theme.chromeTertiaryColor
-        countLabel.textColor = theme.chromeSecondaryColor
-        countPill.layer?.backgroundColor = theme.chipBackgroundColor.cgColor
-        badgeLabel.stringValue = node.badge ?? ""
-        badgePill.isHidden = node.badge == nil
-        badgeLabel.toolTip = switch node.certainty {
+        for view in details { view.isHidden = true }
+        spinner.isHidden = node.kind != .loading
+        spinner.turn(node.kind == .loading)
+        badge.display(node.badge, as: node.certainty == .exact ? .verified
+            : node.certainty == .unresolved ? .unresolved : .inferred, theme)
+        badge.toolTip = switch node.certainty {
         case .exact: localized("relation.badge.verified.hint")
         case .strong, .probable, .possible: localized("relation.badge.inferred.hint")
         case .unresolved: localized("relation.badge.unresolved.hint")
         default: nil
         }
-        switch node.certainty {
-        case .exact:
-            badgeLabel.textColor = theme.verifiedColor
-            badgePill.layer?.backgroundColor = theme.mossSoftColor.cgColor
-            badgePill.layer?.borderWidth = 0
-        case .unresolved:
-            badgeLabel.textColor = theme.unresolvedColor
-            badgePill.layer?.backgroundColor = NSColor.clear.cgColor
-            badgePill.layer?.borderColor = theme.unresolvedBorderColor.cgColor
-            badgePill.layer?.borderWidth = 1
-        default:
-            badgeLabel.textColor = theme.inferredColor
-            badgePill.layer?.backgroundColor = theme.slateSoftColor.cgColor
-            badgePill.layer?.borderWidth = 0
-        }
-        badgeLabel.font = .systemFont(ofSize: 10, weight: .semibold)
 
+        var title = node.title
+        var font = NSFont.systemFont(ofSize: 12)
+        var color = theme.foregroundColor
         switch node.kind {
         case .root:
-            titleLabel.stringValue = node.title
-            titleLabel.font = cairnSerifFont(ofSize: 17, weight: .medium)
-            locationLabel.stringValue = location(of: node) ?? ""
-            locationLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-            locationLabel.toolTip = location(of: node)
-            locationLabel.isHidden = locationLabel.stringValue.isEmpty
+            font = cairnSerifFont(ofSize: 17, weight: .medium)
+            showLocation(of: node, theme: theme)
         case .group:
-            if node.candidateGroup == .corrected {
-                titleLabel.stringValue = localized("relation.corrected.show")
-                titleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
-                titleLabel.textColor = theme.warningColor
-                countLabel.stringValue = "\(node.children?.count ?? 0)"
-                countLabel.font = .systemFont(ofSize: 10, weight: .semibold)
-                countPill.isHidden = false
-            } else if node.candidateGroup != nil {
-                titleLabel.stringValue = localized("relation.possible.show")
-                titleLabel.font = .systemFont(ofSize: 11.5, weight: .semibold)
-                titleLabel.textColor = theme.accentColor
-                stones.update(certainty: .possible, theme: theme)
-                stones.isHidden = false
-                countLabel.stringValue = (node.children?.count ?? 0).formatted()
-                countLabel.font = .systemFont(ofSize: 10, weight: .semibold)
-                countPill.isHidden = countLabel.stringValue.isEmpty
+            if let group = node.candidateGroup {
+                title = localized(group == .corrected ? "relation.corrected.show" : "relation.possible.show")
+                font = .systemFont(ofSize: 11.5, weight: .semibold)
+                color = group == .corrected ? theme.warningColor : theme.accentColor
+                if group == .possible { showStones(.possible, theme: theme) }
+                countChip.display(
+                    (node.children?.count ?? 0).formatted(), foreground: theme.chromeSecondaryColor,
+                    background: theme.chromeHeaderColor, border: theme.chromeHeaderColor)
             } else {
-                titleLabel.stringValue = node.title.uppercased()
-                titleLabel.font = .systemFont(ofSize: 10, weight: .semibold)
-                titleLabel.textColor = theme.chromeSecondaryColor
+                title = node.title.uppercased()
+                font = .systemFont(ofSize: 10, weight: .semibold)
+                color = theme.chromeSecondaryColor
             }
         case .edge:
-            titleLabel.stringValue = node.title
-            titleLabel.font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
-            if let certainty = node.certainty {
-                stones.update(certainty: certainty, theme: theme)
-                stones.isHidden = false
-            }
-            locationLabel.stringValue = location(of: node) ?? ""
-            locationLabel.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-            locationLabel.toolTip = location(of: node)
-            locationLabel.isHidden = locationLabel.stringValue.isEmpty
-            dispatchLabel.stringValue = node.dispatchLabel ?? ""
-            dispatchLabel.font = .monospacedSystemFont(ofSize: 9.5, weight: .medium)
-            dispatchChip.isHidden = dispatchLabel.stringValue.isEmpty
-            let scope = node.dependencyModifier
-            let caveat = node.nameOnlyModifier
-            let corrected = node.correctedModifier
-            scopeChip.display(
-                scope,
-                foreground: theme.chromeSecondaryColor,
-                background: .clear,
-                border: theme.unresolvedBorderColor,
-                dashed: true
-            )
-            caveatChip.display(
-                caveat,
-                foreground: theme.warningColor,
-                background: theme.warningBackgroundColor,
-                border: theme.warningBorderColor
-            )
-            correctedChip.display(
-                corrected,
-                foreground: theme.warningColor,
-                background: theme.warningBackgroundColor,
-                border: theme.warningBorderColor
-            )
-            modifiersLabel.stringValue = node.modifiers.filter {
-                $0 != scope && $0 != caveat && $0 != corrected
-            }.joined(separator: " · ")
-            modifiersLabel.font = .systemFont(ofSize: 11)
-            modifiersLabel.isHidden = modifiersLabel.stringValue.isEmpty
+            font = .monospacedSystemFont(ofSize: 12, weight: .semibold)
+            if let certainty = node.certainty { showStones(certainty, theme: theme) }
+            showLocation(of: node, theme: theme)
+            showModifiers(of: node, theme: theme)
         case .evidenceLine:
-            titleLabel.stringValue = "  \(node.title)"
-            titleLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
-            titleLabel.textColor = theme.chromeTertiaryColor
-        case .loading:
-            titleLabel.stringValue = node.title
-            titleLabel.font = .systemFont(ofSize: 12)
-            titleLabel.textColor = theme.chromeSecondaryColor
-            spinner.isHidden = false
-            spinner.startAnimation(nil)
-        case .truncated:
-            titleLabel.stringValue = node.title
-            titleLabel.font = .systemFont(ofSize: 12)
-            titleLabel.textColor = theme.warningColor
-        case .error:
-            titleLabel.stringValue = node.title
-            titleLabel.font = .systemFont(ofSize: 12)
-            titleLabel.textColor = theme.unresolvedColor
+            title = "  \(node.title)"
+            font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
+            color = theme.chromeTertiaryColor
+        case .loading: color = theme.chromeSecondaryColor
+        case .truncated: color = theme.warningColor
+        case .error: color = theme.unresolvedColor
         }
+        titleLabel.stringValue = title
+        titleLabel.toolTip = node.title
+        titleLabel.font = font
+        titleLabel.textColor = color
         setAccessibilityLabel(node.title)
-        setAccessibilityValue(
-            [node.subtitle, node.badge].compactMap { $0 }.joined(separator: ", ")
-        )
+        setAccessibilityValue([node.subtitle, node.badge].compactMap { $0 }.joined(separator: ", "))
     }
 
-    func selfTestBadgeFrame(in view: NSView) -> NSRect {
-        badgePill.convert(badgePill.bounds, to: view)
+    private func showStones(_ certainty: Certainty, theme: ReaderTheme) {
+        stones.update(certainty: certainty, theme: theme)
+        stones.isHidden = false
     }
 
-    func selfTestBadgeLabelFrame(in view: NSView) -> NSRect {
-        badgeLabel.convert(badgeLabel.bounds, to: view)
+    private func showLocation(of node: RelationTreeModel.Node, theme: ReaderTheme) {
+        guard let target = node.target else { return }
+        let location = node.line.map { "\(target.path):\($0)" } ?? target.path
+        locationLabel.stringValue = location
+        locationLabel.toolTip = location
+        locationLabel.textColor = theme.chromeSecondaryColor
+        locationLabel.isHidden = location.isEmpty
     }
 
-    var selfTestBadgeCornerRadius: CGFloat { badgePill.layer?.cornerRadius ?? 0 }
-    func selfTestInspect() { onInspect?() }
-    var selfTestTitleAndCount: [String] {
-        [titleLabel.stringValue, countLabel.stringValue]
+    private func showModifiers(of node: RelationTreeModel.Node, theme: ReaderTheme) {
+        dispatchChip.display(node.dispatchLabel, as: .dispatch, theme)
+        scopeChip.display(
+            node.dependencyModifier, foreground: theme.chromeSecondaryColor, background: .clear,
+            border: theme.unresolvedColor, dashed: true)
+        for (chip, text) in [(caveatChip, node.nameOnlyModifier), (correctedChip, node.correctedModifier)] {
+            chip.display(text, foreground: theme.warningColor, background: theme.warningBackgroundColor,
+                         border: theme.warningBorderColor)
+        }
+        let named = [node.dependencyModifier, node.nameOnlyModifier, node.correctedModifier]
+        modifiersLabel.stringValue = node.modifiers.filter { !named.contains($0) }.joined(separator: " · ")
+        modifiersLabel.textColor = theme.chromeTertiaryColor
+        modifiersLabel.isHidden = modifiersLabel.stringValue.isEmpty
     }
-
-    private func location(of node: RelationTreeModel.Node) -> String? {
-        guard let target = node.target else { return nil }
-        return node.line.map { "\(target.path):\($0)" } ?? target.path
-    }
-
 }

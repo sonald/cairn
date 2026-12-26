@@ -16,7 +16,7 @@ public struct KeyChord: Hashable, Codable, Sendable {
         case special(Special)
     }
 
-    public enum Special: String, Codable, Sendable {
+    public enum Special: String, Codable, Sendable, CaseIterable {
         case left, right, up, down, `return`, escape, space, delete, tab
     }
 
@@ -109,9 +109,7 @@ public enum KeyBinding: Hashable, Codable, Sendable {
 public struct CommandID: Hashable, Sendable {
     public let rawValue: String
 
-    public init(rawValue: String) {
-        self.rawValue = rawValue
-    }
+    public init(rawValue: String) { self.rawValue = rawValue }
 }
 
 extension CommandID: Codable {

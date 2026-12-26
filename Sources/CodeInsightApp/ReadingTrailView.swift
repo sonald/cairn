@@ -14,7 +14,6 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     private struct Row {
         let id: TrailNodeID
         let depth: Int
-        let isLastSibling: Bool
         let crossesSnapshot: Bool
         /// First node of a side branch: drawn with a connector from its parent's lane.
         var isBranchStart = false
@@ -25,30 +24,21 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         var lanesAbove: Set<Int> = []
     }
 
-    private let titleLabel = NSTextField(labelWithString: localized("trail.title"))
+    private let titleLabel = NSTextField.label(localized("trail.title"), size: 10, weight: .bold)
     private let breadcrumb = NSStackView()
     private let branchButton = NSButton(title: "⑂", target: nil, action: nil)
     private let divider = NSView()
-    private let popover = NSPopover()
+    let popover = NSPopover()
     private let tableView = NSTableView()
-    private let detailDocument = ReadingTrailDocumentView()
-    private let detailStack = NSStackView()
-    private let detailText = NSTextField(wrappingLabelWithString: "")
-    private let restoreButton = NSButton(
-        title: localized("trail.restore"),
-        target: nil,
-        action: nil
-    )
-    private let readingSetButton = NSButton(
-        title: localized("trail.freeze"),
-        target: nil,
-        action: nil
-    )
-    private var trail: ReadingTrail?
-    private var store: ResolutionExplanationStore?
+    private let detailDocument = FlippedView()
+    let detailText = NSTextField(wrappingLabelWithString: "")
+    private let restoreButton = NSButton()
+    let readingSetButton = NSButton()
+    private var trail = ReadingTrail()
+    private var store = ResolutionExplanationStore()
     private var rows: [Row] = []
     private var activePath: [TrailNodeID] = []
-    private var selectedID: TrailNodeID?
+    private(set) var selectedID: TrailNodeID?
     private var theme = ReaderTheme(settings: ReaderSettings())
 
     override init(frame frameRect: NSRect) {
@@ -59,25 +49,19 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         setAccessibilityRole(.group)
         setAccessibilityLabel(localized("trail.title"))
 
-        titleLabel.font = .systemFont(ofSize: 10, weight: .bold)
-        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        breadcrumb.orientation = .horizontal
+        titleLabel.resists(compression: .required, hugging: .required)
         breadcrumb.alignment = .centerY
         breadcrumb.spacing = 5
-        breadcrumb.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        breadcrumb.resists(compression: .defaultLow)
         // Above the bar's own edge preferences (just under 250) and the crumb
         // labels' hugging (251), so the breadcrumb's size never ties either.
         breadcrumb.setHuggingPriority(.defaultLow + 10, for: .horizontal)
         breadcrumb.setHuggingPriority(.defaultLow + 10, for: .vertical)
-        branchButton.bezelStyle = .accessoryBarAction
-        branchButton.font = .systemFont(ofSize: 11, weight: .semibold)
-        branchButton.toolTip = localized("trail.branchesHelp")
-        branchButton.setAccessibilityLabel(localized("trail.branchesAX"))
-        branchButton.target = self
-        branchButton.action = #selector(showTrail(_:))
-        branchButton.setContentHuggingPriority(.required, for: .horizontal)
-        divider.wantsLayer = true
+        branchButton.configure(
+            label: localized("trail.branchesAX"), help: localized("trail.branchesHelp"),
+            size: 11, weight: .semibold, bezel: .accessoryBarAction, target: self, action: #selector(showPopover)
+        )
+        branchButton.resists(hugging: .required)
 
         // The badge gets its own trailing gravity area. In one shared area the
         // breadcrumb's hugging ties with the button's trailing-edge preference,
@@ -85,22 +69,10 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         let bar = NSStackView()
         bar.setViews([titleLabel, breadcrumb], in: .leading)
         bar.setViews([branchButton], in: .trailing)
-        bar.translatesAutoresizingMaskIntoConstraints = false
-        bar.orientation = .horizontal
         bar.alignment = .centerY
         bar.spacing = 10
-        addSubview(bar)
-        divider.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(divider)
-        NSLayoutConstraint.activate([
-            bar.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            bar.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            bar.centerYAnchor.constraint(equalTo: centerYAnchor),
-            divider.leadingAnchor.constraint(equalTo: leadingAnchor),
-            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
-            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
-            divider.heightAnchor.constraint(equalToConstant: 1),
-        ])
+        place(bar, leading: 12, trailing: 10, centerY: 0)
+        place(divider, sides: 0, bottom: 0, height: 1)
         configurePopover()
         apply(settings: ReaderSettings())
     }
@@ -111,17 +83,14 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
 
     func apply(settings: ReaderSettings) {
         theme = ReaderTheme(settings: settings)
-        layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        divider.layer?.backgroundColor = theme.chromeDividerColor.cgColor
+        paint(theme.chromeHeaderColor)
+        divider.paint(theme.chromeDividerColor)
         titleLabel.textColor = theme.accentColor
-        branchButton.contentTintColor = theme.accentColor
         tableView.backgroundColor = theme.chromeColor
-        popover.contentViewController?.view.layer?.backgroundColor =
-            theme.chromeColor.cgColor
-        detailDocument.layer?.backgroundColor = theme.chromeColor.cgColor
+        popover.contentViewController?.view.paint(theme.chromeColor)
+        detailDocument.paint(theme.chromeColor)
         detailText.textColor = theme.foregroundColor
-        restoreButton.contentTintColor = theme.accentColor
-        readingSetButton.contentTintColor = theme.accentColor
+        for button in [branchButton, restoreButton, readingSetButton] { button.contentTintColor = theme.accentColor }
         // The breadcrumb labels carry their colours; rebuild them.
         render()
         tableView.reloadData()
@@ -134,8 +103,8 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     ) {
         self.trail = trail
         self.store = store
-        rows = flattenedRows(trail)
-        activePath = path(to: trail.activeNodeID, in: trail)
+        rows = flattenedRows()
+        activePath = path(to: trail.activeNodeID)
         if selectedID.flatMap({ trail.nodes[$0] }) == nil {
             selectedID = trail.activeNodeID
         }
@@ -146,40 +115,25 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     }
 
     var branchCount: Int {
-        guard let trail else { return 0 }
-        return trail.nodes.keys.filter { id in
-            trail.edges.filter { $0.from == id }.count > 1
-        }.count
+        Dictionary(grouping: trail.edges, by: \.from).count { trail.nodes[$0.key] != nil && $0.value.count > 1 }
     }
 
     var breadcrumbTitles: [String] {
-        guard let trail else { return [] }
-        return activePath.compactMap { trail.nodes[$0] }.map(displayName)
+        activePath.compactMap { trail.nodes[$0] }.map(displayName)
     }
 
     var breadcrumbText: String {
-        guard let trail else { return "" }
-        return activePath.enumerated().map { index, id in
-            guard let node = trail.nodes[id] else { return "" }
-            if index == 0 { return displayName(node) }
-            let cause = incomingEdge(to: id, in: trail).map {
-                causeText($0.cause)
-            } ?? localized("trail.navigate")
+        activePath.compactMap { id -> String? in
+            guard let node = trail.nodes[id] else { return nil }
+            if id == activePath.first { return displayName(node) }
+            let cause = incomingEdge(to: id).map { causeText($0.cause) } ?? localized("trail.navigate")
             return "\(cause) → \(displayName(node))"
         }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    var popoverPaths: [String] {
-        guard let trail else { return [] }
-        return rows.compactMap { trail.nodes[$0.id]?.jump.path }
-    }
+    var popoverPaths: [String] { rows.compactMap { trail.nodes[$0.id]?.jump.path } }
 
-    var detailValue: String { detailText.stringValue }
-    var selectedTrailNodeID: TrailNodeID? { selectedID }
-    var isPopoverShown: Bool { popover.isShown }
-    var popoverContentView: NSView? { popover.contentViewController?.view }
-
-    func showPopover() {
+    @objc func showPopover() {
         guard branchButton.isEnabled else { return }
         popover.show(
             relativeTo: branchButton.bounds,
@@ -193,33 +147,12 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         }
     }
 
-    func closePopover() { popover.close() }
-
     func selectNode(path: String) -> Bool {
-        guard let row = rows.firstIndex(where: {
-            trail?.nodes[$0.id]?.jump.path == path
-        }) else { return false }
-        selectedID = rows[row].id
-        tableView.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        tableView.scrollRowToVisible(row)
+        guard let row = rows.first(where: { trail.nodes[$0.id]?.jump.path == path }) else { return false }
+        selectedID = row.id
+        selectCurrentRow()
         renderDetail()
         return true
-    }
-
-    func restoreSelectedNode() {
-        restore(nil)
-    }
-
-    func openSelectedNodeAsReadingSet() {
-        openReadingSet(nil)
-    }
-
-    var readingSetButtonState: (title: String, enabled: Bool, label: String) {
-        (
-            readingSetButton.title,
-            readingSetButton.isEnabled,
-            readingSetButton.accessibilityLabel() ?? ""
-        )
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -229,15 +162,12 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         viewFor tableColumn: NSTableColumn?,
         row: Int
     ) -> NSView? {
-        guard rows.indices.contains(row),
-              let trail,
-              let node = trail.nodes[rows[row].id]
-        else { return nil }
+        guard rows.indices.contains(row), let node = trail.nodes[rows[row].id] else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("ReadingTrailNode")
         let cell = tableView.makeView(withIdentifier: identifier, owner: self)
             as? ReadingTrailCellView ?? ReadingTrailCellView()
         cell.identifier = identifier
-        let incoming = incomingEdge(to: node.id, in: trail)
+        let incoming = incomingEdge(to: node.id)
         cell.display(
             title: displayName(node),
             lanes: TrailGutterView.Lanes(
@@ -250,7 +180,7 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
             cause: incoming.map { causeText($0.cause) } ?? localized("trail.root"),
             snapshot: snapshotText(node.jump),
             historical: node.jump.revision != nil,
-            badge: incoming.flatMap(badgeText),
+            badge: incoming.flatMap(badge),
             isCurrent: node.id == trail.activeNodeID,
             crossesSnapshot: rows[row].crossesSnapshot,
             theme: theme
@@ -262,9 +192,7 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         _ tableView: NSTableView,
         rowViewForRow row: Int
     ) -> NSTableRowView? {
-        let view = ThemeSelectionRowView()
-        view.selectionColor = theme.chromeSelectionColor
-        return view
+        tableView.themedRow(theme.chromeSelectionColor)
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) {
@@ -273,15 +201,13 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         renderDetail()
     }
 
-    @objc private func showTrail(_ sender: Any?) { showPopover() }
-
-    @objc private func restore(_ sender: Any?) {
+    @objc func restore(_ sender: Any?) {
         guard let selectedID else { return }
         popover.close()
         onRestore?(selectedID)
     }
 
-    @objc private func openReadingSet(_ sender: Any?) {
+    @objc func openReadingSet(_ sender: Any?) {
         guard let selectedID, readingSetButton.isEnabled else { return }
         popover.close()
         onOpenReadingSet?(selectedID)
@@ -289,7 +215,6 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
 
     private func configurePopover() {
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 820, height: 520))
-        content.wantsLayer = true
         let controller = NSViewController()
         controller.view = content
         controller.preferredContentSize = content.frame.size
@@ -297,140 +222,69 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         popover.contentSize = content.frame.size
         popover.behavior = .transient
 
-        let tableColumn = NSTableColumn(identifier: .init("Trail"))
-        tableColumn.resizingMask = .autoresizingMask
-        tableView.addTableColumn(tableColumn)
-        tableView.headerView = nil
+        tableView.makeList("Trail", label: localized("trail.graph"), owner: self, plain: false)
         tableView.rowHeight = 56
         tableView.intercellSpacing = .zero
-        tableView.selectionHighlightStyle = .regular
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.setAccessibilityLabel(localized("trail.graph"))
-        let tableScroll = NSScrollView()
-        tableScroll.documentView = tableView
-        tableScroll.hasVerticalScroller = true
-        tableScroll.autohidesScrollers = true
-        tableScroll.drawsBackground = false
-        tableScroll.translatesAutoresizingMaskIntoConstraints = false
-
-        let leftHeader = trailHeader(title: localized("trail.heading"), detail: localized("trail.historyHeading"))
-        let left = NSView()
-        left.translatesAutoresizingMaskIntoConstraints = false
-        left.addSubview(leftHeader)
-        left.addSubview(tableScroll)
-
-        detailDocument.wantsLayer = true
-        detailDocument.translatesAutoresizingMaskIntoConstraints = false
-        detailStack.orientation = .vertical
-        detailStack.alignment = .leading
-        detailStack.spacing = 14
-        detailStack.translatesAutoresizingMaskIntoConstraints = false
         detailText.font = .systemFont(ofSize: 12)
         detailText.maximumNumberOfLines = 0
         detailText.isSelectable = true
         detailText.setAccessibilityLabel(localized("trail.detailAX"))
-        restoreButton.bezelStyle = .rounded
-        restoreButton.target = self
-        restoreButton.action = #selector(restore(_:))
-        restoreButton.setAccessibilityLabel(localized("trail.restoreAX"))
-        readingSetButton.bezelStyle = .rounded
-        readingSetButton.target = self
-        readingSetButton.action = #selector(openReadingSet(_:))
-        readingSetButton.setAccessibilityLabel(localized("trail.freeze"))
-        detailStack.addArrangedSubview(detailText)
-        detailStack.addArrangedSubview(readingSetButton)
-        detailStack.addArrangedSubview(restoreButton)
-        detailDocument.addSubview(detailStack)
-        let detailScroll = NSScrollView()
-        detailScroll.documentView = detailDocument
-        detailScroll.hasVerticalScroller = true
-        detailScroll.autohidesScrollers = true
-        detailScroll.drawsBackground = false
-        detailScroll.translatesAutoresizingMaskIntoConstraints = false
-        let rightHeader = trailHeader(title: localized("trail.nodeHeading"), detail: localized("trail.auditHeading"))
-        let right = NSView()
-        right.translatesAutoresizingMaskIntoConstraints = false
-        right.addSubview(rightHeader)
-        right.addSubview(detailScroll)
+        restoreButton.configure(
+            title: localized("trail.restore"), label: localized("trail.restoreAX"),
+            bezel: .rounded, target: self, action: #selector(restore(_:))
+        )
+        readingSetButton.configure(
+            title: localized("trail.freeze"), label: localized("trail.freeze"),
+            bezel: .rounded, target: self, action: #selector(openReadingSet(_:))
+        )
+        let detailStack = NSStackView(
+            .vertical, [detailText, readingSetButton, restoreButton], spacing: 14, alignment: .leading
+        )
+        detailStack.stretch([detailText])
+        detailDocument.place(detailStack, top: 16, sides: 16)
 
+        let left = pane(tableView, title: localized("trail.heading"), detail: localized("trail.historyHeading"))
+        let right = pane(detailDocument, title: localized("trail.nodeHeading"), detail: localized("trail.auditHeading"))
         let split = NSSplitView()
         split.isVertical = true
         split.dividerStyle = .thin
-        split.translatesAutoresizingMaskIntoConstraints = false
         split.addArrangedSubview(left)
         split.addArrangedSubview(right)
-        content.addSubview(split)
+        content.fill(with: split)
+        detailDocument.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            split.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            split.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            split.topAnchor.constraint(equalTo: content.topAnchor),
-            split.bottomAnchor.constraint(equalTo: content.bottomAnchor),
             left.widthAnchor.constraint(equalToConstant: 455),
             right.widthAnchor.constraint(greaterThanOrEqualToConstant: 340),
-            leftHeader.leadingAnchor.constraint(equalTo: left.leadingAnchor),
-            leftHeader.trailingAnchor.constraint(equalTo: left.trailingAnchor),
-            leftHeader.topAnchor.constraint(equalTo: left.topAnchor),
-            tableScroll.leadingAnchor.constraint(equalTo: left.leadingAnchor),
-            tableScroll.trailingAnchor.constraint(equalTo: left.trailingAnchor),
-            tableScroll.topAnchor.constraint(equalTo: leftHeader.bottomAnchor),
-            tableScroll.bottomAnchor.constraint(equalTo: left.bottomAnchor),
-            rightHeader.leadingAnchor.constraint(equalTo: right.leadingAnchor),
-            rightHeader.trailingAnchor.constraint(equalTo: right.trailingAnchor),
-            rightHeader.topAnchor.constraint(equalTo: right.topAnchor),
-            detailScroll.leadingAnchor.constraint(equalTo: right.leadingAnchor),
-            detailScroll.trailingAnchor.constraint(equalTo: right.trailingAnchor),
-            detailScroll.topAnchor.constraint(equalTo: rightHeader.bottomAnchor),
-            detailScroll.bottomAnchor.constraint(equalTo: right.bottomAnchor),
-            detailStack.leadingAnchor.constraint(equalTo: detailDocument.leadingAnchor, constant: 16),
-            detailStack.trailingAnchor.constraint(equalTo: detailDocument.trailingAnchor, constant: -16),
-            detailStack.topAnchor.constraint(equalTo: detailDocument.topAnchor, constant: 16),
             detailStack.bottomAnchor.constraint(lessThanOrEqualTo: detailDocument.bottomAnchor, constant: -16),
-            detailDocument.widthAnchor.constraint(equalTo: detailScroll.contentView.widthAnchor),
+            detailDocument.widthAnchor.constraint(equalTo: detailDocument.enclosingScrollView!.contentView.widthAnchor),
             detailDocument.heightAnchor.constraint(greaterThanOrEqualToConstant: 486),
-            detailText.widthAnchor.constraint(equalTo: detailStack.widthAnchor),
         ])
     }
 
-    private func trailHeader(title: String, detail: String) -> NSView {
-        let titleLabel = NSTextField(labelWithString: title)
-        titleLabel.font = .systemFont(ofSize: 10, weight: .bold)
-        titleLabel.textColor = .secondaryLabelColor
-        let detailLabel = NSTextField(labelWithString: detail)
-        detailLabel.font = .systemFont(ofSize: 9, weight: .semibold)
-        detailLabel.textColor = .tertiaryLabelColor
-        let stack = NSStackView(views: [titleLabel, detailLabel])
-        stack.orientation = .horizontal
-        stack.distribution = .equalSpacing
-        stack.alignment = .centerY
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let header = NSView()
-        header.translatesAutoresizingMaskIntoConstraints = false
-        header.addSubview(stack)
-        NSLayoutConstraint.activate([
-            header.heightAnchor.constraint(equalToConstant: 34),
-            stack.leadingAnchor.constraint(equalTo: header.leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: header.trailingAnchor, constant: -12),
-            stack.centerYAnchor.constraint(equalTo: header.centerYAnchor),
-        ])
-        return header
+    /// `document` in a scroll view under a two-part heading.
+    private func pane(_ document: NSView, title: String, detail: String) -> NSView {
+        let header = NSStackView(.horizontal, [
+            NSTextField.label(title, size: 10, weight: .bold, color: .secondaryLabelColor),
+            NSTextField.label(detail, size: 9, weight: .semibold, color: .tertiaryLabelColor),
+        ], alignment: .centerY, insets: .init(top: 0, left: 12, bottom: 0, right: 12))
+        header.distribution = .equalSpacing
+        let scroll = NSScrollView()
+        scroll.show(document, autohides: true)
+        let pane = NSView()
+        pane.translatesAutoresizingMaskIntoConstraints = false
+        pane.place(header, top: 0, sides: 0, height: 34)
+        pane.place(scroll, below: header, sides: 0, bottom: 0)
+        return pane
     }
 
     private func render() {
-        breadcrumb.arrangedSubviews.forEach {
-            breadcrumb.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
+        breadcrumb.removeAll()
         let titles = breadcrumbTitles
         if titles.isEmpty {
-            let empty = NSTextField(
-                labelWithString:
-                    localized("trail.hint")
+            let empty = NSTextField.label(
+                localized("trail.hint"), size: 11, color: theme.chromeTertiaryColor, truncating: .byTruncatingTail
             )
-            empty.font = .systemFont(ofSize: 11)
-            empty.textColor = theme.chromeTertiaryColor
-            empty.lineBreakMode = .byTruncatingTail
-            empty.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            empty.resists(compression: .defaultLow)
             breadcrumb.addArrangedSubview(empty)
         } else {
             // When space runs out, older crumbs truncate first (down to a
@@ -442,23 +296,15 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
                     "…", active: false, compressionResistance: .defaultLow - 10
                 ))
             }
-            let visibleIDs = Array(activePath.suffix(4))
-            for (index, id) in visibleIDs.enumerated() {
-                if index > 0, let trail,
-                   let edge = incomingEdge(to: id, in: trail)
-                {
-                    let arrow = NSTextField(
-                        labelWithString: "─\(causeText(edge.cause))→"
-                    )
+            for (index, id) in activePath.suffix(4).enumerated() {
+                if index > 0, let edge = incomingEdge(to: id) {
+                    let arrow = NSTextField.label("─\(causeText(edge.cause))→", color: theme.chromeSecondaryColor)
                     arrow.font = .monospacedSystemFont(ofSize: 9, weight: .regular)
-                    arrow.textColor = theme.chromeSecondaryColor
-                    arrow.setContentCompressionResistancePriority(
-                        .defaultLow - 5 + Float(index), for: .horizontal
-                    )
+                    arrow.resists(compression: .defaultLow - 5 + Float(index))
                     breadcrumb.addArrangedSubview(arrow)
                 }
-                guard let node = trail?.nodes[id] else { continue }
-                let active = id == trail?.activeNodeID
+                guard let node = trail.nodes[id] else { continue }
+                let active = id == trail.activeNodeID
                 breadcrumb.addArrangedSubview(crumbLabel(
                     displayName(node),
                     active: active,
@@ -471,12 +317,8 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         branchButton.title = branchCount > 0
             ? localizedFormat("trail.branches", Int64(branchCount))
             : localized("trail.details")
-        branchButton.isEnabled = !(trail?.nodes.isEmpty ?? true)
-        setAccessibilityValue(
-            breadcrumbText.isEmpty
-                ? localized("trail.hint")
-                : breadcrumbText
-        )
+        branchButton.isEnabled = !trail.nodes.isEmpty
+        setAccessibilityValue(breadcrumbText.isEmpty ? localized("trail.hint") : breadcrumbText)
     }
 
     private func crumbLabel(
@@ -484,14 +326,11 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         active: Bool,
         compressionResistance: NSLayoutConstraint.Priority
     ) -> NSTextField {
-        let label = NSTextField(labelWithString: text)
-        label.font = .monospacedSystemFont(
-            ofSize: 10.5,
-            weight: active ? .semibold : .medium
+        let label = NSTextField.label(
+            text, color: active ? theme.accentColor : theme.foregroundColor, truncating: .byTruncatingMiddle
         )
-        label.textColor = active ? theme.accentColor : theme.foregroundColor
-        label.lineBreakMode = .byTruncatingMiddle
-        label.setContentCompressionResistancePriority(compressionResistance, for: .horizontal)
+        label.font = .monospacedSystemFont(ofSize: 10.5, weight: active ? .semibold : .medium)
+        label.resists(compression: compressionResistance)
         // A squeezed crumb keeps a short "a_…2" stub instead of vanishing
         // between its arrows; it outranks the active crumb's resistance.
         let stub = label.widthAnchor.constraint(
@@ -503,109 +342,78 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     }
 
     private func renderDetail() {
-        guard let trail, let selectedID, let node = trail.nodes[selectedID]
-        else {
+        guard let selectedID, let node = trail.nodes[selectedID] else {
             detailText.stringValue = localized("trail.select")
             restoreButton.isEnabled = false
             readingSetButton.isEnabled = false
             return
         }
-        let incoming = incomingEdge(to: selectedID, in: trail)
+        let incoming = incomingEdge(to: selectedID)
         let observed = incoming?.observedAtNavigation?.explanation
-        let current = incoming?.currentExplanationID.flatMap { store?.value(for: $0) }
+        let current = incoming?.currentExplanationID.flatMap { store.value(for: $0) }
         // A frozen display with no live explanation reference is an edge
         // restored from an earlier session: only the display snapshot
         // survived, so it is labeled as historical rather than current.
         let isRestoredEvidence = incoming?.frozenInspectorDisplay != nil
             && incoming?.currentExplanationID == nil
-        var sections: [(DetailStyle, String)] = [
-            (.title, displayName(node)),
-            (.location, locationText(node.jump)),
-            (.gap, ""),
-            (.heading, localized("trail.snapshot")),
-            (node.jump.revision == nil ? .body : .history, snapshotText(node.jump)),
-            (.gap, ""),
-            (.heading, localized("trail.via")),
-            (.body, incoming.map { causeText($0.cause) } ?? localized("trail.sessionRoot")),
-            (.gap, ""),
-            (.heading, localized("trail.explanation")),
-            (.caption, isRestoredEvidence
+        typealias Section = (font: NSFont, color: NSColor, text: String)
+        let headingFont = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        func heading(_ text: String) -> Section { (headingFont, theme.chromeSecondaryColor, text) }
+        func body(_ text: String) -> Section { (.systemFont(ofSize: 12.5), theme.foregroundColor, text) }
+        func warning(_ text: String) -> Section { (.systemFont(ofSize: 12, weight: .medium), theme.warningColor, text) }
+        let gap: Section = (.systemFont(ofSize: 6), theme.foregroundColor, "")
+        var sections: [Section] = [
+            (cairnSerifFont(ofSize: 20, weight: .medium), theme.foregroundColor, displayName(node)),
+            (.monospacedSystemFont(ofSize: 11.5, weight: .regular), theme.chromeSecondaryColor, locationText(node.jump)),
+            gap,
+            heading(localized("trail.snapshot")),
+            node.jump.revision == nil
+                ? body(snapshotText(node.jump))
+                : (.systemFont(ofSize: 12.5, weight: .medium), theme.histColor, snapshotText(node.jump)),
+            gap,
+            heading(localized("trail.via")),
+            body(incoming.map { causeText($0.cause) } ?? localized("trail.sessionRoot")),
+            gap,
+            heading(localized("trail.explanation")),
+            (.systemFont(ofSize: 11), theme.chromeSecondaryColor, isRestoredEvidence
                 ? localized("trail.previousEvidence")
                 : localized("trail.frozenEvidence")),
-            (.body, observed.map(explanationText) ?? localized("trail.noExplanation")),
-            (.gap, ""),
-            (.heading, localized("trail.currentEvidence")),
-            (.body, current.map(explanationText) ?? localized("trail.noNewEvidence")),
+            body(observed.map(explanationText) ?? localized("trail.noExplanation")),
+            gap,
+            heading(localized("trail.currentEvidence")),
+            body(current.map(explanationText) ?? localized("trail.noNewEvidence")),
         ]
-        if isRestoredEvidence {
-            sections += [(.gap, ""), (.warning, localized("trail.snapshotOnly"))]
+        if isRestoredEvidence { sections += [gap, warning(localized("trail.snapshotOnly"))] }
+        if let observed, let current, explanationText(observed) != explanationText(current) {
+            sections += [gap, warning(localized("trail.changed"))]
         }
-        if let observed, let current,
-           explanationText(observed) != explanationText(current)
-        {
-            sections += [(.gap, ""), (.warning, localized("trail.changed"))]
-        }
-        detailText.attributedStringValue = styledDetail(sections)
-        restoreButton.isEnabled = true
-        readingSetButton.isEnabled = path(
-            to: selectedID,
-            in: trail
-        ).dropFirst().contains { id in
-            incomingEdge(to: id, in: trail)?.frozenInspectorDisplay != nil
-        }
-    }
-
-    private enum DetailStyle {
-        case title, location, heading, caption, body, history, warning, gap
-    }
-
-    /// One line per section, so the plain string stays the joined section text.
-    private func styledDetail(_ sections: [(DetailStyle, String)]) -> NSAttributedString {
-        let result = NSMutableAttributedString()
-        for (index, (style, text)) in sections.enumerated() {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.paragraphSpacingBefore = style == .heading ? 2 : 0
-            var attributes: [NSAttributedString.Key: Any] = [.paragraphStyle: paragraph]
-            switch style {
-            case .title:
-                attributes[.font] = cairnSerifFont(ofSize: 20, weight: .medium)
-                attributes[.foregroundColor] = theme.foregroundColor
-            case .location:
-                attributes[.font] = NSFont.monospacedSystemFont(ofSize: 11.5, weight: .regular)
-                attributes[.foregroundColor] = theme.chromeSecondaryColor
-            case .heading:
-                attributes[.font] = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-                attributes[.foregroundColor] = theme.chromeSecondaryColor
-                attributes[.kern] = 0.8
-            case .caption:
-                attributes[.font] = NSFont.systemFont(ofSize: 11)
-                attributes[.foregroundColor] = theme.chromeSecondaryColor
-            case .body:
-                attributes[.font] = NSFont.systemFont(ofSize: 12.5)
-                attributes[.foregroundColor] = theme.foregroundColor
-            case .history:
-                attributes[.font] = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-                attributes[.foregroundColor] = theme.histColor
-            case .warning:
-                attributes[.font] = NSFont.systemFont(ofSize: 12, weight: .medium)
-                attributes[.foregroundColor] = theme.warningColor
-            case .gap:
-                attributes[.font] = NSFont.systemFont(ofSize: 6)
+        let spaced = NSMutableParagraphStyle()
+        spaced.paragraphSpacingBefore = 2
+        let text = NSMutableAttributedString()
+        for (index, section) in sections.enumerated() {
+            let start = text.length
+            let end = index == sections.count - 1 ? "" : "\n"
+            text.append(section.text + end, section.font, section.color)
+            if section.font == headingFont {
+                text.addAttributes(
+                    [.kern: 0.8, .paragraphStyle: spaced], range: NSRange(location: start, length: text.length - start)
+                )
             }
-            let line = index == sections.count - 1 ? text : text + "\n"
-            result.append(NSAttributedString(string: line, attributes: attributes))
         }
-        return result
+        detailText.attributedStringValue = text
+        restoreButton.isEnabled = true
+        readingSetButton.isEnabled = path(to: selectedID).dropFirst().contains {
+            incomingEdge(to: $0)?.frozenInspectorDisplay != nil
+        }
     }
 
     /// Bar frames in this view's coordinates, plus whether any bar item's
     /// horizontal position is left to the solver.
     var selfTestBarLayout: (breadcrumb: NSRect, badge: NSRect, ambiguous: Bool) {
-        let items: [NSView] = [titleLabel, breadcrumb, branchButton]
-        return (
+        (
             convert(breadcrumb.bounds, from: breadcrumb),
             convert(branchButton.bounds, from: branchButton),
-            items.contains(where: \.hasAmbiguousLayout)
+            [titleLabel, breadcrumb, branchButton].contains(where: \.hasAmbiguousLayout)
         )
     }
 
@@ -620,59 +428,45 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
     /// Row order with each row's lane and branch flag, as drawn.
     var selfTestRowLanes: [(path: String, depth: Int, branchStart: Bool, above: Set<Int>, below: Set<Int>)] {
         rows.compactMap { row in
-            trail?.nodes[row.id].map {
+            trail.nodes[row.id].map {
                 ($0.jump.path, row.depth, row.isBranchStart, row.lanesAbove, row.lanesBelow)
             }
         }
     }
 
-    private func flattenedRows(_ trail: ReadingTrail) -> [Row] {
+    private func flattenedRows() -> [Row] {
         let destinationIDs = Set(trail.edges.map(\.to))
-        var roots = trail.nodes.keys.filter { !destinationIDs.contains($0) }
-        if let first = trail.edges.first?.from,
-           let index = roots.firstIndex(of: first)
-        {
-            roots.swapAt(0, index)
-        }
-        roots.sort { lhs, rhs in
-            if lhs == trail.edges.first?.from { return true }
-            if rhs == trail.edges.first?.from { return false }
-            return trail.nodes[lhs]?.jump.path ?? ""
-                < trail.nodes[rhs]?.jump.path ?? ""
-        }
+        let first = trail.edges.first?.from
+        func order(_ id: TrailNodeID) -> (Int, String) { (id == first ? 0 : 1, trail.nodes[id]?.jump.path ?? "") }
+        let roots = trail.nodes.keys.filter { !destinationIDs.contains($0) }.sorted { order($0) < order($1) }
         var result: [Row] = []
         var visited: Set<TrailNodeID> = []
-        func append(_ id: TrailNodeID, depth: Int, isLast: Bool, parentIndex: Int? = nil) {
+        func append(_ id: TrailNodeID, depth: Int, parentIndex: Int? = nil) {
             guard visited.insert(id).inserted, let node = trail.nodes[id] else { return }
-            let parent = incomingEdge(to: id, in: trail).flatMap {
-                trail.nodes[$0.from]
-            }
+            let parent = incomingEdge(to: id).flatMap { trail.nodes[$0.from] }
             result.append(Row(
                 id: id,
                 depth: depth,
-                isLastSibling: isLast,
                 crossesSnapshot: parent?.jump.snapshotID != nil
                     && parent?.jump.snapshotID != node.jump.snapshotID,
                 parentIndex: parentIndex
             ))
             let index = result.count - 1
             let children = trail.edges.filter { $0.from == id }.map(\.to)
-            guard !children.isEmpty else { return }
+            guard let first = children.first else { return }
             // Reading on is not branching: the first route taken from a node keeps
             // its lane, so later detours never reshuffle what was already drawn.
             // Rows stay in visiting order; later routes indent one lane.
-            append(children[0], depth: depth, isLast: children.count == 1, parentIndex: index)
-            for (offset, child) in children.dropFirst().enumerated() {
+            append(first, depth: depth, parentIndex: index)
+            for child in children.dropFirst() {
                 let start = result.count
-                append(child, depth: depth + 1, isLast: offset == children.count - 2, parentIndex: index)
+                append(child, depth: depth + 1, parentIndex: index)
                 if result.indices.contains(start), result[start].id == child {
                     result[start].isBranchStart = true
                 }
             }
         }
-        for (index, root) in roots.enumerated() {
-            append(root, depth: 0, isLast: index == roots.count - 1)
-        }
+        for root in roots { append(root, depth: 0) }
         // A lane continues below row i when the next row at or left of that
         // lane sits on it and is not the start of a new branch.
         for i in result.indices {
@@ -698,28 +492,14 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
 
     private var laneCount: Int { (rows.map(\.depth).max() ?? 0) + 1 }
 
-    private func path(
-        to active: TrailNodeID?,
-        in trail: ReadingTrail
-    ) -> [TrailNodeID] {
-        guard var cursor = active else { return [] }
-        var result = [cursor]
-        var visited: Set<TrailNodeID> = [cursor]
-        while let edge = incomingEdge(to: cursor, in: trail),
-              visited.insert(edge.from).inserted
-        {
-            cursor = edge.from
-            result.append(cursor)
-        }
-        return result.reversed()
+    private func path(to active: TrailNodeID?) -> [TrailNodeID] {
+        guard let active else { return [] }
+        var result = [active]
+        while let from = incomingEdge(to: result[0])?.from, !result.contains(from) { result.insert(from, at: 0) }
+        return result
     }
 
-    private func incomingEdge(
-        to id: TrailNodeID,
-        in trail: ReadingTrail
-    ) -> TrailEdge? {
-        trail.edges.last { $0.to == id }
-    }
+    private func incomingEdge(to id: TrailNodeID) -> TrailEdge? { trail.edges.last { $0.to == id } }
 
     private func selectCurrentRow() {
         guard let selectedID,
@@ -759,16 +539,14 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
         }
     }
 
-    private func badgeText(_ edge: TrailEdge) -> String? {
-        let explanation = edge.currentExplanationID.flatMap {
-            store?.value(for: $0)
-        } ?? edge.observedAtNavigation?.explanation
-        guard let explanation else { return nil }
-        return switch explanation.trace {
-        case .verificationOnly, .corroborated: "Verified"
-        case .candidateOnly(let candidate):
-            candidate.certainty == .unresolved ? "Unresolved" : "Inferred"
-        case .conflict: "Inferred"
+    private func badge(_ edge: TrailEdge) -> CairnBadgeView.Style? {
+        let explanation = edge.currentExplanationID.flatMap { store.value(for: $0) }
+            ?? edge.observedAtNavigation?.explanation
+        return switch explanation?.trace {
+        case nil: nil
+        case .verificationOnly, .corroborated: .verified
+        case .candidateOnly(let candidate): candidate.certainty == .unresolved ? .unresolved : .inferred
+        case .conflict: .inferred
         }
     }
 
@@ -814,15 +592,10 @@ final class ReadingTrailView: NSView, NSTableViewDataSource,
 }
 
 @MainActor
-private final class ReadingTrailDocumentView: NSView {
-    override var isFlipped: Bool { true }
-}
-
-@MainActor
 private final class ReadingTrailCellView: NSTableCellView {
-    private let snapshotBoundary = NSTextField(labelWithString: "")
+    private let snapshotBoundary = NSTextField.label(size: 9)
     private let gutter = TrailGutterView()
-    private let titleLabel = NSTextField(labelWithString: "")
+    private let titleLabel = NSTextField.label(truncating: .byTruncatingMiddle)
     private let currentLabel = NSTextField(labelWithString: "")
     private let causeChip = RelationChipView()
     private let snapshotChip = RelationChipView()
@@ -830,43 +603,18 @@ private final class ReadingTrailCellView: NSTableCellView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        snapshotBoundary.font = .systemFont(ofSize: 9)
-        snapshotBoundary.isHidden = true
         titleLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .semibold)
-        titleLabel.lineBreakMode = .byTruncatingMiddle
         currentLabel.font = .monospacedSystemFont(ofSize: 9, weight: .semibold)
-        currentLabel.setContentHuggingPriority(.required, for: .horizontal)
-        let metadata = NSStackView(views: [causeChip, snapshotChip])
-        metadata.orientation = .horizontal
-        metadata.alignment = .centerY
-        metadata.spacing = 5
-        let labels = NSStackView(views: [titleLabel, metadata])
-        labels.orientation = .vertical
-        labels.alignment = .leading
-        labels.spacing = 3
-        labels.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        let titleRow = NSStackView(views: [labels, badge, currentLabel])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 7
-        let row = titleRow
-        row.translatesAutoresizingMaskIntoConstraints = false
-        gutter.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(gutter)
-        addSubview(snapshotBoundary)
-        addSubview(row)
-        snapshotBoundary.translatesAutoresizingMaskIntoConstraints = false
-        NSLayoutConstraint.activate([
-            snapshotBoundary.leadingAnchor.constraint(equalTo: row.leadingAnchor),
-            snapshotBoundary.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
-            snapshotBoundary.topAnchor.constraint(equalTo: topAnchor, constant: 1),
-            gutter.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
-            gutter.topAnchor.constraint(equalTo: topAnchor),
-            gutter.bottomAnchor.constraint(equalTo: bottomAnchor),
-            row.leadingAnchor.constraint(equalTo: gutter.trailingAnchor, constant: 6),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
-            row.centerYAnchor.constraint(equalTo: centerYAnchor, constant: 3),
-        ])
+        currentLabel.resists(hugging: .required)
+        let metadata = NSStackView(.horizontal, [causeChip, snapshotChip], spacing: 5, alignment: .centerY)
+        let labels = NSStackView(.vertical, [titleLabel, metadata], spacing: 3, alignment: .leading)
+        labels.resists(hugging: .defaultLow)
+        let row = NSStackView(.horizontal, [labels, badge, currentLabel], spacing: 7, alignment: .centerY)
+        place(gutter, top: 0, leading: 4, bottom: 0)
+        place(snapshotBoundary, top: 1, trailing: 8)
+        place(row, trailing: 10, centerY: 3)
+        row.leadingAnchor.constraint(equalTo: gutter.trailingAnchor, constant: 6).isActive = true
+        snapshotBoundary.leadingAnchor.constraint(equalTo: row.leadingAnchor).isActive = true
     }
 
     required init?(coder: NSCoder) {
@@ -879,7 +627,7 @@ private final class ReadingTrailCellView: NSTableCellView {
         cause: String,
         snapshot: String,
         historical: Bool,
-        badge badgeText: String?,
+        badge style: CairnBadgeView.Style?,
         isCurrent: Bool,
         crossesSnapshot: Bool,
         theme: ReaderTheme
@@ -887,65 +635,26 @@ private final class ReadingTrailCellView: NSTableCellView {
         snapshotBoundary.stringValue = crossesSnapshot ? localized("trail.boundary") : ""
         snapshotBoundary.isHidden = !crossesSnapshot
         snapshotBoundary.textColor = theme.histColor
-        gutter.update(
-            lanes: lanes,
-            nodeColor: isCurrent ? theme.amberMarkColor
-                : historical ? theme.histColor : theme.accentColor,
-            haloColor: isCurrent ? theme.amberSoftColor : nil,
-            lineColor: theme.accentColor.withAlphaComponent(0.45),
-            boundaryColor: crossesSnapshot ? theme.histColor : nil,
-            fillColor: theme.chromeColor
-        )
+        gutter.nodeColor = isCurrent ? theme.amberMarkColor : historical ? theme.histColor : theme.accentColor
+        gutter.haloColor = isCurrent ? theme.amberSoftColor : nil
+        gutter.lineColor = theme.accentColor.withAlphaComponent(0.45)
+        gutter.boundaryColor = crossesSnapshot ? theme.histColor : nil
+        gutter.fillColor = theme.chromeColor
+        gutter.lanes = lanes
         titleLabel.stringValue = title
         titleLabel.textColor = theme.foregroundColor
         currentLabel.stringValue = isCurrent ? localized("trail.current") : ""
         currentLabel.textColor = theme.warningColor
-        causeChip.display(
-            cause,
-            foreground: theme.chipForegroundColor,
-            background: theme.chipBackgroundColor,
-            border: theme.chipBackgroundColor
-        )
-        snapshotChip.display(
-            snapshot,
-            foreground: historical ? theme.histColor : theme.chromeSecondaryColor,
-            background: historical ? theme.histSoftColor : .clear,
-            border: historical ? theme.histSoftColor : theme.chromeDividerColor
-        )
-        let badgeColors: (NSColor, NSColor, NSColor, Bool) = switch badgeText {
-        case "Verified": (
-            theme.verifiedColor,
-            theme.mossSoftColor,
-            theme.mossSoftColor,
-            false
-        )
-        case "Unresolved": (
-            theme.unresolvedColor,
-            .clear,
-            theme.unresolvedBorderColor,
-            true
-        )
-        default: (
-            theme.inferredColor,
-            theme.slateSoftColor,
-            theme.slateSoftColor,
-            false
-        )
-        }
-        let displayBadge = badgeText.map { value in
-            switch value {
-            case "Verified": localized("trail.verified")
-            case "Unresolved": localized("trail.unresolved")
+        causeChip.display(cause, as: .captured, theme)
+        snapshotChip.display(snapshot, as: historical ? .commit : .dispatch, theme)
+        let displayBadge = style.map {
+            switch $0 {
+            case .verified: localized("trail.verified")
+            case .unresolved: localized("trail.unresolved")
             default: localized("trail.inferred")
             }
         }
-        badge.display(
-            displayBadge,
-            foreground: badgeColors.0,
-            background: badgeColors.1,
-            border: badgeColors.2,
-            dashed: badgeColors.3
-        )
+        badge.display(displayBadge, as: style ?? .inferred, theme, dashed: style == .unresolved)
         setAccessibilityLabel(title)
         setAccessibilityValue(
             [cause, snapshot, displayBadge, isCurrent ? localized("trail.currentAX") : nil]
@@ -957,7 +666,7 @@ private final class ReadingTrailCellView: NSTableCellView {
 /// Draws the trail as a path: one lane per branch level, a node on the row's
 /// lane, straight lines where a lane continues and a curve where a branch starts.
 @MainActor
-final class TrailGutterView: NSView {
+private final class TrailGutterView: NSView {
     struct Lanes: Equatable {
         var depth = 0
         var count = 1
@@ -969,13 +678,20 @@ final class TrailGutterView: NSView {
     static let laneWidth: CGFloat = 14
     static let inset: CGFloat = 10
 
-    private(set) var lanes = Lanes()
-    private(set) var nodeColor: NSColor = .clear
-    private var haloColor: NSColor?
-    private var lineColor: NSColor = .clear
-    private var boundaryColor: NSColor?
-    private var fillColor: NSColor = .clear
-    private var widthConstraint: NSLayoutConstraint?
+    var nodeColor: NSColor = .clear
+    var haloColor: NSColor?
+    var lineColor: NSColor = .clear
+    var boundaryColor: NSColor?
+    var fillColor: NSColor = .clear
+    /// Set last: redraws with the colours above.
+    var lanes = Lanes() {
+        didSet {
+            widthConstraint.constant = Self.x(forLane: lanes.count - 1) + Self.inset
+            widthConstraint.isActive = true
+            needsDisplay = true
+        }
+    }
+    private lazy var widthConstraint = widthAnchor.constraint(equalToConstant: 0)
 
     override var isFlipped: Bool { true }
 
@@ -983,49 +699,22 @@ final class TrailGutterView: NSView {
         inset + CGFloat(lane) * laneWidth
     }
 
-    var nodeCenterX: CGFloat { Self.x(forLane: lanes.depth) }
-
-    func update(
-        lanes: Lanes,
-        nodeColor: NSColor,
-        haloColor: NSColor?,
-        lineColor: NSColor,
-        boundaryColor: NSColor?,
-        fillColor: NSColor
-    ) {
-        self.lanes = lanes
-        self.nodeColor = nodeColor
-        self.haloColor = haloColor
-        self.lineColor = lineColor
-        self.boundaryColor = boundaryColor
-        self.fillColor = fillColor
-        let width = Self.x(forLane: lanes.count - 1) + Self.inset
-        if let widthConstraint {
-            widthConstraint.constant = width
-        } else {
-            translatesAutoresizingMaskIntoConstraints = false
-            widthConstraint = widthAnchor.constraint(equalToConstant: width)
-            widthConstraint?.isActive = true
-        }
-        needsDisplay = true
-    }
-
     override func draw(_ dirtyRect: NSRect) {
         let midY = bounds.midY
-        let x = nodeCenterX
+        let x = Self.x(forLane: lanes.depth)
+        func line(at x: CGFloat, _ top: CGFloat, _ bottom: CGFloat, color: NSColor? = nil) {
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: x, y: top))
+            path.line(to: NSPoint(x: x, y: bottom))
+            stroke(path, color: color)
+        }
         for lane in lanes.above.union(lanes.below) where lane != lanes.depth {
-            let lx = Self.x(forLane: lane)
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: lx, y: lanes.above.contains(lane) ? 0 : midY))
-            path.line(to: NSPoint(x: lx, y: lanes.below.contains(lane) ? bounds.maxY : midY))
-            stroke(path)
+            line(
+                at: Self.x(forLane: lane), lanes.above.contains(lane) ? 0 : midY,
+                lanes.below.contains(lane) ? bounds.maxY : midY
+            )
         }
-        if lanes.above.contains(lanes.depth) && !lanes.isBranchStart {
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: x, y: 0))
-            path.line(to: NSPoint(x: x, y: midY))
-            stroke(path, dashed: boundaryColor != nil, color: boundaryColor)
-        }
+        if lanes.above.contains(lanes.depth) && !lanes.isBranchStart { line(at: x, 0, midY, color: boundaryColor) }
         if lanes.isBranchStart, lanes.depth > 0 {
             let from = Self.x(forLane: lanes.depth - 1)
             let path = NSBezierPath()
@@ -1035,14 +724,9 @@ final class TrailGutterView: NSView {
                 controlPoint1: NSPoint(x: from, y: midY * 0.8),
                 controlPoint2: NSPoint(x: x, y: midY * 0.4)
             )
-            stroke(path, dashed: boundaryColor != nil, color: boundaryColor)
+            stroke(path, color: boundaryColor)
         }
-        if lanes.below.contains(lanes.depth) {
-            let path = NSBezierPath()
-            path.move(to: NSPoint(x: x, y: midY))
-            path.line(to: NSPoint(x: x, y: bounds.maxY))
-            stroke(path)
-        }
+        if lanes.below.contains(lanes.depth) { line(at: x, midY, bounds.maxY) }
         if let haloColor {
             haloColor.setFill()
             NSBezierPath(ovalIn: NSRect(x: x - 8, y: midY - 8, width: 16, height: 16)).fill()
@@ -1061,10 +745,11 @@ final class TrailGutterView: NSView {
         }
     }
 
-    private func stroke(_ path: NSBezierPath, dashed: Bool = false, color: NSColor? = nil) {
+    /// A line in a colour of its own is dashed.
+    private func stroke(_ path: NSBezierPath, color: NSColor?) {
         (color ?? lineColor).setStroke()
         path.lineWidth = 1.5
-        if dashed { path.setLineDash([3, 3], count: 2, phase: 0) }
+        if color != nil { path.setLineDash([3, 3], count: 2, phase: 0) }
         path.stroke()
     }
 }

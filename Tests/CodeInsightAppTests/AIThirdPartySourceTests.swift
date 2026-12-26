@@ -32,7 +32,7 @@ func aThirdPartyDefinitionIsNumberedWhenItsDirectoryIsKnown(known: Bool) async t
         externalLocation: ExactLocation(file: dependency.path, byteOffset: 17, line: 3, column: 8))
     if known { provider.dependencyRoots = [registry] }
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in provider }, sandboxAvailable: { true },
+        providerFactory: { _, _ in provider }, sandboxAvailable: { true },
         trustRegistry: TrustRegistry(fileURL: base.appendingPathComponent("trust.json")),
         checkoutStore: CheckoutStore(parentURL: base.appendingPathComponent("cache")))
     defer { coordinator.shutdown() }

@@ -81,7 +81,7 @@ public struct AIProviderSettings: Equatable, Sendable {
 
 /// The AI provider's API key, and the Jev scoring key in an item of its own.
 public enum AIKeychain {
-    private static let provider = KeychainKey(service: "Cairn AI provider")
+    public static let provider = KeychainKey(service: "Cairn AI provider")
     /// Used by Overview to score skeletons; never by questions or guides.
     public static let jev = KeychainKey(service: "Cairn Jev scoring")
     /// The search service of the AI panel's web search.

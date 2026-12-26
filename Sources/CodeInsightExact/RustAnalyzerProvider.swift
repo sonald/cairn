@@ -10,49 +10,25 @@ public final class RustAnalyzerProvider: @unchecked Sendable {
     ]
     public let toolVersion: String
 
-    private let projectURL: URL
+    private let server: LocalLanguageServer
     private let executableURL: URL
-    private let cacheURL: URL
-    private let requestTimeout: TimeInterval
-    private let closeGrace: TimeInterval
     private let diagnosticObserver: (@Sendable (String) -> Void)?
-
-    public convenience init(
-        projectURL: URL,
-        executableURL: URL,
-        cacheURL: URL? = nil,
-        requestTimeout: TimeInterval = 30,
-        closeGrace: TimeInterval = 1
-    ) throws {
-        try self.init(
-            projectURL: projectURL,
-            executableURL: executableURL,
-            cacheURL: cacheURL,
-            requestTimeout: requestTimeout,
-            closeGrace: closeGrace,
-            diagnosticObserver: nil
-        )
-    }
 
     public init(
         projectURL: URL,
         executableURL: URL,
-        cacheURL: URL?,
-        requestTimeout: TimeInterval,
-        closeGrace: TimeInterval,
-        diagnosticObserver: (@Sendable (String) -> Void)?
+        cacheURL: URL? = nil,
+        requestTimeout: TimeInterval = 30,
+        closeGrace: TimeInterval = 1,
+        diagnosticObserver: (@Sendable (String) -> Void)? = nil
     ) throws {
-        self.projectURL = projectURL.standardizedFileURL
         self.executableURL = executableURL.standardizedFileURL
-        self.cacheURL = cacheURL ?? Self.defaultCacheURL
-        self.requestTimeout = requestTimeout
-        self.closeGrace = closeGrace
         self.diagnosticObserver = diagnosticObserver
-        toolVersion = try Self.readToolVersion(
-            executableURL: executableURL,
-            projectURL: projectURL,
-            cacheURL: self.cacheURL
-        )
+        server = LocalLanguageServer(
+            projectURL: projectURL, cacheURL: cacheURL, requestTimeout: requestTimeout, closeGrace: closeGrace
+        ) { $0 }
+        let version = try server.version(of: self.executableURL, name: "rust-analyzer")
+        toolVersion = version.isEmpty ? "unknown" : version
     }
 
     public static func findExecutable(
@@ -80,68 +56,24 @@ public final class RustAnalyzerProvider: @unchecked Sendable {
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession {
-        guard profile.language == language else {
-            throw ExactError.unavailable(
-                "provider language \(String(describing: language)) does not match "
-                    + "profile language \(String(describing: profile.language))"
-            )
-        }
-        let options = Self.initializationOptions(
-            trustMode: trustMode,
-            featureSelection: profile.featureSelection
-        )
-        let environment = ExactAnalysisEnvironment(
-            trustMode: trustMode,
-            limitations: trustMode == .safe
-                ? [.buildScriptsDisabled, .procMacrosDisabled]
-                : []
-        )
-
-        let launch = try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: trustMode,
-            helperURL: executableURL
-        )
-        let client = try LSPClient(
-            executableURL: launch.executableURL,
-            arguments: launch.arguments,
-            workingDirectory: launch.workingDirectoryURL,
-            environment: launch.environment
-        )
-        do {
-            return try LSPLanguageSession.start(
-                client: client,
-                restartClient: {
-                    try LSPClient(
-                        executableURL: launch.executableURL,
-                        arguments: launch.arguments,
-                        workingDirectory: launch.workingDirectoryURL,
-                        environment: launch.environment
-                    )
-                },
-                projectURL: projectURL,
-                snapshot: snapshot,
-                language: .rustAnalyzer(
-                    initializationOptions: options,
-                    diagnosticObserver: diagnosticObserver
+        try requireLanguage(of: profile)
+        return try server.startSession(
+            executableURL, [],
+            sandboxTrust: trustMode,
+            language: .rustAnalyzer(
+                initializationOptions: Self.initializationOptions(
+                    trustMode: trustMode, featureSelection: profile.featureSelection
                 ),
-                requestTimeout: requestTimeout,
-                closeGrace: closeGrace,
-                attribution: ExactAttribution(
-                    provider: "rust-analyzer",
-                    toolVersion: toolVersion,
-                    configFingerprint: profile.configFingerprint,
-                    environmentFingerprint: profile.environmentFingerprint,
-                    featureSelection: profile.featureSelection,
-                    environment: environment,
-                    generatedAt: Date()
-                )
+                diagnosticObserver: diagnosticObserver
+            ),
+            snapshot: snapshot,
+            profile: profile,
+            toolVersion: toolVersion,
+            analysis: ExactAnalysisEnvironment(
+                trustMode: trustMode,
+                limitations: trustMode == .safe ? [.buildScriptsDisabled, .procMacrosDisabled] : []
             )
-        } catch {
-            client.close(grace: closeGrace)
-            throw error
-        }
+        )
     }
     #endif
 
@@ -173,53 +105,6 @@ public final class RustAnalyzerProvider: @unchecked Sendable {
         if !cargo.isEmpty { options["cargo"] = cargo }
         return options
     }
-
-    #if os(macOS)
-    private static var defaultCacheURL: URL {
-        let root = FileManager.default.urls(
-            for: .cachesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches", isDirectory: true)
-        return root.appendingPathComponent(
-            "CodeInsight/Exact",
-            isDirectory: true
-        )
-    }
-
-    private static func readToolVersion(
-        executableURL: URL,
-        projectURL: URL,
-        cacheURL: URL
-    ) throws -> String {
-        let launch = try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: .safe,
-            helperURL: executableURL,
-            helperArguments: ["--version"]
-        )
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = launch.executableURL
-        process.arguments = launch.arguments
-        process.currentDirectoryURL = launch.workingDirectoryURL
-        process.environment = launch.environment
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ExactError.unavailable(
-                "rust-analyzer --version exited \(process.terminationStatus)"
-            )
-        }
-        let version = String(data: output, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return version.isEmpty ? "unknown" : version
-    }
-    #endif
 }
 
 #if os(macOS)

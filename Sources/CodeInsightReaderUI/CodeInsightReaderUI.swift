@@ -21,12 +21,12 @@ public struct ReaderHoverTarget: Equatable {
 
 @MainActor
 public final class ReaderTextView {
-    private struct FoldScopeKey: Hashable {
+    struct FoldScopeKey: Hashable {
         let file: URL
         let contentID: ContentID
     }
 
-    private struct FocusState {
+    struct FocusState {
         let readingHeightLevel: ReadingHeightLevel
         let foldOverridesByScope: [FoldScopeKey: FoldOverrides]
         var followsExplicitNavigation = true
@@ -34,10 +34,29 @@ public final class ReaderTextView {
         var byteOffset: UInt32
     }
 
-    private struct LatentFoldAnchor {
+    struct LatentFoldAnchor {
         let byteOffset: UInt32
         let foldID: FoldID
     }
+
+    /// A deferred pass that re-asserts a restored anchor, and the layout it was meant for.
+    private struct ViewportCorrection {
+        let state: ReaderViewportState
+        let generation: Int
+        let remaining: Int
+        let staleAttempts: Int
+        let targetWidth: CGFloat
+        let targetTypography: ReaderTypographyKey
+        let targetFontEnvironment: UInt64
+    }
+
+    /// Why a fold change could not be applied as local edits.
+    private struct LocalEditFailure: Error {
+        let reason: String
+        init(_ reason: String) { self.reason = reason }
+    }
+
+    private typealias Replacement = (range: NSRange, targetRange: NSRange, text: NSMutableAttributedString)
 
     public let view: NSTextView
     public let renderingCoordinator = RenderingAttributesCoordinator()
@@ -56,12 +75,11 @@ public final class ReaderTextView {
     /// keyboard navigation — not for programmatic reveals/restores.
     package var onUserCaretChange: ((UInt32) -> Void)?
     private let backingTextStorage: NSTextStorage
-    private var displayMap: DisplayMap? {
+    private var displayMap: ReaderProjection? {
         didSet { invalidateOverview() }
     }
     private var displayedDocument: ReaderDocument?
     private var theme: ReaderTheme
-    private var typographyKey: ReaderTypographyKey
     private var fontEnvironmentRevision: UInt64
     private var isDrawingRuler = false
     package var usesPreparedDecorations = ProcessInfo.processInfo.environment["CAIRN_READONLY_DECORATION_CACHE"] != "0"
@@ -127,20 +145,19 @@ public final class ReaderTextView {
     package var onFocusEscape: (() -> Bool)?
     private var findMatchByteRanges: [ByteRange]?
     private var findSelectionIndex: Int?
-    private var foldOverridesByScope: [FoldScopeKey: FoldOverrides] = [:]
+    private(set) var foldOverridesByScope: [FoldScopeKey: FoldOverrides] = [:]
     private var activeFoldScope: FoldScopeKey?
     package private(set) var readingHeightLevel: ReadingHeightLevel = .full
     private var baselineFoldIDs: Set<FoldID> = []
-    private var logicalFoldIDs: Set<FoldID> = []
-    private var renderedFoldIDs: Set<FoldID> = []
-    private var foldAttachments: [FoldID: FoldAttachment] = [:]
-    private var focusState: FocusState?
+    private(set) var logicalFoldIDs: Set<FoldID> = []
+    private(set) var renderedFoldIDs: Set<FoldID> = []
+    private(set) var foldAttachments: [FoldID: FoldAttachment] = [:]
+    private(set) var focusState: FocusState?
     private var visibleFoldRegionsCache: [FoldRegion] = []
-    private var renderedFoldRegionsCache: [FoldRegion] = []
-    private var visibleFoldsByLine: [Int: FoldRegion] = [:]
+    private(set) var visibleFoldsByLine: [Int: FoldRegion] = [:]
     private var foldedDiffCache: [FoldID: DiffCore.MarkerKind] = [:]
-    private var foldedDiffByLine: [Int: DiffCore.MarkerKind] = [:]
-    private var visibleBookmarksByLine: [Int: [String]] = [:]
+    private(set) var foldedDiffByLine: [Int: DiffCore.MarkerKind] = [:]
+    private(set) var visibleBookmarksByLine: [Int: [String]] = [:]
     private var projectionSelectionUsesPrimaryStyle = false
     private var latentProjectionSelection: (sourceRanges: [ByteRange], displayRanges: [NSRange])?
     private var isCommittingProjection = false
@@ -152,19 +169,18 @@ public final class ReaderTextView {
     package private(set) var projectionCommitRejectionReason: String?
     package private(set) var projectionRejectedCount = 0
     package var projectionPreflightHookForTesting: (() -> Void)?
-    private var latentSelectionAnchor: LatentFoldAnchor?
-    private var latentViewportAnchor: LatentFoldAnchor?
+    private(set) var latentSelectionAnchor: LatentFoldAnchor?
+    private(set) var latentViewportAnchor: LatentFoldAnchor?
     /// The fold whose handle is currently hovered, identified by FoldID so
     /// the hover matches the row the pointer actually hits (C4/D2.3), never
     /// a whole-column state.
     private var foldGutterHoveredID: FoldID?
-    private var navigationLandingLine: Int?
+    private(set) var navigationLandingLine: Int?
     private var navigationMarkerGeneration = 0
     private var nativeSelectedTextAttributes: [NSAttributedString.Key: Any] = [:]
     /// Wrap performance probes (§7.4.2): full projection commits into the
     /// backing storage, and real background draw passes observed by the
     /// renderer. Both only count; they never gate rendering.
-    package private(set) var typographyAttributeUpdateMilliseconds = 0.0
     package private(set) var typographyAttributeUpdateCount = 0
     package private(set) var projectionInstallCount = 0
     private let paragraphLayout = ReaderParagraphLayout()
@@ -217,15 +233,7 @@ public final class ReaderTextView {
     /// Deferred restore work, drained on the main queue in the running app
     /// and flushable synchronously in tests (where the test runner owns the
     /// main thread and main-queue blocks only run after the test returns).
-    private var pendingViewportCorrection: (
-        state: ReaderViewportState,
-        generation: Int,
-        remaining: Int,
-        staleAttempts: Int,
-        targetWidth: CGFloat,
-        targetTypography: ReaderTypographyKey,
-        targetFontEnvironment: UInt64
-    )?
+    private var pendingViewportCorrection: ViewportCorrection?
     private var pendingWidthReflowGeneration: Int?
     package var reflowDiagnostics: (generation: Int, widthCapture: Bool, widthPending: Bool, correctionPending: Bool, stopped: Bool) {
         (viewportStateGeneration, widthReflowCapturedState != nil, pendingWidthReflowGeneration != nil,
@@ -247,7 +255,6 @@ public final class ReaderTextView {
         self.reflowPolicy = reflowPolicy
         self.derivedDataStore = derivedDataStore
         theme = ReaderTheme(settings: settings)
-        typographyKey = ReaderTypographyKey(settings: settings)
         fontEnvironmentRevision = ReaderFontResolver.shared.fontEnvironmentRevision
         lineNumbers = settings.lineNumbers
         relativeLineNumbers = settings.relativeLineNumbers
@@ -288,14 +295,10 @@ public final class ReaderTextView {
             // A native gesture can select the same symbol range as activation.
             // It still needs the native selection background and anchor semantics.
             if primarySelectionRange != nil {
-                self.primarySelectionRange = nil
-                view.selectedTextAttributes = nativeSelectedTextAttributes
-                if let document = displayedDocument,
-                   let occurrenceSelectionByteOffset
-                {
-                    setOccurrences(occurrenceNSRanges(
-                        in: document,
-                        at: occurrenceSelectionByteOffset
+                emphasize(nil)
+                if let document = displayedDocument, let occurrenceSelectionByteOffset {
+                    setOccurrences(visibleRanges(
+                        of: preparedOccurrences(in: document, at: occurrenceSelectionByteOffset)
                     ))
                 }
             }
@@ -321,16 +324,16 @@ public final class ReaderTextView {
             clearOccurrences()
             return true
         }
-        textView.backgroundHandler = { [weak self, weak textView] rect in
-            guard let self, let textView, !self.isCommittingProjection else { return }
-            self.backgroundDrawCount += 1
-            self.drawCurrentLineBackground(in: textView, dirtyRect: rect)
-            self.drawPrimarySelection(in: textView, dirtyRect: rect)
-            self.drawHighlightRings(in: textView, dirtyRect: rect)
-            self.drawQueryHitUnderlines(in: textView, dirtyRect: rect)
-            self.drawBracketMatch(in: textView, dirtyRect: rect)
-            self.drawIndentGuides(in: textView, dirtyRect: rect)
-            self.drawBlockEndAnnotations(in: textView, dirtyRect: rect)
+        textView.backgroundHandler = { [weak self] rect in
+            guard let self, !isCommittingProjection else { return }
+            backgroundDrawCount += 1
+            drawCurrentLineBackground(rect)
+            drawPrimarySelection(rect)
+            drawHighlightRings(rect)
+            drawQueryHitUnderlines(rect)
+            drawBracketMatch(rect)
+            drawIndentGuides(rect)
+            drawBlockEndAnnotations(rect)
         }
         textView.annotationClickHandler = { [weak self] point in
             guard let self,
@@ -436,40 +439,41 @@ public final class ReaderTextView {
             if let previousSubscription { await store.cancel(previousSubscription) }
             let subscription = await store.subscribe(key: key, document: document)
             let published = await withTaskCancellationHandler {
-                do {
-                    let index = try await store.value(for: subscription)
-                    return await MainActor.run { [weak self] in
-                        guard !Task.isCancelled, let self,
-                              self.derivedDataGeneration == generation,
-                              self.displayedDocument?.analysisKey == key else { return false }
-                        self.derivedDataSubscription = subscription
-                        self.identifierIndex = index
-                        self.preparedAnalysisKey = key
-                        self.identifierPreparationState = .ready
-                        self.refreshHighlights()
-                        self.refreshBracketMatch()
-                        if let pending = self.pendingOccurrenceActivation,
-                           pending == self.occurrenceSelectionByteOffset {
-                            self.pendingOccurrenceActivation = nil
-                            self.finishOccurrenceActivation(at: pending)
-                        } else if self.occurrenceSelectionByteOffset != nil {
-                            self.refreshOccurrenceRendering()
-                        }
-                        return true
-                    }
-                } catch {
-                    await MainActor.run { [weak self] in
-                        guard !Task.isCancelled, let self,
-                              self.derivedDataGeneration == generation,
-                              self.displayedDocument?.analysisKey == key else { return }
-                        self.identifierPreparationState = .unavailable(String(describing: error))
-                    }
-                    return false
-                }
+                let result: Result<IdentifierIndex, any Error>
+                do { result = .success(try await store.value(for: subscription)) } catch { result = .failure(error) }
+                return await self?.accept(result, from: subscription, key: key, generation: generation) ?? false
             } onCancel: {
                 Task { await store.cancel(subscription) }
             }
             if !published { await store.cancel(subscription) }
+        }
+    }
+
+    /// Installs the index if this document still waits for it; on false the caller cancels the subscription.
+    private func accept(
+        _ result: Result<IdentifierIndex, any Error>, from subscription: ReaderDerivedDataStore.Subscription,
+        key: ReaderAnalysisKey, generation: Int
+    ) -> Bool {
+        guard !Task.isCancelled, derivedDataGeneration == generation,
+              displayedDocument?.analysisKey == key else { return false }
+        switch result {
+        case .failure(let error):
+            identifierPreparationState = .unavailable(String(describing: error))
+            return false
+        case .success(let index):
+            derivedDataSubscription = subscription
+            identifierIndex = index
+            preparedAnalysisKey = key
+            identifierPreparationState = .ready
+            refreshHighlights()
+            refreshBracketMatch()
+            if let pending = pendingOccurrenceActivation, pending == occurrenceSelectionByteOffset {
+                pendingOccurrenceActivation = nil
+                finishOccurrenceActivation(at: pending)
+            } else if occurrenceSelectionByteOffset != nil {
+                refreshOccurrenceRendering()
+            }
+            return true
         }
     }
 
@@ -513,20 +517,21 @@ public final class ReaderTextView {
         if let overviewCache { return (overviewCache.content, overviewGeneration) }
         guard !isCommittingProjection, let document = displayedDocument, let map = displayMap
         else { return (OverviewContent(), overviewGeneration) }
-        let lines = ProjectedLines(projection: map.projection, lineStarts: document.lineTable.lineStarts)
-        let lineStarts = document.lineTable.lineStarts
+        let table = document.lineTable
+        let lines = ProjectedLines(projection: map, lineStarts: table.lineStarts)
         var content = OverviewContent(lineCount: lines.count)
         func add(_ kind: OverviewContent.Kind, _ byte: UInt32, _ label: String) {
             let position = lines.displayLine(ofByte: byte)
             content.marks.append(.init(kind: kind, line: position.line, folded: position.folded, byteOffset: byte, label: label))
         }
-        for (line, kind) in diffMarkers where lineStarts.indices.contains(line - 1) {
+        for (line, kind) in diffMarkers {
+            guard let start = table.start(ofLine: line) else { continue }
             let label = switch kind {
             case .added: localized("reader.overview.added")
             case .removed: localized("reader.overview.removed")
             case .changed: localized("reader.overview.changed")
             }
-            add(.diff(kind), lineStarts[line - 1], label)
+            add(.diff(kind), start, label)
         }
         if let findMatchByteRanges {
             let label = localized("reader.overview.find")
@@ -540,13 +545,14 @@ public final class ReaderTextView {
                 for range in index.occurrences(named: name) { add(.highlight(slot), range.lowerBound, name) }
             }
         }
-        for (line, labels) in bookmarkMarkers where lineStarts.indices.contains(line - 1) {
-            add(.bookmark, lineStarts[line - 1], localizedFormat("reader.bookmarks", labels.joined(separator: ", ")))
+        for (line, labels) in bookmarkMarkers {
+            guard let start = table.start(ofLine: line) else { continue }
+            add(.bookmark, start, localizedFormat("reader.bookmarks", labels.joined(separator: ", ")))
         }
-        for (range, age) in changeAges
-        where lineStarts.indices.contains(range.lowerBound - 1) && lineStarts.indices.contains(range.upperBound - 1) {
-            let first = lines.displayLine(ofByte: lineStarts[range.lowerBound - 1]).line
-            let last = lines.displayLine(ofByte: lineStarts[range.upperBound - 1]).line
+        for (range, age) in changeAges {
+            guard let lower = table.start(ofLine: range.lowerBound), let upper = table.start(ofLine: range.upperBound)
+            else { continue }
+            let first = lines.displayLine(ofByte: lower).line, last = lines.displayLine(ofByte: upper).line
             content.ages.append(.init(lines: first..<(last + 1), age: age))
         }
         overviewCache = (content, lines)
@@ -566,15 +572,7 @@ public final class ReaderTextView {
         _ = overviewContent()
         guard let lines = overviewCache?.lines, let document = displayedDocument else { return nil }
         let starts = document.lineTable.lineStarts
-        guard !starts.isEmpty else { return nil }
-        func lineIndex(ofByte byte: UInt32) -> Int {
-            var low = 0, high = starts.count - 1
-            while low < high {
-                let middle = (low + high + 1) / 2
-                if starts[middle] <= byte { low = middle } else { high = middle - 1 }
-            }
-            return low
-        }
+        func lineIndex(ofByte byte: UInt32) -> Int { (document.lineTable.line(at: byte) ?? 1) - 1 }
         let byte = lines.sourceByte(ofDisplayLine: displayLine)
         let center = lineIndex(ofByte: byte)
         var title: [String] = []
@@ -635,11 +633,8 @@ public final class ReaderTextView {
         _ = overviewContent()
         guard let lines = overviewCache?.lines, let document = displayedDocument
         else { return (nil, nil) }
-        let caret = currentLineNumber.flatMap { line in
-            document.lineTable.lineStarts.indices.contains(line - 1)
-                ? lines.displayLine(ofByte: document.lineTable.lineStarts[line - 1]).line : nil
-        }
-        guard let manager = view.textLayoutManager, let content = manager.textContentManager,
+        let caret = currentLineNumber.flatMap(document.lineTable.start).map { lines.displayLine(ofByte: $0).line }
+        guard let manager = view.textLayoutManager,
               let viewport = manager.textViewportLayoutController.viewportRange
         else { return (nil, caret) }
         // The viewport range includes overdraw; keep fragments actually in view.
@@ -649,8 +644,7 @@ public final class ReaderTextView {
             let frame = fragment.layoutFragmentFrame
             guard frame.minY < visible.maxY else { return false }
             guard frame.maxY > visible.minY else { return true }
-            let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
-            if offset != NSNotFound, let byte = self.sourceByteOffset(forDisplay: offset) {
+            if let byte = self.sourceByteOffset(of: fragment) {
                 let line = lines.displayLine(ofByte: byte).line
                 top = top ?? line
                 bottom = line
@@ -664,19 +658,11 @@ public final class ReaderTextView {
     /// Centers display line `line`, as dragging the ruler does.
     func scrollToOverviewLine(_ line: Int) {
         guard let lines = overviewCache?.lines,
-              let location = visibleDisplayOffset(forByte: lines.sourceByte(ofDisplayLine: line)),
-              let scrollView = view.enclosingScrollView
+              let location = visibleDisplayOffset(forByte: lines.sourceByte(ofDisplayLine: line))
         else { return }
-        view.scrollRangeToVisible(NSRange(location: location, length: 0))
-        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
-        let clipView = scrollView.contentView
-        let targetY = ReaderViewportGeometry.characterRect(displayLocation: location, in: view)
-            .map { $0.midY - clipView.bounds.height / 2 } ?? clipView.bounds.minY
-        clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: clampVerticalScrollOrigin(targetY, clipView: clipView)))
-        scrollView.reflectScrolledClipView(clipView)
+        center(location)
     }
 
-    /// 1-based source line of `byte`, for the ruler's tooltips.
     // MARK: Highlighted names
 
     /// Names to paint with their color slots. Matching is lexical: same
@@ -704,7 +690,7 @@ public final class ReaderTextView {
         if let offset = occurrenceSelectionByteOffset, let name = index.name(at: offset) { return name }
         // Read the live selection: accessibility and programmatic moves
         // never pass through the mouse/keyboard hooks that track the caret.
-        guard let offset = byteOffset(forCharacterIndex: view.selectedRange().location) ?? caretByteOffset
+        guard let offset = selectedByteOffset ?? caretByteOffset
         else { return nil }
         return index.name(at: offset) ?? (offset > 0 ? index.name(at: offset - 1) : nil)
     }
@@ -747,12 +733,8 @@ public final class ReaderTextView {
             }
         }
         renderingCoordinator.setHighlights(ranges, contentID: displayedDocument?.contentID)
-        guard let layoutManager = view.textLayoutManager, displayedDocument != nil else { return }
-        installRenderingValidator(in: layoutManager)
-        if let viewportRange = layoutManager.textViewportLayoutController.viewportRange {
-            layoutManager.invalidateRenderingAttributes(for: viewportRange)
-            validateVisibleRenderingAttributes(in: layoutManager)
-        }
+        guard displayedDocument != nil else { return }
+        restyleViewport()
         redisplayRenderedText()
         invalidateOverview()
     }
@@ -771,21 +753,18 @@ public final class ReaderTextView {
 
     /// When the clicked name is also highlighted its fill stays the
     /// highlight color; a thin ring marks the clicked group instead.
-    private func drawHighlightRings(in textView: NSTextView, dirtyRect: NSRect) {
+    private func drawHighlightRings(_ dirtyRect: NSRect) {
         guard findMatchByteRanges == nil,
               let offset = occurrenceSelectionByteOffset,
               let name = preparedIdentifierIndex?.name(at: offset),
-              highlightedNames[name] != nil,
+              let slot = highlightedNames[name],
               let viewport = viewportDisplayRange()
         else { return }
-        guard let slot = highlightedNames[name] else { return }
         let fill = theme.highlightColor(slot: slot)
         let ring = theme.foregroundColor.withAlphaComponent(0.55)
         for range in renderingCoordinator.occurrenceDisplayRanges
         where NSIntersectionRange(range, viewport).length > 0 {
-            for segment in ReaderViewportGeometry.visibleRects(
-                forDisplayRange: range, in: textView, clipTo: textView.visibleRect
-            ) where segment.intersects(dirtyRect) {
+            for segment in segments(of: range, touching: dirtyRect) {
                 let path = NSBezierPath(
                     roundedRect: segment.insetBy(dx: -0.5, dy: 0.5), xRadius: 2.5, yRadius: 2.5
                 )
@@ -798,21 +777,23 @@ public final class ReaderTextView {
         }
     }
 
+    /// The on-screen boxes of a display range, one per visual row, that need drawing.
+    private func segments(of range: NSRange, touching dirtyRect: NSRect) -> [NSRect] {
+        ReaderViewportGeometry.visibleRects(forDisplayRange: range, in: view).filter { $0.intersects(dirtyRect) }
+    }
+
     /// Project-search hits in the displayed file, as condition-colored underlines.
     /// TextKit 2 ignores underline rendering attributes, so they are drawn here.
-    private func drawQueryHitUnderlines(in textView: NSTextView, dirtyRect: NSRect) {
+    private func drawQueryHitUnderlines(_ dirtyRect: NSRect) {
         guard !queryHits.hits.isEmpty, let contentID = queryHits.contentID,
               displayedDocument?.contentID == contentID, let map = displayMap,
               let viewport = viewportDisplayRange()
         else { return }
         for hit in queryHits.hits {
-            guard let projected = map.project(byteRange: hit.range) else { continue }
-            let color = theme.queryConditionColor(index: hit.condition)
-            for range in projected.visible where NSIntersectionRange(range, viewport).length > 0 {
-                for segment in ReaderViewportGeometry.visibleRects(
-                    forDisplayRange: range, in: textView, clipTo: textView.visibleRect
-                ) where segment.intersects(dirtyRect) {
-                    color.setFill()
+            theme.queryConditionColor(index: hit.condition).setFill()
+            for range in map.project(byteRange: hit.range)?.visible ?? []
+            where NSIntersectionRange(range, viewport).length > 0 {
+                for segment in segments(of: range, touching: dirtyRect) {
                     NSRect(x: segment.minX, y: segment.maxY - 2.5, width: segment.width, height: 2).fill()
                 }
             }
@@ -824,10 +805,7 @@ public final class ReaderTextView {
               let content = manager.textContentManager,
               let viewport = manager.textViewportLayoutController.viewportRange
         else { return nil }
-        let start = content.offset(from: content.documentRange.location, to: viewport.location)
-        let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
-        guard start != NSNotFound, end != NSNotFound, start <= end else { return nil }
-        return NSRange(location: start, length: end - start)
+        return content.displayRange(of: viewport)
     }
 
     // MARK: Bracket matching
@@ -846,15 +824,13 @@ public final class ReaderTextView {
     /// Moves the caret to the partner of the bracket beside it.
     @discardableResult
     public func jumpToMatchingBracket() -> Bool {
-        if let live = byteOffset(forCharacterIndex: view.selectedRange().location), live != caretByteOffset {
+        if let live = selectedByteOffset, live != caretByteOffset {
             caretByteOffset = live
             refreshBracketMatch()
         }
         guard let partner = bracketMatch?.partner else { return false }
         reveal(byteOffset: partner)
-        if let location = visibleDisplayOffset(forByte: partner) {
-            view.setSelectedRange(NSRange(location: location, length: 0))
-        }
+        if let location = visibleDisplayOffset(forByte: partner) { placeCaret(at: location) }
         updateCurrentLine(byteOffset: partner)
         return true
     }
@@ -881,14 +857,11 @@ public final class ReaderTextView {
         return true
     }
 
-    private func drawBracketMatch(in textView: NSTextView, dirtyRect: NSRect) {
+    private func drawBracketMatch(_ dirtyRect: NSRect) {
         guard let match = bracketMatch else { return }
-        for offset in [match.bracket] + (match.partner.map { [$0] } ?? []) {
+        for offset in [match.bracket, match.partner].compactMap(\.self) {
             guard let location = visibleDisplayOffset(forByte: offset) else { continue }
-            for segment in ReaderViewportGeometry.visibleRects(
-                forDisplayRange: NSRange(location: location, length: 1),
-                in: textView, clipTo: textView.visibleRect
-            ) where segment.intersects(dirtyRect) {
+            for segment in segments(of: NSRange(location: location, length: 1), touching: dirtyRect) {
                 if match.partner == nil {
                     let path = NSBezierPath()
                     path.move(to: NSPoint(x: segment.minX, y: segment.maxY - 1))
@@ -916,7 +889,7 @@ public final class ReaderTextView {
         return NSFontManager.shared.convert(.systemFont(ofSize: size), toHaveTrait: .italicFontMask)
     }
 
-    private func drawBlockEndAnnotations(in textView: NSTextView, dirtyRect: NSRect) {
+    private func drawBlockEndAnnotations(_ dirtyRect: NSRect) {
         drawnBlockEndAnnotations = []
         guard theme.blockEndAnnotations, !blockEndAnnotations.isEmpty,
               let document = displayedDocument, let viewport = viewportDisplayRange(),
@@ -928,24 +901,17 @@ public final class ReaderTextView {
             .font: blockEndAnnotationFont,
             .foregroundColor: theme.chromeTertiaryColor,
         ]
-        var low = 0
-        var high = blockEndAnnotations.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if blockEndAnnotations[middle].closingBrace < lowerByte { low = middle + 1 } else { high = middle }
-        }
-        for annotation in blockEndAnnotations[low...] {
+        for annotation in blockEndAnnotations where annotation.closingBrace >= lowerByte {
             guard annotation.closingBrace < upperByte else { break }
             guard let braceLocation = visibleDisplayOffset(forByte: annotation.closingBrace),
-                  let line = document.lineTable.lineColumn(at: annotation.closingBrace)?.line
+                  let line = document.lineTable.line(at: annotation.closingBrace)
             else { continue }
             // Text after the brace (`});`) stays left of the label.
-            let starts = document.lineTable.lineStarts
-            let lineEndByte = starts.indices.contains(Int(line)) ? starts[Int(line)] - 1 : UInt32(document.bytes.count)
+            let lineEndByte = document.lineTable.start(ofLine: line + 1).map { $0 - 1 } ?? UInt32(document.bytes.count)
             let lineEnd = visibleDisplayOffset(forByte: lineEndByte) ?? braceLocation + 1
             guard let last = ReaderViewportGeometry.visibleRects(
                 forDisplayRange: NSRange(location: braceLocation, length: max(1, lineEnd - braceLocation)),
-                in: textView, clipTo: textView.bounds
+                in: view, clipTo: view.bounds
             ).last else { continue }
             let text = "‹ " + annotation.label as NSString
             let size = text.size(withAttributes: attributes)
@@ -954,7 +920,7 @@ public final class ReaderTextView {
                 width: ceil(size.width), height: ceil(size.height)
             )
             // A label never wraps or widens the line; it is dropped instead.
-            if wrapLines, rect.maxX > textView.bounds.maxX - textView.textContainerInset.width { continue }
+            if wrapLines, rect.maxX > view.bounds.maxX - view.textContainerInset.width { continue }
             drawnBlockEndAnnotations.append((rect, annotation))
             guard rect.intersects(dirtyRect) else { continue }
             text.draw(at: rect.origin, withAttributes: attributes)
@@ -967,7 +933,7 @@ public final class ReaderTextView {
 
     // MARK: Indent guides
 
-    private func drawIndentGuides(in textView: NSTextView, dirtyRect: NSRect) {
+    private func drawIndentGuides(_ dirtyRect: NSRect) {
         drawnIndentGuides = []
         guard theme.indentGuides, let document = displayedDocument else { return }
         let tabWidth = theme.tabWidth
@@ -1033,12 +999,7 @@ public final class ReaderTextView {
     }
 
     private func indentGuideHeader(_ guide: IndentGuide) -> String {
-        guard let document = displayedDocument,
-              Int(guide.headerRange.upperBound) <= document.bytes.count
-        else { return "" }
-        return BlockEndAnnotations.normalizedHeader(String(decoding: document.bytes[
-            Int(guide.headerRange.lowerBound)..<Int(guide.headerRange.upperBound)
-        ], as: UTF8.self))
+        displayedDocument?.text(in: guide.headerRange).map(BlockEndAnnotations.normalizedHeader) ?? ""
     }
 
     package static func projectorSelfTestChecks() -> [String: Bool] {
@@ -1216,38 +1177,17 @@ public final class ReaderTextView {
         }
     }
 
-    public func display(document: ReaderDocument) {
-        display(document: document, fileURL: nil)
-    }
-
-    package func display(document: ReaderDocument, fileURL: URL) {
-        display(document: document, fileURL: Optional(fileURL))
-    }
-
-    private func display(document: ReaderDocument, fileURL: URL?) {
+    public func display(document: ReaderDocument, fileURL: URL? = nil) {
         guard document.foldTopology != nil else { return }
         readerWorkStopped = false
         paragraphLayout.reset()
-        let scope = FoldScopeKey(
+        activeFoldScope = FoldScopeKey(
             file: (fileURL ?? URL(fileURLWithPath: "/__codeinsight_memory__"))
                 .standardizedFileURL,
             contentID: document.contentID
         )
-        activeFoldScope = scope
-        baselineFoldIDs = ReadingPlan.baselineFoldIDs(
-            for: readingHeightLevel,
-            in: document.foldRegions
-        )
-        let overrides = foldOverridesByScope[scope] ?? FoldOverrides()
-        foldOverridesByScope[scope] = overrides
-        logicalFoldIDs = ReadingPlan.logicalFoldIDs(
-            overrides: overrides,
-            baseline: baselineFoldIDs
-        )
-        renderedFoldIDs = ReadingPlan.maximalFoldIDs(
-            logicalFoldIDs,
-            in: document
-        )
+        planFolds(in: document)
+        renderedFoldIDs = ReadingPlan.maximalFoldIDs(logicalFoldIDs, in: document)
         guard
             let projection = Self.project(
                 document: document,
@@ -1265,53 +1205,18 @@ public final class ReaderTextView {
         displayedDocument = document
         pendingOccurrenceActivation = nil
         prepareIdentifiers(for: document)
-        diffMarkers = [:]
-        bookmarkMarkers = [:]
-        changeAges = []
-        bracketMatch = nil
-        caretByteOffset = nil
+        forgetPreviousDocument()
         blockEndAnnotations = BlockEndAnnotations.compute(for: document)
-        drawnBlockEndAnnotations = []
-        indentGuideCache = nil
-        drawnIndentGuides = []
         refreshVisibleFoldRegions()
         declarationKindsByLine = Self.declarationKindsByLine(in: document)
-        occurrenceSelectionByteOffset = nil
-        findMatchByteRanges = nil
-        findSelectionIndex = nil
-        primarySelectionRange = nil
-        view.selectedTextAttributes = nativeSelectedTextAttributes
-        currentLineNumber = nil
-        occurrenceCount = 0
-        visibleLineNumbers = []
-        visibleCurrentLineNumbers = []
-        visibleDeclarationMarkerLines = []
-        projectionSelectionUsesPrimaryStyle = false
-        latentProjectionSelection = nil
-        latentSelectionAnchor = nil
-        latentViewportAnchor = nil
-        foldGutterHoveredID = nil
-        navigationLandingLine = nil
-        navigationMarkerGeneration += 1
-        // New content: any pending reflow restore and its corrections die
-        // here (D3.6), and display offsets from the old projection are
-        // void (D3.1).
-        projectionRevision += 1
-        viewportStateGeneration += 1
-        invalidateReflowSequence()
-        widthReflowCapturedState = nil
         refreshFoldExposures(in: document)
         renderingCoordinator.setOccurrences([])
-        ruler?.needsDisplay = true
         renderingCoordinator.update(
             document: document,
             map: projection.map,
             theme: theme
         )
-        updateRulerThickness()
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
+        refreshGutter()
         installProjectedText(projection.attributed)
         isCommittingProjection = false
         installRenderingValidator(in: layoutManager)
@@ -1325,11 +1230,7 @@ public final class ReaderTextView {
         defer { isCommittingProjection = false }
         cancelDerivedDataSubscription()
         paragraphLayout.reset()
-        if let focusState {
-            readingHeightLevel = focusState.readingHeightLevel
-            foldOverridesByScope = focusState.foldOverridesByScope
-            self.focusState = nil
-        }
+        restoreHeightBeforeFocus()
         view.textLayoutManager?.renderingAttributesValidator = nil
         displayedDocument = nil
         displayMap = nil
@@ -1338,62 +1239,69 @@ public final class ReaderTextView {
         logicalFoldIDs = []
         renderedFoldIDs = []
         foldAttachments = [:]
-        visibleFoldRegionsCache = []
-        renderedFoldRegionsCache = []
-        visibleFoldsByLine = [:]
-        foldedDiffCache = [:]
-        foldedDiffByLine = [:]
-        visibleBookmarksByLine = [:]
-        projectionSelectionUsesPrimaryStyle = false
-        latentProjectionSelection = nil
-        latentSelectionAnchor = nil
-        latentViewportAnchor = nil
-        foldGutterHoveredID = nil
-        navigationLandingLine = nil
-        navigationMarkerGeneration += 1
-        projectionRevision += 1
-        viewportStateGeneration += 1
-        invalidateReflowSequence()
-        widthReflowCapturedState = nil
+        forgetPreviousDocument()
+        refreshVisibleFoldRegions()
+        renderingCoordinator.clear()
+        installProjectedText(NSAttributedString(string: ""))
+        refreshGutter()
+        view.needsDisplay = true
+    }
+
+    /// Drops the marks, selection and viewport anchors that addressed the text being replaced.
+    private func forgetPreviousDocument() {
         diffMarkers = [:]
         bookmarkMarkers = [:]
         changeAges = []
+        bracketMatch = nil
+        caretByteOffset = nil
+        blockEndAnnotations = []
+        drawnBlockEndAnnotations = []
+        indentGuideCache = nil
+        drawnIndentGuides = []
         declarationKindsByLine = [:]
         occurrenceSelectionByteOffset = nil
         findMatchByteRanges = nil
         findSelectionIndex = nil
-        primarySelectionRange = nil
-        view.selectedTextAttributes = nativeSelectedTextAttributes
+        emphasize(nil)
         currentLineNumber = nil
         occurrenceCount = 0
         visibleLineNumbers = []
         visibleCurrentLineNumbers = []
         visibleDeclarationMarkerLines = []
-        renderingCoordinator.clear()
-        installProjectedText(NSAttributedString(string: ""))
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
-        updateRulerThickness()
-        ruler?.needsDisplay = true
-        view.needsDisplay = true
+        clearProjectionSelection()
+        latentViewportAnchor = nil
+        foldGutterHoveredID = nil
+        navigationLandingLine = nil
+        navigationMarkerGeneration += 1
+        // Any pending reflow restore and its corrections die here (D3.6), and
+        // display offsets from the old projection are void (D3.1).
+        projectionRevision += 1
+        invalidateReflowSequence()
+    }
+
+    /// Fold choices made for the displayed file and content.
+    var foldOverrides: FoldOverrides {
+        activeFoldScope.flatMap { foldOverridesByScope[$0] } ?? FoldOverrides()
+    }
+
+    /// Folds asked for by the reading height and the choices layered over it.
+    private func planFolds(in document: ReaderDocument) {
+        baselineFoldIDs = ReadingPlan.baselineFoldIDs(for: readingHeightLevel, in: document.foldRegions)
+        logicalFoldIDs = ReadingPlan.logicalFoldIDs(overrides: foldOverrides, baseline: baselineFoldIDs)
+    }
+
+    /// Leaves focus mode without touching the text.
+    private func restoreHeightBeforeFocus() {
+        guard let focusState else { return }
+        readingHeightLevel = focusState.readingHeightLevel
+        foldOverridesByScope = focusState.foldOverridesByScope
+        self.focusState = nil
     }
 
     @discardableResult
     internal func toggleFold(id: FoldID) -> Bool {
-        guard !isFocusMode,
-              let document = displayedDocument,
-              document.foldTopology?.region(for: id) != nil
-        else { return false }
-        let shouldFold = !logicalFoldIDs.contains(id)
-        return applyFoldMutation { overrides in
-            ReadingPlan.setFold(
-                id,
-                folded: shouldFold,
-                baseline: baselineFoldIDs,
-                overrides: &overrides
-            )
-        }
+        guard !isFocusMode, displayedDocument?.foldTopology?.region(for: id) != nil else { return false }
+        return setFolded(!logicalFoldIDs.contains(id), [id])
     }
 
     @discardableResult
@@ -1401,22 +1309,18 @@ public final class ReaderTextView {
         atLine line: Int,
         recursiveSiblings: Bool = false
     ) -> Bool {
-        guard !isFocusMode,
-              let document = displayedDocument,
-              let region = visibleFoldsByLine[line]
-        else { return false }
+        guard !isFocusMode, let region = visibleFoldsByLine[line] else { return false }
         guard recursiveSiblings else { return toggleFold(id: region.id) }
+        return setFolded(
+            !logicalFoldIDs.contains(region.id),
+            displayedDocument?.foldTopology?.recursiveSiblings(of: region.id) ?? []
+        )
+    }
 
-        let shouldFold = !logicalFoldIDs.contains(region.id)
-        let affected = document.foldTopology?.recursiveSiblings(of: region.id) ?? []
-        return applyFoldMutation { overrides in
-            for id in affected {
-                ReadingPlan.setFold(
-                    id,
-                    folded: shouldFold,
-                    baseline: baselineFoldIDs,
-                    overrides: &overrides
-                )
+    private func setFolded(_ folded: Bool, _ ids: [FoldID]) -> Bool {
+        applyFoldMutation { overrides in
+            for id in ids {
+                ReadingPlan.setFold(id, folded: folded, baseline: baselineFoldIDs, overrides: &overrides)
             }
         }
     }
@@ -1424,60 +1328,10 @@ public final class ReaderTextView {
     package var displayedLineTable: LineTable? { displayedDocument?.lineTable }
 
     package func canToggleFold(atLine line: Int) -> Bool {
-        guard !isFocusMode, let document = displayedDocument else { return false }
-        return visibleFoldRegions(in: document).contains {
-            document.lineTable.lineColumn(at: $0.headerRange.lowerBound)
-                .map { Int($0.line) == line } ?? false
-        }
+        !isFocusMode && visibleFoldsByLine[line] != nil
     }
 
-    internal var renderedFoldIDsForTesting: Set<FoldID> { renderedFoldIDs }
-    internal var logicalFoldIDsForTesting: Set<FoldID> { logicalFoldIDs }
-    internal func foldOverrideMembershipForTesting(
-        _ id: FoldID
-    ) -> (forcedFolded: Bool, forcedUnfolded: Bool) {
-        guard let scope = activeFoldScope,
-              let overrides = foldOverridesByScope[scope]
-        else { return (false, false) }
-        return (
-            overrides.forcedFolded.contains(id),
-            overrides.forcedUnfolded.contains(id)
-        )
-    }
-    internal var foldOverridesAreDisjointForTesting: Bool {
-        foldOverridesByScope.values.allSatisfy {
-            $0.forcedFolded.isDisjoint(with: $0.forcedUnfolded)
-        }
-    }
     package var isFocusMode: Bool { focusState != nil }
-    internal var focusedFoldIDForTesting: FoldID? {
-        focusState?.focusedFoldID
-    }
-    internal var focusFollowsExplicitNavigationForTesting: Bool {
-        focusState?.followsExplicitNavigation ?? false
-    }
-    internal var latentSelectionAnchorForTesting: (UInt32, FoldID)? {
-        latentSelectionAnchor.map { ($0.byteOffset, $0.foldID) }
-    }
-    internal var latentViewportAnchorForTesting: (UInt32, FoldID)? {
-        latentViewportAnchor.map { ($0.byteOffset, $0.foldID) }
-    }
-    internal var visibleFoldHandleLinesForTesting: [Int] {
-        guard let document = displayedDocument else { return [] }
-        return visibleFoldRegions(in: document).compactMap {
-            document.lineTable.lineColumn(at: $0.headerRange.lowerBound)
-                .map { Int($0.line) }
-        }
-    }
-    internal var navigationLandingLineForTesting: Int? {
-        navigationLandingLine
-    }
-    internal func foldExposureTextForTesting(_ id: FoldID) -> String? {
-        foldAttachments[id]?.visualExposureText
-    }
-    internal var foldedDiffMarkersForTesting: [Int: DiffCore.MarkerKind] {
-        foldedDiffByLine
-    }
 
     @discardableResult
     package func focusCurrentScope(at byteOffset: UInt32) -> Bool {
@@ -1514,28 +1368,20 @@ public final class ReaderTextView {
     @discardableResult
     package func exitFocusMode() -> Bool {
         guard let focusState else { return false }
-        let restoredBaseline = displayedDocument.map {
+        let baseline = displayedDocument.map {
             ReadingPlan.baselineFoldIDs(
                 for: focusState.readingHeightLevel,
                 in: $0.foldRegions
             )
         } ?? []
-        let restoredOverrides = activeFoldScope.flatMap {
-            focusState.foldOverridesByScope[$0]
-        } ?? FoldOverrides()
-        let restoredLogical = ReadingPlan.logicalFoldIDs(
-            overrides: restoredOverrides,
-            baseline: restoredBaseline
-        )
+        let overrides = activeFoldScope.flatMap { focusState.foldOverridesByScope[$0] } ?? FoldOverrides()
         if displayedDocument != nil,
-           !applyFoldProjection(restoredLogical)
+           !applyFoldProjection(ReadingPlan.logicalFoldIDs(overrides: overrides, baseline: baseline))
         {
             return false
         }
-        readingHeightLevel = focusState.readingHeightLevel
-        foldOverridesByScope = focusState.foldOverridesByScope
-        baselineFoldIDs = restoredBaseline
-        self.focusState = nil
+        restoreHeightBeforeFocus()
+        baselineFoldIDs = baseline
         return true
     }
 
@@ -1621,45 +1467,31 @@ public final class ReaderTextView {
     private func unfoldAncestors(containing byteOffset: UInt32) -> Bool {
         guard !isFocusMode, let document = displayedDocument else { return false }
         let containing = document.foldTopology?.containing(byteOffset) ?? []
-        let ancestors = containing.filter { logicalFoldIDs.contains($0.id) }
+        let ancestors = containing.map(\.id).filter(logicalFoldIDs.contains)
         guard !ancestors.isEmpty else { return false }
-        let unfolded = applyFoldMutation { overrides in
-            for region in ancestors {
-                ReadingPlan.setFold(
-                    region.id,
-                    folded: false,
-                    baseline: baselineFoldIDs,
-                    overrides: &overrides
-                )
-            }
-        }
+        let unfolded = setFolded(false, ancestors)
         if unfolded { markNavigationLanding(at: byteOffset) }
         return unfolded
     }
 
+    /// Makes `byteOffset` readable: focus follows it, or its folds open.
+    private func openFolds(at byteOffset: UInt32) {
+        if isFocusMode { followFocusForExplicitNavigation(to: byteOffset) } else { unfoldAncestors(containing: byteOffset) }
+    }
+
     package func markNavigationLanding(at byteOffset: UInt32) {
-        guard let line = displayedDocument?.lineTable.lineColumn(
-            at: byteOffset
-        )?.line else { return }
+        guard let line = displayedDocument?.lineTable.line(at: byteOffset) else { return }
         navigationMarkerGeneration += 1
         let generation = navigationMarkerGeneration
-        navigationLandingLine = Int(line)
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
-        updateRulerThickness()
-        ruler?.needsDisplay = true
+        navigationLandingLine = line
+        refreshGutter()
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             guard let self,
                   navigationMarkerGeneration == generation
             else { return }
             navigationLandingLine = nil
-            if let scrollView = view.enclosingScrollView ?? scrollView {
-                configureGutter(in: scrollView, lineNumbers: lineNumbers)
-            }
-            updateRulerThickness()
-            ruler?.needsDisplay = true
+            refreshGutter()
         }
     }
 
@@ -1670,7 +1502,7 @@ public final class ReaderTextView {
               let scope = activeFoldScope
         else { return false }
 
-        var overrides = foldOverridesByScope[scope] ?? FoldOverrides()
+        var overrides = foldOverrides
         mutate(&overrides)
         let logical = ReadingPlan.logicalFoldIDs(
             overrides: overrides,
@@ -1685,18 +1517,16 @@ public final class ReaderTextView {
         guard !isCommittingProjection, let document = displayedDocument, let oldMap = displayMap,
               let manager = view.textLayoutManager else { return false }
         projectionCommitRejectionReason = nil
-        let oldRevision = projectionRevision
-        let oldAnalysisKey = document.analysisKey
-        let oldTheme = theme
-        let oldTypographyKey = typographyKey
-        let oldEnvironmentRevision = fontEnvironmentRevision
+        func reject(_ reason: String) -> Bool {
+            projectionCommitRejectionReason = reason
+            projectionRejectedCount += 1
+            return false
+        }
+        let intent = (projectionRevision, theme, fontEnvironmentRevision)
         func targetIsCurrent() -> Bool {
             displayedDocument === document
-                && displayedDocument?.analysisKey == oldAnalysisKey
-                && displayMap?.projection.identity == oldMap.projection.identity
-                && projectionRevision == oldRevision
-                && theme == oldTheme && typographyKey == oldTypographyKey
-                && fontEnvironmentRevision == oldEnvironmentRevision
+                && displayMap?.identity == oldMap.identity
+                && (projectionRevision, theme, fontEnvironmentRevision) == intent
         }
         let rendered = ReadingPlan.maximalFoldIDs(logical, in: document)
         // Logical child overrides may change while hidden by the same ancestor.
@@ -1704,10 +1534,8 @@ public final class ReaderTextView {
             logicalFoldIDs = logical
             return true
         }
-        guard let target = DisplayMap(document: document, renderedFoldIDs: rendered) else {
-            projectionCommitRejectionReason = "invalid-target"
-            projectionRejectedCount += 1
-            return false
+        guard let target = ReaderProjection(document: document, renderedFoldIDs: rendered) else {
+            return reject("invalid-target")
         }
         let selections = captureProjectionSelections()
         let affinity = view.selectionAffinity
@@ -1715,96 +1543,49 @@ public final class ReaderTextView {
             renderedFoldIDs.contains($0.foldID) ? $0.byteOffset : nil
         } ?? firstVisibleByteOffset()
 
-        var replacements: [(range: NSRange, targetRange: NSRange, text: NSMutableAttributedString)] = []
+        var replacements: [Replacement] = []
         var attachments = foldAttachments.filter { rendered.contains($0.key) }
         var fallback: (attributed: NSMutableAttributedString, attachments: [FoldID: FoldAttachment])?
         var reason: String?
-        if !localProjectionUpdatesEnabled { reason = "disabled" }
-        else if forceProjectionPreflightFailureForTesting { reason = "forced-preflight" }
-        else if let delta = ProjectionDelta(old: oldMap.projection, new: target.projection),
-                delta.isApplicable(current: oldMap.projection, target: target.projection,
-                    storageUTF16Length: backingTextStorage.length) {
-            for patch in delta.patches {
-                guard oldMap.sourceRanges(forDisplay: patch.oldDisplayRange) != nil,
-                      target.sourceRanges(forDisplay: patch.newDisplayRange) != nil,
-                      let piece = Self.materializeProjection(document: document, map: target,
-                          attributes: baseAttributes, theme: theme, displayRange: patch.newDisplayRange),
-                      piece.attributed.length == patch.newDisplayRange.length
-                else { reason = "invalid-replacement"; break }
-                guard let targetPlaceholders = target.foldPlaceholders(in: patch.newDisplayRange) else {
-                    reason = "invalid-placeholder-range"; break
-                }
-                for placeholder in targetPlaceholders {
-                    let local = placeholder.offset - patch.newDisplayRange.location
-                    guard piece.attributed.mutableString.character(at: local) == 0xFFFC,
-                          (piece.attributed.attribute(.attachment, at: local, effectiveRange: nil) as? FoldAttachment) === piece.attachments[placeholder.id] else {
-                        reason = "new-attachment-mismatch"; break
-                    }
-                }
-                if reason != nil { break }
-                attachments.merge(piece.attachments) { _, new in new }
-                replacements.append((patch.oldDisplayRange, patch.newDisplayRange, piece.attributed))
-            }
-            // Unchanged attachments remain in storage. TextKit's opaque
-            // locations relocate surviving providers; invalidated fragments
-            // create new providers. Only current fragment providers are used.
-        } else { reason = "invalid-delta" }
+        do {
+            replacements = try prepareLocalEdits(from: oldMap, to: target, in: document, attachments: &attachments)
+        } catch { reason = error.reason }
 
         let preflightHook = projectionPreflightHookForTesting
         projectionPreflightHookForTesting = nil
         preflightHook?()
         // A stale intent is rejected, never "recovered" by installing its old
         // target over the user's new document, analysis, projection or settings.
-        guard targetIsCurrent() else {
-            projectionCommitRejectionReason = "stale-target"
-            projectionRejectedCount += 1
-            return false
-        }
+        guard targetIsCurrent() else { return reject("stale-target") }
         if backingTextStorage.length != oldMap.projectedUTF16Length {
             reason = "storage-length-mismatch"
         }
         if reason == nil {
-            for replacement in replacements {
-                guard let oldPlaceholders = oldMap.foldPlaceholders(in: replacement.range) else {
-                    reason = "invalid-placeholder-range"; break
-                }
-                for placeholder in oldPlaceholders {
-                    if (backingTextStorage.attribute(.attachment, at: placeholder.offset, effectiveRange: nil) as? FoldAttachment)
-                        !== foldAttachments[placeholder.id] {
-                        reason = "old-attachment-mismatch"
-                        break
-                    }
-                }
-                if reason != nil { break }
-            }
+            reason = replacements.lazy.compactMap {
+                self.placeholderFault(in: self.backingTextStorage, of: oldMap, range: $0.range,
+                                      attachments: self.foldAttachments, fault: "old-attachment-mismatch")
+            }.first
         }
         if reason != nil {
             guard let full = Self.materializeProjection(document: document, map: target,
                 attributes: baseAttributes, theme: theme) else {
-                projectionCommitRejectionReason = "invalid-target-materialization"
-                projectionRejectedCount += 1
-                return false
+                return reject("invalid-target-materialization")
             }
             fallback = full
             attachments = full.attachments
         }
         // Full recovery also has to pass the identity guard after preparation.
-        guard targetIsCurrent() else {
-            projectionCommitRejectionReason = "stale-target"
-            projectionRejectedCount += 1
-            return false
-        }
+        guard targetIsCurrent() else { return reject("stale-target") }
         projectionFallbackReason = reason
         if fallback != nil { projectionFallbackCount += 1 }
 
         projectionRevision += 1
         invalidateReflowSequence()
-        widthReflowCapturedState = nil
         let wasRestoring = isRestoringViewport
         isRestoringViewport = true
         isCommittingProjection = true
         manager.renderingAttributesValidator = nil
-        let commit = {
+        editText {
             self.backingTextStorage.beginEditing()
             if let fallback {
                 // The target map is needed by paragraph source metadata, but
@@ -1835,8 +1616,6 @@ public final class ReaderTextView {
             self.foldAttachments = attachments
             self.backingTextStorage.endEditing()
         }
-        if let content = view.textContentStorage { content.performEditingTransaction(commit) }
-        else { commit() }
         isCommittingProjection = false
 
         refreshVisibleFoldRegions()
@@ -1845,16 +1624,63 @@ public final class ReaderTextView {
         refreshOccurrenceRendering(in: document, updateLayout: false)
         installRenderingValidator(in: manager)
         restoreViewportAnchor(viewport, in: document)
-        if let scroll = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scroll, lineNumbers: lineNumbers)
-        }
-        updateBookmarkAccessibilityLabel()
-        ruler?.needsDisplay = true
+        refreshGutter()
         validateVisibleRenderingAttributes(in: manager)
         isRestoringViewport = wasRestoring
         view.needsDisplay = true
         onViewportChange?()
         return true
+    }
+
+    /// The replacement text of every changed stretch, built before the first
+    /// edit. Unchanged attachments remain in storage. TextKit's opaque
+    /// locations relocate surviving providers; invalidated fragments create
+    /// new providers. Only current fragment providers are used.
+    private func prepareLocalEdits(
+        from old: ReaderProjection, to target: ReaderProjection, in document: ReaderDocument,
+        attachments: inout [FoldID: FoldAttachment]
+    ) throws(LocalEditFailure) -> [Replacement] {
+        guard localProjectionUpdatesEnabled else { throw LocalEditFailure("disabled") }
+        guard !forceProjectionPreflightFailureForTesting else { throw LocalEditFailure("forced-preflight") }
+        guard let delta = ProjectionDelta(old: old, new: target),
+              delta.isApplicable(current: old, target: target,
+                  storageUTF16Length: backingTextStorage.length) else { throw LocalEditFailure("invalid-delta") }
+        var replacements: [Replacement] = []
+        for patch in delta.patches {
+            let range = patch.newDisplayRange
+            guard old.sourceRanges(forDisplay: patch.oldDisplayRange) != nil,
+                  target.sourceRanges(forDisplay: range) != nil,
+                  let piece = Self.materializeProjection(document: document, map: target,
+                      attributes: baseAttributes, theme: theme, displayRange: range),
+                  piece.attributed.length == range.length
+            else { throw LocalEditFailure("invalid-replacement") }
+            if let fault = placeholderFault(in: piece.attributed, startingAt: range.location, of: target, range: range,
+                                            attachments: piece.attachments, fault: "new-attachment-mismatch") {
+                throw LocalEditFailure(fault)
+            }
+            attachments.merge(piece.attachments) { _, new in new }
+            replacements.append((patch.oldDisplayRange, range, piece.attributed))
+        }
+        return replacements
+    }
+
+    /// `fault` unless `text`, whose first character is display offset `origin`,
+    /// carries exactly `attachments` at the map's placeholders in `range`.
+    private func placeholderFault(
+        in text: NSMutableAttributedString, startingAt origin: Int = 0, of map: ReaderProjection, range: NSRange,
+        attachments: [FoldID: FoldAttachment], fault: String
+    ) -> String? {
+        guard let placeholders = map.foldPlaceholders(in: range) else { return "invalid-placeholder-range" }
+        return placeholders.allSatisfy {
+            let local = $0.offset - origin
+            return text.mutableString.character(at: local) == 0xFFFC
+                && text.attribute(.attachment, at: local, effectiveRange: nil) as? FoldAttachment === attachments[$0.id]
+        } ? nil : fault
+    }
+
+    /// Runs `edit` on the backing storage inside one TextKit transaction.
+    private func editText(_ edit: () -> Void) {
+        if let content = view.textContentStorage { content.performEditingTransaction(edit) } else { edit() }
     }
 
     /// Installs a freshly projected attributed string into the backing
@@ -1869,14 +1695,10 @@ public final class ReaderTextView {
             ?? NSMutableAttributedString(attributedString: attributed)
         // Fresh projections already have the unwrapped base paragraph style.
         if wrapLines { applyParagraphLayout(to: attributed) }
-        if let contentStorage = view.textContentStorage {
-            contentStorage.performEditingTransaction {
-                backingTextStorage.beginEditing()
-                backingTextStorage.setAttributedString(attributed)
-                backingTextStorage.endEditing()
-            }
-        } else {
+        editText {
+            backingTextStorage.beginEditing()
             backingTextStorage.setAttributedString(attributed)
+            backingTextStorage.endEditing()
         }
     }
 
@@ -1957,12 +1779,10 @@ public final class ReaderTextView {
            selected.contains(focused),
            case .visible = displayMap?.displayPosition(ofByte: selected.lowerBound),
            case .visible = displayMap?.displayPosition(ofByte: selected.upperBound) {
-            primarySelectionRange = view.selectedRange()
+            emphasize(view.selectedRange())
         } else {
-            primarySelectionRange = nil
+            emphasize(nil)
         }
-        view.selectedTextAttributes = primarySelectionRange == nil
-            ? nativeSelectedTextAttributes : [.backgroundColor: NSColor.clear]
         // AppKit may merge several hidden selections into one placeholder.
         // Match its actual normalized ranges, but retain every original endpoint.
         latentProjectionSelection = (sources, view.selectedRanges.map(\.rangeValue))
@@ -1994,9 +1814,7 @@ public final class ReaderTextView {
         guard !isCommittingProjection, let document = displayedDocument,
               let ranges = copiedSourceRanges(for: view.selectedRanges.map(\.rangeValue)),
               !ranges.isEmpty else { return nil }
-        return ranges.map {
-            String(decoding: document.bytes[Int($0.lowerBound)..<Int($0.upperBound)], as: UTF8.self)
-        }.joined()
+        return ranges.compactMap(document.text).joined()
     }
 
     private func restoreViewportAnchor(
@@ -2047,14 +1865,12 @@ public final class ReaderTextView {
             guard let fold = document.foldTopology?.region(for: id) else { return false }
             byte = fold.bodyRange.lowerBound
         }
-        guard let line = document.lineTable.lineColumn(at: byte)?.line else { return true }
-        let index = Int(line) - 1
-        let starts = document.lineTable.lineStarts
-        guard starts.indices.contains(index) else { return false }
-        let end = starts.indices.contains(index + 1) ? Int(starts[index + 1]) : document.bytes.count
+        guard let line = document.lineTable.line(at: byte), let start = document.lineTable.start(ofLine: line)
+        else { return true }
+        let end = document.lineTable.start(ofLine: line + 1).map(Int.init) ?? document.bytes.count
         // Core Text caret offsets scan a whole shaped line (1.7s at 1.8MB).
         // ponytail: cap synchronous precision at 64KiB; async restore if needed.
-        return end - Int(starts[index]) <= (usesCostAwareReflow ? reflowPolicy.maximumSynchronousLineBytes : 64 * 1024)
+        return end - Int(start) <= (usesCostAwareReflow ? reflowPolicy.maximumSynchronousLineBytes : 64 * 1024)
     }
 
     /// Ends the current pure-reflow sequence: the next reflow picks a fresh
@@ -2082,9 +1898,7 @@ public final class ReaderTextView {
         guard let document = displayedDocument, !readerWorkStopped else { return nil }
         // Run before old-state reuse or any native insertion/caret geometry query.
         guard !usesCostAwareReflow || !requiresViewportOnlyLayout else {
-            lastViewportRestoreWasLimited = true
-            lastViewportAnchorErrorPt = nil
-            lastViewportRestoreLimitation = "cost-limited-capture"
+            limitViewportRestore("cost-limited-capture")
             pendingHorizontalState = currentHorizontalState()
             return nil
         }
@@ -2100,19 +1914,7 @@ public final class ReaderTextView {
             updated.horizontal = currentHorizontalState()
             return updated
         }
-        guard let captured = captureFreshViewportState(for: document, previousViewportWidth: previousViewportWidth) else {
-            return nil
-        }
-        return captured
-    }
-
-    private func captureFreshViewportState(
-        for document: ReaderDocument,
-        previousViewportWidth: CGFloat? = nil
-    ) -> ReaderViewportState? {
-        guard let manager = view.textLayoutManager,
-              let content = manager.textContentManager
-        else { return nil }
+        guard let manager = view.textLayoutManager else { return nil }
         var visible = view.visibleRect
         // During a wrapped width hook the clip already has its new width,
         // while character geometry still belongs to the old document-view width.
@@ -2125,9 +1927,7 @@ public final class ReaderTextView {
         // Zero-size or unmounted surfaces keep only settings and selection;
         // a stable anchor forms once real geometry exists (D3.2).
         guard visible.height > 1, visible.width > 1 else {
-            lastViewportRestoreWasLimited = true
-            lastViewportAnchorErrorPt = nil
-            lastViewportRestoreLimitation = "zero-geometry"
+            limitViewportRestore("zero-geometry")
             pendingHorizontalState = currentHorizontalState()
             return nil
         }
@@ -2149,28 +1949,17 @@ public final class ReaderTextView {
                 x: visible.midX - containerOrigin.x,
                 y: anchorYInView - containerOrigin.y
             )
-            var fragment = manager.textLayoutFragment(for: probe)
-            if fragment == nil,
-               let viewportRange = manager.textViewportLayoutController.viewportRange
-            {
-                fragment = manager.textLayoutFragment(for: viewportRange.location)
-            }
+            let fragment = manager.textLayoutFragment(for: probe)
+                ?? manager.textViewportLayoutController.viewportRange.flatMap {
+                    manager.textLayoutFragment(for: $0.location)
+                }
             anchorLocation = fragment.flatMap { fragment in
-                content.offset(
-                    from: content.documentRange.location,
-                    to: fragment.rangeInElement.location
-                ) == NSNotFound
-                    ? nil
-                    : content.offset(
-                        from: content.documentRange.location,
-                        to: fragment.rangeInElement.location
-                    ) + (fragment.textLineFragments.first?.characterRange.location ?? 0)
+                displayOffset(of: fragment).map {
+                    $0 + (fragment.textLineFragments.first?.characterRange.location ?? 0)
+                }
             } ?? 0
         }
-        if anchorLocation < 0 { anchorLocation = 0 }
-        if anchorLocation > backingTextStorage.length {
-            anchorLocation = backingTextStorage.length
-        }
+        anchorLocation = min(max(anchorLocation, 0), backingTextStorage.length)
 
         var anchor: ReaderViewportState.Anchor = .documentStart
         var anchorRowRect = NSRect.zero
@@ -2210,12 +1999,15 @@ public final class ReaderTextView {
     }
 
     private func currentLineByteOffset(in document: ReaderDocument) -> UInt32? {
-        guard let currentLineNumber,
-              document.lineTable.lineStarts.indices.contains(currentLineNumber - 1)
-        else { return nil }
-        return document.lineTable.lineStarts[currentLineNumber - 1]
+        currentLineNumber.flatMap(document.lineTable.start)
     }
 
+    /// Records why the last restore could not pin its anchor.
+    private func limitViewportRestore(_ reason: String) {
+        lastViewportRestoreWasLimited = true
+        lastViewportAnchorErrorPt = nil
+        lastViewportRestoreLimitation = reason
+    }
 
     private func currentSelectedRanges() -> [NSRange] {
         view.selectedRanges.compactMap(\.rangeValue)
@@ -2270,11 +2062,10 @@ public final class ReaderTextView {
         lastViewportRestoreWasLimited = !supportsSynchronousViewportRestore(for: state)
         if lastViewportRestoreWasLimited {
             lastViewportAnchorErrorPt = nil
-            restoreHorizontalPosition(from: state, anchorGeometry: nil)
+            restoreHorizontalPosition(state.horizontal)
             return
         }
-        let anchorGeometry = placeViewportAnchor(from: state, in: document)
-        restoreHorizontalPosition(from: state, anchorGeometry: anchorGeometry)
+        restoreHorizontalPosition(state.horizontal, anchorGeometry: placeViewportAnchor(from: state, in: document))
     }
 
     private func restoreSelection(from state: ReaderViewportState) {
@@ -2284,22 +2075,13 @@ public final class ReaderTextView {
         let ranges = state.selectedRanges.filter {
             $0.location >= 0 && NSMaxRange($0) <= storageLength
         }
-        let restoredRanges = ranges.map { NSValue(range: $0) }
-        // Reassigning an unchanged selection resets AppKit's Shift-extension
-        // anchor, even when affinity is identical (notably reverse selections).
-        if !ranges.isEmpty,
-           view.selectedRanges != restoredRanges || view.selectionAffinity != state.selectionAffinity {
-            view.setSelectedRanges(
-                restoredRanges,
-                affinity: state.selectionAffinity,
-                stillSelecting: false
-            )
+        if !ranges.isEmpty {
+            keepSelection(ranges.map(NSValue.init(range:)), affinity: state.selectionAffinity)
         }
         if let primary = state.primarySelectionRange,
            primary.location >= 0, NSMaxRange(primary) <= storageLength
         {
-            primarySelectionRange = primary
-            view.selectedTextAttributes = [.backgroundColor: NSColor.clear]
+            emphasize(primary)
         }
         // The current-line marker follows its captured source line, not the
         // restored caret: it may have been set by reveal/navigation without
@@ -2307,6 +2089,25 @@ public final class ReaderTextView {
         if let lineByteOffset = state.currentLineByteOffset {
             updateCurrentLine(byteOffset: lineByteOffset)
         }
+    }
+
+    /// Reassigning an unchanged selection resets AppKit's Shift-extension
+    /// anchor, even when affinity is identical (notably reverse selections).
+    private func keepSelection(_ ranges: [NSValue], affinity: NSSelectionAffinity) {
+        guard view.selectedRanges != ranges || view.selectionAffinity != affinity else { return }
+        view.setSelectedRanges(ranges, affinity: affinity, stillSelecting: false)
+    }
+
+    /// The match or symbol drawn as the primary selection. Its emphasis
+    /// replaces AppKit's selection background, which returns with `nil`.
+    private func emphasize(_ range: NSRange?) {
+        primarySelectionRange = range
+        view.selectedTextAttributes = range == nil
+            ? nativeSelectedTextAttributes : [.backgroundColor: NSColor.clear]
+    }
+
+    private func placeCaret(at location: Int) {
+        view.setSelectedRange(NSRange(location: location, length: 0))
     }
 
     /// Anchor row geometry validated against the CURRENT container state.
@@ -2328,10 +2129,7 @@ public final class ReaderTextView {
         else { return nil }
         // A same-width font change can leave old fragments alive for one pass.
         // Compare the anchor's own role attributes, not the global body font.
-        if location < backingTextStorage.length,
-           let content = view.textLayoutManager?.textContentManager {
-            let start = content.offset(from: content.documentRange.location,
-                to: fragment.rangeInElement.location)
+        if location < backingTextStorage.length, let start = displayOffset(of: fragment) {
             let local = location - start
             guard let line = fragment.textLineFragments.first(where: {
                 NSLocationInRange(local, $0.characterRange)
@@ -2382,7 +2180,7 @@ public final class ReaderTextView {
         // the measurement below hits laid fragments. This uses no navigation
         // path: it never expands folds, records history, or shows find
         // indicators (D3.3).
-        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        layoutViewport()
         if supportsSynchronousViewportRestore(for: state),
            freshAnchorRowRect(containingDisplayLocation: location) == nil,
            let manager = view.textLayoutManager,
@@ -2390,13 +2188,7 @@ public final class ReaderTextView {
             // A larger font or new wrapping can move the anchor outside the
             // old viewport. Materialize that character's layout on ordinary
             // files; viewport-only passes cannot discover its new position.
-            let string = backingTextStorage.mutableString
-            let query = location < string.length
-                ? string.rangeOfComposedCharacterSequence(at: location)
-                : NSRange(location: location, length: 0)
-            if let start = content.location(content.documentRange.location, offsetBy: query.location),
-               let end = content.location(start, offsetBy: query.length),
-               let range = NSTextRange(location: start, end: end) {
+            if let range = content.characterRange(at: location, in: backingTextStorage.mutableString) {
                 manager.ensureLayout(for: range)
             }
         }
@@ -2408,29 +2200,50 @@ public final class ReaderTextView {
             // once the layout settles (D3.6).
             return nil
         }
-        var characterRect = rowRect
-        if !wrapLines, rowRect.width > 0, let segment = ReaderViewportGeometry.characterRect(
-            displayLocation: location,
-            in: view
-        ) {
-            characterRect = segment
-        }
         lastViewportRestoreWasLimited = false
         lastViewportRestoreLimitation = nil
+        scroll(scrollView, y: rowRect.minY - state.offsetFromViewportTop)
+        measureAnchorError(ReaderViewportGeometry.rowRect(containingDisplayLocation: location, in: view),
+                           state: state, in: scrollView)
+        return (rowRect, characterRect(at: location, inRow: rowRect))
+    }
+
+    private func measureAnchorError(_ achieved: NSRect?, state: ReaderViewportState, in scrollView: NSScrollView) {
+        guard let achieved else { return }
+        lastViewportAnchorErrorPt = abs(
+            scrollView.contentView.bounds.minY + state.offsetFromViewportTop - achieved.minY
+        )
+    }
+
+    /// The anchor character's own box; a wrapped row already fits the viewport.
+    private func characterRect(at location: Int, inRow rowRect: NSRect) -> NSRect {
+        guard !wrapLines, rowRect.width > 0 else { return rowRect }
+        return ReaderViewportGeometry.characterRect(displayLocation: location, in: view) ?? rowRect
+    }
+
+    private func layoutViewport() {
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    }
+
+    /// Scrolls to `y`, kept within the document's legal range, and to `x` when given.
+    private func scroll(_ scrollView: NSScrollView, x: CGFloat? = nil, y: CGFloat) {
         let clipView = scrollView.contentView
-        let desiredOriginY = rowRect.minY - state.offsetFromViewportTop
-        let clamped = clampVerticalScrollOrigin(desiredOriginY, clipView: clipView)
-        clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: clamped))
+        clipView.scroll(to: NSPoint(x: x ?? clipView.bounds.minX, y: clampVerticalScrollOrigin(y, clipView: clipView)))
         scrollView.reflectScrolledClipView(clipView)
-        if let achieved = ReaderViewportGeometry.rowRect(
-            containingDisplayLocation: location,
-            in: view
-        ) {
-            lastViewportAnchorErrorPt = abs(
-                clipView.bounds.minY + state.offsetFromViewportTop - achieved.minY
-            )
-        }
-        return (rowRect, characterRect)
+    }
+
+    /// Brings the character at `location` to the middle of the viewport.
+    private func center(_ location: Int, fromLineStart: Bool = false) {
+        view.scrollRangeToVisible(NSRange(location: location, length: 0))
+        guard let scrollView = view.enclosingScrollView else { return }
+        layoutViewport()
+        let clipView = scrollView.contentView
+        // The ruler reserves a left inset; zero would hide code behind it.
+        scroll(
+            scrollView, x: fromLineStart ? -clipView.contentInsets.left : nil,
+            y: ReaderViewportGeometry.characterRect(displayLocation: location, in: view)
+                .map { $0.midY - clipView.bounds.height / 2 } ?? clipView.bounds.minY
+        )
     }
 
     private func clampVerticalScrollOrigin(_ y: CGFloat, clipView: NSClipView) -> CGFloat {
@@ -2446,47 +2259,30 @@ public final class ReaderTextView {
     /// stashed unwrapped x (nudged minimally if the anchor would leave the
     /// viewport); off → on scrolls to the legal start and keeps the stash.
     private func restoreHorizontalPosition(
-        from state: ReaderViewportState,
-        anchorGeometry: (rowRect: NSRect, characterRect: NSRect)?
-    ) {
-        restoreHorizontalPosition(state.horizontal, anchorGeometry: anchorGeometry)
-    }
-
-    private func restoreHorizontalPosition(
         _ horizontal: ReaderViewportState.HorizontalState,
         anchorGeometry: (rowRect: NSRect, characterRect: NSRect)? = nil
     ) {
         guard let scrollView = view.enclosingScrollView else { return }
         let clipView = scrollView.contentView
+        func scroll(toX x: CGFloat) {
+            clipView.scroll(to: NSPoint(x: x, y: clipView.bounds.minY))
+            scrollView.reflectScrolledClipView(clipView)
+        }
         let insets = clipView.contentInsets
         let minX = -insets.left
         let maxX = max(minX, view.frame.width - clipView.bounds.width + insets.right)
-        if wrapLines {
-            clipView.scroll(to: NSPoint(x: minX, y: clipView.bounds.minY))
-        } else {
-            var x = horizontal.stashedUnwrappedX ?? horizontal.clipOriginX
-            x = min(max(x, minX), maxX)
-            clipView.scroll(to: NSPoint(x: x, y: clipView.bounds.minY))
-            scrollView.reflectScrolledClipView(clipView)
-            // Minimal horizontal adjustment so the anchor CHARACTER stays
-            // visible; the row itself may span many viewport widths.
-            if let characterRect = anchorGeometry?.characterRect {
-                let visibleRect = view.visibleRect
-                if characterRect.maxX > visibleRect.maxX {
-                    x = min(
-                        max(x + (characterRect.maxX - visibleRect.maxX), minX),
-                        maxX
-                    )
-                } else if characterRect.minX < visibleRect.minX {
-                    x = min(
-                        max(x - (visibleRect.minX - characterRect.minX), minX),
-                        maxX
-                    )
-                }
-            }
-            clipView.scroll(to: NSPoint(x: x, y: clipView.bounds.minY))
+        guard !wrapLines else { return scroll(toX: minX) }
+        let x = min(max(horizontal.stashedUnwrappedX ?? horizontal.clipOriginX, minX), maxX)
+        scroll(toX: x)
+        // Minimal horizontal adjustment so the anchor CHARACTER stays
+        // visible; the row itself may span many viewport widths.
+        guard let characterRect = anchorGeometry?.characterRect else { return }
+        let visible = view.visibleRect
+        if characterRect.maxX > visible.maxX {
+            scroll(toX: min(max(x + (characterRect.maxX - visible.maxX), minX), maxX))
+        } else if characterRect.minX < visible.minX {
+            scroll(toX: min(max(x - (visible.minX - characterRect.minX), minX), maxX))
         }
-        scrollView.reflectScrolledClipView(clipView)
     }
 
     /// TextKit may adjust document geometry again after the synchronous
@@ -2496,19 +2292,16 @@ public final class ReaderTextView {
     /// work is queued to the main queue in the app and can also be drained
     /// synchronously by `processPendingViewportRestoresForTesting`.
     private func scheduleViewportCorrections(
-        for state: ReaderViewportState,
-        generation: Int,
-        remaining: Int,
-        staleAttempts: Int = 0
+        for state: ReaderViewportState, generation: Int, remaining: Int = 3, staleAttempts: Int = 0
     ) {
         guard !readerWorkStopped, remaining > 0, supportsSynchronousViewportRestore(for: state) else { return }
-        pendingViewportCorrection = (
+        pendingViewportCorrection = ViewportCorrection(
             state: state,
             generation: generation,
             remaining: remaining,
             staleAttempts: staleAttempts,
             targetWidth: view.textContainer?.size.width ?? 0,
-            targetTypography: typographyKey,
+            targetTypography: theme.typography,
             targetFontEnvironment: fontEnvironmentRevision
         )
         DispatchQueue.main.async { [weak self] in
@@ -2516,22 +2309,6 @@ public final class ReaderTextView {
                   self.viewportStateGeneration == generation else { return }
             self.processPendingViewportCorrection()
         }
-    }
-
-    /// Runs one pending correction pass if its generation still matches.
-    /// Safe to call from the main queue drain or directly from tests.
-    package func processPendingViewportCorrection() {
-        guard let pending = pendingViewportCorrection else { return }
-        pendingViewportCorrection = nil
-        performViewportCorrection(
-            state: pending.state,
-            generation: pending.generation,
-            remaining: pending.remaining,
-            staleAttempts: pending.staleAttempts,
-            targetWidth: pending.targetWidth,
-            targetTypography: pending.targetTypography,
-            targetFontEnvironment: pending.targetFontEnvironment
-        )
     }
 
     /// Drains both deferred restore channels once; tests pump this between
@@ -2542,49 +2319,37 @@ public final class ReaderTextView {
         processPendingWidthReflow()
     }
 
-    private func performViewportCorrection(
-        state: ReaderViewportState,
-        generation: Int,
-        remaining: Int,
-        staleAttempts: Int,
-        targetWidth: CGFloat,
-        targetTypography: ReaderTypographyKey,
-        targetFontEnvironment: UInt64
-    ) {
-        guard !readerWorkStopped, viewportStateGeneration == generation,
+    /// Runs one pending correction pass if its generation still matches.
+    /// Safe to call from the main queue drain or directly from tests.
+    package func processPendingViewportCorrection() {
+        guard let correction = pendingViewportCorrection else { return }
+        pendingViewportCorrection = nil
+        let state = correction.state
+        guard !readerWorkStopped, viewportStateGeneration == correction.generation,
               let document = displayedDocument,
               document.contentID == state.contentID,
               state.surfaceFileURL == activeFoldScope?.file,
               state.projectionRevision == projectionRevision,
-              targetWidth == view.textContainer?.size.width,
-              targetTypography == typographyKey,
-              targetFontEnvironment == fontEnvironmentRevision,
-              targetFontEnvironment == ReaderFontResolver.shared.fontEnvironmentRevision,
-              let scrollView = view.enclosingScrollView
+              correction.targetWidth == view.textContainer?.size.width,
+              correction.targetTypography == theme.typography,
+              correction.targetFontEnvironment == fontEnvironmentRevision,
+              fontEnvironmentRevision == ReaderFontResolver.shared.fontEnvironmentRevision,
+              let scrollView = view.enclosingScrollView,
+              let location = anchorDisplayLocation(for: state.anchor, in: document)
         else { return }
-        guard let location = anchorDisplayLocation(
-            for: state.anchor,
-            in: document
-        ) else { return }
         // Rows between the viewport top and the anchor can still carry frames
         // from before a typography change; relaying them later moves the anchor
         // after this pass has already converged (macOS 15 does not compensate).
         layoutViewportForCorrection()
-        guard let rowRect = freshAnchorRowRect(
-            containingDisplayLocation: location
-        ) else {
-            lastViewportRestoreWasLimited = true
-            lastViewportAnchorErrorPt = nil
-            lastViewportRestoreLimitation = staleAttempts < 6
-                ? "awaiting-target-layout" : "target-layout-unavailable"
+        guard let rowRect = freshAnchorRowRect(containingDisplayLocation: location) else {
             // Actual layout callbacks also drain pending corrections. Keep the
             // existing bounded next-turn retry for surfaces without a new draw.
-            if staleAttempts < 6 {
+            let retries = correction.staleAttempts < 6
+            limitViewportRestore(retries ? "awaiting-target-layout" : "target-layout-unavailable")
+            if retries {
                 scheduleViewportCorrections(
-                    for: state,
-                    generation: generation,
-                    remaining: remaining,
-                    staleAttempts: staleAttempts + 1
+                    for: state, generation: correction.generation,
+                    remaining: correction.remaining, staleAttempts: correction.staleAttempts + 1
                 )
             }
             return
@@ -2594,20 +2359,17 @@ public final class ReaderTextView {
         let clipView = scrollView.contentView
         let desiredOriginY = rowRect.minY - state.offsetFromViewportTop
         isRestoringViewport = true
+        defer { isRestoringViewport = false }
         let oldX = clipView.bounds.minX
-        let characterRect = !wrapLines && rowRect.width > 0
-            ? (ReaderViewportGeometry.characterRect(displayLocation: location, in: view) ?? rowRect)
-            : rowRect
-        restoreHorizontalPosition(from: state, anchorGeometry: (rowRect, characterRect))
+        restoreHorizontalPosition(
+            state.horizontal, anchorGeometry: (rowRect, characterRect(at: location, inRow: rowRect))
+        )
         lastViewportAnchorErrorPt = abs(desiredOriginY - clipView.bounds.minY)
         guard abs(desiredOriginY - clipView.bounds.minY) > 0.5 else {
             if abs(oldX - clipView.bounds.minX) > 0.5 { viewportRestorePassCount += 1 }
-            isRestoringViewport = false
             return
         }
-        let clamped = clampVerticalScrollOrigin(desiredOriginY, clipView: clipView)
-        clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: clamped))
-        scrollView.reflectScrolledClipView(clipView)
+        scroll(scrollView, y: desiredOriginY)
         // The scroll exposes rows that may relayout with current attributes.
         // Settle them now so the last queued pass cannot leave a stale offset.
         for _ in 0..<2 {
@@ -2615,31 +2377,21 @@ public final class ReaderTextView {
             guard let achieved = freshAnchorRowRect(containingDisplayLocation: location) else { break }
             let settled = clampVerticalScrollOrigin(achieved.minY - state.offsetFromViewportTop, clipView: clipView)
             guard abs(settled - clipView.bounds.minY) > 0.5 else { break }
-            clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: settled))
-            scrollView.reflectScrolledClipView(clipView)
+            scroll(scrollView, y: settled)
         }
-        if let achieved = freshAnchorRowRect(
-            containingDisplayLocation: location
-        ) {
-            lastViewportAnchorErrorPt = abs(
-                clipView.bounds.minY + state.offsetFromViewportTop - achieved.minY
-            )
-        }
+        measureAnchorError(freshAnchorRowRect(containingDisplayLocation: location), state: state, in: scrollView)
         viewportRestorePassCount += 1
-        isRestoringViewport = false
         ruler?.needsDisplay = true
         scheduleViewportCorrections(
-            for: state,
-            generation: generation,
-            remaining: remaining - 1,
-            staleAttempts: staleAttempts
+            for: state, generation: correction.generation,
+            remaining: correction.remaining - 1, staleAttempts: correction.staleAttempts
         )
     }
 
     private func layoutViewportForCorrection() {
         let wasRestoring = isRestoringViewport
         isRestoringViewport = true
-        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        layoutViewport()
         isRestoringViewport = wasRestoring
     }
 
@@ -2695,10 +2447,6 @@ public final class ReaderTextView {
         }
         guard let generation = pendingWidthReflowGeneration else { return }
         pendingWidthReflowGeneration = nil
-        performWidthReflow(generation: generation)
-    }
-
-    private func performWidthReflow(generation: Int) {
         hasScheduledWidthReflow = false
         let captured = widthReflowCapturedState
         widthReflowCapturedState = nil
@@ -2706,13 +2454,8 @@ public final class ReaderTextView {
         isRestoringViewport = true
         if let captured {
             restoreViewportState(captured)
-            scheduleViewportCorrections(
-                for: captured,
-                generation: generation,
-                remaining: 3
-            )
-        }
-        if captured == nil, let horizontal = pendingHorizontalState {
+            scheduleViewportCorrections(for: captured, generation: generation)
+        } else if let horizontal = pendingHorizontalState {
             restoreHorizontalPosition(horizontal)
         }
         isRestoringViewport = false
@@ -2726,77 +2469,63 @@ public final class ReaderTextView {
         onViewportChange?()
     }
 
-    private func visibleFoldRegions(in document: ReaderDocument) -> [FoldRegion] {
-        if document === displayedDocument { return visibleFoldRegionsCache }
-        return Self.visibleFoldRegions(in: document, map: displayMap)
-    }
-
     private func refreshVisibleFoldRegions() {
-        guard let document = displayedDocument else {
-            visibleFoldRegionsCache = []
-            renderedFoldRegionsCache = []
-            visibleFoldsByLine = [:]
-            foldedDiffCache = [:]
-            foldedDiffByLine = [:]
-            visibleBookmarksByLine = [:]
-            return
-        }
-        ReaderWorkCounters.record(\.decorationBuildCount)
-        if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits, document.foldRegions.count * 2) }
-        visibleFoldRegionsCache = Self.visibleFoldRegions(in: document, map: displayMap)
-        renderedFoldRegionsCache = document.foldRegions.filter {
-            renderedFoldIDs.contains($0.id)
-        }.sorted {
-            ($0.bodyRange.lowerBound, $0.bodyRange.upperBound)
-                < ($1.bodyRange.lowerBound, $1.bodyRange.upperBound)
-        }
+        visibleFoldRegionsCache = []
         visibleFoldsByLine = [:]
-        for region in visibleFoldRegionsCache {
-            if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits) }
-            guard let line = document.foldTopology?.headerLine(for: region.id) else { continue }
-            // Keep the original document-order priority when several folds share a line.
-            visibleFoldsByLine[Int(line)] = visibleFoldsByLine[Int(line)] ?? region
+        if let document = displayedDocument {
+            ReaderWorkCounters.record(\.decorationBuildCount)
+            if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits, document.foldRegions.count * 2) }
+            visibleFoldRegionsCache = document.foldRegions.filter { region in
+                guard region.summary.hiddenLineCount >= 2,
+                      case .visible = displayMap?.displayPosition(ofByte: region.headerRange.lowerBound)
+                else { return false }
+                return true
+            }
+            for region in visibleFoldRegionsCache {
+                guard let line = document.foldTopology?.headerLine(for: region.id) else { continue }
+                // Keep the original document-order priority when several folds share a line.
+                visibleFoldsByLine[line] = visibleFoldsByLine[line] ?? region
+            }
         }
         refreshFoldedDiffMarkers()
         refreshVisibleBookmarkMarkers()
     }
 
+    /// The rendered fold hiding `byte`; rendered folds are disjoint.
+    private func foldHiding(_ byte: UInt32) -> FoldRegion? {
+        guard case .hidden(let id) = displayMap?.displayPosition(ofByte: byte) else { return nil }
+        return displayedDocument?.foldTopology?.region(for: id)
+    }
+
     private func refreshFoldedDiffMarkers() {
         ReaderWorkCounters.record(\.decorationBuildCount)
-        guard let document = displayedDocument else {
-            foldedDiffCache = [:]
-            foldedDiffByLine = [:]
-            return
-        }
-        foldedDiffCache = foldedDiffMarkers(in: document)
+        foldedDiffCache = [:]
         foldedDiffByLine = [:]
-        // Rendered folds are disjoint; reuse their records instead of building another ID dictionary.
-        for region in renderedFoldRegionsCache {
-            if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits) }
-            guard let marker = foldedDiffCache[region.id],
-                  let line = document.foldTopology?.headerLine(for: region.id) else { continue }
-            foldedDiffByLine[Int(line)] = marker
+        guard let document = displayedDocument else { return }
+        for (line, kind) in diffMarkers.sorted(by: { $0.key < $1.key }) {
+            guard let region = document.lineTable.start(ofLine: line).flatMap(foldHiding) else { continue }
+            let merged = Self.merged(foldedDiffCache[region.id], kind)
+            foldedDiffCache[region.id] = merged
+            if let header = document.foldTopology?.headerLine(for: region.id) { foldedDiffByLine[header] = merged }
         }
     }
 
+    private static func merged(_ first: DiffCore.MarkerKind?, _ second: DiffCore.MarkerKind?) -> DiffCore.MarkerKind? {
+        guard let first, let second, first != second else { return first ?? second }
+        return .changed
+    }
+
+    /// Bookmarks by the line that shows them: a fold gathers the ones it hides on its header.
     private func refreshVisibleBookmarkMarkers() {
         ReaderWorkCounters.record(\.decorationBuildCount)
-        visibleBookmarksByLine = buildVisibleBookmarkMarkers()
-    }
-
-    private static func visibleFoldRegions(
-        in document: ReaderDocument,
-        map: DisplayMap?
-    ) -> [FoldRegion] {
-        document.foldRegions.filter { region in
-            guard region.summary.hiddenLineCount >= 2 else { return false }
-            if case .visible = map?.displayPosition(
-                ofByte: region.headerRange.lowerBound
-            ) {
-                return true
-            }
-            return false
+        visibleBookmarksByLine = [:]
+        guard let table = displayedDocument?.lineTable else { return }
+        for (line, labels) in bookmarkMarkers {
+            guard let start = table.start(ofLine: line) else { continue }
+            let shown = foldHiding(start).flatMap { table.line(at: $0.headerRange.lowerBound) } ?? line
+            visibleBookmarksByLine[shown, default: []] += labels
         }
+        visibleBookmarksByLine = visibleBookmarksByLine.mapValues { $0.sorted() }
     }
 
     public func updateSyntax(
@@ -2813,55 +2542,27 @@ public final class ReaderTextView {
         let projectionAffinity = view.selectionAffinity
         let previousDocument = displayedDocument
         let analysisChanged = displayedDocument?.analysisKey != document.analysisKey
-        baselineFoldIDs = ReadingPlan.baselineFoldIDs(
-            for: readingHeightLevel,
-            in: document.foldRegions
-        )
-        if var focusState,
-           let target = ReadingPlan.focusTarget(
-               at: focusByteOffset ?? focusState.byteOffset,
-               in: document
-           )
-        {
-            logicalFoldIDs = ReadingPlan.focusFoldIDs(
-                around: target.facet,
-                in: document
-            )
-            focusState.focusedFoldID = target.region.id
-            focusState.byteOffset = focusByteOffset ?? focusState.byteOffset
-            self.focusState = focusState
-        } else if let focusState {
-            readingHeightLevel = focusState.readingHeightLevel
-            foldOverridesByScope = focusState.foldOverridesByScope
-            baselineFoldIDs = ReadingPlan.baselineFoldIDs(
-                for: readingHeightLevel,
-                in: document.foldRegions
-            )
-            logicalFoldIDs = ReadingPlan.logicalFoldIDs(
-                overrides: activeFoldScope.flatMap {
-                    foldOverridesByScope[$0]
-                } ?? FoldOverrides(),
-                baseline: baselineFoldIDs
-            )
-            self.focusState = nil
+        let focusByte = focusByteOffset ?? focusState?.byteOffset
+        if let focusByte, isFocusMode, let target = ReadingPlan.focusTarget(at: focusByte, in: document) {
+            planFolds(in: document)
+            logicalFoldIDs = ReadingPlan.focusFoldIDs(around: target.facet, in: document)
+            focusState?.focusedFoldID = target.region.id
+            focusState?.byteOffset = focusByte
         } else {
-            logicalFoldIDs = ReadingPlan.logicalFoldIDs(
-                overrides: activeFoldScope.flatMap {
-                    foldOverridesByScope[$0]
-                } ?? FoldOverrides(),
-                baseline: baselineFoldIDs
-            )
+            restoreHeightBeforeFocus()
+            planFolds(in: document)
         }
         let previousRenderedFoldIDs = renderedFoldIDs
         renderedFoldIDs = ReadingPlan.maximalFoldIDs(
             logicalFoldIDs,
             in: document
         )
-        let selectedRegions = document.foldRegions.filter { renderedFoldIDs.contains($0.id) }
-            .sorted { $0.bodyRange.lowerBound < $1.bodyRange.lowerBound }
-        let previousRegions = (previousDocument?.foldRegions.filter {
-            previousRenderedFoldIDs.contains($0.id)
-        } ?? []).sorted { $0.bodyRange.lowerBound < $1.bodyRange.lowerBound }
+        func folded(_ ids: Set<FoldID>, in document: ReaderDocument?) -> [FoldRegion] {
+            (document?.foldRegions.filter { ids.contains($0.id) } ?? [])
+                .sorted { $0.bodyRange.lowerBound < $1.bodyRange.lowerBound }
+        }
+        let selectedRegions = folded(renderedFoldIDs, in: document)
+        let previousRegions = folded(previousRenderedFoldIDs, in: previousDocument)
         let foldsChanged = renderedFoldIDs != previousRenderedFoldIDs
             || selectedRegions.map(\.bodyRange) != previousRegions.map(\.bodyRange)
         let attachmentsChanged = selectedRegions != previousRegions
@@ -2884,7 +2585,6 @@ public final class ReaderTextView {
         if foldsChanged {
             projectionRevision += 1
             invalidateReflowSequence()
-            widthReflowCapturedState = nil
         }
         if needsLayout { viewportStateGeneration += 1 }
         let generation = viewportStateGeneration
@@ -2907,19 +2607,12 @@ public final class ReaderTextView {
             projectionFallbackCount += 1
             displayMap = projection.map
             foldAttachments = projection.attachments
-            layoutManager.renderingAttributesValidator = nil
             installProjectedText(projection.attributed)
         } else if let map = displayMap {
-            guard projectionMatchesStorage(map) else {
-                layoutManager.renderingAttributesValidator = nil
-                return
-            }
             if typographyChanged {
                 updateTypography(document: document, map: map)
             } else if attachmentsChanged {
-                let update = { self.updateFoldAttachmentAttributes(document: document, map: map) }
-                if let content = view.textContentStorage { content.performEditingTransaction(update) }
-                else { update() }
+                editText { updateFoldAttachmentAttributes(document: document, map: map) }
             }
         }
         guard let map = displayMap else { return }
@@ -2929,9 +2622,7 @@ public final class ReaderTextView {
         isCommittingProjection = false
         if foldsChanged { restoreProjectionSelections(projectionSelections, affinity: projectionAffinity) }
         refreshOccurrenceRendering(in: document, updateLayout: false)
-        if geometryChanged, let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
+        if geometryChanged { refreshGutter() }
         ruler?.needsDisplay = true
         installRenderingValidator(in: layoutManager)
         if let viewportRange { layoutManager.invalidateRenderingAttributes(for: viewportRange) }
@@ -2940,7 +2631,7 @@ public final class ReaderTextView {
             isRestoringViewport = true
             restoreViewportState(captured)
             isRestoringViewport = false
-            scheduleViewportCorrections(for: captured, generation: generation, remaining: 3)
+            scheduleViewportCorrections(for: captured, generation: generation)
         }
         view.needsDisplay = true
         DispatchQueue.main.async { [weak self, weak layoutManager] in
@@ -2953,9 +2644,8 @@ public final class ReaderTextView {
         guard !readerWorkStopped else { return }
         let newTheme = ReaderTheme(settings: settings)
         let themeChanged = newTheme != theme
-        let newTypographyKey = ReaderTypographyKey(settings: settings)
         let environmentRevision = ReaderFontResolver.shared.fontEnvironmentRevision
-        let typographyChanged = newTypographyKey != typographyKey
+        let typographyChanged = newTheme.typography != theme.typography
             || environmentRevision != fontEnvironmentRevision
         let wrapChanged = settings.wrapLines != wrapLines
         if settings.relativeLineNumbers != relativeLineNumbers {
@@ -3004,7 +2694,6 @@ public final class ReaderTextView {
         let selectionAffinity = view.selectionAffinity
 
         theme = newTheme
-        typographyKey = newTypographyKey
         fontEnvironmentRevision = environmentRevision
         lineNumbers = settings.lineNumbers
         wrapLines = settings.wrapLines
@@ -3014,22 +2703,15 @@ public final class ReaderTextView {
         viewportStateGeneration += 1
         let generation = viewportStateGeneration
         isRestoringViewport = true
+        defer { isRestoringViewport = false }
 
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: settings.lineNumbers)
-        }
-        ruler?.needsDisplay = true
+        refreshGutter()
 
         guard let document = displayedDocument,
               let layoutManager = view.textLayoutManager
-        else {
-            isRestoringViewport = false
-            return
-        }
-
+        else { return }
         guard let map = displayMap, projectionMatchesStorage(map) else {
             layoutManager.renderingAttributesValidator = nil
-            isRestoringViewport = false
             return
         }
         if typographyChanged {
@@ -3044,18 +2726,10 @@ public final class ReaderTextView {
         if let captured {
             pendingReflowState = captured
             restoreViewportState(captured)
-            scheduleViewportCorrections(
-                for: captured,
-                generation: generation,
-                remaining: 3
-            )
-        }
-        if captured == nil, let horizontal = pendingHorizontalState {
-            restoreHorizontalPosition(horizontal)
-        }
-        if captured == nil,
-           view.selectedRanges != selectedRanges || view.selectionAffinity != selectionAffinity {
-            view.setSelectedRanges(selectedRanges, affinity: selectionAffinity, stillSelecting: false)
+            scheduleViewportCorrections(for: captured, generation: generation)
+        } else {
+            if let horizontal = pendingHorizontalState { restoreHorizontalPosition(horizontal) }
+            keepSelection(selectedRanges, affinity: selectionAffinity)
         }
         isRestoringViewport = false
         // Publish the settled state exactly once (D3.4): one decoration
@@ -3082,20 +2756,7 @@ public final class ReaderTextView {
     private func revealLineRange(_ range: NSRange, targetLocation: Int) {
         // A declaration can wrap across several rows. Center the requested
         // source character, rather than only exposing part of its logical line.
-        view.scrollRangeToVisible(NSRange(location: targetLocation, length: 0))
-        if let scrollView = view.enclosingScrollView {
-            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            let clipView = scrollView.contentView
-            let targetY = ReaderViewportGeometry.characterRect(
-                displayLocation: targetLocation, in: view
-            ).map { $0.midY - clipView.bounds.height / 2 } ?? clipView.bounds.minY
-            // The ruler reserves a left inset; zero would hide code behind it.
-            clipView.scroll(to: NSPoint(
-                x: -clipView.contentInsets.left,
-                y: clampVerticalScrollOrigin(targetY, clipView: clipView)
-            ))
-            scrollView.reflectScrolledClipView(clipView)
-        }
+        center(targetLocation, fromLineStart: true)
         view.showFindIndicator(for: range)
     }
 
@@ -3113,24 +2774,18 @@ public final class ReaderTextView {
            let location = visibleDisplayOffset(forByte: selectionByteOffset),
            location <= backingTextStorage.length
         {
-            view.setSelectedRange(NSRange(location: location, length: 0))
+            placeCaret(at: location)
             updateCurrentLine(byteOffset: selectionByteOffset)
         }
         guard let scrollByteOffset,
-              let document = displayedDocument,
-              let desired = document.lineTable.lineColumn(
-                  at: scrollByteOffset
-              ),
+              let table = displayedDocument?.lineTable,
+              let desired = table.line(at: scrollByteOffset),
               let scrollView = view.enclosingScrollView,
               let window = view.window
         else { return }
-        var candidateLine = Int(desired.line)
+        var candidateLine = desired
         for _ in 0..<3 {
-            guard candidateLine > 0,
-                  document.lineTable.lineStarts.indices.contains(candidateLine - 1),
-                  let location = visibleDisplayOffset(
-                      forByte: document.lineTable.lineStarts[candidateLine - 1]
-                  )
+            guard let location = table.start(ofLine: candidateLine).flatMap(visibleDisplayOffset)
             else { return }
             let range = NSRange(location: location, length: 0)
             // A partial edit can leave the old viewport beyond the new
@@ -3139,9 +2794,9 @@ public final class ReaderTextView {
             // relocate the viewport by hand here: TextKit's suggested position
             // is an estimate, and it lays the target out at that position (a
             // fold down to 4 lines measured ~880pt and the reader went blank).
-            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            layoutViewport()
             view.scrollRangeToVisible(range)
-            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            layoutViewport()
             let screenRect = view.firstRect(
                 forCharacterRange: range,
                 actualRange: nil
@@ -3150,26 +2805,14 @@ public final class ReaderTextView {
                 window.convertFromScreen(screenRect),
                 from: nil
             )
-            let clipView = scrollView.contentView
-            clipView.scroll(to: NSPoint(
-                x: -clipView.contentInsets.left,
-                y: clampVerticalScrollOrigin(lineRect.minY - topInset, clipView: clipView)
-            ))
-            scrollView.reflectScrolledClipView(clipView)
+            scroll(scrollView, x: -scrollView.contentView.contentInsets.left, y: lineRect.minY - topInset)
             // Settle this explicit scroll before measuring the restoration error.
-            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
-            guard let actualOffset = firstVisibleByteOffset(belowTopInset: topInset > 0 ? topInset : nil),
-                  let actual = document.lineTable.lineColumn(at: actualOffset)
+            layoutViewport()
+            guard let actual = firstVisibleByteOffset(belowTopInset: topInset > 0 ? topInset : nil)
+                .flatMap(table.line)
             else { return }
-            let lineDelta = Int(actual.line) - Int(desired.line)
-            if lineDelta == 0 { return }
-            candidateLine = max(
-                1,
-                min(
-                    document.lineTable.lineStarts.count,
-                    candidateLine - lineDelta
-                )
-            )
+            if actual == desired { return }
+            candidateLine = max(1, min(table.lineStarts.count, candidateLine - (actual - desired)))
         }
     }
 
@@ -3180,7 +2823,7 @@ public final class ReaderTextView {
         self.scrollView = scrollView
         self.lineNumbers = lineNumbers
         let needsRuler = lineNumbers || !diffMarkers.isEmpty
-            || hasVisibleFoldRegions || navigationLandingLine != nil
+            || !visibleFoldRegionsCache.isEmpty || navigationLandingLine != nil
         guard needsRuler else {
             scrollView.hasVerticalRuler = false
             scrollView.rulersVisible = false
@@ -3208,6 +2851,12 @@ public final class ReaderTextView {
         activeRuler.needsDisplay = true
     }
 
+    /// The ruler and its columns come and go with their marks; retiles and redraws it.
+    private func refreshGutter() {
+        guard let scrollView = view.enclosingScrollView ?? scrollView else { return }
+        configureGutter(in: scrollView, lineNumbers: lineNumbers)
+    }
+
     public func installDiffGutter(in scrollView: NSScrollView) {
         configureGutter(in: scrollView, lineNumbers: lineNumbers)
     }
@@ -3220,11 +2869,7 @@ public final class ReaderTextView {
         invalidateOverview()
         refreshFoldedDiffMarkers()
         refreshFoldExposures()
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
-        updateRulerThickness()
-        ruler?.needsDisplay = true
+        refreshGutter()
     }
 
     public func setBookmarkMarkers(_ labelsBySourceLine: [Int: [String]]) {
@@ -3236,24 +2881,11 @@ public final class ReaderTextView {
         bookmarkMarkers = markers
         invalidateOverview()
         refreshVisibleBookmarkMarkers()
-        if let scrollView = view.enclosingScrollView ?? scrollView {
-            configureGutter(in: scrollView, lineNumbers: lineNumbers)
-        }
-        updateRulerThickness()
-        updateBookmarkAccessibilityLabel()
-        ruler?.needsDisplay = true
+        refreshGutter()
     }
 
     public var diffMarkerCounts: [DiffCore.MarkerKind: Int] {
         Dictionary(grouping: diffMarkers.values, by: { $0 }).mapValues(\.count)
-    }
-
-    internal var bookmarkMarkerLabelsForTesting: [Int: [String]] {
-        visibleBookmarksByLine
-    }
-
-    internal var bookmarkMarkerAccessibilityLabelForTesting: String {
-        bookmarkAccessibilityLabel
     }
 
     package var bookmarkMarkerLines: [Int] { visibleBookmarksByLine.keys.sorted() }
@@ -3266,8 +2898,6 @@ public final class ReaderTextView {
     public var rulerThickness: CGFloat {
         ruler?.ruleThickness ?? 0
     }
-
-    package var foldGutterIsHovered: Bool { foldGutterHoveredID != nil }
 
     /// First-row decoration observables (§7.1), recorded per ruler draw:
     /// logical line -> first visual row rect and the line-number label draw
@@ -3303,10 +2933,8 @@ public final class ReaderTextView {
         occurrenceSelectionByteOffset = byteOffset
         guard identifierPreparationState == .ready else {
             pendingOccurrenceActivation = byteOffset
-            primarySelectionRange = nil
-            view.selectedTextAttributes = nativeSelectedTextAttributes
-            let location = visibleDisplayOffset(forByte: byteOffset) ?? 0
-            view.setSelectedRange(NSRange(location: location, length: 0))
+            emphasize(nil)
+            placeCaret(at: visibleDisplayOffset(forByte: byteOffset) ?? 0)
             setOccurrences([])
             refreshFoldExposures(in: document, occurrenceRanges: [])
             return 0
@@ -3318,16 +2946,13 @@ public final class ReaderTextView {
     private func finishOccurrenceActivation(at byteOffset: UInt32) -> Int {
         guard let document = displayedDocument else { return 0 }
         let occurrenceRanges = preparedOccurrences(in: document, at: byteOffset)
-        let ranges = projectedOccurrenceNSRanges(occurrenceRanges)
+        let ranges = visibleRanges(of: occurrenceRanges)
         occurrenceSelectionByteOffset = ranges.isEmpty ? nil : byteOffset
         let location = visibleDisplayOffset(forByte: byteOffset)
         let selected = location.flatMap { location in
             ranges.first { NSLocationInRange(location, $0) }
         }
-        primarySelectionRange = selected
-        view.selectedTextAttributes = selected == nil
-            ? nativeSelectedTextAttributes
-            : [.backgroundColor: NSColor.clear]
+        emphasize(selected)
         view.setSelectedRange(selected ?? NSRange(location: location ?? 0, length: 0))
         setOccurrences(ranges)
         refreshFoldExposures(
@@ -3341,9 +2966,8 @@ public final class ReaderTextView {
         clearProjectionSelection()
         pendingOccurrenceActivation = nil
         occurrenceSelectionByteOffset = nil
-        primarySelectionRange = nil
-        view.selectedTextAttributes = nativeSelectedTextAttributes
-        view.setSelectedRange(NSRange(location: view.selectedRange().location, length: 0))
+        emphasize(nil)
+        placeCaret(at: view.selectedRange().location)
         setOccurrences([])
         refreshFoldExposures()
     }
@@ -3361,12 +2985,9 @@ public final class ReaderTextView {
     }
 
     package var selectedFindMatchRange: ByteRange? {
-        findSelectionIndex.flatMap { index in
-            guard let findMatchByteRanges,
-                  findMatchByteRanges.indices.contains(index)
-            else { return nil }
-            return findMatchByteRanges[index]
-        }
+        guard let index = findSelectionIndex, let ranges = findMatchByteRanges, ranges.indices.contains(index)
+        else { return nil }
+        return ranges[index]
     }
 
     package func setFindMatches(
@@ -3386,8 +3007,7 @@ public final class ReaderTextView {
         findMatchByteRanges = nil
         findSelectionIndex = nil
         occurrenceSelectionByteOffset = byteOffset
-        primarySelectionRange = nil
-        view.selectedTextAttributes = nativeSelectedTextAttributes
+        emphasize(nil)
         refreshOccurrenceRendering()
     }
 
@@ -3399,16 +3019,11 @@ public final class ReaderTextView {
               ranges.indices.contains(index)
         else { return false }
         let range = ranges[index]
-        if isFocusMode {
-            _ = followFocusForExplicitNavigation(to: range.lowerBound)
-        } else {
-            _ = unfoldAncestors(containing: range.lowerBound)
-        }
+        openFolds(at: range.lowerBound)
         guard let displayRange = displayMap?.project(byteRange: range)?.visible.first
         else { return false }
         findSelectionIndex = index
-        primarySelectionRange = displayRange
-        view.selectedTextAttributes = [.backgroundColor: NSColor.clear]
+        emphasize(displayRange)
         view.setSelectedRange(displayRange)
         updateCurrentLine(byteOffset: range.lowerBound)
         refreshOccurrenceRendering()
@@ -3429,14 +3044,19 @@ public final class ReaderTextView {
     /// The selection, mapped back through folds to source lines.
     public var selectedSourceSpan: SourceSpan? {
         let range = view.selectedRange()
-        guard let document = displayedDocument,
-              let text = sourceText(forDisplaySelection: range),
+        guard let text = sourceText(forDisplaySelection: range),
               let ranges = displayMap?.sourceRanges(forDisplay: range),
-              let first = ranges.first, let last = ranges.last,
-              let start = document.lineTable.lineColumn(at: first.lowerBound)?.line,
-              let end = document.lineTable.lineColumn(at: max(first.lowerBound, last.upperBound - 1))?.line
+              let first = ranges.first, let last = ranges.last
         else { return nil }
-        return SourceSpan(startLine: Int(start), endLine: Int(end), text: text)
+        return sourceSpan(ByteRange(lowerBound: first.lowerBound, upperBound: last.upperBound), text: text)
+    }
+
+    private func sourceSpan(_ range: ByteRange, text: String) -> SourceSpan? {
+        guard let table = displayedDocument?.lineTable,
+              let start = table.line(at: range.lowerBound),
+              let end = table.line(at: max(range.lowerBound, range.upperBound - 1))
+        else { return nil }
+        return SourceSpan(startLine: start, endLine: end, text: text)
     }
 
     /// The innermost declaration around the caret, for asking with nothing selected.
@@ -3444,14 +3064,9 @@ public final class ReaderTextView {
         guard let document = displayedDocument,
               let caret = sourceByteOffset(forDisplay: view.selectedRange().location),
               let facet = ReadingPlan.enclosingAssociatedFacets(at: caret, in: document).last,
-              Int(facet.range.upperBound) <= document.bytes.count,
-              let start = document.lineTable.lineColumn(at: facet.range.lowerBound)?.line,
-              let end = document.lineTable.lineColumn(
-                  at: max(facet.range.lowerBound, facet.range.upperBound - 1))?.line
+              let text = document.text(in: facet.range)
         else { return nil }
-        let text = String(decoding: document.bytes[Int(facet.range.lowerBound)..<Int(facet.range.upperBound)],
-                          as: UTF8.self)
-        return SourceSpan(startLine: Int(start), endLine: Int(end), text: text)
+        return sourceSpan(facet.range, text: text)
     }
 
     /// The selection's first line in the text view, to anchor the ask box.
@@ -3484,36 +3099,45 @@ public final class ReaderTextView {
         ruler?.needsDisplay = true
     }
 
-    /// Clicks on a numbered line while `onGutterLineClick` is set; true when it hit one.
-    func clickGutterLine(at point: NSPoint, in ruler: NSRulerView) -> Bool {
-        guard let onGutterLineClick, lineNumbers, point.x < lineNumberColumnWidth else { return false }
+    /// The first line satisfying `matches` whose first visual row is at
+    /// `point`. The y range is half-open and continuation rows of a wrapped
+    /// line never hit (C4/D2.3).
+    private func gutterLine(at point: NSPoint, in ruler: NSRulerView, where matches: (Int) -> Bool) -> Int? {
         var hit: Int?
         enumerateVisibleLayoutFragments { fragment, line in
-            guard hit == nil,
-                  gutterLabels.map({ $0.indices.contains(line - 1) && $0[line - 1] != nil }) ?? true,
+            guard hit == nil, matches(line),
                   let firstRow = ReaderViewportGeometry.firstVisualRowRect(ofFragment: fragment, in: view)
             else { return }
             let row = ruler.convert(firstRow, from: view)
             if row.minY <= point.y, point.y < row.maxY { hit = line }
         }
-        guard let hit else { return false }
-        onGutterLineClick(hit)
+        return hit
+    }
+
+    /// The number the gutter shows for `line`; nil draws none.
+    private func gutterLabel(for line: Int) -> Int? {
+        if let gutterLabels { return gutterLabels.indices.contains(line - 1) ? gutterLabels[line - 1] : nil }
+        // ponytail: no caret yet → absolute numbers, like Vim's `number relativenumber`.
+        guard relativeLineNumbers, let currentLineNumber, currentLineNumber != line else { return line }
+        return abs(line - currentLineNumber)
+    }
+
+    /// Clicks on a numbered line while `onGutterLineClick` is set; true when it hit one.
+    func clickGutterLine(at point: NSPoint, in ruler: NSRulerView) -> Bool {
+        guard let onGutterLineClick, lineNumbers, point.x < lineNumberColumnWidth,
+              let line = gutterLine(at: point, in: ruler, where: { gutterLabel(for: $0) != nil })
+        else { return false }
+        onGutterLineClick(line)
         return true
     }
 
     /// Clicks on the ask marker's line number; true when it was one.
     func clickAskMarker(at point: NSPoint, in ruler: NSRulerView) -> Bool {
-        guard let marked = askMarkerLine, lineNumbers, point.x < lineNumberColumnWidth else { return false }
-        var hit = false
-        enumerateVisibleLayoutFragments { fragment, line in
-            guard !hit, line == marked,
-                  let firstRow = ReaderViewportGeometry.firstVisualRowRect(ofFragment: fragment, in: view)
-            else { return }
-            let row = ruler.convert(firstRow, from: view)
-            hit = row.minY <= point.y && point.y < row.maxY
-        }
-        if hit { onAskMarkerClick?() }
-        return hit
+        guard lineNumbers, point.x < lineNumberColumnWidth, let askMarkerLine,
+              gutterLine(at: point, in: ruler, where: { $0 == askMarkerLine }) != nil
+        else { return false }
+        onAskMarkerClick?()
+        return true
     }
 
     /// Reuses the reader's projection when selecting a project-search hit.
@@ -3521,25 +3145,19 @@ public final class ReaderTextView {
     public func revealSearchMatch(range: ByteRange, revealEntireRange: Bool = false) -> Bool {
         clearProjectionSelection()
         invalidateReflowSequence()
-        if isFocusMode { _ = followFocusForExplicitNavigation(to: range.lowerBound) }
-        else { _ = unfoldAncestors(containing: range.lowerBound) }
+        openFolds(at: range.lowerBound)
         // A journey can cross several nested/sibling folds. Open only the
         // intersecting bodies, so the selection never stops at the first fold.
         if revealEntireRange, displayMap?.project(byteRange: range)?.folds.isEmpty == false {
             if isFocusMode { _ = exitFocusMode() }
             guard let document = displayedDocument else { return false }
-            _ = applyFoldMutation { overrides in
-                for region in document.foldRegions where region.bodyRange.overlaps(range) {
-                    ReadingPlan.setFold(region.id, folded: false, baseline: baselineFoldIDs, overrides: &overrides)
-                }
-            }
+            _ = setFolded(false, document.foldRegions.filter { $0.bodyRange.overlaps(range) }.map(\.id))
         }
         guard let projected = displayMap?.project(byteRange: range),
               !revealEntireRange || projected.folds.isEmpty,
               let displayRange = projected.visible.first else { return false }
-        primarySelectionRange = nil
         pendingOccurrenceActivation = nil
-        view.selectedTextAttributes = nativeSelectedTextAttributes
+        emphasize(nil)
         view.setSelectedRange(displayRange)
         updateCurrentLine(byteOffset: range.lowerBound)
         view.scrollRangeToVisible(displayRange)
@@ -3566,11 +3184,7 @@ public final class ReaderTextView {
     public func revealDiffLine(_ line: Int) -> Bool {
         clearProjectionSelection()
         invalidateReflowSequence()
-        guard line > 0,
-              let document = displayedDocument,
-              document.lineTable.lineStarts.indices.contains(line - 1)
-        else { return false }
-        let byteOffset = document.lineTable.lineStarts[line - 1]
+        guard let byteOffset = displayedDocument?.lineTable.start(ofLine: line) else { return false }
         _ = unfoldAncestors(containing: byteOffset)
         guard let location = visibleDisplayOffset(forByte: byteOffset) else {
             return false
@@ -3585,13 +3199,7 @@ public final class ReaderTextView {
     }
 
     public var selectedLineNumber: Int? {
-        guard let document = displayedDocument,
-              let byteOffset = sourceByteOffset(
-                  forDisplay: view.selectedRange().location
-              ),
-              let position = document.lineTable.lineColumn(at: byteOffset)
-        else { return nil }
-        return Int(position.line)
+        selectedByteOffset.flatMap { displayedDocument?.lineTable.line(at: $0) }
     }
 
     public var displayedBytes: [UInt8]? { displayedDocument?.bytes }
@@ -3672,6 +3280,11 @@ public final class ReaderTextView {
         return ReaderHoverTarget(byteRange: range, screenRect: rect)
     }
 
+    /// Where the caret or the start of the selection is.
+    public var selectedByteOffset: UInt32? {
+        byteOffset(forCharacterIndex: view.selectedRange().location)
+    }
+
     public func byteOffset(forCharacterIndex index: Int) -> UInt32? {
         guard !isCommittingProjection else { return nil }
         return sourceByteOffset(forDisplay: index)
@@ -3714,11 +3327,7 @@ public final class ReaderTextView {
             }
             return fragment.layoutFragmentFrame.maxY <= controller.viewportBounds.minY + 0.5
         }
-        let location = content.offset(
-            from: content.documentRange.location,
-            to: firstLocation
-        )
-        guard location != NSNotFound else { return nil }
+        guard let location = content.displayOffset(of: firstLocation) else { return nil }
         let lineStart = (backingTextStorage.mutableString).lineRange(
             for: NSRange(location: location, length: 0)
         ).location
@@ -3728,29 +3337,20 @@ public final class ReaderTextView {
 
     public func followAnchorByteOffset() -> UInt32? {
         guard let layoutManager = view.textLayoutManager,
-              let content = layoutManager.textContentManager,
               let viewportRange = layoutManager.textViewportLayoutController.viewportRange
         else { return nil }
-        let anchorY = layoutManager.textViewportLayoutController.viewportBounds.minY
-            + layoutManager.textViewportLayoutController.viewportBounds.height * 0.25
+        let viewport = layoutManager.textViewportLayoutController.viewportBounds
+        let anchorY = viewport.minY + viewport.height * 0.25
         var nearest: (distance: CGFloat, offset: UInt32)?
         layoutManager.enumerateTextLayoutFragments(
             from: viewportRange.location,
             options: []
         ) { fragment in
             let frame = fragment.layoutFragmentFrame
-            let utf16Offset = content.offset(
-                from: content.documentRange.location,
-                to: fragment.rangeInElement.location
-            )
-            guard utf16Offset != NSNotFound,
-                  let offset = self.sourceByteOffset(forDisplay: utf16Offset)
-            else { return true }
-            let candidate = (abs(frame.midY - anchorY), offset)
-            if nearest == nil || candidate.0 < nearest!.distance {
-                nearest = (candidate.0, candidate.1)
-            }
-            return frame.minY <= layoutManager.textViewportLayoutController.viewportBounds.maxY
+            guard let offset = self.sourceByteOffset(of: fragment) else { return true }
+            let distance = abs(frame.midY - anchorY)
+            if distance < nearest?.distance ?? .infinity { nearest = (distance, offset) }
+            return frame.minY <= viewport.maxY
         }
         return nearest?.offset
     }
@@ -3774,37 +3374,29 @@ public final class ReaderTextView {
               let ranges = displayMap?.sourceRanges(forDisplay: range)
         else { return nil }
         var source = ""
-        source.reserveCapacity(ranges.reduce(0) {
-            $0 + Int($1.upperBound - $1.lowerBound)
-        })
         for range in ranges {
-            guard Int(range.upperBound) <= document.bytes.count else {
-                return nil
-            }
-            source += String(
-                decoding: document.bytes[
-                    Int(range.lowerBound)..<Int(range.upperBound)
-                ],
-                as: UTF8.self
-            )
+            guard let text = document.text(in: range) else { return nil }
+            source += text
         }
         return source
     }
 
+    /// Where `fragment` starts, as a display offset.
+    private func displayOffset(of fragment: NSTextLayoutFragment) -> Int? {
+        view.textLayoutManager?.textContentManager?.displayOffset(of: fragment.rangeInElement.location)
+    }
+
+    private func sourceByteOffset(of fragment: NSTextLayoutFragment) -> UInt32? {
+        displayOffset(of: fragment).flatMap(sourceByteOffset(forDisplay:))
+    }
+
     private func activate(atCharacterIndex index: Int) {
-        if case .placeholder(let foldID) = displayMap?.sourcePosition(
-            ofDisplay: index
-        ) {
-            _ = toggleFold(id: foldID)
-            return
-        }
-        if index > 0,
-           case .placeholder(let foldID) = displayMap?.sourcePosition(
-               ofDisplay: index - 1
-           )
-        {
-            _ = toggleFold(id: foldID)
-            return
+        // A click lands on either side of a fold's chip.
+        for offset in [index, index - 1] where offset >= 0 {
+            if case .placeholder(let foldID) = displayMap?.sourcePosition(ofDisplay: offset) {
+                toggleFold(id: foldID)
+                return
+            }
         }
         guard let byteOffset = byteOffset(forCharacterIndex: index) else {
             clearOccurrences()
@@ -3824,15 +3416,18 @@ public final class ReaderTextView {
             ranges.filter { $0 != primarySelectionRange },
             primary: primarySelectionRange
         )
+        restyleViewport(updateLayout: updateLayout)
+        view.needsDisplay = true
+    }
+
+    /// Reapplies foreground and fill attributes to the rows on screen.
+    private func restyleViewport(updateLayout: Bool = true) {
         guard let layoutManager = view.textLayoutManager else { return }
         installRenderingValidator(in: layoutManager)
-        if let viewportRange =
-            layoutManager.textViewportLayoutController.viewportRange
-        {
+        if let viewportRange = layoutManager.textViewportLayoutController.viewportRange {
             layoutManager.invalidateRenderingAttributes(for: viewportRange)
             validateVisibleRenderingAttributes(in: layoutManager, updateLayout: updateLayout)
         }
-        view.needsDisplay = true
     }
 
     private func refreshOccurrenceRendering(
@@ -3845,16 +3440,9 @@ public final class ReaderTextView {
         }
         if let findMatchByteRanges {
             refreshFoldExposures(in: document)
-            let visible = findMatchByteRanges.flatMap {
-                displayMap?.project(byteRange: $0)?.visible ?? []
-            }
-            primarySelectionRange = findSelectionIndex.flatMap { index in
-                guard findMatchByteRanges.indices.contains(index) else { return nil }
-                return displayMap?.project(
-                    byteRange: findMatchByteRanges[index]
-                )?.visible.first
-            }
-            setOccurrences(visible, logicalCount: findMatchByteRanges.count, updateLayout: updateLayout)
+            primarySelectionRange = selectedFindMatchRange.flatMap { visibleRanges(of: [$0]).first }
+            setOccurrences(visibleRanges(of: findMatchByteRanges), logicalCount: findMatchByteRanges.count,
+                           updateLayout: updateLayout)
             return
         }
         guard let occurrenceSelectionByteOffset else {
@@ -3863,142 +3451,46 @@ public final class ReaderTextView {
             return
         }
         let occurrenceRanges = preparedOccurrences(in: document, at: occurrenceSelectionByteOffset)
-        let ranges = projectedOccurrenceNSRanges(occurrenceRanges)
         if identifierPreparationState == .ready, occurrenceRanges.isEmpty { self.occurrenceSelectionByteOffset = nil }
         refreshFoldExposures(
             in: document,
             occurrenceRanges: occurrenceRanges
         )
-        setOccurrences(ranges, updateLayout: updateLayout)
+        setOccurrences(visibleRanges(of: occurrenceRanges), updateLayout: updateLayout)
     }
 
-    private func occurrenceNSRanges(
-        in document: ReaderDocument,
-        at byteOffset: UInt32
-    ) -> [NSRange] {
-        projectedOccurrenceNSRanges(
-            preparedOccurrences(in: document, at: byteOffset)
-        )
-    }
-
-    private func projectedOccurrenceNSRanges<R: Sequence>(
-        _ ranges: R
-    ) -> [NSRange] where R.Element == ByteRange {
+    /// What the current folds leave visible of `ranges`, as display ranges.
+    private func visibleRanges(of ranges: some Sequence<ByteRange>) -> [NSRange] {
         guard let displayMap else { return [] }
-        return ranges.flatMap {
-            displayMap.project(byteRange: $0)?.visible ?? []
-        }
+        return ranges.flatMap { displayMap.project(byteRange: $0)?.visible ?? [] }
     }
 
     private func refreshFoldExposures(
         in document: ReaderDocument? = nil,
         occurrenceRanges: ArraySlice<ByteRange>? = nil
     ) {
-        guard let document = document ?? displayedDocument else { return }
-        let matchCounts = foldedRangeCounts(
-            findMatchByteRanges ?? [],
-            in: document
-        )
-        let occurrenceRanges = occurrenceRanges ?? occurrenceSelectionByteOffset.map {
+        guard !foldAttachments.isEmpty, let document = document ?? displayedDocument else { return }
+        let matchCounts = foldedCounts(findMatchByteRanges ?? [])
+        let occurrenceCounts = foldedCounts(occurrenceRanges ?? occurrenceSelectionByteOffset.map {
             preparedOccurrences(in: document, at: $0)
-        } ?? []
-        let occurrenceCounts = foldedRangeCounts(
-            occurrenceRanges,
-            in: document
-        )
-        let foldedDiff = foldedDiffCache
+        } ?? [])
         for (id, attachment) in foldAttachments {
             attachment.updateExposure(
                 matchCount: matchCounts[id] ?? 0,
-                hasDiff: foldedDiff[id] != nil,
+                hasDiff: foldedDiffCache[id] != nil,
                 occurrenceCount: occurrenceCounts[id] ?? 0
             )
         }
     }
 
-    private func foldedRangeCounts<R: Collection>(
-        _ ranges: R,
-        in document: ReaderDocument
-    ) -> [FoldID: Int] where R.Element == ByteRange {
-        let regions = renderedFoldRegionsCache
-        guard !regions.isEmpty, !ranges.isEmpty else { return [:] }
-        var result: [FoldID: Int] = [:]
-        var regionIndex = 0
-        for range in ranges.sorted(by: {
-            ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound)
-        }) {
-            while regions.indices.contains(regionIndex),
-                  regions[regionIndex].bodyRange.upperBound <= range.lowerBound
-            {
-                regionIndex += 1
-            }
-            guard regions.indices.contains(regionIndex) else { break }
-            let region = regions[regionIndex]
-            if region.bodyRange.overlaps(range) {
-                result[region.id, default: 0] += 1
-            }
-        }
-        return result
-    }
-
-    private func foldedDiffMarkers(
-        in document: ReaderDocument
-    ) -> [FoldID: DiffCore.MarkerKind] {
-        let regions = renderedFoldRegionsCache
-        guard !regions.isEmpty, !diffMarkers.isEmpty else { return [:] }
-        var result: [FoldID: DiffCore.MarkerKind] = [:]
-        var regionIndex = 0
-        for (line, kind) in diffMarkers.sorted(by: { $0.key < $1.key }) {
-            if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits) }
-            guard line > 0,
-                  document.lineTable.lineStarts.indices.contains(line - 1)
-            else { continue }
-            let byteOffset = document.lineTable.lineStarts[line - 1]
-            while regions.indices.contains(regionIndex),
-                  regions[regionIndex].bodyRange.upperBound <= byteOffset
-            {
-                regionIndex += 1
-            }
-            guard regions.indices.contains(regionIndex) else { break }
-            let region = regions[regionIndex]
-            guard region.bodyRange.contains(byteOffset) else { continue }
-            if let current = result[region.id], current.rawValue != kind.rawValue {
-                result[region.id] = .changed
-            } else {
-                result[region.id] = kind
-            }
-        }
-        return result
-    }
-
-    private func buildVisibleBookmarkMarkers() -> [Int: [String]] {
-        guard let document = displayedDocument else { return [:] }
-        var result: [Int: [String]] = [:]
-        let regions = renderedFoldRegionsCache
-        for (line, labels) in bookmarkMarkers {
-            if isDrawingRuler { ReaderWorkCounters.record(\.drawGlobalRecordVisits, 1 + regions.count) }
-            guard line > 0,
-                  document.lineTable.lineStarts.indices.contains(line - 1)
-            else { continue }
-            let offset = document.lineTable.lineStarts[line - 1]
-            let targetLine: Int
-            if let region = regions.filter({ $0.bodyRange.contains(offset) }).max(
-                by: { $0.outlineDepth < $1.outlineDepth }
-            ), let header = document.lineTable.lineColumn(
-                at: region.headerRange.lowerBound
-            )?.line {
-                targetLine = Int(header)
-            } else {
-                targetLine = line
-            }
-            result[targetLine, default: []].append(contentsOf: labels)
-        }
-        return result.mapValues { labels in
-            labels.sorted()
+    /// How many of `ranges` each fold hides, counting one that spans several at the first.
+    private func foldedCounts(_ ranges: some Sequence<ByteRange>) -> [FoldID: Int] {
+        ranges.reduce(into: [:]) { counts, range in
+            if let id = displayMap?.project(byteRange: range)?.folds.first { counts[id, default: 0] += 1 }
         }
     }
 
-    private var bookmarkAccessibilityLabel: String {
+    var bookmarkAccessibilityLabel: String {
         let markers = visibleBookmarksByLine
         guard !markers.isEmpty else { return "" }
         return localizedFormat("reader.bookmarks", markers.keys.sorted().map { line in
@@ -4007,11 +3499,7 @@ public final class ReaderTextView {
     }
 
     private func updateBookmarkAccessibilityLabel() {
-        guard lineNumbers, !bookmarkMarkers.isEmpty else {
-            ruler?.setAccessibilityLabel(nil)
-            return
-        }
-        ruler?.setAccessibilityLabel(bookmarkAccessibilityLabel)
+        ruler?.setAccessibilityLabel(lineNumbers && !bookmarkMarkers.isEmpty ? bookmarkAccessibilityLabel : nil)
     }
 
     private func installRenderingValidator(
@@ -4032,12 +3520,7 @@ public final class ReaderTextView {
         caretByteOffset = byteOffset
         refreshBracketMatch()
         onCaretChange?(byteOffset)
-        guard let line = displayedDocument?.lineTable.lineColumn(at: byteOffset)?.line
-        else {
-            updateCurrentLine(line: nil)
-            return
-        }
-        updateCurrentLine(line: Int(line))
+        updateCurrentLine(line: displayedDocument?.lineTable.line(at: byteOffset))
     }
 
     private func updateCurrentLine(line: Int?) {
@@ -4050,11 +3533,7 @@ public final class ReaderTextView {
 
     private func updateRulerThickness() {
         guard let ruler else { return }
-        ruler.ruleThickness = lineNumberColumnWidth
-            + declarationColumnWidth
-            + foldColumnWidth
-            + bookmarkColumnWidth
-            + diffColumnWidth
+        ruler.ruleThickness = diffColumnX + diffColumnWidth
         // NSScrollView already offsets its document view past the ruler.
         view.textContainerInset.width = 10
         scrollView?.tile()
@@ -4097,13 +3576,13 @@ public final class ReaderTextView {
     }
 
     private var foldColumnWidth: CGFloat {
-        hasVisibleFoldRegions || navigationLandingLine != nil ? 12 : 0
+        !visibleFoldRegionsCache.isEmpty || navigationLandingLine != nil ? 12 : 0
     }
 
-    private var hasVisibleFoldRegions: Bool {
-        guard let document = displayedDocument else { return false }
-        return !visibleFoldRegions(in: document).isEmpty
-    }
+    // The gutter's columns, left to right.
+    private var foldColumnX: CGFloat { lineNumberColumnWidth + declarationColumnWidth }
+    private var bookmarkColumnX: CGFloat { foldColumnX + foldColumnWidth }
+    private var diffColumnX: CGFloat { bookmarkColumnX + bookmarkColumnWidth }
 
     private static func declarationKindsByLine(
         in document: ReaderDocument
@@ -4111,18 +3590,15 @@ public final class ReaderTextView {
         ReaderWorkCounters.record(\.decorationBuildCount)
         var result: [Int: OutlineKind] = [:]
         for facet in document.outlineFacets {
-            guard let position = document.lineTable.lineColumn(
-                at: facet.nameRange.lowerBound
-            ) else { continue }
-            result[Int(position.line)] = facet.kind
+            guard let line = document.lineTable.line(at: facet.nameRange.lowerBound) else { continue }
+            result[line] = facet.kind
         }
         return result
     }
 
     package func scrollSourceLineToVisible(_ line: Int) {
-        guard let starts = displayedDocument?.lineTable.lineStarts,
-              line > 0, starts.indices.contains(line - 1),
-              let offset = visibleDisplayOffset(forByte: starts[line - 1]) else { return }
+        guard let offset = displayedDocument?.lineTable.start(ofLine: line).flatMap(visibleDisplayOffset)
+        else { return }
         view.scrollRangeToVisible(NSRange(location: offset, length: 0))
     }
 
@@ -4149,7 +3625,6 @@ public final class ReaderTextView {
     ) {
         guard let document = displayedDocument,
               let manager = view.textLayoutManager,
-              let content = manager.textContentManager,
               let viewportRange =
                 manager.textViewportLayoutController.viewportRange
         else { return }
@@ -4163,15 +3638,7 @@ public final class ReaderTextView {
             let frame = fragment.layoutFragmentFrame
             guard frame.minY <= viewport.maxY else { return false }
             guard frame.intersects(viewport) else { return true }
-            let utf16Offset = content.offset(
-                from: content.documentRange.location,
-                to: fragment.rangeInElement.location
-            )
-            guard utf16Offset != NSNotFound,
-                  let byteOffset = self.sourceByteOffset(forDisplay: utf16Offset),
-                  let line = document.lineTable.lineColumn(at: byteOffset)?.line
-            else { return true }
-            body(fragment, Int(line))
+            if let line = self.sourceByteOffset(of: fragment).flatMap(document.lineTable.line) { body(fragment, line) }
             return true
         }
     }
@@ -4185,18 +3652,15 @@ public final class ReaderTextView {
         )
     }
 
-    private func drawCurrentLineBackground(
-        in textView: NSTextView,
-        dirtyRect: NSRect
-    ) {
+    private func drawCurrentLineBackground(_ dirtyRect: NSRect) {
         guard let currentLineNumber else { return }
         enumerateVisibleLayoutFragments { fragment, line in
             guard line == currentLineNumber else { return }
             let fragmentRect = fragmentRectInTextView(fragment)
             let rect = NSRect(
-                x: textView.visibleRect.minX,
+                x: view.visibleRect.minX,
                 y: fragmentRect.minY,
-                width: textView.visibleRect.width,
+                width: view.visibleRect.width,
                 height: fragmentRect.height
             ).intersection(dirtyRect)
             guard !rect.isNull else { return }
@@ -4205,23 +3669,11 @@ public final class ReaderTextView {
         }
     }
 
-    private func drawPrimarySelection(
-        in textView: NSTextView,
-        dirtyRect: NSRect
-    ) {
-        guard let range = primarySelectionRange,
-              range.length > 0
-        else {
-            lastPrimarySelectionSegmentsForTesting = []
-            return
-        }
-        let segments = ReaderViewportGeometry.visibleRects(
-            forDisplayRange: range,
-            in: textView,
-            clipTo: textView.visibleRect
-        )
-        lastPrimarySelectionSegmentsForTesting = segments
-        for segment in segments {
+    private func drawPrimarySelection(_ dirtyRect: NSRect) {
+        lastPrimarySelectionSegmentsForTesting = primarySelectionRange.flatMap {
+            $0.length > 0 ? ReaderViewportGeometry.visibleRects(forDisplayRange: $0, in: view) : nil
+        } ?? []
+        for segment in lastPrimarySelectionSegmentsForTesting {
             // Zero-length carets never reach here (length > 0 above); each
             // visible visual-row fragment of the hit is emphasized on its
             // own, never one box spanning whole rows (W23).
@@ -4258,7 +3710,6 @@ public final class ReaderTextView {
         dirtyRect.intersection(ruler.bounds).fill()
         var lines: [Int] = []
         let font = lineNumberFont
-        let bookmarksByLine = lineNumbers ? visibleBookmarksByLine : [:]
         // First-row decoration observables (§7.1): what this pass actually
         // drew and where. Cleared per draw so stale rows never linger.
         lastRulerFirstRowRectsForTesting = [:]
@@ -4296,16 +3747,7 @@ public final class ReaderTextView {
                     lines.append(line)
                     return
                 }
-                // ponytail: no caret yet → absolute numbers, like Vim's `number relativenumber`.
-                let label: Int?
-                if let gutterLabels {
-                    label = gutterLabels.indices.contains(line - 1) ? gutterLabels[line - 1] : nil
-                } else {
-                    label = relativeLineNumbers
-                        ? currentLineNumber.map { $0 == line ? line : abs(line - $0) } ?? line
-                        : line
-                }
-                if let label {
+                if let label = gutterLabel(for: line) {
                     lineNumberLabels.draw(
                         label, font: font, color: theme.lineNumberColor,
                         rightAlignedIn: labelRect, flipped: ruler.isFlipped
@@ -4334,7 +3776,7 @@ public final class ReaderTextView {
                 drawFoldChevron(
                     collapsed: renderedFoldIDs.contains(fold.id),
                     in: NSRect(
-                        x: lineNumberColumnWidth + declarationColumnWidth,
+                        x: foldColumnX,
                         y: firstRow.minY,
                         width: foldColumnWidth,
                         height: firstRow.height
@@ -4346,7 +3788,7 @@ public final class ReaderTextView {
                 let markerHeight = min(8, max(3, firstRow.height - 4))
                 NSBezierPath(
                     roundedRect: NSRect(
-                        x: lineNumberColumnWidth + declarationColumnWidth + 4,
+                        x: foldColumnX + 4,
                         y: firstRow.midY - markerHeight / 2,
                         width: 4,
                         height: markerHeight
@@ -4355,31 +3797,19 @@ public final class ReaderTextView {
                     yRadius: 2
                 ).fill()
             }
-            if bookmarksByLine[line] != nil {
+            if lineNumbers, visibleBookmarksByLine[line] != nil {
                 theme.accentColor.setFill()
                 NSBezierPath(ovalIn: NSRect(
-                    x: lineNumberColumnWidth + declarationColumnWidth
-                        + foldColumnWidth + 1,
+                    x: bookmarkColumnX + 1,
                     y: firstRow.midY - 2.25,
                     width: 4.5,
                     height: 4.5
                 )).fill()
             }
-            let directDiff = diffMarkers[line]
-            let foldedDiff = foldedDiffByLine[line]
-            let mergedDiff: DiffCore.MarkerKind?
-            if let directDiff, let foldedDiff,
-               directDiff.rawValue != foldedDiff.rawValue
-            {
-                mergedDiff = .changed
-            } else {
-                mergedDiff = directDiff ?? foldedDiff
-            }
-            if let kind = mergedDiff {
+            if let kind = Self.merged(diffMarkers[line], foldedDiffByLine[line]) {
                 theme.color(for: kind).setFill()
                 NSRect(
-                    x: lineNumberColumnWidth + declarationColumnWidth
-                        + foldColumnWidth + bookmarkColumnWidth + 1,
+                    x: diffColumnX + 1,
                     y: firstRow.minY,
                     width: max(2, diffColumnWidth - 2),
                     height: max(2, firstRow.height)
@@ -4407,25 +3837,12 @@ public final class ReaderTextView {
     }
 
     private func drawFoldChevron(collapsed: Bool, in rect: NSRect) {
-        let path = NSBezierPath()
-        path.lineWidth = 1.4
-        path.lineCapStyle = .round
-        path.lineJoinStyle = .round
-        if collapsed {
-            path.move(to: NSPoint(x: rect.midX - 2, y: rect.midY - 3))
-            path.line(to: NSPoint(x: rect.midX + 2, y: rect.midY))
-            path.line(to: NSPoint(x: rect.midX - 2, y: rect.midY + 3))
-        } else {
-            path.move(to: NSPoint(x: rect.midX - 3, y: rect.midY - 2))
-            path.line(to: NSPoint(x: rect.midX, y: rect.midY + 2))
-            path.line(to: NSPoint(x: rect.midX + 3, y: rect.midY - 2))
-        }
         theme.chromeSecondaryColor.setStroke()
-        path.stroke()
+        NSBezierPath.foldChevron(collapsed: collapsed, in: rect).stroke()
     }
 
     func updateFoldHover(at point: NSPoint?, in ruler: NSRulerView) {
-        let next = point.flatMap { foldRegion(at: $0, in: ruler)?.id }
+        let next = point.flatMap { foldLine(at: $0, in: ruler) }.flatMap { visibleFoldsByLine[$0]?.id }
         guard next != foldGutterHoveredID else { return }
         foldGutterHoveredID = next
         ruler.needsDisplay = true
@@ -4436,44 +3853,17 @@ public final class ReaderTextView {
         in ruler: NSRulerView,
         modifiers: NSEvent.ModifierFlags
     ) {
-        guard let region = foldRegion(at: point, in: ruler),
-              let document = displayedDocument,
-              let line = document.lineTable.lineColumn(
-                  at: region.headerRange.lowerBound
-              )?.line
-        else { return }
-        _ = toggleFold(
-            atLine: Int(line),
-            recursiveSiblings: modifiers.contains(.option)
-        )
+        guard let line = foldLine(at: point, in: ruler) else { return }
+        toggleFold(atLine: line, recursiveSiblings: modifiers.contains(.option))
     }
 
-    private func foldRegion(
-        at point: NSPoint,
-        in ruler: NSRulerView
-    ) -> FoldRegion? {
-        let foldX = lineNumberColumnWidth + declarationColumnWidth
-        guard foldColumnWidth > 0,
-              point.x >= foldX,
-              point.x <= foldX + foldColumnWidth,
+    /// The line whose fold handle is at `point`.
+    private func foldLine(at point: NSPoint, in ruler: NSRulerView) -> Int? {
+        guard foldColumnWidth > 0, point.x >= foldColumnX, point.x <= bookmarkColumnX,
               displayedDocument != nil
         else { return nil }
         if !usesPreparedDecorations { refreshVisibleFoldRegions() }
-        var match: FoldRegion?
-        enumerateVisibleLayoutFragments { fragment, line in
-            guard match == nil, let region = visibleFoldsByLine[line] else { return }
-            guard let firstRow = ReaderViewportGeometry.firstVisualRowRect(
-                ofFragment: fragment,
-                in: view
-            ) else { return }
-            // Half-open y range on the first visual row only: continuation
-            // rows of a wrapped fold header never hit (C4/D2.3).
-            let rowRect = ruler.convert(firstRow, from: view)
-            if rowRect.minY <= point.y, point.y < rowRect.maxY {
-                match = region
-            }
-        }
-        return match
+        return gutterLine(at: point, in: ruler) { visibleFoldsByLine[$0] != nil }
     }
 
     private func drawDeclarationMarker(
@@ -4536,16 +3926,10 @@ public final class ReaderTextView {
     }
 
     /// Preserve source text and the map; remeasure attachments through attributes.
-    private func updateTypography(document: ReaderDocument, map: DisplayMap) {
-        let started = ContinuousClock.now
-        defer {
-            let duration = started.duration(to: .now).components
-            typographyAttributeUpdateMilliseconds += Double(duration.seconds) * 1000
-                + Double(duration.attoseconds) / 1e15
-        }
+    private func updateTypography(document: ReaderDocument, map: ReaderProjection) {
         let attributes = baseAttributes
         let range = NSRange(location: 0, length: backingTextStorage.length)
-        let update = {
+        editText {
             self.backingTextStorage.beginEditing()
             // Match initial projection attributes, including fold placeholders.
             // Merging leaves attachments, links and other owners' keys intact.
@@ -4561,15 +3945,10 @@ public final class ReaderTextView {
             self.applyParagraphLayout(to: self.backingTextStorage)
             self.backingTextStorage.endEditing()
         }
-        if let content = view.textContentStorage {
-            content.performEditingTransaction(update)
-        } else {
-            update()
-        }
         typographyAttributeUpdateCount += 1
     }
 
-    private func updateFoldAttachmentAttributes(document: ReaderDocument, map: DisplayMap) {
+    private func updateFoldAttachmentAttributes(document: ReaderDocument, map: ReaderProjection) {
         for placeholder in map.foldPlaceholders {
             guard let region = document.foldTopology?.region(for: placeholder.id) else { continue }
             let attachment: FoldAttachment
@@ -4616,8 +3995,8 @@ public final class ReaderTextView {
                 guard let header = document.foldTopology?.region(for: id)?.headerRange.lowerBound else { return nil }
                 byte = header
             }
-            guard let line = document.lineTable.lineColumn(at: byte)?.line else { return nil }
-            let start = Int(document.lineTable.lineStarts[Int(line) - 1])
+            guard let line = document.lineTable.line(at: byte),
+                  let start = document.lineTable.start(ofLine: line).map(Int.init) else { return nil }
             var end = start
             while end < document.bytes.count,
                   document.bytes[end] == 32 || document.bytes[end] == 9 { end += 1 }
@@ -4634,14 +4013,8 @@ public final class ReaderTextView {
         if let limit = paragraphIndentLimit, limit == lastParagraphIndentLimit { return }
         let selection = view.selectedRanges
         let affinity = view.selectionAffinity
-        if let content = view.textContentStorage {
-            content.performEditingTransaction { applyParagraphLayout(to: backingTextStorage) }
-        } else {
-            applyParagraphLayout(to: backingTextStorage)
-        }
-        if view.selectedRanges != selection || view.selectionAffinity != affinity {
-            view.setSelectedRanges(selection, affinity: affinity, stillSelecting: false)
-        }
+        editText { applyParagraphLayout(to: backingTextStorage) }
+        keepSelection(selection, affinity: affinity)
     }
 
     private func configure() {
@@ -4670,24 +4043,15 @@ public final class ReaderTextView {
                           previousViewportStart: view.textLayoutManager?.textViewportLayoutController.viewportRange?.location)
     }
 
-    /// Exercises the missing-state policy independently of TextKit eagerly creating a viewport.
-    package func configureWrappingForTesting(previousViewportStart: (any NSTextLocation)?) {
-        guard let scrollView = view.enclosingScrollView else { return }
-        configureWrapping(in: scrollView, previousViewportStart: previousViewportStart)
-    }
-
-    private func configureWrapping(in scrollView: NSScrollView, previousViewportStart: (any NSTextLocation)?) {
+    /// `previousViewportStart` is a parameter so tests can exercise a missing
+    /// one; TextKit creates a viewport eagerly.
+    func configureWrapping(in scrollView: NSScrollView, previousViewportStart: (any NSTextLocation)?) {
         // The clip's bounds start behind the ruler (negative x by its inset);
         // wrapped text may only use the part the reader can actually see.
         let clipView = scrollView.contentView
         let width = clipView.bounds.width - clipView.contentInsets.left - clipView.contentInsets.right
         // Do not consume the container-width transition before a real viewport exists.
-        guard width > 1, scrollView.contentView.bounds.height > 1 else {
-            lastViewportRestoreWasLimited = true
-            lastViewportAnchorErrorPt = nil
-            lastViewportRestoreLimitation = "zero-geometry"
-            return
-        }
+        guard width > 1, clipView.bounds.height > 1 else { return limitViewportRestore("zero-geometry") }
         // TextKit 2 does not invalidate layout when the container size
         // changes: without this, a wrap toggle keeps serving fragments from
         // the previous layout (verified by the S1 probes). Invalidate only
@@ -4732,9 +4096,7 @@ public final class ReaderTextView {
                             controller.layoutViewport()
                         }
                     } else {
-                        lastViewportRestoreWasLimited = true
-                        lastViewportAnchorErrorPt = nil
-                        lastViewportRestoreLimitation = "no-previous-viewport"
+                        limitViewportRestore("no-previous-viewport")
                     }
                     extent = manager.usageBoundsForTextContainer
                 } else {
@@ -4757,14 +4119,10 @@ public final class ReaderTextView {
             }
         }
         scrollView.tile()
-        guard scrollView.contentView.bounds.width > 1,
-              scrollView.contentView.bounds.height > 1 else {
-            lastViewportRestoreWasLimited = true
-            lastViewportAnchorErrorPt = nil
-            lastViewportRestoreLimitation = "zero-geometry"
-            return
+        guard clipView.bounds.width > 1, clipView.bounds.height > 1 else {
+            return limitViewportRestore("zero-geometry")
         }
-        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        layoutViewport()
     }
 
     /// Reading a historical commit: the page turns sepia so the past is never
@@ -4788,10 +4146,10 @@ public final class ReaderTextView {
         theme: ReaderTheme
     ) -> (
         attributed: NSMutableAttributedString,
-        map: DisplayMap,
+        map: ReaderProjection,
         attachments: [FoldID: FoldAttachment]
     )? {
-        guard let map = DisplayMap(document: document, renderedFoldIDs: renderedFoldIDs),
+        guard let map = ReaderProjection(document: document, renderedFoldIDs: renderedFoldIDs),
               let materialized = materializeProjection(document: document, map: map,
                   attributes: attributes, theme: theme) else { return nil }
         return (materialized.attributed, map, materialized.attachments)
@@ -4799,13 +4157,13 @@ public final class ReaderTextView {
 
     /// Geometry is already validated; this is the explicit UI materialization seam.
     private static func materializeProjection(
-        document: ReaderDocument, map: DisplayMap,
+        document: ReaderDocument, map: ReaderProjection,
         attributes: [NSAttributedString.Key: Any], theme: ReaderTheme,
         displayRange: NSRange? = nil
     ) -> (attributed: NSMutableAttributedString, attachments: [FoldID: FoldAttachment])? {
         guard let topology = document.foldTopology else { return nil }
         let range = displayRange ?? NSRange(location: 0, length: map.projectedUTF16Length)
-        guard let string = map.projection.materialize(displayRange: range) else { return nil }
+        guard let string = map.materialize(displayRange: range) else { return nil }
         ReaderWorkCounters.record(\.attributeUpdatedUTF16Units, range.length)
         let attributed = NSMutableAttributedString(
             string: string,
@@ -4835,7 +4193,7 @@ public final class ReaderTextView {
     }
 
     // Defense-in-depth fuse only; projection construction is the root consistency seam.
-    private func projectionMatchesStorage(_ map: DisplayMap) -> Bool {
+    private func projectionMatchesStorage(_ map: ReaderProjection) -> Bool {
         let matches = map.projectedUTF16Length == backingTextStorage.length
 #if DEBUG
         // Unit tests have no app delegate so they can exercise the release fallback.
@@ -4888,7 +4246,7 @@ public final class ReaderTextView {
 
     static func applyTypography(
         _ spans: [HighlightSpan],
-        map: DisplayMap,
+        map: ReaderProjection,
         to attributed: NSMutableAttributedString,
         theme: ReaderTheme,
         displayRange: NSRange? = nil,
@@ -4967,10 +4325,7 @@ public final class ReaderTextView {
         if updateLayout {
             // Same native layout as the full pass (see there): TextKit does not
             // reliably re-run the validator for fragments this layout brings in.
-            let wasRestoring = isRestoringViewport
-            isRestoringViewport = true
-            controller.layoutViewport()
-            isRestoringViewport = wasRestoring
+            layoutViewportForCorrection()
         }
         guard let viewportRange = controller.viewportRange else { return }
         let origin = view.textContainerOrigin
@@ -5019,8 +4374,7 @@ public final class ReaderTextView {
                 let clipView = scrollView.contentView
                 let y = clampVerticalScrollOrigin(clipView.bounds.minY, clipView: clipView)
                 if y != clipView.bounds.minY {
-                    clipView.scroll(to: NSPoint(x: clipView.bounds.minX, y: y))
-                    scrollView.reflectScrolledClipView(clipView)
+                    scroll(scrollView, y: y)
                     controller.layoutViewport()
                 }
             }

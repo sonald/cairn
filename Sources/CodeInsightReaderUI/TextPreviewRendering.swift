@@ -338,31 +338,14 @@ package final class MarkdownPreviewTextView: NSTextView {
             let rect = chevronRect(for: line)
             guard rect.intersects(dirtyRect) else { continue }
             let collapsed = foldedHeadings.contains(start)
-            let path = NSBezierPath()
-            path.lineWidth = 1.4
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            if collapsed {
-                path.move(to: NSPoint(x: rect.midX - 2, y: rect.midY - 3))
-                path.line(to: NSPoint(x: rect.midX + 2, y: rect.midY))
-                path.line(to: NSPoint(x: rect.midX - 2, y: rect.midY + 3))
-            } else {
-                path.move(to: NSPoint(x: rect.midX - 3, y: rect.midY - 2))
-                path.line(to: NSPoint(x: rect.midX, y: rect.midY + 2))
-                path.line(to: NSPoint(x: rect.midX + 3, y: rect.midY - 2))
-            }
             (collapsed ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setStroke()
-            path.stroke()
+            NSBezierPath.foldChevron(collapsed: collapsed, in: rect).stroke()
         }
     }
 
     override package func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
-        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
-                                  owner: self, userInfo: nil)
-        addTrackingArea(area)
-        hoverArea = area
+        track(&hoverArea, [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow])
     }
 
     override package func mouseMoved(with event: NSEvent) {
@@ -389,6 +372,57 @@ package final class MarkdownPreviewTextView: NSTextView {
         }
         super.mouseDown(with: event)
     }
+}
+
+extension NSBezierPath {
+    static func foldChevron(collapsed: Bool, in rect: NSRect) -> NSBezierPath {
+        let path = NSBezierPath()
+        path.lineWidth = 1.4
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        if collapsed {
+            path.move(to: NSPoint(x: rect.midX - 2, y: rect.midY - 3))
+            path.line(to: NSPoint(x: rect.midX + 2, y: rect.midY))
+            path.line(to: NSPoint(x: rect.midX - 2, y: rect.midY + 3))
+        } else {
+            path.move(to: NSPoint(x: rect.midX - 3, y: rect.midY - 2))
+            path.line(to: NSPoint(x: rect.midX, y: rect.midY + 2))
+            path.line(to: NSPoint(x: rect.midX + 3, y: rect.midY - 2))
+        }
+        return path
+    }
+}
+
+extension NSTextBlock {
+    /// Text blocks have no intrinsic width: without one, TextKit lays their
+    /// content out one glyph per line.
+    static func fullWidth() -> NSTextBlock {
+        let block = NSTextBlock()
+        block.setValue(100, type: .percentageValueType, for: .width)
+        return block
+    }
+
+    /// Border, padding or margin in points on `edges`; every edge when none is named.
+    func set(_ layer: NSTextBlock.Layer, _ width: CGFloat, _ edges: NSRectEdge...) {
+        for edge in edges.isEmpty ? [.minX, .minY, .maxX, .maxY] : edges {
+            setWidth(width, type: .absoluteValueType, for: layer, edge: edge)
+        }
+    }
+}
+
+extension NSView {
+    /// Follows the pointer over whatever part of the view shows, replacing `area`.
+    func track(_ area: inout NSTrackingArea?, _ options: NSTrackingArea.Options) {
+        if let area { removeTrackingArea(area) }
+        let tracking = NSTrackingArea(rect: .zero, options: options.union(.inVisibleRect), owner: self)
+        addTrackingArea(tracking)
+        area = tracking
+    }
+}
+
+private extension PresentationIntent.IntentType {
+    var isList: Bool { switch kind { case .orderedList, .unorderedList: true; default: false } }
+    var isListItem: Bool { if case .listItem = kind { true } else { false } }
 }
 
 package extension NSAttributedString.Key {
@@ -431,12 +465,16 @@ package struct MarkdownPreviewRenderer {
 
     private var body: CGFloat { bodyPointSize ?? max(14, CGFloat(theme.fontSize) + 2) }
 
-    /// Text blocks have no intrinsic width: without one, TextKit lays their
-    /// content out one glyph per line.
-    private static func fullWidthBlock() -> NSTextBlock {
-        let block = NSTextBlock()
-        block.setValue(100, type: .percentageValueType, for: .width)
-        return block
+    /// A line under its text.
+    private func ruleBlock() -> NSTextBlock {
+        let rule = NSTextBlock.fullWidth()
+        rule.set(.border, 1, .maxY)
+        rule.setBorderColor(theme.chromeDividerColor, for: .maxY)
+        return rule
+    }
+
+    private func convert(_ font: NSFont, _ trait: NSFontTraitMask) -> NSFont {
+        NSFontManager.shared.convert(font, toHaveTrait: trait)
     }
 
     package func render(_ source: String) -> NSAttributedString? {
@@ -528,13 +566,15 @@ package struct MarkdownPreviewRenderer {
         var components: [PresentationIntent.IntentType] { intent?.components ?? [] }
         var leaf: PresentationIntent.Kind? { components.first?.kind }
         var identity: Int? { components.first?.identity }
+        /// The innermost list around the block.
+        var list: PresentationIntent.IntentType? { components.first(where: \.isList) }
+        var listItem: PresentationIntent.IntentType? { components.first(where: \.isListItem) }
     }
 
     private struct RenderState {
         var seenListItems: Set<Int> = []
         var tables: [Int: NSTextTable] = [:]
         var quoteBlocks: [Int: NSTextBlock] = [:]
-        var codeBlockCount = 0
         var anchorCounts: [String: Int] = [:]
     }
 
@@ -583,7 +623,8 @@ package struct MarkdownPreviewRenderer {
         let isLastInContainer = next.map { !sharesContainer(block, $0) } ?? true
 
         guard let leaf = block.leaf else {
-            renderHTMLBlock(block, markdown: markdown, quoteBlocks: quoteBlocks, state: &state, into: output)
+            let html = block.runs.map { String(markdown[$0.range].characters) }.joined()
+            renderHTMLFragment(html, blocks: quoteBlocks, state: &state, into: output)
             return
         }
         switch leaf {
@@ -592,11 +633,9 @@ package struct MarkdownPreviewRenderer {
             if code.hasSuffix("\n") { code.removeLast() }
             appendCode(code, language: hint ?? "", quoteDepth: quoteBlocks, into: output, isLast: isLastInContainer)
         case .thematicBreak:
-            let rule = Self.fullWidthBlock()
-            rule.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
-            rule.setBorderColor(theme.chromeDividerColor, for: .maxY)
-            rule.setWidth(body * 0.6, type: .absoluteValueType, for: .margin, edge: .maxY)
-            rule.setWidth(body * 0.4, type: .absoluteValueType, for: .margin, edge: .minY)
+            let rule = ruleBlock()
+            rule.set(.margin, body * 0.6, .maxY)
+            rule.set(.margin, body * 0.4, .minY)
             let style = paragraphStyle(blocks: quoteBlocks + [rule], spacing: 0)
             output.append(NSAttributedString(string: "\u{00A0}\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 2),
@@ -612,15 +651,8 @@ package struct MarkdownPreviewRenderer {
     }
 
     private func sharesContainer(_ a: Block, _ b: Block) -> Bool {
-        let listA = a.components.first { if case .listItem = $0.kind { true } else { false } }
-        let listB = b.components.first { if case .listItem = $0.kind { true } else { false } }
-        guard listA != nil, listB != nil else { return false }
-        let containerA = a.components.first {
-            switch $0.kind { case .orderedList, .unorderedList: true; default: false }
-        }
-        let containerB = b.components.first {
-            switch $0.kind { case .orderedList, .unorderedList: true; default: false }
-        }
+        guard a.listItem != nil, b.listItem != nil else { return false }
+        let containerA = a.list, containerB = b.list
         return containerA?.identity == containerB?.identity
             || b.components.contains { $0.identity == containerA?.identity }
             || a.components.contains { $0.identity == containerB?.identity }
@@ -634,13 +666,12 @@ package struct MarkdownPreviewRenderer {
         components.reversed().compactMap { component in
             guard case .blockQuote = component.kind else { return nil }
             if let existing = state.quoteBlocks[component.identity] { return existing }
-            let block = Self.fullWidthBlock()
-            block.setWidth(3, type: .absoluteValueType, for: .border, edge: .minX)
+            let block = NSTextBlock.fullWidth()
+            block.set(.border, 3, .minX)
             block.setBorderColor(theme.chromeDividerColor, for: .minX)
-            block.setWidth(14, type: .absoluteValueType, for: .padding, edge: .minX)
-            block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .minY)
-            block.setWidth(2, type: .absoluteValueType, for: .padding, edge: .maxY)
-            block.setWidth(body * 0.75, type: .absoluteValueType, for: .margin, edge: .maxY)
+            block.set(.padding, 14, .minX)
+            block.set(.padding, 2, .minY, .maxY)
+            block.set(.margin, body * 0.75, .maxY)
             state.quoteBlocks[component.identity] = block
             return block
         }
@@ -683,25 +714,16 @@ package struct MarkdownPreviewRenderer {
         // Lists: hanging indent with a tab after the marker.
         var marker: String?
         var taskState: Bool?
-        let listDepth = components(block, matching: {
-            switch $0 { case .orderedList, .unorderedList: true; default: false }
-        })
-        if listDepth > 0, let item = block.components.first(where: {
-            if case .listItem = $0.kind { true } else { false }
-        }) {
-            let step: CGFloat = body * 1.5
-            let indent = step * CGFloat(listDepth - 1)
+        let listDepth = block.components.count(where: \.isList)
+        if listDepth > 0, let item = block.listItem {
             let markerWidth: CGFloat = body * 1.5
+            let indent = markerWidth * CGFloat(listDepth - 1)
             style.firstLineHeadIndent = indent
             style.headIndent = indent + markerWidth
             style.tabStops = [NSTextTab(textAlignment: .left, location: indent + markerWidth)]
             style.paragraphSpacing = isLast ? body * 0.8 : body * 0.3
-            if !state.seenListItems.contains(item.identity) {
-                state.seenListItems.insert(item.identity)
-                let ordered = block.components.first {
-                    switch $0.kind { case .orderedList: true; case .unorderedList: true; default: false }
-                }
-                if case .orderedList = ordered?.kind, case .listItem(let ordinal) = item.kind {
+            if state.seenListItems.insert(item.identity).inserted {
+                if case .orderedList = block.list?.kind, case .listItem(let ordinal) = item.kind {
                     marker = "\(ordinal)."
                 } else {
                     marker = ["•", "◦", "▪︎"][(listDepth - 1) % 3]
@@ -719,13 +741,13 @@ package struct MarkdownPreviewRenderer {
 
         let paragraph = NSMutableAttributedString()
         if let marker {
-            let markerColor = listDepth > 0 && marker.first?.isNumber == true
-                ? theme.chromeSecondaryColor : theme.chromeTertiaryColor
+            let numbered = marker.first?.isNumber == true
             paragraph.append(NSAttributedString(string: marker + "\t", attributes: [
-                .font: marker.first?.isNumber == true
+                .font: numbered
                     ? NSFont.monospacedDigitSystemFont(ofSize: body, weight: .regular)
                     : NSFont.systemFont(ofSize: body),
-                .foregroundColor: taskState == nil ? markerColor : theme.accentColor,
+                .foregroundColor: taskState != nil ? theme.accentColor
+                    : numbered ? theme.chromeSecondaryColor : theme.chromeTertiaryColor,
             ]))
         }
         for (index, run) in block.runs.enumerated() {
@@ -753,10 +775,8 @@ package struct MarkdownPreviewRenderer {
             style.paragraphSpacingBefore = first ? 0 : body * (level <= 2 ? 1.3 : 0.9)
             style.paragraphSpacing = body * (level <= 2 ? 0.7 : 0.45)
             if level <= 2, !style.textBlocks.contains(where: { $0 is NSTextTableBlock }) {
-                let rule = Self.fullWidthBlock()
-                rule.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
-                rule.setBorderColor(theme.chromeDividerColor, for: .maxY)
-                rule.setWidth(body * 0.3, type: .absoluteValueType, for: .padding, edge: .maxY)
+                let rule = ruleBlock()
+                rule.set(.padding, body * 0.3, .maxY)
                 style.textBlocks += [rule]
             }
         }
@@ -816,10 +836,6 @@ package struct MarkdownPreviewRenderer {
         return found
     }
 
-    private func components(_ block: Block, matching predicate: (PresentationIntent.Kind) -> Bool) -> Int {
-        block.components.reduce(0) { $0 + (predicate($1.kind) ? 1 : 0) }
-    }
-
     private func appendInline(
         _ rawText: String,
         run: AttributedString.Runs.Run?,
@@ -840,15 +856,11 @@ package struct MarkdownPreviewRenderer {
         if let imageURL = run?.imageURL {
             text = "🖼 " + text
             let alt = NSAttributedString(string: text, attributes: [
-                .font: NSFontManager.shared.convert(baseFont, toHaveTrait: .italicFontMask),
+                .font: convert(baseFont, .italicFontMask),
                 .foregroundColor: theme.chromeSecondaryColor,
             ])
             if let attachment = imageAttachment(imageURL, width: nil, inset: imageInset, alt: alt) {
-                let image = NSMutableAttributedString(attachment: attachment)
-                if let link = run?.link {
-                    image.addAttribute(.link, value: link, range: NSRange(location: 0, length: image.length))
-                }
-                paragraph.append(image)
+                append(attachment, link: run?.link, into: paragraph)
                 return
             }
         }
@@ -858,19 +870,15 @@ package struct MarkdownPreviewRenderer {
             font = ReaderFontResolver.shared.resolve(theme: theme, size: baseFont.pointSize * 0.88).font
             attributes[.backgroundColor] = theme.chromeHeaderColor
         }
-        if inline.contains(.stronglyEmphasized) {
-            font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
-        }
-        if inline.contains(.emphasized) {
-            font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
-        }
+        if inline.contains(.stronglyEmphasized) { font = convert(font, .boldFontMask) }
+        if inline.contains(.emphasized) { font = convert(font, .italicFontMask) }
         if inline.contains(.strikethrough) {
             attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
             attributes[.foregroundColor] = theme.chromeSecondaryColor
         }
         if run?.imageURL != nil {
             attributes[.foregroundColor] = theme.chromeSecondaryColor
-            font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            font = convert(font, .italicFontMask)
         }
         if let link = run?.link {
             attributes[.link] = link
@@ -880,6 +888,12 @@ package struct MarkdownPreviewRenderer {
         paragraph.append(NSAttributedString(string: text, attributes: attributes))
     }
 
+    private func append(_ attachment: NSTextAttachment, link: Any?, into paragraph: NSMutableAttributedString) {
+        let image = NSMutableAttributedString(attachment: attachment)
+        if let link { image.addAttribute(.link, value: link, range: NSRange(location: 0, length: image.length)) }
+        paragraph.append(image)
+    }
+
     private func appendCode(
         _ code: String,
         language: String,
@@ -887,21 +901,18 @@ package struct MarkdownPreviewRenderer {
         into output: NSMutableAttributedString,
         isLast: Bool
     ) {
-        let block = Self.fullWidthBlock()
+        let block = NSTextBlock.fullWidth()
         block.backgroundColor = theme.chromeColor
-        block.setWidth(1, type: .absoluteValueType, for: .border)
+        block.set(.border, 1)
         block.setBorderColor(theme.chromeDividerColor)
-        block.setWidth(14, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(14, type: .absoluteValueType, for: .padding, edge: .maxX)
-        block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .minY)
-        block.setWidth(10, type: .absoluteValueType, for: .padding, edge: .maxY)
+        block.set(.padding, 14, .minX, .maxX)
+        block.set(.padding, 10, .minY, .maxY)
         // TextKit paints a block's background under its margins too, so the
         // spacing lives on a transparent outer block.
-        let spacing = Self.fullWidthBlock()
-        spacing.setWidth(body * 0.9, type: .absoluteValueType, for: .margin, edge: .maxY)
-        spacing.setWidth(2, type: .absoluteValueType, for: .margin, edge: .minY)
-        let style = NSMutableParagraphStyle()
-        style.textBlocks = quoteBlocks + [spacing, block]
+        let spacing = NSTextBlock.fullWidth()
+        spacing.set(.margin, body * 0.9, .maxY)
+        spacing.set(.margin, 2, .minY)
+        let style = paragraphStyle(blocks: quoteBlocks + [spacing, block], spacing: 0)
         style.lineHeightMultiple = CGFloat(max(1.15, theme.lineHeightMultiple * 0.95))
         let resolved = ReaderFontResolver.shared.resolve(theme: theme, size: body * 0.86)
         let space = (" " as NSString).size(withAttributes: [.font: resolved.font]).width
@@ -958,9 +969,7 @@ package struct MarkdownPreviewRenderer {
             default: style.alignment = .natural
             }
         }
-        let baseFont = header
-            ? NSFont.systemFont(ofSize: body * 0.93, weight: .semibold)
-            : NSFont.systemFont(ofSize: body * 0.93)
+        let baseFont = NSFont.systemFont(ofSize: body * 0.93, weight: header ? .semibold : .regular)
         let paragraph = NSMutableAttributedString()
         for run in block.runs {
             appendInline(String(markdown[run.range].characters), run: run,
@@ -978,7 +987,7 @@ package struct MarkdownPreviewRenderer {
         table.layoutAlgorithm = layout
         table.collapsesBorders = true
         table.hidesEmptyCells = false
-        table.setWidth(body * 0.9, type: .absoluteValueType, for: .margin, edge: .maxY)
+        table.set(.margin, body * 0.9, .maxY)
         return table
     }
 
@@ -987,12 +996,10 @@ package struct MarkdownPreviewRenderer {
     ) -> NSTextTableBlock {
         let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: rows,
                                     startingColumn: column, columnSpan: columns)
-        cell.setWidth(1, type: .absoluteValueType, for: .border)
+        cell.set(.border, 1)
         cell.setBorderColor(theme.chromeDividerColor)
-        cell.setWidth(6, type: .absoluteValueType, for: .padding, edge: .minY)
-        cell.setWidth(6, type: .absoluteValueType, for: .padding, edge: .maxY)
-        cell.setWidth(12, type: .absoluteValueType, for: .padding, edge: .minX)
-        cell.setWidth(12, type: .absoluteValueType, for: .padding, edge: .maxX)
+        cell.set(.padding, 6, .minY, .maxY)
+        cell.set(.padding, 12, .minX, .maxX)
         if header { cell.backgroundColor = theme.chromeColor }
         return cell
     }
@@ -1000,17 +1007,6 @@ package struct MarkdownPreviewRenderer {
     // MARK: HTML blocks
 
     private typealias HTMLNode = UnsafeMutablePointer<xmlNode>
-
-    private func renderHTMLBlock(
-        _ block: Block,
-        markdown: AttributedString,
-        quoteBlocks: [NSTextBlock],
-        state: inout RenderState,
-        into output: NSMutableAttributedString
-    ) {
-        let html = block.runs.map { String(markdown[$0.range].characters) }.joined()
-        renderHTMLFragment(html, blocks: quoteBlocks, state: &state, into: output)
-    }
 
     private func renderHTMLFragment(
         _ html: String, blocks: [NSTextBlock], state: inout RenderState, into output: NSMutableAttributedString
@@ -1161,11 +1157,7 @@ package struct MarkdownPreviewRenderer {
                let url = URL(string: source, relativeTo: baseURL),
                let attachment = imageAttachment(url, width: width.flatMap(Double.init).map { CGFloat($0) },
                                                 percentage: Self.htmlPercentage(width), alt: alt) {
-                let image = NSMutableAttributedString(attachment: attachment)
-                if let link = attributes[.link] {
-                    image.addAttribute(.link, value: link, range: NSRange(location: 0, length: image.length))
-                }
-                paragraph.append(image)
+                append(attachment, link: attributes[.link], into: paragraph)
             } else if let alt = Self.htmlAttribute("alt", node) {
                 attributes[.foregroundColor] = theme.chromeSecondaryColor
                 appendHTMLText(alt, attributes: attributes, into: paragraph)
@@ -1182,9 +1174,9 @@ package struct MarkdownPreviewRenderer {
                 attributes[.foregroundColor] = theme.accentColor
             }
         case "strong", "b":
-            attributes[.font] = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+            attributes[.font] = convert(font, .boldFontMask)
         case "em", "i":
-            attributes[.font] = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+            attributes[.font] = convert(font, .italicFontMask)
         case "sub", "sup":
             attributes[.font] = NSFontManager.shared.convert(font, toSize: font.pointSize * 0.82)
         case "code", "kbd":
@@ -1262,11 +1254,15 @@ package struct MarkdownPreviewRenderer {
         _ url: URL, width: CGFloat?, percentage: CGFloat? = nil, inset: CGFloat = 0, alt: NSAttributedString
     ) -> NSTextAttachment? {
         guard loadsImages else { return nil }
+        func usableImage(_ data: Data?) -> NSImage? {
+            guard let data, let image = NSImage(data: data), image.size.width.isFinite, image.size.height.isFinite,
+                  image.size.width > 0, image.size.height > 0 else { return nil }
+            return image
+        }
         let data: Data?
         if ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-            guard let remote = RemotePreviewImages.data(for: url), let image = NSImage(data: remote),
-                  image.size.width.isFinite, image.size.height.isFinite, image.size.width > 0, image.size.height > 0
-            else {
+            let remote = RemotePreviewImages.data(for: url)
+            guard usableImage(remote) != nil else {
                 let placeholder = NSImage(size: alt.size(), flipped: false) { rect in
                     alt.draw(in: rect)
                     return true
@@ -1286,8 +1282,7 @@ package struct MarkdownPreviewRenderer {
                 && ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? .max) < 20_000_000
                 ? try? Data(contentsOf: file) : nil
         }
-        guard let data, let image = NSImage(data: data), image.size.width.isFinite, image.size.height.isFinite,
-              image.size.width > 0, image.size.height > 0 else { return nil }
+        guard let data, let image = usableImage(data) else { return nil }
         let frames = CGImageSourceCreateWithData(data as CFData, nil).map(CGImageSourceGetCount) ?? 0
         return PreviewImageAttachment(image: image, animation: frames > 1 ? data : nil,
                                       width: width, percentage: percentage, inset: inset)

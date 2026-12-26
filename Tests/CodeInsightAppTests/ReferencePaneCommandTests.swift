@@ -48,10 +48,10 @@ func foldCommandActsOnTheFocusedReferencePane() async throws {
         controller.close()
         try? FileManager.default.removeItem(at: root)
     }
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
     controller.openReference(root.appendingPathComponent("other.rs"), byteOffset: 0)
     try #require(controller.isReferenceActive)
-    controller.selfTestFocusSecondaryReaderText()
+    controller.secondaryReaderController.focusText()
     #expect(await referenceCommandWaitUntil(controller.canToggleFoldAtSelection))
     #expect(controller.toggleFoldAtSelection())
 }
@@ -67,7 +67,7 @@ func focusNoticeRaisedDuringRenderStaysVisible() async throws {
         controller.close()
         try? FileManager.default.removeItem(at: root)
     }
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
     let inside = UInt32(source.utf8.count - 8)
     controller.setReadingPositionForSelfTest(scrollByteOffset: 0, selectionByteOffset: inside)
     #expect(await referenceCommandWaitUntil(controller.toggleFocusCurrentScope()))
@@ -77,7 +77,7 @@ func focusNoticeRaisedDuringRenderStaysVisible() async throws {
         path: "main.rs", nameRange: ByteRange(lowerBound: 0, upperBound: 2),
         contentID: contentID, focusReader: false
     )
-    #expect(controller.selfTestIndexStatusText.contains(localized("main.focus.ended.no.enclosing.scope")))
+    #expect(controller.indexLabel.stringValue.contains(localized("main.focus.ended.no.enclosing.scope")))
 }
 
 /// Jump to Type Definition reads the focused reference pane's caret, not the
@@ -95,10 +95,10 @@ func typeDefinitionCommandReadsTheFocusedReferenceCaret() async throws {
         controller.close()
         try? FileManager.default.removeItem(at: root)
     }
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
     controller.openReference(root.appendingPathComponent("other.rs"), byteOffset: UInt32(prefix.utf8.count))
     try #require(controller.isReferenceActive)
-    controller.selfTestFocusSecondaryReaderText()
+    controller.secondaryReaderController.focusText()
     controller.jumpToTypeDefinitionAtCaret()
     let declaration = UInt32("pub struct ".utf8.count)
     #expect(await referenceCommandWaitUntil(model.referencePane?.byteOffset == declaration))
@@ -147,24 +147,24 @@ func referencePaneFollowsRefreshAndCommitSwitches() async throws {
     controller.openProject(root: root)
     try #require(await referenceCommandWaitUntil(
         model.snapshotPhase == .fullReady && model.commitPicker.commits.count == 2))
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     let target = UInt32("fn first() {}\nfn ".utf8.count)
     controller.openReference(other, byteOffset: target)
     try #require(controller.isReferenceActive)
-    #expect(controller.selfTestRightReaderBytes == Array(committed.utf8))
+    #expect(controller.secondaryReaderController.displayedBytes == Array(committed.utf8))
 
     let added = "// one\n// two\n"
     let edited = added + committed
     try edited.write(to: other, atomically: true, encoding: .utf8)
     controller.refreshIndex()
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(edited.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(edited.utf8)
             && model.referencePane?.byteOffset == target + UInt32(added.utf8.count)))
 
     let commits = model.commitPicker.commits
     try #require(controller.selectCommit(commits[0].fullSHA))
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(committed.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(committed.utf8)
             && model.referencePane?.byteOffset == target))
 
     try #require(controller.selectCommit(commits[1].fullSHA))
@@ -175,12 +175,12 @@ func referencePaneFollowsRefreshAndCommitSwitches() async throws {
 
     try #require(controller.selectCommit(commits[0].fullSHA))
     #expect(await referenceCommandWaitUntil(
-        controller.selfTestRightReaderBytes == Array(committed.utf8)
+        controller.secondaryReaderController.displayedBytes == Array(committed.utf8)
             && model.referencePane?.byteOffset == target))
 
     // Compare says the same about a commit without the file.
     controller.closeReference()
-    controller.openFileForSelfTest(other)
+    controller.navigate(to: other)
     controller.applyPanelPreset(.compare)
     try #require(controller.selectCompareCommit(commits[1].fullSHA))
     #expect(await referenceCommandWaitUntil(
@@ -212,8 +212,8 @@ func backLeavesAReadingSet() async throws {
         try? FileManager.default.removeItem(at: root)
     }
     let first = root.appendingPathComponent("a.rs").standardizedFileURL
-    controller.openFileForSelfTest(first)
-    controller.openFileForSelfTest(root.appendingPathComponent("b.rs"))
+    controller.navigate(to: first)
+    controller.navigate(to: root.appendingPathComponent("b.rs"))
     controller.openFrozenSet("Set", [], [])
     try #require(model.selectedFile == nil)
     try #require(controller.canGoBack)
@@ -232,7 +232,7 @@ func escapeInTheSymbolsFilterLeavesTheFindBarOpen() async throws {
         controller.close()
         try? FileManager.default.removeItem(at: root)
     }
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
     controller.showWindow(nil)
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1360, height: 860))
@@ -263,10 +263,10 @@ func browseOnlyProjectsOfferNoComparisonAndWarnAboutReadingSets() async throws {
     }
     try #require(controller.isBrowseOnly)
     controller.applyPanelPreset(.compare)
-    #expect(controller.selfTestPanelPreset != .compare)
+    #expect(controller.panelPreset != .compare)
     controller.openFrozenSet("Set", [], [])
     #expect(model.tabStrip.readingSetCount == 1)
-    #expect(controller.selfTestIndexStatusText.contains(localized("readingSet.browseOnly")))
+    #expect(controller.indexLabel.stringValue.contains(localized("readingSet.browseOnly")))
 
     let (analyzedRoot, _, analyzed) = try await referenceCommandWindow(["main.rs": "fn main() {}\n"])
     defer {
@@ -274,5 +274,5 @@ func browseOnlyProjectsOfferNoComparisonAndWarnAboutReadingSets() async throws {
         try? FileManager.default.removeItem(at: analyzedRoot)
     }
     analyzed.applyPanelPreset(.compare)
-    #expect(analyzed.selfTestPanelPreset == .compare)
+    #expect(analyzed.panelPreset == .compare)
 }

@@ -9,7 +9,6 @@ import Observation
 import PDFKit
 import WebKit
 
-
 /// Reader click gesture dispatch through the key binding table (K0a) instead
 /// of hardcoded modifier checks. Empty modifiers are the plain click;
 /// combinations no gesture is bound to do nothing (pre-table behavior for
@@ -45,7 +44,7 @@ private final class TabStripView: NSView {
     private var onClose: ((Int) -> Void)?
     var onOpenToSide: ((URL) -> Void)?
     private let scrollView = NSScrollView()
-    private let tabs = NSStackView()
+    private let tabs = NSStackView(.horizontal, [], spacing: 1, alignment: .centerY)
     private var displayedKeys: [String] = []
     private var displayedActiveIndex: Int?
     private var previousClipSize = NSSize.zero
@@ -56,24 +55,10 @@ private final class TabStripView: NSView {
         setAccessibilityRole(.tabGroup)
         setAccessibilityLabel(localized("main.open.files"))
         scrollView.drawsBackground = false
-        scrollView.hasHorizontalScroller = false
-        scrollView.borderType = .noBorder
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        tabs.orientation = .horizontal
-        tabs.alignment = .centerY
-        tabs.spacing = 1
-        tabs.translatesAutoresizingMaskIntoConstraints = false
         scrollView.documentView = tabs
-        addSubview(scrollView)
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            scrollView.topAnchor.constraint(equalTo: topAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-            tabs.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
-            tabs.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
-            tabs.heightAnchor.constraint(equalTo: heightAnchor),
-        ])
+        fill(with: scrollView)
+        scrollView.contentView.place(tabs, top: 0, leading: 0)
+        tabs.heightAnchor.constraint(equalTo: heightAnchor).isActive = true
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -112,10 +97,7 @@ private final class TabStripView: NSView {
         guard keys != displayedKeys || model.activeIndex != displayedActiveIndex else { return }
         displayedKeys = keys
         displayedActiveIndex = model.activeIndex
-        for tab in tabs.arrangedSubviews {
-            tabs.removeArrangedSubview(tab)
-            tab.removeFromSuperview()
-        }
+        tabs.removeAll()
         for (index, tab) in model.tabs.enumerated() {
             let active = index == model.activeIndex
             var title = tab.title
@@ -130,60 +112,48 @@ private final class TabStripView: NSView {
                     }
                 }
             }
+            let path = tab.fileURL?.path ?? tab.title
             let button = NSButton(title: title, target: self, action: #selector(activate(_:)))
+            button.configure(
+                label: localizedFormat("main.tab.title", title, tab.isPreview ? localized("main.preview.suffix") : ""),
+                help: path, size: 12, weight: active ? .semibold : .regular, bordered: false
+            )
             button.tag = index
-            button.isBordered = false
-            button.font = .systemFont(ofSize: 12, weight: active ? .semibold : .regular)
             if tab.isPreview, let font = button.font {
                 button.font = NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
             }
             button.alignment = .left
             button.lineBreakMode = .byTruncatingMiddle
             button.contentTintColor = active ? theme.foregroundColor : theme.chromeSecondaryColor
-            button.toolTip = tab.fileURL?.path ?? tab.title
             button.setAccessibilityRole(.radioButton)
             button.setAccessibilityValue(active ? 1 : 0)
-            button.setAccessibilityLabel(localizedFormat("main.tab.title", title, tab.isPreview ? localized("main.preview.suffix") : ""))
-            let help = (tab.fileURL?.path ?? tab.title)
-                + (tab.isPreview ? localized("main.preview.tip") : "")
-            button.setAccessibilityHelp(help)
+            button.setAccessibilityHelp(path + (tab.isPreview ? localized("main.preview.tip") : ""))
             let menu = NSMenu(title: title)
             menu.autoenablesItems = false
-            let keepOpen = NSMenuItem(title: localized("main.keep.open"), action: #selector(keepTabOpen(_:)), keyEquivalent: "")
-            keepOpen.target = self
-            keepOpen.tag = index
-            keepOpen.isEnabled = tab.isPreview
-            menu.addItem(keepOpen)
-            let toSide = NSMenuItem(title: localized("main.open.to.side"), action: #selector(openTabToSide(_:)), keyEquivalent: "")
-            toSide.target = self
-            toSide.tag = index
-            toSide.isEnabled = tab.fileURL != nil && onOpenToSide != nil
-            menu.addItem(toSide)
+            menu.items = [
+                NSMenuItem(localized("main.keep.open"), #selector(keepTabOpen(_:)), target: self, enabled: tab.isPreview),
+                NSMenuItem(localized("main.open.to.side"), #selector(openTabToSide(_:)), target: self,
+                           enabled: tab.fileURL != nil && onOpenToSide != nil),
+            ]
+            for item in menu.items { item.tag = index }
             button.menu = menu
             let close = NSButton(title: "", target: self, action: #selector(closeTab(_:)))
-            close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+            close.configure(
+                symbol: "xmark", label: localizedFormat("main.close.tab", title),
+                help: localizedFormat("main.close.tab", tab.title), bordered: false, small: true
+            )
             close.tag = index
-            close.isBordered = false
-            close.controlSize = .small
             close.contentTintColor = theme.chromeSecondaryColor
-            close.setAccessibilityLabel(localizedFormat("main.close.tab", title))
-            close.toolTip = localizedFormat("main.close.tab", tab.title)
-            let row = NSStackView(views: [button, close])
-            row.orientation = .horizontal
-            row.alignment = .centerY
-            row.spacing = 6
-            row.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 4)
-            row.wantsLayer = true
-            row.layer?.backgroundColor = (active ? theme.backgroundColor : theme.chromeHeaderColor).cgColor
+            close.fix(width: 22, height: 22)
+            let row = NSStackView(
+                .horizontal, [button, close], spacing: 6, alignment: .centerY,
+                insets: NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 4)
+            )
+            row.paint(active ? theme.backgroundColor : theme.chromeHeaderColor)
             row.menu = menu
-            let width = min(220, max(110, button.intrinsicContentSize.width + 42))
             tabs.addArrangedSubview(row)
-            NSLayoutConstraint.activate([
-                row.widthAnchor.constraint(equalToConstant: width),
-                row.heightAnchor.constraint(equalTo: heightAnchor),
-                close.widthAnchor.constraint(equalToConstant: 22),
-                close.heightAnchor.constraint(equalToConstant: 22),
-            ])
+            row.fix(width: min(220, max(110, button.intrinsicContentSize.width + 42)))
+            row.heightAnchor.constraint(equalTo: heightAnchor).isActive = true
         }
         layoutSubtreeIfNeeded()
         revealActiveTab()
@@ -211,8 +181,6 @@ private final class TabStripView: NSView {
 
 @MainActor
 private final class ReadingHeightControl: NSSegmentedControl {
-    private let segmentWidths: [CGFloat] = [48, 76, 72]
-
     init() {
         super.init(frame: .zero)
         segmentCount = ReadingHeightLevel.allCases.count
@@ -220,27 +188,18 @@ private final class ReadingHeightControl: NSSegmentedControl {
         segmentStyle = .texturedRounded
         controlSize = .small
         font = .systemFont(ofSize: 11)
-        for level in ReadingHeightLevel.allCases {
-            setLabel(level.title, forSegment: level.rawValue)
-        }
-        selectedSegment = ReadingHeightLevel.full.rawValue
-        for (index, width) in segmentWidths.enumerated() {
-            setWidth(width, forSegment: index)
-        }
         setAccessibilityLabel(localized("main.reading.height"))
         toolTip = localized("main.reading.height.0.1.2")
-        setToolTip(
-            localized("main.height.full.help"),
-            forSegment: ReadingHeightLevel.full.rawValue
-        )
-        setToolTip(
-            localized("main.structure.folds.function.bodies.and.keeps.signatures.visible"),
-            forSegment: ReadingHeightLevel.structure.rawValue
-        )
-        setToolTip(
-            localized("main.height.overview.help"),
-            forSegment: ReadingHeightLevel.overview.rawValue
-        )
+        for (level, width, help) in [
+            (ReadingHeightLevel.full, 48 as CGFloat, localized("main.height.full.help")),
+            (.structure, 76, localized("main.structure.folds.function.bodies.and.keeps.signatures.visible")),
+            (.overview, 72, localized("main.height.overview.help")),
+        ] {
+            setLabel(level.title, forSegment: level.rawValue)
+            setWidth(width, forSegment: level.rawValue)
+            setToolTip(help, forSegment: level.rawValue)
+        }
+        level = .full
     }
 
     required init?(coder: NSCoder) {
@@ -248,18 +207,9 @@ private final class ReadingHeightControl: NSSegmentedControl {
     }
 
     var level: ReadingHeightLevel {
-        ReadingHeightLevel(rawValue: selectedSegment) ?? .full
+        get { ReadingHeightLevel(rawValue: selectedSegment) ?? .full }
+        set { selectedSegment = newValue.rawValue }
     }
-
-    func set(level: ReadingHeightLevel) {
-        selectedSegment = level.rawValue
-        needsDisplay = true
-    }
-
-    func apply(settings: ReaderSettings) {
-        needsDisplay = true
-    }
-
 }
 
 /// Intercepts the native autoresize before TextKit discards the old line geometry.
@@ -366,7 +316,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
     var canTraceHistory: (() -> Bool)?
     var historyLine: Int? {
-        guard !isShowingSkeleton, previewView == nil, displayedDocument != nil else { return nil }
+        guard !isShowingSkeleton, preview.view == nil, displayedDocument != nil else { return nil }
         return textView.selectedLineNumber
     }
 
@@ -404,15 +354,15 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var candidateSearch: Task<Void, Never>?
     var onFunctionChange: ((DiffCore.FunctionChange) -> Void)?
     private let label = NSTextField(labelWithString: "")
-    private let textView: ReaderTextView
-    private let readingSetView = ReadingSetView()
+    let textView: ReaderTextView
+    let readingSetView = ReadingSetView()
     private let previewArea = NSView()
     private let loader = DocumentLoader()
     private let showsCompareControls: Bool
     private let compareVersionButton = NSButton()
     private let previousHunkButton = NSButton()
     private let nextHunkButton = NSButton()
-    private let functionSummaryStack = NSStackView()
+    private let functionSummaryStack = NSStackView(.horizontal, [], spacing: 8, alignment: .centerY)
     private var displayedFunctionChanges: [DiffCore.FunctionChange] = []
     private var functionSummaryStatus: String?
     private let readerArea = NSView()
@@ -433,25 +383,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         theme: readerTheme
     )
     private lazy var pathRow: NSStackView = {
-        let row = NSStackView(views: [pathControl, snapshotBadge, exclusionBadge])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 8
-        row.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 10)
-        // Paint the chrome itself instead of letting the window background
-        // show through: offscreen captures have no window background.
-        row.wantsLayer = true
         snapshotBadge.isHidden = true
-        snapshotBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        snapshotBadge.setContentHuggingPriority(.required, for: .horizontal)
         exclusionBadge.isHidden = true
         exclusionBadge.toolTip = localized("main.rules.fileExcluded.help")
-        exclusionBadge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        exclusionBadge.setContentHuggingPriority(.required, for: .horizontal)
-        return row
+        return NSStackView(
+            .horizontal, [pathControl, snapshotBadge, exclusionBadge], spacing: 8, alignment: .centerY,
+            insets: NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 10)
+        )
     }()
     private let scopeHeader = NSView()
-    private let scopeHeaderContent = NSStackView()
+    private let scopeHeaderContent = NSStackView(.horizontal, [], spacing: 8, alignment: .centerY)
     private let scopeHeaderDivider = NSView()
     private let fileNameLabel = NSTextField(labelWithString: "")
     private let readingHeightControl = ReadingHeightControl()
@@ -502,31 +443,37 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     private func hoverRequest(_ target: ReaderHoverTarget?) -> ReaderHoverRequest? {
         guard let target, let file = displayedFile, let document = displayedDocument,
-              previewView == nil
+              preview.view == nil
         else { return nil }
         return ReaderHoverRequest(file: file, document: document, target: target)
     }
 
     private var displayedReadingSetKey: String?
-    private var previewView: NSView?
-    private var previewKind: String?
-    private enum TextPreviewKind { case plainText, markdown }
-    private var textPreviewKind: TextPreviewKind?
-    /// Rebuilds the text preview's attributes for a new theme; the string
-    /// itself never changes, so selection and scroll survive a restyle.
-    private var previewRestyle: ((ReaderTheme) -> NSAttributedString?)?
-    private var previewWrapLines = ReaderSettings().wrapLines
-    /// Code-like previews: a reader of their own that folds like source.
-    private var previewReader: ReaderTextView?
+    /// A file shown without the source reader; it goes away as a whole.
+    private struct Preview {
+        var view: NSView?
+        var kind: String?
+        /// Rebuilds a text preview's attributes for a new theme; the string
+        /// itself never changes, so selection and scroll survive a restyle.
+        var restyle: ((ReaderTheme) -> NSAttributedString?)?
+        /// Code-like previews: a reader of their own that folds like source.
+        var reader: ReaderTextView?
+        /// Where unwrapped plain text was scrolled to sideways.
+        var unwrappedX: CGFloat = 0
+        /// The bytes on screen, so a same-content redisplay keeps the preview.
+        var contentID: ContentID?
+        var html: (source: String, base: URL)?
+        var htmlFinished = false
+        var htmlLoadError: String?
+        var allowsInitialNavigation = false
+    }
+    private var preview = Preview()
+    private var previewTextView: NSTextView? { (preview.view as? NSScrollView)?.documentView as? NSTextView }
     private var previewSettings = ReaderSettings()
     /// Overview of a Rust, Python or TypeScript file: the skeleton in a reader of its
     /// own, laid over the source reader, which stays the current document.
     private var skeletonReader: ReaderTextView?
-    private let skeletonScrollView: NSScrollView = {
-        let scrollView = NSScrollView()
-        scrollView.isHidden = true
-        return scrollView
-    }()
+    private let skeletonScrollView = NSScrollView()
     /// What the skeleton reader shows, and the source content it came from.
     private var shownSkeleton: (source: ContentID, overview: SkeletonOverview)?
     /// The most recently used skeletons, last most recent.
@@ -543,7 +490,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var scoringKey: (revision: Int, configured: Bool)?
     private var scoringSkipped: Set<SkeletonSource> = []
     /// "Refining the overview…", in the skeleton's top trailing corner.
-    private let scoringIndicator = NSStackView()
+    private let scoringIndicator = NSStackView(
+        .horizontal, [], spacing: 6, insets: NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
+    )
     /// Says in the same corner what made the shown skeleton; hovering gives the details.
     private let skeletonSourceIcon = NSImageView()
     /// The service that scored the shown skeleton; nil when the rules alone made it.
@@ -559,22 +508,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     /// the skeleton goes back there exactly.
     private var skeletonReturn: (contentID: ContentID, anchor: ViewportAnchor, top: Int?)?
     private let previewDerivedDataStore: ReaderDerivedDataStore
-    private var previewUnwrappedX: CGFloat = 0
-    private var previewRenderedText: String?
-    private var previewLinkCount = 0
-    private var previewAccessibilityLabel: String?
-    private var previewHTMLJavaScriptEnabled: Bool?
-    private var previewHTMLDataStorePersistent: Bool?
-    private var previewHTMLContentSecurityPolicy: String?
-    private var previewPDFPageCount: Int?
-    private var previewImageSize: NSSize?
-    private var previewHTMLSource: String?
-    private var previewHTMLBaseURL: URL?
-    /// The bytes the preview shows, so a same-content redisplay keeps it.
-    private var previewContentID: ContentID?
-    private var previewHTMLFinished = false
-    private var previewHTMLLoadError: String?
-    private var htmlInitialNavigationAllowed = false
     private var loadGeneration: UInt64 = 0
     private var isClosing = false
     private var syntaxLoadPending = false
@@ -590,13 +523,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     private var findScanDelayForTesting = Duration.zero
     private(set) var findCancelledWorkerCountForTesting = 0
     private var contextMenuOffset: UInt32?
-
-    @objc private func jumpToTypeDefinitionFromMenu(_ sender: Any?) {
-        guard let offset = contextMenuOffset else { return }
-        onTypeDefinitionClick?(offset)
-    }
     private var readingPositionTask: Task<Void, Never>?
-    private var emptyStateView: EmptyStateView?
+    private(set) var emptyStateView: EmptyStateView?
     private var readerTheme = ReaderTheme(settings: ReaderSettings())
     private var scopeHeaderByteOffset: UInt32?
     nonisolated(unsafe) private var liveScrollObserver: NSObjectProtocol?
@@ -608,6 +536,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         self.showsCompareControls = showsCompareControls
         super.init(nibName: nil, bundle: nil)
         findBar.isHidden = true
+        skeletonScrollView.isHidden = true
         textView.onIdentifierPreparationChanged = { [weak self] state in
             let notice = readerIdentifierPreparationNotice(state)
             self?.textView.view.setAccessibilityHelp(notice)
@@ -646,17 +575,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     @discardableResult
     func selectInsideBrackets() -> Bool { !isShowingSkeleton && textView.selectInsideBrackets() }
 
-    @objc private func toggleHighlightFromMenu(_ sender: Any?) {
-        guard let offset = contextMenuOffset, let name = textView.identifier(atByteOffset: offset) else { return }
-        onToggleHighlightName?(name)
-    }
-
-    @objc private func assignHighlightColorFromMenu(_ sender: NSMenuItem) {
-        guard let offset = contextMenuOffset, let name = textView.identifier(atByteOffset: offset),
-              let slot = UInt8(exactly: sender.tag) else { return }
-        onAssignHighlightColor?(name, slot)
-    }
-
     private func cancelSyntaxLoad() {
         syntaxLoadPending = false
         syntaxTask?.cancel()
@@ -683,11 +601,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     deinit {
         findTask?.cancel()
         findWorker?.cancel()
-        if let liveScrollObserver {
-            NotificationCenter.default.removeObserver(liveScrollObserver)
-        }
-        if let remoteImageObserver {
-            NotificationCenter.default.removeObserver(remoteImageObserver)
+        for observer in [liveScrollObserver, remoteImageObserver] {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
         }
     }
 
@@ -699,7 +614,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         scrollView.documentView = textView.view
         textView.view.frame = scrollView.contentView.bounds
         textView.configureGutter(in: scrollView, lineNumbers: true)
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
         liveScrollObserver = NotificationCenter.default.addObserver(
             forName: NSScrollView.didLiveScrollNotification,
             object: scrollView,
@@ -717,67 +631,31 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.previewReader == nil,
-                      let textView = (self.previewView as? NSScrollView)?.documentView as? MarkdownPreviewTextView
-                else { return }
-                _ = self.restylePreviewText(textView)
+                guard let self, let textView = previewTextView as? MarkdownPreviewTextView else { return }
+                _ = restylePreviewText(textView)
             }
         }
 
-        label.textColor = .secondaryLabelColor
-        label.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(scrollView)
-        let overviewRuler = textView.overviewRuler
-        overviewRuler.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(overviewRuler)
+        readerArea.place(scrollView, top: 0, leading: 0)
+        // The ruler floats over the scroller's edge so its marks never reflow text.
+        let ruler = textView.overviewRuler
+        readerArea.place(ruler, top: 0, trailing: 0, bottom: 0)
+        archaeologyBottom = scrollView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor)
+        archaeologyRight = scrollView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor)
+        overviewRulerWidth = ruler.widthAnchor.constraint(equalToConstant: ReaderTextView.overviewRulerWidth)
+        NSLayoutConstraint.activate([archaeologyBottom, archaeologyRight, overviewRulerWidth].compactMap { $0 })
         if !showsCompareControls { installSkeletonReader() }
-        let overviewRulerWidth = overviewRuler.widthAnchor.constraint(equalToConstant: ReaderTextView.overviewRulerWidth)
-        self.overviewRulerWidth = overviewRulerWidth
-        readerArea.addSubview(readingSetView)
-        readerArea.addSubview(previewArea)
-        readerArea.addSubview(label)
-        previewArea.translatesAutoresizingMaskIntoConstraints = false
-        previewArea.wantsLayer = true
-        let bottom = scrollView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor)
-        let trailing = scrollView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor)
-        archaeologyBottom = bottom
-        archaeologyRight = trailing
-        NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
-            // The ruler floats over the scroller's edge so its marks never reflow text.
-            trailing,
-            scrollView.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            bottom,
-            overviewRuler.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
-            overviewRuler.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            overviewRuler.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
-            overviewRulerWidth,
-            readingSetView.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
-            readingSetView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
-            readingSetView.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            readingSetView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
-            previewArea.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
-            previewArea.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
-            previewArea.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            previewArea.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
-            label.centerXAnchor.constraint(equalTo: readerArea.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: readerArea.centerYAnchor),
-        ])
-        readingSetView.isHidden = true
-        previewArea.isHidden = true
+        for surface in [readingSetView, previewArea] {
+            readerArea.fill(with: surface)
+            surface.isHidden = true
+        }
+        label.textColor = .secondaryLabelColor
+        readerArea.place(label, centerX: 0, centerY: 0)
         readingSetView.onEdit = { [weak self] in self?.onEditReadingSet?($0, $1) }
-        readingSetView.onOpen = { [weak self] in
-            self?.onOpenReadingSetExcerpt?($0)
-        }
-        readingSetView.onExpand = { [weak self] in
-            self?.onExpandReadingSetExcerpt?($0)
-        }
-        readingSetView.onViewEvidence = { [weak self] in
-            self?.onViewReadingSetEvidence?($0)
-        }
-        readingSetView.onScroll = { [weak self] offset in
-            self?.onReadingSetScrollChange?(offset)
-        }
+        readingSetView.onOpen = { [weak self] in self?.onOpenReadingSetExcerpt?($0) }
+        readingSetView.onExpand = { [weak self] in self?.onExpandReadingSetExcerpt?($0) }
+        readingSetView.onViewEvidence = { [weak self] in self?.onViewReadingSetEvidence?($0) }
+        readingSetView.onScroll = { [weak self] in self?.onReadingSetScrollChange?($0) }
         if showsCompareControls {
             view = compareContainer(readerView: readerArea)
         } else {
@@ -786,31 +664,22 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             pathControl.pathStyle = .standard
             pathControl.controlSize = .small
             pathControl.isEditable = false
-            pathControl.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            pathControl.target = self
-            pathControl.action = #selector(revealBreadcrumb(_:))
+            pathControl.resists(compression: .defaultLow)
+            pathControl.act(on: self, #selector(revealBreadcrumb(_:)))
             pathControl.setAccessibilityLabel(localized("main.file.path"))
             pathControl.isHidden = true
             configureScopeHeader()
             configureFindBar()
+            applyHeaderTheme()
             pathRow.isHidden = true
-            let stack = NSStackView(views: [
-                readerHeader,
-                findBar,
-                pathRow,
-                readerArea,
-            ])
-            stack.orientation = .vertical
-            stack.alignment = .width
+            let stack = NSStackView(
+                .vertical, [readerHeader, findBar, pathRow, readerArea], spacing: 0, alignment: .width
+            )
             stack.distribution = .fill
-            stack.spacing = 0
-            NSLayoutConstraint.activate([
-                readerArea.widthAnchor.constraint(equalTo: stack.widthAnchor),
-                readerHeader.heightAnchor.constraint(equalToConstant: 32),
-                findBar.heightAnchor.constraint(equalToConstant: 31),
-                pathRow.heightAnchor.constraint(equalToConstant: 24),
-                pathRow.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            ])
+            stack.stretch([readerArea, pathRow])
+            readerHeader.fix(height: 32)
+            findBar.fix(height: 31)
+            pathRow.fix(height: 24)
             view = stack
         }
         let hover = ArchaeologyHover(frame: readerArea.bounds)
@@ -827,295 +696,146 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.onAskMarkerShow = { [weak hover] in hover?.dismiss() }
         NotificationCenter.default.addObserver(hover, selector: #selector(ArchaeologyHover.viewportChanged(_:)),
                                                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
-        focusBar.wantsLayer = true
         focusBar.isHidden = true
-        focusBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(focusBar)
-        NSLayoutConstraint.activate([
-            focusBar.topAnchor.constraint(equalTo: view.topAnchor),
-            focusBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            focusBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            focusBar.heightAnchor.constraint(equalToConstant: 2),
-        ])
+        view.place(focusBar, top: 0, sides: 0, height: 2)
         textView.onClick = { [weak self] characterIndex, modifiers in
-            guard let self,
-                  let offset = self.textView.byteOffset(
-                    forCharacterIndex: characterIndex
-                  )
-            else { return }
-            self.onSelectionChange?(offset)
+            guard let self, let offset = textView.byteOffset(forCharacterIndex: characterIndex) else { return }
+            onSelectionChange?(offset)
             let meaningful = modifiers.intersection([.command, .option, .control, .shift])
             // The symbol-documentation gesture keeps hover alive; anything
             // else dismisses it (same condition as the pre-table dispatch).
             let table = appKeyBindingTable()
-            if meaningful != table.symbolDocClickFlags { self.onHoverDismiss?() }
+            if meaningful != table.symbolDocClickFlags { onHoverDismiss?() }
             switch ReaderClickGesture.action(for: meaningful, table: table) {
-            case .plain:
-                self.onTokenClick?(offset, false)
-            case .definition:
-                self.onTokenClick?(offset, true)
-            case .typeDefinition:
-                self.onTypeDefinitionClick?(offset)
+            case .plain: onTokenClick?(offset, false)
+            case .definition: onTokenClick?(offset, true)
+            case .typeDefinition: onTypeDefinitionClick?(offset)
             case .symbolDoc:
-                if let request = self.hoverRequest(self.textView.hoverTarget(atByteOffset: offset)) {
-                    self.onHoverRequest?(request)
-                }
-            case nil:
-                break
+                if let request = hoverRequest(textView.hoverTarget(atByteOffset: offset)) { onHoverRequest?(request) }
+            case nil: break
             }
         }
         textView.onHover = { [weak self] target in
             guard let self else { return }
-            self.onHover?(self.hoverRequest(target))
+            onHover?(hoverRequest(target))
         }
         textView.onHoverDismiss = { [weak self] in self?.onHoverDismiss?() }
         textView.onHoverEscape = { [weak self] in self?.onHoverEscape?() ?? false }
-        textView.onViewportChange = { [weak self] in
-            self?.scheduleReadingPositionChange()
-        }
+        textView.onViewportChange = { [weak self] in self?.scheduleReadingPositionChange() }
         textView.onCaretChange = { [weak self] byteOffset in
             self?.renderScopeHeader(at: byteOffset)
             self?.onSelectionChange?(byteOffset)
         }
-        textView.onUserCaretChange = { [weak self] byteOffset in
-            self?.onCaretFollow?(byteOffset)
-        }
+        textView.onUserCaretChange = { [weak self] in self?.onCaretFollow?($0) }
         textView.onBlockEndAnnotationActivate = { [weak self] byteOffset in
             guard let self else { return }
             if let onOpenScope { onOpenScope(byteOffset) } else { textView.reveal(byteOffset: byteOffset) }
         }
-
-        let relationMenu = NSMenu(title: localized("main.relations"))
-        relationMenu.autoenablesItems = false
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.type.definition"),
-            action: #selector(jumpToTypeDefinitionFromMenu(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(.separator())
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.show.callers"),
-            action: #selector(showCallers(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.show.calls"),
-            action: #selector(showCalls(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.show.implementations"),
-            action: #selector(showImplementations(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.show.references"),
-            action: #selector(showReferences(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(.separator())
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.highlight.toggle"),
-            action: #selector(toggleHighlightFromMenu(_:)),
-            keyEquivalent: ""
-        ))
-        let colorItem = NSMenuItem(title: localized("main.highlight.color"), action: nil, keyEquivalent: "")
-        let colorMenu = NSMenu(title: localized("main.highlight.color"))
-        colorMenu.autoenablesItems = false
-        for slot in 1...Int(ReaderTheme.highlightSlotCount) {
-            let item = NSMenuItem(
-                title: localizedFormat("main.highlight.color.slot", Int64(slot)),
-                action: #selector(assignHighlightColorFromMenu(_:)),
-                keyEquivalent: ""
-            )
-            item.tag = slot
-            item.target = self
-            colorMenu.addItem(item)
-        }
-        colorItem.submenu = colorMenu
-        relationMenu.addItem(colorItem)
-        relationMenu.addItem(.separator())
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.copy.path.line"),
-            action: #selector(copyPathLine(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.reveal.in.finder"),
-            action: #selector(revealInFinder(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(.separator())
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.open.in.dash"),
-            action: #selector(openInDash(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("main.show.in.docs.panel"),
-            action: #selector(showInDocsPanel(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(.separator())
-        relationMenu.addItem(NSMenuItem(
-            title: localized("app.menu.ask.ai"),
-            action: #selector(askAIFromMenu(_:)),
-            keyEquivalent: ""
-        ))
-        relationMenu.addItem(NSMenuItem(
-            title: localized("app.menu.archaeology"),
-            action: #selector(traceFromMenu(_:)), keyEquivalent: ""
-        ))
-        if onCollectSource != nil || !showsCompareControls {
-            relationMenu.addItem(NSMenuItem(
-                title: localized("readingSet.add"),
-                action: #selector(collectSource(_:)), keyEquivalent: ""
-            ))
-        }
-        for item in relationMenu.items { item.target = self }
-        textView.view.menu = relationMenu
+        textView.view.menu = contextMenu()
         // After the click ends, so the box, not the window, takes the keyboard.
         textView.onAskMarkerClick = { [weak self] in DispatchQueue.main.async { self?.onAskAI?() } }
         // Leaving focus from Overview comes back to the skeleton.
         textView.onFocusEscape = { [weak self] in self?.toggleFocusCurrentScope() ?? false }
-        textView.onContextMenu = { [weak self] characterIndex in
-            guard let self else { return }
-            contextMenuOffset = displayedDocument == nil
-                ? nil
-                : textView.byteOffset(forCharacterIndex: characterIndex)
-            let location = contextMenuLocation()
-            let highlightName = contextMenuOffset.flatMap { textView.identifier(atByteOffset: $0) }
-            for item in textView.view.menu?.items ?? [] where item.submenu != nil {
-                for colorItem in item.submenu?.items ?? [] {
-                    colorItem.image = highlightSwatch(slot: UInt8(colorItem.tag))
-                }
-            }
-            for item in textView.view.menu?.items ?? [] where !item.isSeparatorItem {
-                let dashItem = item.action == #selector(openInDash(_:)) || item.action == #selector(showInDocsPanel(_:))
-                if dashItem {
-                    item.isHidden = !DashIntegration.isInstalled
-                }
-                item.isEnabled = if item.action == #selector(toggleHighlightFromMenu(_:)) || item.submenu != nil
-                    || dashItem {
-                    highlightName != nil
-                } else if item.action == #selector(traceFromMenu(_:)) {
-                    location != nil && canTraceHistory?() == true
-                } else if item.action == #selector(revealInFinder(_:)) {
-                    location.map {
-                        FileManager.default.fileExists(atPath: $0.file.path)
-                    } ?? false
-                } else {
-                    location != nil
-                }
+        textView.onContextMenu = { [weak self] in self?.updateContextMenu(at: $0) }
+    }
+
+    private func contextMenu() -> NSMenu {
+        func item(_ title: String, _ action: Selector?) -> NSMenuItem { NSMenuItem(title, action, target: self) }
+        func relation(_ title: String, _ direction: RelationTreeModel.Direction) -> NSMenuItem {
+            NSMenuItem(title, #selector(showRelation(_:)), target: self, value: direction)
+        }
+        func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+            let menu = NSMenu(title: title)
+            menu.autoenablesItems = false
+            menu.items = items
+            return menu
+        }
+        let colors = item(localized("main.highlight.color"), nil)
+        colors.submenu = menu(colors.title, (1...Int(ReaderTheme.highlightSlotCount)).map { slot in
+            let color = item(
+                localizedFormat("main.highlight.color.slot", Int64(slot)), #selector(assignHighlightColorFromMenu(_:))
+            )
+            color.tag = slot
+            return color
+        })
+        var items: [NSMenuItem] = [
+            item(localized("main.type.definition"), #selector(jumpToTypeDefinitionFromMenu(_:))),
+            .separator(),
+            relation(localized("main.show.callers"), .callers),
+            relation(localized("main.show.calls"), .calls),
+            relation(localized("main.show.implementations"), .implementations),
+            relation(localized("main.show.references"), .references),
+            .separator(),
+            item(localized("main.highlight.toggle"), #selector(toggleHighlightFromMenu(_:))),
+            colors,
+            .separator(),
+            item(localized("main.copy.path.line"), #selector(copyPathLine(_:))),
+            item(localized("main.reveal.in.finder"), #selector(revealInFinder(_:))),
+            .separator(),
+            item(localized("main.open.in.dash"), #selector(openInDash(_:))),
+            item(localized("main.show.in.docs.panel"), #selector(showInDocsPanel(_:))),
+            .separator(),
+            item(localized("app.menu.ask.ai"), #selector(askAIFromMenu(_:))),
+            item(localized("app.menu.archaeology"), #selector(traceFromMenu(_:))),
+        ]
+        if onCollectSource != nil || !showsCompareControls {
+            items.append(item(localized("readingSet.add"), #selector(collectSource(_:))))
+        }
+        return menu(localized("main.relations"), items)
+    }
+
+    private func updateContextMenu(at characterIndex: Int) {
+        contextMenuOffset = displayedDocument == nil ? nil : textView.byteOffset(forCharacterIndex: characterIndex)
+        let location = contextMenuLocation()
+        let onName = contextMenuOffset.flatMap { textView.identifier(atByteOffset: $0) } != nil
+        for item in textView.view.menu?.items ?? [] where !item.isSeparatorItem {
+            for color in item.submenu?.items ?? [] { color.image = highlightSwatch(slot: UInt8(color.tag)) }
+            switch item.action {
+            case #selector(openInDash(_:)), #selector(showInDocsPanel(_:)):
+                item.isHidden = !DashIntegration.isInstalled
+                item.isEnabled = onName
+            case _ where item.submenu != nil, #selector(toggleHighlightFromMenu(_:)):
+                item.isEnabled = onName
+            case #selector(traceFromMenu(_:)):
+                item.isEnabled = location != nil && canTraceHistory?() == true
+            case #selector(revealInFinder(_:)):
+                item.isEnabled = location.map { FileManager.default.fileExists(atPath: $0.file.path) } ?? false
+            default:
+                item.isEnabled = location != nil
             }
         }
     }
 
     private func configureReaderHeader() {
-        readerHeader.wantsLayer = true
-        readerHeader.translatesAutoresizingMaskIntoConstraints = false
         fileNameLabel.font = .systemFont(ofSize: 11, weight: .semibold)
-        fileNameLabel.cell?.lineBreakMode = .byTruncatingMiddle
-        fileNameLabel.setContentCompressionResistancePriority(
-            .defaultLow,
-            for: .horizontal)
-        fileNameLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        tabStripView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        tabStripView.setContentCompressionResistancePriority(
-            .defaultLow,
-            for: .horizontal
-        )
-        readingHeightControl.target = self
-        readingHeightControl.action = #selector(changeReadingHeight(_:))
-
-        let row = NSStackView(views: [
-            fileNameLabel,
-            tabStripView,
-            readingHeightControl,
-        ])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.distribution = .fill
-        row.translatesAutoresizingMaskIntoConstraints = false
-        readerHeaderDivider.wantsLayer = true
-        readerHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
-        readerHeader.addSubview(row)
-        readerHeader.addSubview(readerHeaderDivider)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(
-                equalTo: readerHeader.leadingAnchor,
-                constant: 13),
-            row.trailingAnchor.constraint(
-                equalTo: readerHeader.trailingAnchor,
-                constant: -13),
-            row.centerYAnchor.constraint(
-                equalTo: readerHeader.centerYAnchor,
-                constant: -0.5),
-            readingHeightControl.widthAnchor.constraint(equalToConstant: 196),
-            readingHeightControl.heightAnchor.constraint(equalToConstant: 24),
-            tabStripView.heightAnchor.constraint(equalToConstant: 30),
-            readerHeaderDivider.leadingAnchor.constraint(
-                equalTo: readerHeader.leadingAnchor
-            ),
-            readerHeaderDivider.trailingAnchor.constraint(
-                equalTo: readerHeader.trailingAnchor
-            ),
-            readerHeaderDivider.bottomAnchor.constraint(
-                equalTo: readerHeader.bottomAnchor
-            ),
-            readerHeaderDivider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-        readerHeader.setAccessibilityElement(false)
+        fileNameLabel.lineBreakMode = .byTruncatingMiddle
         fileNameLabel.setAccessibilityLabel(localized("main.current.file"))
-        applyReaderHeaderTheme(ReaderSettings())
+        fileNameLabel.resists(compression: .defaultLow, hugging: .defaultLow)
+        tabStripView.resists(compression: .defaultLow, hugging: .defaultLow)
+        tabStripView.fix(height: 30)
+        readingHeightControl.act(on: self, #selector(changeReadingHeight(_:)))
+        readingHeightControl.fix(width: 196, height: 24)
+        let row = NSStackView(
+            .horizontal, [fileNameLabel, tabStripView, readingHeightControl], spacing: 10, alignment: .centerY
+        )
+        row.distribution = .fill
+        readerHeader.place(row, sides: 13, centerY: -0.5)
+        readerHeader.place(readerHeaderDivider, sides: 0, bottom: 0, height: 1)
+        readerHeader.setAccessibilityElement(false)
     }
 
     private func configureScopeHeader() {
-        scopeHeader.wantsLayer = true
-        scopeHeader.translatesAutoresizingMaskIntoConstraints = false
-        scopeHeader.isHidden = true
-        scopeHeaderContent.orientation = .horizontal
-        scopeHeaderContent.alignment = .centerY
-        scopeHeaderContent.spacing = 8
-        scopeHeaderContent.translatesAutoresizingMaskIntoConstraints = false
-        scopeHeaderDivider.wantsLayer = true
-        scopeHeaderDivider.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(scopeHeader)
-        scopeHeader.addSubview(scopeHeaderContent)
-        scopeHeader.addSubview(scopeHeaderDivider)
+        readerArea.place(scopeHeader, top: 0, leading: 0, height: 26)
+        scopeHeader.place(scopeHeaderContent, leading: 13, centerY: -0.5)
+        scopeHeader.place(scopeHeaderDivider, sides: 0, bottom: 0, height: 1)
         NSLayoutConstraint.activate([
-            scopeHeader.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
             // The overview ruler stays uncovered: its top marks the file's start.
             scopeHeader.trailingAnchor.constraint(equalTo: textView.overviewRuler.leadingAnchor),
-            scopeHeader.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            scopeHeader.heightAnchor.constraint(equalToConstant: 26),
-            scopeHeaderContent.leadingAnchor.constraint(
-                equalTo: scopeHeader.leadingAnchor,
-                constant: 13
-            ),
             scopeHeaderContent.trailingAnchor.constraint(
-                lessThanOrEqualTo: scopeHeader.trailingAnchor,
-                constant: -13
+                lessThanOrEqualTo: scopeHeader.trailingAnchor, constant: -13
             ),
-            scopeHeaderContent.centerYAnchor.constraint(
-                equalTo: scopeHeader.centerYAnchor,
-                constant: -0.5
-            ),
-            scopeHeaderDivider.leadingAnchor.constraint(
-                equalTo: scopeHeader.leadingAnchor
-            ),
-            scopeHeaderDivider.trailingAnchor.constraint(
-                equalTo: scopeHeader.trailingAnchor
-            ),
-            scopeHeaderDivider.bottomAnchor.constraint(
-                equalTo: scopeHeader.bottomAnchor
-            ),
-            scopeHeaderDivider.heightAnchor.constraint(equalToConstant: 1),
         ])
         scopeHeader.setAccessibilityElement(true)
-        scopeHeader.setAccessibilityLabel(localized("main.current.scope"))
-        applyScopeHeaderTheme()
     }
 
     private func renderScopeHeader(at byteOffset: UInt32?) {
@@ -1123,52 +843,32 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         guard !showsCompareControls, !isShowingSkeleton,
               let byteOffset,
               let file = displayedFile,
-              let document = displayedDocument
-        else {
-            hideScopeHeader()
-            return
-        }
+              let line = displayedDocument?.lineTable.lineColumn(at: byteOffset)?.line
+        else { return hideScopeHeader() }
         let facets = textView.scopeHeaderFacets(at: byteOffset)
-        guard !facets.isEmpty,
-              let line = document.lineTable.lineColumn(at: byteOffset)?.line
-        else {
-            hideScopeHeader()
-            return
-        }
+        guard !facets.isEmpty else { return hideScopeHeader() }
 
-        for arranged in scopeHeaderContent.arrangedSubviews {
-            scopeHeaderContent.removeArrangedSubview(arranged)
-            arranged.removeFromSuperview()
+        func show(_ text: String, _ color: NSColor) {
+            let label = NSTextField.label(text, color: color, truncating: .byTruncatingMiddle)
+            label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+            label.resists(compression: .defaultLow)
+            label.setAccessibilityElement(false)
+            scopeHeaderContent.addArrangedSubview(label)
         }
+        scopeHeaderContent.removeAll()
         for (index, facet) in facets.enumerated() {
-            if index > 0 {
-                scopeHeaderContent.addArrangedSubview(scopeLabel(
-                    "▸",
-                    color: readerTheme.chromeTertiaryColor
-                ))
-            }
-            scopeHeaderContent.addArrangedSubview(scopeLabel(
-                Self.scopeKindTitle(facet.kind),
-                color: readerTheme.color(for: .keyword)
-            ))
+            if index > 0 { show("▸", readerTheme.chromeTertiaryColor) }
+            show(Self.scopeKindTitle(facet.kind), readerTheme.color(for: .keyword))
             let button = NSButton(title: facet.name, target: self, action: #selector(openScope(_:)))
-            button.isBordered = false
+            button.configure(help: localizedFormat("main.go.to", facet.name), bordered: false)
             button.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
             button.contentTintColor = readerTheme.foregroundColor
             button.tag = Int(facet.nameRange.lowerBound)
-            button.toolTip = localizedFormat("main.go.to", facet.name)
-            button.setAccessibilityLabel(localizedFormat("main.go.to", facet.name))
             scopeHeaderContent.addArrangedSubview(button)
         }
-        let location = "\(file.lastPathComponent):\(line)"
-        scopeHeaderContent.addArrangedSubview(scopeLabel(
-            location,
-            color: readerTheme.chromeSecondaryColor
-        ))
+        show("\(file.lastPathComponent):\(line)", readerTheme.chromeSecondaryColor)
         scopeHeader.isHidden = false
-        let scopes = facets.map {
-            "\(Self.scopeKindTitle($0.kind)) \($0.name)"
-        }.joined(separator: ", ")
+        let scopes = facets.map { "\(Self.scopeKindTitle($0.kind)) \($0.name)" }.joined(separator: ", ")
         scopeHeader.setAccessibilityElement(false)
         scopeHeader.setAccessibilityLabel(
             localizedFormat("main.scope.description", scopes, file.lastPathComponent, Int64(line))
@@ -1212,16 +912,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    private func scopeLabel(_ title: String, color: NSColor) -> NSTextField {
-        let label = NSTextField(labelWithString: title)
-        label.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        label.textColor = color
-        label.lineBreakMode = .byTruncatingMiddle
-        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        label.setAccessibilityElement(false)
-        return label
-    }
-
     private static func scopeKindTitle(_ kind: OutlineKind) -> String {
         switch kind {
         case .fn: localized("main.scope.kind.fn")
@@ -1242,126 +932,55 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    private func applyScopeHeaderTheme() {
-        scopeHeader.layer?.backgroundColor = readerTheme.chromeColor.cgColor
-        scopeHeaderDivider.layer?.backgroundColor =
-            readerTheme.chromeDividerColor.cgColor
-        renderScopeHeader(at: scopeHeaderByteOffset)
-    }
-
     private func configureFindBar() {
-        findBar.wantsLayer = true
-        findBar.translatesAutoresizingMaskIntoConstraints = false
         findBar.isHidden = true
+        findBar.setAccessibilityElement(false)
         findField.placeholderString = localized("main.find.in.file")
-        findField.sendsSearchStringImmediately = true
-        findField.sendsWholeSearchString = false
-        findField.delegate = self
         findField.setAccessibilityLabel(localized("main.find.in.file"))
+        findField.sendsSearchStringImmediately = true
+        findField.delegate = self
+        findField.resists(compression: .defaultLow, hugging: .defaultLow)
 
         findCaseButton.title = "Aa"
-        findCaseButton.setButtonType(.toggle)
-        findCaseButton.bezelStyle = .texturedRounded
-        findCaseButton.target = self
-        findCaseButton.action = #selector(toggleFindCase(_:))
-        findCaseButton.toolTip = localized("main.match.case")
-        findCaseButton.setAccessibilityLabel(localized("main.match.case"))
-
-        findWordButton.setButtonType(.toggle)
-        findWordButton.bezelStyle = .texturedRounded
+        for (button, help) in [
+            (findCaseButton, localized("main.match.case")), (findWordButton, localized("main.match.word")),
+        ] {
+            button.setButtonType(.toggle)
+            button.configure(help: help, bezel: .texturedRounded, target: self, action: #selector(toggleFindCase(_:)))
+            button.fix(width: 34)
+        }
         findWordButton.attributedTitle = NSAttributedString(string: "ab", attributes: [
             .font: NSFont.systemFont(ofSize: NSFont.systemFontSize(for: .regular)),
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ])
-        findWordButton.target = self
-        findWordButton.action = #selector(toggleFindCase(_:))
-        findWordButton.toolTip = localized("main.match.word")
-        findWordButton.setAccessibilityLabel(localized("main.match.word"))
-
-        findPreviousButton.title = "↑"
-        findPreviousButton.bezelStyle = .inline
-        findPreviousButton.target = self
-        findPreviousButton.action = #selector(findPrevious(_:))
-        findPreviousButton.setAccessibilityLabel(localized("main.previous.match"))
-
-        findNextButton.title = "↓"
-        findNextButton.bezelStyle = .inline
-        findNextButton.target = self
-        findNextButton.action = #selector(findNext(_:))
-        findNextButton.setAccessibilityLabel(localized("main.next.match"))
+        for (button, title, label, action) in [
+            (findPreviousButton, "↑", localized("main.previous.match"), #selector(findPrevious(_:))),
+            (findNextButton, "↓", localized("main.next.match"), #selector(findNext(_:))),
+            (findCloseButton, "×", localized("main.close.find.bar"), #selector(closeFind(_:))),
+        ] {
+            button.configure(title: title, label: label, bezel: .inline, target: self, action: action)
+            button.fix(width: 24)
+        }
 
         findStatusLabel.font = .systemFont(ofSize: 11)
         findStatusLabel.alignment = .right
-        findStatusLabel.setContentCompressionResistancePriority(
-            .defaultHigh,
-            for: .horizontal
-        )
+        findStatusLabel.resists(compression: .defaultHigh)
         findStatusLabel.setAccessibilityLabel(localized("main.find.result"))
 
-        findCloseButton.title = "×"
-        findCloseButton.bezelStyle = .inline
-        findCloseButton.target = self
-        findCloseButton.action = #selector(closeFind(_:))
-        findCloseButton.setAccessibilityLabel(localized("main.close.find.bar"))
-
-        findField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        findField.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let row = NSStackView(views: [
-            findField,
-            findCaseButton,
-            findWordButton,
-            findPreviousButton,
-            findNextButton,
-            findStatusLabel,
+        findField.fix(height: 22)
+        findField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140).isActive = true
+        findBar.place(NSStackView(.horizontal, [
+            findField, findCaseButton, findWordButton, findPreviousButton, findNextButton, findStatusLabel,
             findCloseButton,
-        ])
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 6
-        row.translatesAutoresizingMaskIntoConstraints = false
-        findBarDivider.wantsLayer = true
-        findBarDivider.translatesAutoresizingMaskIntoConstraints = false
-        findBar.addSubview(row)
-        findBar.addSubview(findBarDivider)
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: findBar.leadingAnchor, constant: 13),
-            row.trailingAnchor.constraint(equalTo: findBar.trailingAnchor, constant: -8),
-            row.centerYAnchor.constraint(equalTo: findBar.centerYAnchor, constant: -0.5),
-            findField.widthAnchor.constraint(greaterThanOrEqualToConstant: 140),
-            findField.heightAnchor.constraint(equalToConstant: 22),
-            findCaseButton.widthAnchor.constraint(equalToConstant: 34),
-            findWordButton.widthAnchor.constraint(equalToConstant: 34),
-            findPreviousButton.widthAnchor.constraint(equalToConstant: 24),
-            findNextButton.widthAnchor.constraint(equalToConstant: 24),
-            findCloseButton.widthAnchor.constraint(equalToConstant: 24),
-            findBarDivider.leadingAnchor.constraint(equalTo: findBar.leadingAnchor),
-            findBarDivider.trailingAnchor.constraint(equalTo: findBar.trailingAnchor),
-            findBarDivider.bottomAnchor.constraint(equalTo: findBar.bottomAnchor),
-            findBarDivider.heightAnchor.constraint(equalToConstant: 1),
-        ])
-        findBar.setAccessibilityElement(false)
-        applyFindBarTheme(ReaderSettings())
+        ], spacing: 6, alignment: .centerY), leading: 13, trailing: 8, centerY: -0.5)
+        findBar.place(findBarDivider, sides: 0, bottom: 0, height: 1)
     }
 
-    @objc private func changeReadingHeight(_ sender: ReadingHeightControl) {
-        _ = setReadingHeightLevel(sender.level)
-    }
-
-    @objc private func toggleFindCase(_ sender: NSButton) {
-        scheduleFind()
-    }
-
-    @objc private func findPrevious(_ sender: Any?) {
-        navigateFind(by: -1)
-    }
-
-    @objc private func findNext(_ sender: Any?) {
-        navigateFind(by: 1)
-    }
-
-    @objc private func closeFind(_ sender: Any?) {
-        closeFindBar()
-    }
+    @objc private func changeReadingHeight(_ sender: ReadingHeightControl) { setReadingHeightLevel(sender.level) }
+    @objc private func toggleFindCase(_ sender: NSButton) { scheduleFind() }
+    @objc private func findPrevious(_ sender: Any?) { navigateFind(by: -1) }
+    @objc private func findNext(_ sender: Any?) { navigateFind(by: 1) }
+    @objc private func closeFind(_ sender: Any?) { closeFindBar() }
 
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSSearchField === findField else { return }
@@ -1391,33 +1010,33 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         clickedOnLink link: Any,
         at charIndex: Int
     ) -> Bool {
-        guard let file = displayedFile,
-              let resolved = resolvedPreviewLink(link, relativeTo: file)
-        else { return true }
-        let fragment = previewLinkFragment(link, relativeTo: file)
-        if let fragment, resolved == file.standardizedFileURL {
+        guard let file = displayedFile, let target = previewLink(link, from: file) else { return true }
+        if let fragment = target.fragment, target.file == file.standardizedFileURL {
             scrollPreview(toAnchor: fragment)
         } else {
-            onOpenPreviewLink?(resolved, fragment)
+            onOpenPreviewLink?(target.file, target.fragment)
         }
         return true
     }
 
-    private func previewLinkFragment(_ value: Any, relativeTo file: URL) -> String? {
-        let url = (value as? URL) ?? (value as? String).flatMap { URL(string: $0, relativeTo: file) }
-        guard let url,
-              let fragment = URLComponents(url: url, resolvingAgainstBaseURL: true)?.fragment,
-              !fragment.isEmpty
+    /// The project file a preview link points at, and the heading it names.
+    private func previewLink(_ value: Any, from file: URL) -> (file: URL, fragment: String?)? {
+        let text = (value as? URL)?.absoluteString ?? value as? String
+        guard let url = text.flatMap({ URL(string: $0, relativeTo: file)?.absoluteURL }), url.isFileURL,
+              ["", "localhost"].contains(url.host?.lowercased() ?? ""),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: true)
         else { return nil }
-        return fragment
+        let fragment = components.fragment.flatMap { $0.isEmpty ? nil : $0 }
+        components.query = nil
+        components.fragment = nil
+        return components.url.map { ($0.standardizedFileURL, fragment) }
     }
 
     /// Puts the Markdown heading named by `fragment` at the top of the
     /// preview; unknown fragments leave the position alone.
     @discardableResult
     func scrollPreview(toAnchor fragment: String) -> Bool {
-        guard let scrollView = previewView as? NSScrollView,
-              let textView = scrollView.documentView as? NSTextView,
+        guard let textView = previewTextView,
               let storage = textView.textStorage,
               let range = (textView as? MarkdownPreviewTextView)?.revealAnchor(fragment)
                   ?? MarkdownPreviewRenderer.anchorRange(for: fragment, in: storage),
@@ -1437,288 +1056,138 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void
     ) {
-        let result = htmlNavigationDecision(
-            for: navigationAction.request.url,
-            navigationAction.navigationType,
+        let (policy, target) = htmlNavigation(
+            to: navigationAction.request.url, navigationAction.navigationType,
             isMainFrame: navigationAction.targetFrame?.isMainFrame != false
         )
-        decisionHandler(result.policy)
-        if let callback = result.callback {
-            onOpenPreviewLink?(callback, nil)
-        }
+        decisionHandler(policy)
+        if let target { onOpenPreviewLink?(target, nil) }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-        guard (previewView as? WKWebView) === webView else { return }
-        previewHTMLFinished = true
-        previewHTMLLoadError = nil
+        finishHTML(in: webView, error: nil)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didFail navigation: WKNavigation!,
-        withError error: Error
-    ) {
-        guard (previewView as? WKWebView) === webView else { return }
-        previewHTMLFinished = false
-        previewHTMLLoadError = error.localizedDescription
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finishHTML(in: webView, error: error)
     }
 
-    func webView(
-        _ webView: WKWebView,
-        didFailProvisionalNavigation navigation: WKNavigation!,
-        withError error: Error
-    ) {
-        guard (previewView as? WKWebView) === webView else { return }
-        previewHTMLFinished = false
-        previewHTMLLoadError = error.localizedDescription
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finishHTML(in: webView, error: error)
     }
 
-    private func htmlNavigationDecision(
-        for url: URL?,
-        _ navigationType: WKNavigationType,
-        isMainFrame: Bool
-    ) -> (policy: WKNavigationActionPolicy, callback: URL?) {
+    private func finishHTML(in webView: WKWebView, error: Error?) {
+        guard preview.view === webView else { return }
+        preview.htmlFinished = error == nil
+        preview.htmlLoadError = error?.localizedDescription
+    }
+
+    /// What a navigation in the HTML preview may do, and the file to open in
+    /// Cairn instead. Only the preview's own load and its fragments pass.
+    private func htmlNavigation(
+        to url: URL?, _ type: WKNavigationType, isMainFrame: Bool
+    ) -> (policy: WKNavigationActionPolicy, target: URL?) {
         guard isMainFrame else { return (.cancel, nil) }
-        if navigationType == .other,
-           htmlInitialNavigationAllowed
-        {
-            htmlInitialNavigationAllowed = false
+        if type == .other, preview.allowsInitialNavigation {
+            preview.allowsInitialNavigation = false
             return (.allow, nil)
         }
-        guard navigationType == .linkActivated,
-              let file = displayedFile,
-              let url,
-              let resolved = resolvedPreviewLink(url, relativeTo: file)
+        guard type == .linkActivated, let file = displayedFile, let url,
+              let target = previewLink(url, from: file)?.file
         else { return (.cancel, nil) }
-        let components = URLComponents(
-            url: url,
-            resolvingAgainstBaseURL: true
-        )
-        let hasFragment = components?.fragment != nil
-        let hasQuery = components?.query != nil
-        if hasFragment,
-           !hasQuery,
-           resolved.standardizedFileURL == file.standardizedFileURL
-        {
-            return (.allow, nil)
-        }
-        return (.cancel, resolved)
-    }
-
-    private func htmlNavigationPolicy(
-        for navigationType: WKNavigationType,
-        isMainFrame: Bool
-    ) -> WKNavigationActionPolicy {
-        htmlNavigationDecision(
-            for: nil,
-            navigationType,
-            isMainFrame: isMainFrame
-        ).policy
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: true)
+        let staysOnPage = components?.fragment != nil && components?.query == nil && target == file.standardizedFileURL
+        return staysOnPage ? (.allow, nil) : (.cancel, target)
     }
 
     func selfTestHTMLNavigationPolicy(
-        for navigationType: WKNavigationType,
-        initialLoad: Bool = false
+        for type: WKNavigationType, to url: URL? = nil, initialLoad: Bool = false
     ) -> WKNavigationActionPolicy {
-        if initialLoad { htmlInitialNavigationAllowed = true }
-        return htmlNavigationPolicy(for: navigationType, isMainFrame: true)
+        if initialLoad { preview.allowsInitialNavigation = true }
+        let (policy, target) = htmlNavigation(to: url, type, isMainFrame: true)
+        if let target { onOpenPreviewLink?(target, nil) }
+        return policy
     }
 
-    func selfTestHTMLNavigationPolicy(
-        for url: URL,
-        navigationType: WKNavigationType,
-        initialLoad: Bool = false
-    ) -> WKNavigationActionPolicy {
-        if initialLoad { htmlInitialNavigationAllowed = true }
-        let result = htmlNavigationDecision(
-            for: url,
-            navigationType,
-            isMainFrame: true
-        )
-        if let callback = result.callback {
-            onOpenPreviewLink?(callback, nil)
+    var selfTestReaderHTMLFinished: Bool { preview.htmlFinished }
+    var selfTestReaderHTMLLoadError: String? { preview.htmlLoadError }
+
+    private var previewLinks: [Any] {
+        guard let storage = previewTextView?.textStorage else { return [] }
+        var links: [Any] = []
+        storage.enumerateAttribute(.link, in: NSRange(location: 0, length: storage.length)) { link, _, _ in
+            if let link { links.append(link) }
         }
-        return result.policy
+        return links
     }
-
-    var selfTestReaderHTMLFinished: Bool { previewHTMLFinished }
-    var selfTestReaderHTMLLoadError: String? { previewHTMLLoadError }
 
     func selfTestActivatePreviewLink(at index: Int) -> Bool {
-        guard index >= 0,
-              let previewTextView = (previewView as? NSScrollView)?
-                  .documentView as? NSTextView,
-              let storage = previewTextView.textStorage
-        else { return false }
-        var ordinal = 0
-        var value: Any?
-        storage.enumerateAttribute(
-            .link,
-            in: NSRange(location: 0, length: storage.length)
-        ) { attribute, _, stop in
-            guard attribute != nil else { return }
-            if ordinal == index {
-                value = attribute
-                stop.pointee = true
-            }
-            ordinal += 1
-        }
-        guard let value else { return false }
-        return textView(
-            previewTextView,
-            clickedOnLink: value,
-            at: 0
-        )
+        guard let previewTextView, previewLinks.indices.contains(index) else { return false }
+        return textView(previewTextView, clickedOnLink: previewLinks[index], at: 0)
     }
 
-    private func resolvedPreviewLink(_ value: Any, relativeTo file: URL) -> URL? {
-        let resolved: URL?
-        if let url = value as? URL {
-            resolved = URL(string: url.absoluteString, relativeTo: file)?.absoluteURL
-        } else if let string = value as? String {
-            resolved = URL(string: string, relativeTo: file)?.absoluteURL
-        } else {
-            resolved = nil
+    private func applyHeaderTheme() {
+        for bar in [readerHeader, findBar] { bar.paint(readerTheme.chromeHeaderColor) }
+        // The chrome paints itself instead of letting the window background
+        // show through: offscreen captures have no window background.
+        for bar in [pathRow, scopeHeader] { bar.paint(readerTheme.chromeColor) }
+        for divider in [readerHeaderDivider, scopeHeaderDivider, findBarDivider] {
+            divider.paint(readerTheme.chromeDividerColor)
         }
-        guard let resolved else { return nil }
-        guard resolved.isFileURL,
-              resolved.host == nil
-                || resolved.host?.isEmpty == true
-                || resolved.host?.caseInsensitiveCompare("localhost") == .orderedSame
-        else { return nil }
-        var components = URLComponents(
-            url: resolved,
-            resolvingAgainstBaseURL: true
-        )
-        components?.query = nil
-        components?.fragment = nil
-        return components?.url?.standardizedFileURL
-    }
-
-    private func applyReaderHeaderTheme(_ settings: ReaderSettings) {
-        readerTheme = ReaderTheme(settings: settings)
-        readerHeader.layer?.backgroundColor = readerTheme.chromeHeaderColor.cgColor
-        readerHeaderDivider.layer?.backgroundColor =
-            readerTheme.chromeDividerColor.cgColor
-        pathRow.layer?.backgroundColor = readerTheme.chromeColor.cgColor
         fileNameLabel.textColor = readerTheme.foregroundColor
-        readingHeightControl.apply(settings: settings)
-        applyScopeHeaderTheme()
-        applyFindBarTheme(settings)
-    }
-
-    private func applyFindBarTheme(_ settings: ReaderSettings) {
-        let theme = ReaderTheme(settings: settings)
-        findBar.layer?.backgroundColor = theme.chromeHeaderColor.cgColor
-        findBarDivider.layer?.backgroundColor = theme.chromeDividerColor.cgColor
-        findStatusLabel.textColor = theme.chromeSecondaryColor
+        findStatusLabel.textColor = readerTheme.chromeSecondaryColor
+        renderScopeHeader(at: scopeHeaderByteOffset)
     }
 
     private func compareContainer(readerView: NSView) -> NSView {
-        compareVersionButton.title = localized("main.choose.comparison.version")
-        compareVersionButton.bezelStyle = .rounded
-        compareVersionButton.target = self
-        compareVersionButton.action = #selector(chooseCompareVersion(_:))
-        compareVersionButton.setAccessibilityLabel(localized("main.comparison.version"))
+        compareVersionButton.configure(
+            title: localized("main.choose.comparison.version"), label: localized("main.comparison.version"),
+            bezel: .rounded, target: self, action: #selector(chooseCompareVersion(_:))
+        )
         compareVersionButton.lineBreakMode = .byTruncatingMiddle
-        compareVersionButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        previousHunkButton.title = "↑"
-        previousHunkButton.bezelStyle = .inline
-        previousHunkButton.target = self
-        previousHunkButton.action = #selector(previousDiffHunk(_:))
-        previousHunkButton.setAccessibilityLabel(localized("main.previous.diff.hunk"))
-        nextHunkButton.title = "↓"
-        nextHunkButton.bezelStyle = .inline
-        nextHunkButton.target = self
-        nextHunkButton.action = #selector(nextDiffHunk(_:))
-        nextHunkButton.setAccessibilityLabel(localized("main.next.diff.hunk"))
-
-        let closeButton = compareCloseButton
-        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
-        closeButton.isBordered = false
-        closeButton.target = self
-        closeButton.action = #selector(closeComparison(_:))
-        closeButton.toolTip = localized("main.close.comparison.w")
-        closeButton.setAccessibilityLabel(localized("main.close.comparison"))
-        let spacer = NSView()
+        compareVersionButton.resists(compression: .defaultLow)
+        previousHunkButton.configure(
+            title: "↑", label: localized("main.previous.diff.hunk"), bezel: .inline,
+            target: self, action: #selector(previousDiffHunk(_:))
+        )
+        nextHunkButton.configure(
+            title: "↓", label: localized("main.next.diff.hunk"), bezel: .inline,
+            target: self, action: #selector(nextDiffHunk(_:))
+        )
+        compareCloseButton.configure(
+            symbol: "xmark", label: localized("main.close.comparison"), help: localized("main.close.comparison.w"),
+            bordered: false, target: self, action: #selector(closeComparison(_:))
+        )
+        compareCloseButton.fix(width: 22, height: 22)
         referenceTitleLabel.font = .monospacedSystemFont(ofSize: 11.5, weight: .regular)
         referenceTitleLabel.lineBreakMode = .byTruncatingHead
         referenceTitleLabel.isHidden = true
-        referenceTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        let controls = NSStackView(views: [
-            compareVersionButton, referenceTitleLabel, spacer, previousHunkButton, nextHunkButton, closeButton,
-        ])
-        controls.orientation = .horizontal
-        controls.alignment = .centerY
-        controls.spacing = 6
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        referenceTitleLabel.resists(compression: .defaultLow)
+        let spacer = NSView()
+        spacer.resists(hugging: .defaultLow)
+        let controls = NSStackView(.horizontal, [
+            compareVersionButton, referenceTitleLabel, spacer, previousHunkButton, nextHunkButton, compareCloseButton,
+        ], spacing: 6, alignment: .centerY)
 
-        functionSummaryStack.orientation = .horizontal
-        functionSummaryStack.alignment = .centerY
-        functionSummaryStack.spacing = 8
-        functionSummaryStack.translatesAutoresizingMaskIntoConstraints = false
         let summaryScroll = NSScrollView()
         summaryScroll.documentView = functionSummaryStack
         summaryScroll.hasHorizontalScroller = true
         summaryScroll.drawsBackground = false
-        summaryScroll.borderType = .noBorder
-        summaryScroll.translatesAutoresizingMaskIntoConstraints = false
+        summaryScroll.contentView.place(functionSummaryStack, top: 0, leading: 0, bottom: 0)
+        summaryHeightConstraint = summaryScroll.heightAnchor.constraint(equalToConstant: 30)
+        summaryHeightConstraint?.isActive = true
 
-        readerView.translatesAutoresizingMaskIntoConstraints = false
         let container = NSView()
-        container.addSubview(controls)
-        container.addSubview(summaryScroll)
-        container.addSubview(readerView)
-        NSLayoutConstraint.activate([
-            controls.topAnchor.constraint(equalTo: container.topAnchor, constant: 6),
-            controls.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            controls.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            controls.heightAnchor.constraint(equalToConstant: 28),
-            closeButton.widthAnchor.constraint(equalToConstant: 22),
-            closeButton.heightAnchor.constraint(equalToConstant: 22),
-            summaryScroll.topAnchor.constraint(equalTo: controls.bottomAnchor, constant: 2),
-            summaryScroll.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
-            summaryScroll.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
-            {
-                let height = summaryScroll.heightAnchor.constraint(equalToConstant: 30)
-                summaryHeightConstraint = height
-                return height
-            }(),
-            functionSummaryStack.leadingAnchor.constraint(
-                equalTo: summaryScroll.contentView.leadingAnchor
-            ),
-            functionSummaryStack.topAnchor.constraint(
-                equalTo: summaryScroll.contentView.topAnchor
-            ),
-            functionSummaryStack.bottomAnchor.constraint(
-                equalTo: summaryScroll.contentView.bottomAnchor
-            ),
-            readerView.topAnchor.constraint(equalTo: summaryScroll.bottomAnchor, constant: 2),
-            readerView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            readerView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            readerView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+        container.place(controls, top: 6, sides: 8, height: 28)
+        container.place(summaryScroll, below: controls, top: 2, sides: 8)
+        container.place(readerView, below: summaryScroll, top: 2, sides: 0, bottom: 0)
         return container
     }
 
-    @objc private func chooseCompareVersion(_ sender: Any?) {
-        onChooseCompareVersion?()
-    }
-
-    @objc private func closeComparison(_ sender: Any?) {
-        onCloseComparison?()
-    }
-
-    @objc private func previousDiffHunk(_ sender: Any?) {
-        onPreviousDiffHunk?()
-    }
-
-    @objc private func nextDiffHunk(_ sender: Any?) {
-        onNextDiffHunk?()
-    }
+    @objc private func chooseCompareVersion(_ sender: Any?) { onChooseCompareVersion?() }
+    @objc private func closeComparison(_ sender: Any?) { onCloseComparison?() }
+    @objc private func previousDiffHunk(_ sender: Any?) { onPreviousDiffHunk?() }
+    @objc private func nextDiffHunk(_ sender: Any?) { onNextDiffHunk?() }
 
     @objc private func openFunctionChange(_ sender: NSButton) {
         guard displayedFunctionChanges.indices.contains(sender.tag) else { return }
@@ -1747,7 +1216,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     func setFocusIndicator(_ visible: Bool) {
         loadViewIfNeeded()
         focusBar.isHidden = !visible
-        focusBar.layer?.backgroundColor = readerTheme.accentColor.cgColor
+        focusBar.paint(readerTheme.accentColor)
     }
 
     /// Switches the right-hand reader between Compare and the split
@@ -1759,10 +1228,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         referenceTitleLabel.stringValue = title
         referenceTitleLabel.toolTip = title
         referenceTitleLabel.isHidden = !enabled
-        compareVersionButton.isHidden = enabled
-        previousHunkButton.isHidden = enabled
-        nextHunkButton.isHidden = enabled
-        functionSummaryStack.superview?.superview?.isHidden = enabled
+        let compareViews: [NSView?] = [
+            compareVersionButton, previousHunkButton, nextHunkButton, functionSummaryStack.enclosingScrollView,
+        ]
+        for view in compareViews { view?.isHidden = enabled }
         summaryHeightConstraint?.constant = enabled ? 0 : 30
         let closeTitle = enabled ? localized("app.menu.close.split") : localized("main.close.comparison")
         compareCloseButton.toolTip = enabled ? closeTitle : localized("main.close.comparison.w")
@@ -1771,10 +1240,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     func apply(settings: ReaderSettings) {
         loadViewIfNeeded()
-        let previewWrapChanged = previewWrapLines != settings.wrapLines
-        previewWrapLines = settings.wrapLines
+        let wrapChanged = previewSettings.wrapLines != settings.wrapLines
         previewSettings = settings
-        previewReader?.apply(settings: settings)
+        preview.reader?.apply(settings: settings)
         let previousTheme = readerTheme
         readerTheme = ReaderTheme(settings: settings)
         snapshotBadge.update(style: .commit, text: localized("main.snapshot.readonly"), theme: readerTheme)
@@ -1783,50 +1251,31 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.apply(settings: settings)
         skeletonReader?.apply(settings: settings)
         skeletonScrollView.backgroundColor = readerTheme.backgroundColor
-        scoringIndicator.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
-        skeletonSourceIcon.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
+        paintSkeletonCorner()
         showsHistoryClock = settings.historyClock
         if !showsHistoryClock { historyHover?.dismiss() }
         showsOverviewRuler = settings.overviewRuler
         updateOverviewRulerVisibility()
         readingSetView.apply(settings: settings)
         emptyStateView?.apply(theme: readerTheme)
-        previewArea.layer?.backgroundColor = readerTheme.backgroundColor.cgColor
-        if previewReader == nil,
-           let previewTextView = (previewView as? NSScrollView)?.documentView as? NSTextView {
+        previewArea.paint(readerTheme.backgroundColor)
+        if preview.reader == nil, let previewTextView {
             previewTextView.backgroundColor = readerTheme.backgroundColor
             previewTextView.linkTextAttributes?[.foregroundColor] = readerTheme.accentColor
-            let restyled = previousTheme != readerTheme
-                && restylePreviewText(previewTextView)
-            if textPreviewKind == .plainText, previewWrapChanged || restyled,
-               let previewScrollView = previewView as? NSScrollView {
-                configurePlainTextPreview(previewTextView, in: previewScrollView)
-            }
+            let restyled = previousTheme != readerTheme && restylePreviewText(previewTextView)
+            if let plain = previewTextView as? PlainTextPreviewView, wrapChanged || restyled { reflow(plain) }
         }
-        if let pdfView = previewView as? PDFView {
-            pdfView.backgroundColor = readerTheme.backgroundColor
-        }
-        if let webView = previewView as? WKWebView {
+        (preview.view as? PDFView)?.backgroundColor = readerTheme.backgroundColor
+        if let webView = preview.view as? WKWebView {
             webView.underPageBackgroundColor = readerTheme.backgroundColor
-        }
-        // The HTML markup only carries the theme's text and background
-        // colours; reloading for anything else would reset its scroll.
-        let htmlColors = { (theme: ReaderTheme) in
-            [theme.foregroundColor, theme.backgroundColor].map(self.cssColor)
-        }
-        if let webView = previewView as? WKWebView,
-           let html = previewHTMLSource,
-           let baseURL = previewHTMLBaseURL,
-           htmlColors(previousTheme) != htmlColors(readerTheme)
-        {
-            previewHTMLFinished = false
-            previewHTMLLoadError = nil
-            htmlInitialNavigationAllowed = true
-            webView.loadHTMLString(htmlPreviewMarkup(html), baseURL: baseURL)
+            // The HTML markup only carries the theme's text and background
+            // colours; reloading for anything else would reset its scroll.
+            let colors = { (theme: ReaderTheme) in [theme.foregroundColor, theme.backgroundColor].map(self.cssColor) }
+            if colors(previousTheme) != colors(readerTheme) { loadPreviewHTML(in: webView) }
         }
         if !showsCompareControls {
             tabStripView.apply(settings: settings)
-            applyReaderHeaderTheme(settings)
+            applyHeaderTheme()
         }
     }
 
@@ -1837,11 +1286,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     ) {
         guard !showsCompareControls else { return }
         loadViewIfNeeded()
-        tabStripView.configure(
-            model,
-            onActivate: onActivate,
-            onClose: onClose
-        )
+        tabStripView.configure(model, onActivate: onActivate, onClose: onClose)
     }
 
     func refreshTabs() {
@@ -1868,39 +1313,17 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         readingHeightControl.isEnabled = false
         label.isHidden = true
         setCodeViewHidden(true)
-        if let emptyStateView {
-            emptyStateView.updateRecentStatus(trusted: recentStatus.trusted, lastRead: recentStatus.lastRead)
-            emptyStateView.update(
-                recentPaths: recentPaths,
-                failed: failed,
-                reason: failureReason
+        if emptyStateView == nil {
+            let created = EmptyStateView(
+                onChooseProject: onChooseProject, onOpenRecent: onOpenRecent, onOpenDropped: onOpenDropped,
+                onRetry: onRetry
             )
-            return
+            created.apply(theme: readerTheme)
+            readerArea.fill(with: created)
+            emptyStateView = created
         }
-        let emptyStateView = EmptyStateView(
-            recentPaths: recentPaths,
-            failed: failed,
-            onChooseProject: onChooseProject,
-            onOpenRecent: onOpenRecent,
-            onOpenDropped: onOpenDropped,
-            onRetry: onRetry
-        )
-        emptyStateView.updateRecentStatus(trusted: recentStatus.trusted, lastRead: recentStatus.lastRead)
-        emptyStateView.update(
-            recentPaths: recentPaths,
-            failed: failed,
-            reason: failureReason
-        )
-        emptyStateView.apply(theme: readerTheme)
-        emptyStateView.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(emptyStateView)
-        NSLayoutConstraint.activate([
-            emptyStateView.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
-            emptyStateView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
-            emptyStateView.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            emptyStateView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
-        ])
-        self.emptyStateView = emptyStateView
+        emptyStateView?.updateRecentStatus(trusted: recentStatus.trusted, lastRead: recentStatus.lastRead)
+        emptyStateView?.update(recentPaths: recentPaths, failed: failed, reason: failureReason)
     }
 
     /// The overview ruler belongs to the code view and hides with it.
@@ -1928,94 +1351,36 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    var selfTestEmptyStateExists: Bool { emptyStateView != nil }
-    var selfTestEmptyStateTexts: [String] {
-        emptyStateView?.selfTestTextValues ?? []
-    }
-    var selfTestEmptyStateButtonTitles: [String] {
-        emptyStateView?.selfTestButtonTitles ?? []
-    }
-    var selfTestEmptyStateAttachedToWindow: Bool {
-        emptyStateView?.selfTestAttachedToWindow == true
-    }
-    var selfTestEmptyStateUnhidden: Bool {
-        emptyStateView?.selfTestUnhidden == true
-    }
-    var selfTestEmptyStateFrameVisibleInWindow: Bool {
-        emptyStateView?.selfTestFrameVisibleInWindow == true
-    }
-    var selfTestEmptyStateMarkVisibleInWindow: Bool {
-        emptyStateView?.selfTestMarkVisibleInWindow == true
-    }
-    var selfTestEmptyStateMarkIs48Square: Bool {
-        emptyStateView?.selfTestMarkIs48Square == true
-    }
-    var selfTestEmptyStateMarkUsesCairnDrawing: Bool {
-        emptyStateView?.selfTestMarkUsesCairnDrawing == true
-    }
-    var selfTestEmptyStateNotCoveredByReader: Bool {
-        emptyStateView?.superview === readerArea && scrollView?.isHidden == true
-    }
-    var selfTestEmptyStateTitleVisibleInWindow: Bool {
-        emptyStateView?.selfTestTitleVisibleInWindow == true
-    }
-    var selfTestEmptyStateButtonVisibleInWindow: Bool {
-        emptyStateView?.selfTestButtonVisibleInWindow == true
-    }
-    var selfTestEmptyStateOpenButtonIsVisibleDefaultAction: Bool {
-        emptyStateView?.selfTestOpenButtonIsVisibleDefaultAction == true
-    }
     var selfTestReaderDocumentVisibleInWindow: Bool {
         guard let scrollView else { return false }
-        return !scrollView.isHiddenOrHasHiddenAncestor
-            && scrollView.window != nil
-            && scrollView.bounds.width > 0
-            && scrollView.bounds.height > 0
-            && !textView.view.isHiddenOrHasHiddenAncestor
-            && textView.view.window != nil
-            && textView.view.bounds.width > 0
-            && textView.view.bounds.height > 0
-            && textView.view.visibleRect.width > 0
-            && textView.view.visibleRect.height > 0
+        return [scrollView, textView.view].allSatisfy {
+            !$0.isHiddenOrHasHiddenAncestor && $0.window != nil && !$0.bounds.isEmpty && !$0.visibleRect.isEmpty
+        }
     }
     var selfTestPreviewState: (
-        kind: String?,
-        renderedText: String?,
-        linkCount: Int,
-        editable: Bool,
-        selectable: Bool,
-        visible: Bool,
-        sourceVisible: Bool,
-        previewVisible: Bool,
-        accessibilityLabel: String?,
-        htmlJavaScriptEnabled: Bool?,
-        htmlDataStorePersistent: Bool?,
-        htmlContentSecurityPolicy: String?,
-        pdfPageCount: Int?,
-        imageSize: NSSize?
+        kind: String?, renderedText: String?, linkCount: Int, editable: Bool, selectable: Bool, visible: Bool,
+        sourceVisible: Bool, previewVisible: Bool, accessibilityLabel: String?, htmlJavaScriptEnabled: Bool?,
+        htmlDataStorePersistent: Bool?, htmlContentSecurityPolicy: String?
     ) {
-        let previewTextView = (previewView as? NSScrollView)?.documentView as? NSTextView
+        let web = (preview.view as? WKWebView)?.configuration
         return (
-            previewKind,
-            previewRenderedText,
-            previewLinkCount,
+            preview.kind,
+            previewTextView?.string ?? (preview.view as? NSTextField)?.stringValue,
+            previewLinks.count,
             previewTextView?.isEditable ?? false,
             previewTextView?.isSelectable ?? false,
-            previewView != nil && !previewArea.isHidden,
+            preview.view != nil && !previewArea.isHidden,
             scrollView?.isHidden == false,
             !previewArea.isHidden,
-            previewAccessibilityLabel,
-            previewHTMLJavaScriptEnabled,
-            previewHTMLDataStorePersistent,
-            previewHTMLContentSecurityPolicy,
-            previewPDFPageCount,
-            previewImageSize
+            (previewTextView ?? preview.view)?.accessibilityLabel(),
+            web?.defaultWebpagePreferences.allowsContentJavaScript,
+            web?.websiteDataStore.isPersistent,
+            web.map { _ in Self.previewContentSecurityPolicy }
         )
     }
     /// The preview paragraph at the top of the visible area.
     var selfTestPreviewTopParagraph: String? {
-        guard let scrollView = previewView as? NSScrollView,
-              let textView = scrollView.documentView as? NSTextView,
+        guard let textView = previewTextView,
               let layout = textView.layoutManager,
               let container = textView.textContainer
         else { return nil }
@@ -2028,54 +1393,30 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
     func selfTestPreviewFont(at substring: String) -> NSFont? {
-        selfTestPreviewAttribute(.font, at: substring) as? NSFont
-    }
-
-    func selfTestPreviewAttribute(_ key: NSAttributedString.Key, at substring: String) -> Any? {
-        guard !substring.isEmpty,
-              let previewTextView = (previewView as? NSScrollView)?
-                  .documentView as? NSTextView,
-              let storage = previewTextView.textStorage
-        else { return nil }
+        guard let storage = previewTextView?.textStorage else { return nil }
         let range = (storage.string as NSString).range(of: substring)
         guard range.location != NSNotFound else { return nil }
-        return storage.attribute(key, at: range.location, effectiveRange: nil)
+        return storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
     }
     var selfTestPlaceholderText: String? {
         label.isHidden ? nil : label.stringValue
     }
     var selfTestPlaceholderVisible: Bool {
-        !label.isHiddenOrHasHiddenAncestor
-            && label.window != nil
-            && label.frame.width > 0
-            && label.frame.height > 0
+        !label.isHiddenOrHasHiddenAncestor && label.window != nil && !label.frame.isEmpty
+    }
+    private var readingHeightControlFrame: NSRect {
+        readingHeightControl.superview?.convert(
+            readingHeightControl.alignmentRect(forFrame: readingHeightControl.frame), to: nil
+        ) ?? .zero
     }
     var selfTestTabGeometry: (
-        stripFrame: NSRect,
-        headerFrame: NSRect,
-        controlFrame: NSRect,
-        scopeFrame: NSRect,
-        readerFrame: NSRect,
-        containerFrame: NSRect,
-        stripHidden: Bool,
-        scopeHidden: Bool,
-        stripHiddenOrHasHiddenAncestor: Bool
+        stripFrame: NSRect, headerFrame: NSRect, controlFrame: NSRect, scopeFrame: NSRect, readerFrame: NSRect,
+        stripHidden: Bool, scopeHidden: Bool, stripHiddenOrHasHiddenAncestor: Bool
     ) {
         (
-            tabStripView.convert(tabStripView.bounds, to: nil),
-            readerHeader.convert(readerHeader.bounds, to: nil),
-            readingHeightControl.superview?.convert(
-                readingHeightControl.alignmentRect(
-                    forFrame: readingHeightControl.frame
-                ),
-                to: nil
-            ) ?? .zero,
-            scopeHeader.convert(scopeHeader.bounds, to: nil),
-            readerArea.convert(readerArea.bounds, to: nil),
-            readerArea.convert(readerArea.bounds, to: nil),
-            tabStripView.isHidden,
-            scopeHeader.isHidden,
-            tabStripView.isHiddenOrHasHiddenAncestor
+            tabStripView.frameInWindow, readerHeader.frameInWindow, readingHeightControlFrame,
+            scopeHeader.frameInWindow, readerArea.frameInWindow,
+            tabStripView.isHidden, scopeHeader.isHidden, tabStripView.isHiddenOrHasHiddenAncestor
         )
     }
 
@@ -2104,9 +1445,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         guard !findBar.isHidden else { return false }
         invalidateFind()
         findBar.isHidden = true
-        textView.clearFindMatches(
-            restoringSymbolAt: savedSymbolOccurrenceByteOffset
-        )
+        textView.clearFindMatches(restoringSymbolAt: savedSymbolOccurrenceByteOffset)
         savedSymbolOccurrenceByteOffset = nil
         findWrapped = false
         findStatusLabel.stringValue = ""
@@ -2114,14 +1453,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         return true
     }
 
-    func findNextMatch() {
-        if findBar.isHidden { _ = showFindBar() }
-        navigateFind(by: 1)
-    }
-
-    func findPreviousMatch() {
-        if findBar.isHidden { _ = showFindBar() }
-        navigateFind(by: -1)
+    func findMatch(by delta: Int) {
+        if findBar.isHidden { showFindBar() }
+        navigateFind(by: delta)
     }
 
     private func scheduleFind(immediate: Bool = false) {
@@ -2139,9 +1473,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
         guard !query.contains("\n"), !query.contains("\r") else {
             textView.setFindMatches([], selectedIndex: nil)
-            findStatusLabel.stringValue = localized("main.line.breaks.are.not.supported")
-            findPreviousButton.isEnabled = false
-            findNextButton.isEnabled = false
+            renderFindStatus(localized("main.line.breaks.are.not.supported"))
             return
         }
 
@@ -2155,9 +1487,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             ? WordBoundary(allowsDollar: [.typescript, .javascript].contains(document.languageMode.language)) : nil
         let selectedRange = textView.selectedFindMatchRange
         let scanDelay = findScanDelayForTesting
-        findStatusLabel.stringValue = localized("main.searching")
-        findPreviousButton.isEnabled = false
-        findNextButton.isEnabled = false
+        renderFindStatus(localized("main.searching"))
         findTask = Task { [weak self] in
             if !immediate {
                 do {
@@ -2166,46 +1496,34 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                     return
                 }
             }
-            guard let self, requestID == self.findRequestID else { return }
+            guard let self, requestID == findRequestID else { return }
             let worker = Task.detached(priority: .userInitiated) {
                 if scanDelay != .zero {
                     try await Task.sleep(for: scanDelay)
                 }
-                return try literalRanges(
-                    pattern,
-                    in: bytes,
-                    caseSensitive: caseSensitive,
-                    wordBoundary: wordBoundary
-                )
+                return try literalRanges(pattern, in: bytes, caseSensitive: caseSensitive, wordBoundary: wordBoundary)
             }
-            self.findWorker = worker
+            findWorker = worker
             do {
                 let ranges = try await worker.value
-                guard requestID == self.findRequestID,
-                      !self.findBar.isHidden,
-                      self.displayedFile?.standardizedFileURL == file,
-                      self.displayedDocument?.contentID == contentID,
-                      self.findField.stringValue == query,
-                      (self.findCaseButton.state == .on) == caseSensitive,
-                      (self.findWordButton.state == .on) == wholeWord
+                guard requestID == findRequestID,
+                      !findBar.isHidden,
+                      displayedFile?.standardizedFileURL == file,
+                      displayedDocument?.contentID == contentID,
+                      findField.stringValue == query,
+                      (findCaseButton.state == .on) == caseSensitive,
+                      (findWordButton.state == .on) == wholeWord
                 else { return }
-                self.findWorker = nil
-                let selectedIndex = selectedRange.flatMap { ranges.firstIndex(of: $0) }
-                    ?? (ranges.isEmpty ? nil : 0)
-                self.textView.setFindMatches(
-                    ranges,
-                    selectedIndex: selectedIndex
-                )
-                if let selectedIndex {
-                    _ = self.textView.revealFindMatch(at: selectedIndex)
-                }
-                self.renderFindStatus()
+                findWorker = nil
+                let selected = selectedRange.flatMap { ranges.firstIndex(of: $0) } ?? (ranges.isEmpty ? nil : 0)
+                textView.setFindMatches(ranges, selectedIndex: selected)
+                if let selected { _ = textView.revealFindMatch(at: selected) }
+                renderFindStatus()
             } catch is CancellationError {
-                self.findCancelledWorkerCountForTesting += 1
-                return
+                findCancelledWorkerCountForTesting += 1
             } catch {
-                guard requestID == self.findRequestID else { return }
-                self.findStatusLabel.stringValue = localized("main.search.failed")
+                guard requestID == findRequestID else { return }
+                findStatusLabel.stringValue = localized("main.search.failed")
             }
         }
     }
@@ -2229,16 +1547,16 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         renderFindStatus()
     }
 
-    private func renderFindStatus() {
-        let count = textView.findMatchCount
+    /// Which match is selected; or, before there are any, why there are none.
+    private func renderFindStatus(_ notice: String? = nil) {
+        let count = notice == nil ? textView.findMatchCount : 0
         findPreviousButton.isEnabled = count > 0
         findNextButton.isEnabled = count > 0
-        guard count > 0, let selected = textView.selectedFindMatchIndex else {
-            findStatusLabel.stringValue = localized("main.0.matches")
-            return
+        findStatusLabel.stringValue = if count > 0, let selected = textView.selectedFindMatchIndex {
+            "\(selected + 1) / \(count)" + (findWrapped ? localized("main.wrapped") : "")
+        } else {
+            notice ?? localized("main.0.matches")
         }
-        findStatusLabel.stringValue = "\(selected + 1) / \(count)"
-            + (findWrapped ? localized("main.wrapped") : "")
     }
     var isFocusMode: Bool { textView.isFocusMode }
     var canFocusCurrentScope: Bool { displayedDocument != nil }
@@ -2248,13 +1566,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     var currentSelectionByteOffset: UInt32? {
         guard displayedDocument != nil, displayedFile != nil, !isShowingSkeleton else { return nil }
         let range = textView.view.selectedRange()
-        guard range.location != NSNotFound,
-              let byteOffset = textView.byteOffset(
-                  forCharacterIndex: range.location
-              ),
-              let offset = UInt32(exactly: byteOffset)
-        else { return nil }
-        return offset
+        return range.location == NSNotFound ? nil : textView.byteOffset(forCharacterIndex: range.location)
     }
     /// Entering or leaving the Overview skeleton keeps the source line on
     /// top, or lands on `sourceLine` when given. Leaving a skeleton that was
@@ -2266,7 +1578,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         let returning = sourceLine == nil ? untouchedSkeletonReturn() : nil
         let entering = isShowingSkeleton ? nil : textView.viewportAnchor()
         let changed = textView.setReadingHeightLevel(level)
-        readingHeightControl.set(level: textView.readingHeightLevel)
+        readingHeightControl.level = textView.readingHeightLevel
         refreshSkeleton(landingOn: line, returningTo: returning)
         if let entering { noteSkeletonEntry(from: entering) }
         return changed
@@ -2286,7 +1598,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
         let byteOffset = isShowingSkeleton
             ? skeletonCaretSourceLine().flatMap { sourceLineStart($0, skippingIndent: true) }
-            : textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)
+            : textView.selectedByteOffset
         guard let byteOffset, textView.focusCurrentScope(at: byteOffset) else {
             onNotice?(localized("main.no.enclosing.scope.to.focus"))
             return false
@@ -2306,50 +1618,30 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         return reader.canToggleFold(atLine: line)
     }
     private var markdownHeadingAtSelection: (MarkdownPreviewTextView, Int)? {
-        guard let markdown = (previewView as? NSScrollView)?.documentView as? MarkdownPreviewTextView,
+        guard let markdown = previewTextView as? MarkdownPreviewTextView,
               let heading = markdown.heading(containing: markdown.selectedRange().location)
         else { return nil }
         return (markdown, heading)
     }
     private var foldTargetAtSelection: (ReaderTextView, Int)? {
         guard !isShowingSkeleton else { return nil }
-        let reader = previewReader ?? textView
-        guard let byteOffset = reader.byteOffset(
-                forCharacterIndex: reader.view.selectedRange().location
-            ),
+        let reader = preview.reader ?? textView
+        guard let byteOffset = reader.selectedByteOffset,
             let line = reader.displayedLineTable?.lineColumn(at: byteOffset)?.line
         else { return nil }
         return (reader, Int(line))
     }
-    var selfTestReadingHeightHeader:
-        (
-            fileName: String,
-            level: ReadingHeightLevel,
-            labels: [String],
-            frame: NSRect,
-            controlFrame: NSRect,
-            accessibilityLabel: String,
-            hidden: Bool,
-            enabled: Bool
-        )
-    {
+    var selfTestReadingHeightHeader: (
+        level: ReadingHeightLevel, labels: [String], frame: NSRect, controlFrame: NSRect, accessibilityLabel: String,
+        hidden: Bool, enabled: Bool
+    ) {
         loadViewIfNeeded()
         view.layoutSubtreeIfNeeded()
         return (
-            fileNameLabel.stringValue,
             readingHeightControl.level,
-            (0..<readingHeightControl.segmentCount).compactMap {
-                readingHeightControl.label(forSegment: $0)
-            },
-            readerHeader.convert(readerHeader.bounds, to: nil),
-            readingHeightControl.superview?.convert(
-                readingHeightControl.alignmentRect(
-                    forFrame: readingHeightControl.frame
-                ),
-                to: nil
-            ) ?? .zero,
-            readingHeightControl.accessibilityLabel() ?? "",
-            readingHeightControl.isHidden,
+            (0..<readingHeightControl.segmentCount).compactMap(readingHeightControl.label(forSegment:)),
+            readerHeader.frameInWindow, readingHeightControlFrame,
+            readingHeightControl.accessibilityLabel() ?? "", readingHeightControl.isHidden,
             readingHeightControl.isEnabled
         )
     }
@@ -2366,19 +1658,13 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         loadViewIfNeeded()
         compareVersionButton.title = versionTitle
         compareVersionButton.toolTip = versionTitle
-        previousHunkButton.isEnabled = hunkCount > 0
-        nextHunkButton.isEnabled = hunkCount > 0
-        previousHunkButton.toolTip = hunkCount == 0
-            ? localized("main.no.diff.hunks")
-            : localized("main.previous.hunk")
-        nextHunkButton.toolTip = hunkCount == 0
-            ? localized("main.no.diff.hunks")
-            : localized("main.next.hunk")
-        if let selectedHunkIndex {
-            nextHunkButton.title = "↓ \(selectedHunkIndex + 1)/\(hunkCount)"
-        } else {
-            nextHunkButton.title = "↓"
+        for (button, help) in [
+            (previousHunkButton, localized("main.previous.hunk")), (nextHunkButton, localized("main.next.hunk")),
+        ] {
+            button.isEnabled = hunkCount > 0
+            button.toolTip = hunkCount == 0 ? localized("main.no.diff.hunks") : help
         }
+        nextHunkButton.title = "↓" + (selectedHunkIndex.map { " \($0 + 1)/\(hunkCount)" } ?? "")
         displayedFunctionChanges = functionChanges
         functionSummaryStatus = errorMessage
             ?? (truncated ? localized("main.large.diff.side.by.side.only") : nil)
@@ -2387,35 +1673,24 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     /// Changed functions as theme chips: the kind in its diff color, then the name.
     private func renderFunctionSummary() {
-        functionSummaryStack.arrangedSubviews.forEach {
-            functionSummaryStack.removeArrangedSubview($0)
-            $0.removeFromSuperview()
-        }
+        functionSummaryStack.removeAll()
         let message = functionSummaryStatus
             ?? (displayedFunctionChanges.isEmpty ? localized("main.no.function.changes") : nil)
         if let message {
-            let label = NSTextField(labelWithString: message)
-            label.textColor = readerTheme.chromeSecondaryColor
-            functionSummaryStack.addArrangedSubview(label)
+            functionSummaryStack.addArrangedSubview(NSTextField.label(message, color: readerTheme.chromeSecondaryColor))
             return
         }
         for (index, change) in displayedFunctionChanges.enumerated() {
             let button = NSButton(title: "", target: self, action: #selector(openFunctionChange(_:)))
-            button.isBordered = false
+            button.configure(label: "\(Self.title(change.kind)) · \(change.displayName)", bordered: false)
             button.attributedTitle = functionChangeTitle(change)
-            button.setAccessibilityLabel("\(Self.title(change.kind)) · \(change.displayName)")
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 5
-            button.layer?.backgroundColor = readerTheme.chipBackgroundColor.cgColor
+            button.paint(readerTheme.chromeHeaderColor, cornerRadius: 5)
             button.tag = index
             functionSummaryStack.addArrangedSubview(button)
             if change.kind == .removed {
                 let find = NSButton(title: localized("compare.findMove"), target: self, action: #selector(findMove(_:)))
-                find.controlSize = .small
+                find.configure(help: localizedFormat("compare.findMove.help", change.displayName), small: true)
                 find.tag = index
-                let help = localizedFormat("compare.findMove.help", change.displayName)
-                find.toolTip = help
-                find.setAccessibilityLabel(help)
                 functionSummaryStack.addArrangedSubview(find)
             }
         }
@@ -2474,14 +1749,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         case .removed: .removed
         case .signatureChanged, .bodyChanged: .changed
         }
-        let title = NSMutableAttributedString(string: "  \(Self.title(change.kind))", attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: readerTheme.color(for: marker),
-        ])
-        title.append(NSAttributedString(string: "  \(change.displayName)  ", attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: readerTheme.foregroundColor,
-        ]))
+        let title = NSMutableAttributedString()
+        title.append("  \(Self.title(change.kind))", .systemFont(ofSize: 11, weight: .semibold), readerTheme.color(for: marker))
+        title.append("  \(change.displayName)  ", .monospacedSystemFont(ofSize: 11, weight: .medium), readerTheme.foregroundColor)
         return title
     }
 
@@ -2492,10 +1762,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
     func setDiffMarkers(_ markers: [Int: DiffCore.MarkerKind]) {
         loadViewIfNeeded()
-        if !markers.isEmpty,
-           scrollView?.verticalRulerView == nil,
-           let scrollView
-        {
+        if !markers.isEmpty, let scrollView, scrollView.verticalRulerView == nil {
             textView.installDiffGutter(in: scrollView)
         }
         textView.setDiffMarkers(markers)
@@ -2527,13 +1794,13 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             if isShowingSkeleton { setReadingHeightLevel(.full) }
             return textView.revealSearchMatch(range: range, revealEntireRange: true)
         }
-        guard previewContentID == expected else { return false }
-        if previewReader == nil {
+        guard preview.contentID == expected else { return false }
+        if preview.reader == nil {
             clearPreview()
             displayCodePreview(file, bytes: bytes, format: nil)
-            previewContentID = expected
+            preview.contentID = expected
         }
-        return previewReader?.revealSearchMatch(range: range, revealEntireRange: true) == true
+        return preview.reader?.revealSearchMatch(range: range, revealEntireRange: true) == true
     }
 
     func revealProjectSearchMatch(_ range: ByteRange, expectedContentID: ContentID?) {
@@ -2559,7 +1826,6 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.gutterShowsLineNumbersAndDiff
     }
     var selectedDiffLine: Int? { textView.selectedLineNumber }
-    var selfTestOccurrenceCount: Int { textView.occurrenceCount }
     var selfTestFindState: (
         visible: Bool,
         query: String,
@@ -2589,40 +1855,14 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             findCloseButton.frame
         )
     }
-    func selfTestSetFind(
-        _ query: String,
-        caseSensitive: Bool = false,
-        delay: Duration = .zero
-    ) {
+    func selfTestSetFind(_ query: String, caseSensitive: Bool = false, delay: Duration = .zero) {
         findScanDelayForTesting = delay
         findCaseButton.state = caseSensitive ? .on : .off
         findField.stringValue = query
         scheduleFind(immediate: true)
         findScanDelayForTesting = .zero
     }
-    func selfTestNavigateFind(by delta: Int) {
-        navigateFind(by: delta)
-    }
     var selfTestFindWorkerActive: Bool { findWorker != nil }
-    var selfTestCurrentLineNumber: Int? { textView.currentLineNumber }
-    var selfTestStyledFragmentCount: Int {
-        textView.renderingCoordinator.styledFragmentCount
-    }
-    var selfTestReferenceStyledFragmentCount: Int {
-        textView.renderingCoordinator.referenceStyledFragmentCount
-    }
-    var selfTestReferenceAttributeRunCount: Int {
-        textView.renderingCoordinator.referenceAttributeRunCount
-    }
-    var selfTestReferenceScannedCount: Int {
-        textView.renderingCoordinator.referenceScannedCount
-    }
-    func selfTestFontName(at byteOffset: UInt32) -> String? {
-        textView.font(atByteOffset: byteOffset)?.fontName
-    }
-    func selfTestFontSize(at byteOffset: UInt32) -> CGFloat? {
-        textView.font(atByteOffset: byteOffset)?.pointSize
-    }
     var selfTestVisibleLineNumbers: [Int] {
         textView.captureVisibleDecorationState()
         return textView.visibleLineNumbers
@@ -2631,34 +1871,13 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.captureVisibleDecorationState()
         return textView.visibleCurrentLineNumbers
     }
-    var selfTestReaderDrawCount: Int { textView.backgroundDrawCount }
     var selfTestPlainTextDrawCount: Int {
-        ((previewView as? NSScrollView)?.documentView as? PlainTextPreviewView)?.backgroundDrawCount ?? 0
+        (previewTextView as? PlainTextPreviewView)?.backgroundDrawCount ?? 0
     }
-    var selfTestReadingSetDrawCount: Int { readingSetView.selfTestDrawCount }
-    var selfTestReadingSetSurface: NSView { readingSetView }
-    var selfTestReadingSetTextViews: [NSTextView] { readingSetView.selfTestTextViews }
+    var emptyStateReplacesReader: Bool { emptyStateView?.superview === readerArea && scrollView?.isHidden == true }
     var selfTestSyntaxLoadPending: Bool { syntaxLoadPending }
-    func selfTestWaitForIdentifierPreparation() async {
-        await textView.waitForIdentifierPreparation()
-    }
-    var selfTestIdentifierPreparationState: ReaderIdentifierState {
-        textView.identifierPreparationState
-    }
-    func selfTestActivate(at byteOffset: UInt32) -> Int {
-        textView.activate(atByteOffset: byteOffset)
-    }
-    var selfTestJourneySelection: String? { (previewReader ?? textView).selectedSourceText }
+    var selfTestJourneySelection: String? { (preview.reader ?? textView).selectedSourceText }
 
-    var selfTestPrimarySelectionRange: NSRange? {
-        textView.primarySelectionRange
-    }
-    var selfTestReaderCaretByteOffset: UInt32? {
-        textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location)
-    }
-    func selfTestEmitOutlineFollow(at byteOffset: UInt32) {
-        onOutlineFollowPositionChange?(byteOffset)
-    }
     func selfTestPostLiveScroll() {
         guard let scrollView else { return }
         NotificationCenter.default.post(
@@ -2680,8 +1899,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             return (.zero, .zero, .zero, .zero, false, 0, nil)
         }
         let ruler = scrollView.verticalRulerView
-        let rulerFrame = ruler?.convert(ruler?.bounds ?? .zero, to: nil) ?? .zero
-        let clipFrame = scrollView.contentView.convert(scrollView.contentView.bounds, to: nil)
+        let rulerFrame = ruler?.frameInWindow ?? .zero
+        let clipFrame = scrollView.contentView.frameInWindow
         let visible = textView.view.convert(textView.view.visibleRect, to: nil)
             .intersection(clipFrame)
         let textMinX = rulerFrame.intersects(visible)
@@ -2700,7 +1919,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             firstGlyphGap = nil
         }
         return (
-            scrollView.convert(scrollView.bounds, to: nil),
+            scrollView.frameInWindow,
             clipFrame,
             contentFrame,
             rulerFrame,
@@ -2730,12 +1949,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     ) {
         switch content {
         case .file(let file):
-            display(
-                file,
-                snapshotID: snapshotID,
-                source: source,
-                languageMode: languageMode
-            )
+            display(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
         case .readingSet(let title, let excerpts):
             cancelRemoteRead()
             displayReadingSet(
@@ -2745,12 +1959,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 skippedReasons: readingSetSkippedReasons
             )
         case nil:
-            display(
-                URL?.none,
-                snapshotID: snapshotID,
-                source: source,
-                languageMode: languageMode
-            )
+            display(URL?.none, snapshotID: snapshotID, source: source, languageMode: languageMode)
         }
     }
 
@@ -2808,46 +2017,21 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             + "media-src 'none'; base-uri 'none'; form-action 'none'"
 
     private func clearPreview() {
-        if let webView = previewView as? WKWebView {
+        if let webView = preview.view as? WKWebView {
             webView.stopLoading()
             webView.navigationDelegate = nil
         }
-        previewView?.removeFromSuperview()
-        previewView = nil
-        previewReader?.clear()
-        previewReader = nil
-        previewKind = nil
-        textPreviewKind = nil
-        previewRestyle = nil
-        previewUnwrappedX = 0
-        previewRenderedText = nil
-        previewLinkCount = 0
-        previewAccessibilityLabel = nil
-        previewHTMLJavaScriptEnabled = nil
-        previewHTMLDataStorePersistent = nil
-        previewHTMLContentSecurityPolicy = nil
-        previewPDFPageCount = nil
-        previewImageSize = nil
-        previewHTMLSource = nil
-        previewHTMLBaseURL = nil
-        previewContentID = nil
-        previewHTMLFinished = false
-        previewHTMLLoadError = nil
-        htmlInitialNavigationAllowed = false
+        preview.view?.removeFromSuperview()
+        preview.reader?.clear()
+        preview = Preview()
         previewArea.isHidden = true
     }
 
-    private func installPreview(_ view: NSView) {
-        view.translatesAutoresizingMaskIntoConstraints = false
-        previewArea.addSubview(view)
-        NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: previewArea.leadingAnchor),
-            view.trailingAnchor.constraint(equalTo: previewArea.trailingAnchor),
-            view.topAnchor.constraint(equalTo: previewArea.topAnchor),
-            view.bottomAnchor.constraint(equalTo: previewArea.bottomAnchor),
-        ])
-        previewView = view
-        previewArea.layer?.backgroundColor = readerTheme.backgroundColor.cgColor
+    private func installPreview(_ view: NSView, kind: String) {
+        previewArea.fill(with: view)
+        preview.view = view
+        preview.kind = kind
+        previewArea.paint(readerTheme.backgroundColor)
         previewArea.isHidden = false
         setCodeViewHidden(true)
         label.isHidden = true
@@ -2877,16 +2061,12 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
 
         let bytes: [UInt8]
         do {
-            if let source {
-                bytes = try source(file)
-            } else {
-                bytes = Array(try Data(contentsOf: file, options: .mappedIfSafe))
-            }
+            bytes = try Self.bytes(of: file, from: source)
         } catch {
             displayPreviewError(openFailureText(file, error))
             return
         }
-        defer { previewContentID = ContentID.sha256(of: bytes) }
+        defer { preview.contentID = ContentID.sha256(of: bytes) }
 
         let extensionName = file.pathExtension.lowercased()
         if extensionName == "pdf" {
@@ -2901,10 +2081,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             pdfView.displaysPageBreaks = true
             pdfView.backgroundColor = readerTheme.backgroundColor
             pdfView.setAccessibilityLabel(localized("main.pdf.preview"))
-            previewKind = "PDF"
-            previewAccessibilityLabel = localized("main.pdf.preview")
-            previewPDFPageCount = document.pageCount
-            installPreview(pdfView)
+            installPreview(pdfView, kind: "PDF")
             return
         }
 
@@ -2913,21 +2090,12 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             imageView.image = image
             imageView.imageScaling = .scaleProportionallyUpOrDown
             imageView.imageAlignment = .alignCenter
-            imageView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            imageView.setContentHuggingPriority(.defaultLow, for: .vertical)
-            imageView.setContentCompressionResistancePriority(
-                .defaultLow,
-                for: .horizontal
-            )
-            imageView.setContentCompressionResistancePriority(
-                .defaultLow,
-                for: .vertical
-            )
+            for axis in [NSLayoutConstraint.Orientation.horizontal, .vertical] {
+                imageView.setContentHuggingPriority(.defaultLow, for: axis)
+                imageView.setContentCompressionResistancePriority(.defaultLow, for: axis)
+            }
             imageView.setAccessibilityLabel(localized("main.image.preview"))
-            previewKind = "Image"
-            previewAccessibilityLabel = localized("main.image.preview")
-            previewImageSize = image.size
-            installPreview(imageView)
+            installPreview(imageView, kind: "Image")
             return
         }
 
@@ -2935,38 +2103,21 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             displayPreviewError(localized("main.unsupported.binary"))
             return
         }
-        if extensionName == "md" || extensionName == "markdown" || extensionName == "mdx" {
+        let notebook = extensionName == "ipynb" ? NotebookMarkdown.markdown(fromNotebook: Data(bytes)) : nil
+        if let markdown = ["md", "markdown", "mdx"].contains(extensionName) ? string : notebook {
             let render = { (theme: ReaderTheme) in
-                MarkdownPreviewRenderer(theme: theme, baseURL: file).render(string)
-            }
-            guard let attributed = render(readerTheme) else {
-                displayPreviewError(localized("main.unsupported.binary"))
-                return
-            }
-            displayPreviewText(
-                attributed,
-                kind: .markdown,
-                accessibilityLabel: localized("main.markdown.preview")
-            )
-            previewRestyle = render
-            if let anchor { scrollPreview(toAnchor: anchor) }
-            return
-        }
-        if extensionName == "ipynb", let notebook = NotebookMarkdown.markdown(fromNotebook: Data(bytes)) {
-            let render = { (theme: ReaderTheme) in
-                MarkdownPreviewRenderer(theme: theme, baseURL: file).render(notebook)
+                MarkdownPreviewRenderer(theme: theme, baseURL: file).render(markdown)
             }
             if let attributed = render(readerTheme) {
                 displayPreviewText(
-                    attributed,
-                    kind: .markdown,
-                    kindName: "Notebook",
-                    accessibilityLabel: localized("main.notebook.preview")
+                    attributed, in: MarkdownPreviewTextView(), kind: notebook == nil ? "Markdown" : "Notebook",
+                    accessibilityLabel: localized(notebook == nil ? "main.markdown.preview" : "main.notebook.preview")
                 )
-                previewRestyle = render
+                preview.restyle = render
                 if let anchor { scrollPreview(toAnchor: anchor) }
                 return
             }
+            if notebook == nil { return displayPreviewError(localized("main.unsupported.binary")) }
         }
         if extensionName == "html" || extensionName == "htm" {
             displayPreviewHTML(string, file: file)
@@ -2976,8 +2127,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         let format = TextFormat.detect(fileName: file.lastPathComponent, firstLine: firstLine)
         if format == nil, Self.isProsePreview(file) {
             displayPreviewText(
-                NSAttributedString(string: string),
-                kind: .plainText,
+                NSAttributedString(string: string), in: PlainTextPreviewView(), kind: "Plain text",
                 accessibilityLabel: localized("main.plain.text.preview")
             )
             return
@@ -2999,13 +2149,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         reader.view.setAccessibilityLabel(format.map {
             localizedFormat("main.code.text.preview", $0.displayName)
         } ?? localized("main.plain.text.preview"))
-        previewReader = reader
-        previewKind = format?.displayName ?? "Plain text"
-        previewAccessibilityLabel = reader.view.accessibilityLabel()
-        installPreview(scrollView)
+        preview.reader = reader
+        installPreview(scrollView, kind: format?.displayName ?? "Plain text")
         view.layoutSubtreeIfNeeded()
         reader.display(document: TextFormat.previewDocument(bytes: bytes, format: format), fileURL: file)
-        previewRenderedText = reader.view.string
     }
 
     /// Prose documents keep the proportional reading font.
@@ -3019,33 +2166,17 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     private func displayPreviewText(
-        _ attributed: NSAttributedString,
-        kind: TextPreviewKind,
-        kindName: String? = nil,
-        accessibilityLabel: String
+        _ attributed: NSAttributedString, in textView: NSTextView, kind: String, accessibilityLabel: String
     ) {
         let styled = NSMutableAttributedString(attributedString: attributed)
-        if styled.length > 0 {
-            let fullRange = NSRange(location: 0, length: styled.length)
-            styled.enumerateAttribute(.font, in: fullRange) { value, range, _ in
-                guard value == nil else { return }
-                styled.addAttribute(
-                    .font,
-                    value: NSFont.systemFont(ofSize: 14),
-                    range: range
-                )
-            }
-            styled.enumerateAttribute(.foregroundColor, in: fullRange) {
-                value, range, _ in
-                guard value == nil else { return }
-                styled.addAttribute(
-                    .foregroundColor,
-                    value: readerTheme.foregroundColor,
-                    range: range
-                )
+        let defaults: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 14), .foregroundColor: readerTheme.foregroundColor,
+        ]
+        for (key, value) in defaults {
+            styled.enumerateAttribute(key, in: NSRange(location: 0, length: styled.length)) { existing, range, _ in
+                if existing == nil { styled.addAttribute(key, value: value, range: range) }
             }
         }
-        let textView = kind == .plainText ? PlainTextPreviewView() : MarkdownPreviewTextView()
         textView.linkTextAttributes = [
             .foregroundColor: readerTheme.accentColor,
             .cursor: NSCursor.pointingHand,
@@ -3055,12 +2186,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         textView.isRichText = true
         textView.drawsBackground = true
         textView.backgroundColor = readerTheme.backgroundColor
-        if kind == .plainText {
-            textView.textContainerInset = NSSize(width: 24, height: 24)
-        }
         if let markdown = textView as? MarkdownPreviewTextView {
             markdown.show(styled)
         } else {
+            textView.textContainerInset = NSSize(width: 24, height: 24)
             textView.textStorage?.setAttributedString(styled)
         }
         textView.isVerticallyResizable = true
@@ -3072,36 +2201,19 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         let scrollView = NSScrollView()
         scrollView.documentView = textView
         scrollView.hasVerticalScroller = true
-        scrollView.hasHorizontalScroller = false
         scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        var linkCount = 0
-        if styled.length > 0 {
-            styled.enumerateAttribute(
-                .link,
-                in: NSRange(location: 0, length: styled.length)
-            ) { value, _, _ in
-                if value != nil { linkCount += 1 }
-            }
-        }
-        textPreviewKind = kind
-        previewKind = kindName ?? (kind == .plainText ? "Plain text" : "Markdown")
-        previewRenderedText = textView.string
-        previewLinkCount = linkCount
-        previewAccessibilityLabel = accessibilityLabel
-        installPreview(scrollView)
+        installPreview(scrollView, kind: kind)
         view.layoutSubtreeIfNeeded()
-        if kind == .plainText {
-            configurePlainTextPreview(textView, in: scrollView)
-            (textView as? PlainTextPreviewView)?.onWidthChange = { [weak self, weak textView, weak scrollView] width in
-                guard let self, let textView, let scrollView else { return }
-                self.configurePlainTextPreview(textView, in: scrollView, width: width)
+        if let plain = textView as? PlainTextPreviewView {
+            reflow(plain)
+            plain.onWidthChange = { [weak self, weak plain] width in
+                if let self, let plain { reflow(plain, width: width) }
             }
         }
     }
 
     private func restylePreviewText(_ textView: NSTextView) -> Bool {
-        guard let restyle = previewRestyle,
+        guard let restyle = preview.restyle,
               let storage = textView.textStorage,
               let styled = restyle(readerTheme),
               styled.string == ((textView as? MarkdownPreviewTextView)?.document.string ?? storage.string)
@@ -3121,19 +2233,18 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         return true
     }
 
-    private func configurePlainTextPreview(
-        _ textView: NSTextView, in scrollView: NSScrollView, width: CGFloat? = nil
-    ) {
-        guard let container = textView.textContainer,
+    /// Lays plain text out to the window or unwrapped, keeping the text at
+    /// the top where it is.
+    private func reflow(_ textView: PlainTextPreviewView, width: CGFloat? = nil) {
+        guard let scrollView = textView.enclosingScrollView, let container = textView.textContainer,
               let layout = textView.layoutManager else { return }
-        let plainTextView = textView as? PlainTextPreviewView
-        plainTextView?.isReflowing = true
-        defer { plainTextView?.isReflowing = false }
+        textView.isReflowing = true
+        defer { textView.isReflowing = false }
+        let wraps = previewSettings.wrapLines
         let selection = textView.selectedRanges
         let affinity = textView.selectionAffinity
         let oldOrigin = scrollView.contentView.bounds.origin
-        let wasUnwrapped = textView.isHorizontallyResizable
-        if wasUnwrapped { previewUnwrappedX = oldOrigin.x }
+        if textView.isHorizontallyResizable { preview.unwrappedX = oldOrigin.x }
 
         // Keep a local UTF-16 character at the same vertical viewport offset.
         // This preview uses TextKit 1; source/fold projection state does not apply.
@@ -3150,25 +2261,23 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 + textView.textContainerOrigin.y
         }
 
-        scrollView.hasHorizontalScroller = !previewWrapLines
+        scrollView.hasHorizontalScroller = !wraps
         scrollView.tile()
         var viewport = scrollView.contentSize
         if let width { viewport.width = width }
-        textView.isHorizontallyResizable = !previewWrapLines
-        textView.autoresizingMask = previewWrapLines ? [.width] : []
+        textView.isHorizontallyResizable = !wraps
+        textView.autoresizingMask = wraps ? [.width] : []
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        container.widthTracksTextView = previewWrapLines
+        container.widthTracksTextView = wraps
         textView.setFrameSize(NSSize(width: viewport.width, height: textView.frame.height))
         container.containerSize = NSSize(
-            width: previewWrapLines
-                ? max(1, viewport.width - 2 * textView.textContainerInset.width)
-                : .greatestFiniteMagnitude,
+            width: wraps ? max(1, viewport.width - 2 * textView.textContainerInset.width) : .greatestFiniteMagnitude,
             height: .greatestFiniteMagnitude
         )
         layout.ensureLayout(for: container)
         let used = layout.usedRect(for: container)
         textView.setFrameSize(NSSize(
-            width: previewWrapLines ? viewport.width
+            width: wraps ? viewport.width
                 : max(viewport.width, ceil(used.maxX) + 2 * textView.textContainerInset.width),
             height: max(viewport.height, ceil(used.maxY) + 2 * textView.textContainerInset.height)
         ))
@@ -3180,7 +2289,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 + textView.textContainerOrigin.y - anchorY
         }
         let restored = NSPoint(
-            x: previewWrapLines ? 0 : min(previewUnwrappedX, max(0, textView.frame.width - viewport.width)),
+            x: wraps ? 0 : min(preview.unwrappedX, max(0, textView.frame.width - viewport.width)),
             y: min(max(0, y), max(0, textView.frame.height - viewport.height))
         )
         scrollView.contentView.scroll(to: restored)
@@ -3196,22 +2305,17 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         webView.navigationDelegate = self
         webView.underPageBackgroundColor = readerTheme.backgroundColor
         webView.setAccessibilityLabel(localized("main.html.preview"))
-        previewKind = "HTML"
-        previewAccessibilityLabel = localized("main.html.preview")
-        previewHTMLJavaScriptEnabled = configuration
-            .defaultWebpagePreferences.allowsContentJavaScript
-        previewHTMLDataStorePersistent = false
-        previewHTMLContentSecurityPolicy = Self.previewContentSecurityPolicy
-        previewHTMLSource = html
-        previewHTMLBaseURL = file
-        previewHTMLFinished = false
-        previewHTMLLoadError = nil
-        installPreview(webView)
-        htmlInitialNavigationAllowed = true
-        webView.loadHTMLString(
-            htmlPreviewMarkup(html),
-            baseURL: file
-        )
+        installPreview(webView, kind: "HTML")
+        preview.html = (html, file)
+        loadPreviewHTML(in: webView)
+    }
+
+    private func loadPreviewHTML(in webView: WKWebView) {
+        guard let html = preview.html else { return }
+        preview.htmlFinished = false
+        preview.htmlLoadError = nil
+        preview.allowsInitialNavigation = true
+        webView.loadHTMLString(htmlPreviewMarkup(html.source), baseURL: html.base)
     }
 
     private func htmlPreviewMarkup(_ html: String) -> String {
@@ -3220,12 +2324,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             + "font-family: -apple-system, BlinkMacSystemFont, sans-serif; }</style>"
         let meta = "<meta http-equiv=\"Content-Security-Policy\" content=\""
             + Self.previewContentSecurityPolicy + "\">"
-        guard let headStart = html.range(
-            of: "<head",
-            options: [.caseInsensitive]
-        ), let headEnd = html[headStart.upperBound...].firstIndex(of: ">") else {
-            return "<head>\(meta)\(style)</head>\(html)"
-        }
+        guard let headStart = html.range(of: "<head", options: [.caseInsensitive]),
+              let headEnd = html[headStart.upperBound...].firstIndex(of: ">")
+        else { return "<head>\(meta)\(style)</head>\(html)" }
         let insertion = html.index(after: headEnd)
         return String(html[..<insertion]) + meta + style + String(html[insertion...])
     }
@@ -3241,52 +2342,18 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     private func displayPreviewError(_ message: String) {
-        let errorLabel = NSTextField(labelWithString: message)
+        let errorLabel = NSTextField.label(message, color: readerTheme.chromeSecondaryColor)
         errorLabel.alignment = .center
         // Pinned to the preview area on all sides: a label's default
         // hugging outranks the window's size and would shrink the window
         // to one line.
         errorLabel.setContentHuggingPriority(.defaultLow, for: .vertical)
-        errorLabel.textColor = readerTheme.chromeSecondaryColor
         errorLabel.setAccessibilityLabel(localizedFormat("main.preview.failure", message))
-        previewKind = "Error"
-        previewRenderedText = message
-        previewAccessibilityLabel = localizedFormat("main.preview.failure", message)
-        installPreview(errorLabel)
+        installPreview(errorLabel, kind: "Error")
     }
 
     var currentReadingSetScrollOffset: Double? {
         displayedReadingSetKey == nil ? nil : readingSetView.scrollOffset
-    }
-
-    func setReadingSetScrollOffsetForSelfTest(_ offset: Double) {
-        readingSetView.restoreScrollOffset(offset)
-    }
-
-    var selfTestReadingSetState: (
-        visible: Bool,
-        title: String,
-        subtitle: String,
-        emptyVisible: Bool,
-        cardCount: Int,
-        cardFrames: [NSRect],
-        cardAccessibility: [(String, String)],
-        code: [(String, Bool, Bool)],
-        codeGeometry: [(String, Bool, Bool)],
-        actions: [[(String, Bool, Bool)]]
-    ) {
-        (
-            !readingSetView.isHidden,
-            readingSetView.selfTestTitle,
-            readingSetView.selfTestSubtitle,
-            readingSetView.selfTestEmptyVisible,
-            readingSetView.selfTestCardCount,
-            readingSetView.selfTestCardFrames,
-            readingSetView.selfTestCardAccessibility,
-            readingSetView.selfTestCodeState,
-            readingSetView.selfTestCodeGeometry,
-            readingSetView.selfTestActionState
-        )
     }
 
     func restoreReadingSetScrollOffset(_ offset: Double?) {
@@ -3355,11 +2422,11 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             guard let self, let document = displayedDocument, document.contentID != previous else { return }
             revealLoaded(landing(document))
         }
-        if remoteRead != nil {
-            afterRemoteRead = { success in if success { land() } }
-        } else {
-            land()
-        }
+        whenDisplayed { if $0 { land() } }
+    }
+
+    private static func bytes(of file: URL, from source: DocumentLoader.ContentSource?) throws -> [UInt8] {
+        try source?(file) ?? Array(Data(contentsOf: file, options: .mappedIfSafe))
     }
 
     @concurrent
@@ -3387,9 +2454,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         // only come back line-aligned over estimated positions. Previews keep
         // their scroll and Markdown folds the same way.
         if let file, file == displayedFile, languageMode == displayedLanguageMode,
-           let contentID = displayedDocument?.contentID ?? previewContentID,
-           let bytes = try? source.map({ try $0(file) })
-               ?? Array(Data(contentsOf: file, options: .mappedIfSafe)),
+           let contentID = displayedDocument?.contentID ?? preview.contentID,
+           let bytes = try? Self.bytes(of: file, from: source),
            ContentID.sha256(of: bytes) == contentID
         {
             displayedSnapshotID = snapshotID
@@ -3452,7 +2518,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         // preview. Bytes, not UTF-16 units: a few non-ASCII files fall back early.
         guard let languageMode,
               languageMode.language != .javascript
-                || (try? source.map { try $0(file) } ?? Array(Data(contentsOf: file, options: .mappedIfSafe)))
+                || (try? Self.bytes(of: file, from: source))
                     .map({ $0.count <= CodeSnippetHighlighter.snippetUTF16Limit }) == true
         else {
             displayPreview(file, source: source)
@@ -3462,10 +2528,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         clearPreview()
         do {
             let activeLoader = source.map { DocumentLoader(source: $0) } ?? loader
-            let loaded = try activeLoader.load(
-                file: file,
-                languageMode: languageMode
-            )
+            let loaded = try activeLoader.load(file: file, languageMode: languageMode)
             displayedDocument = loaded.document
             readingHeightControl.isEnabled = true
             onDocumentChange?(file, loaded.document)
@@ -3475,9 +2538,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             // no content-size change, so the next restore clamped to the top.
             view.layoutSubtreeIfNeeded()
             textView.display(document: loaded.document, fileURL: file)
-            renderScopeHeader(at: textView.byteOffset(
-                forCharacterIndex: textView.view.selectedRange().location
-            ))
+            renderScopeHeader(at: textView.selectedByteOffset)
             if rerunFind { scheduleFind(immediate: true) }
             onOutlineChange?(loaded.document.outlineFacets)
             textView.view.textLayoutManager?
@@ -3487,50 +2548,9 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
                 syntaxLoadPending = true
                 syntaxTask = activeLoader.loadSyntax(for: loaded.document) { [weak self] result in
                     Task { @MainActor [weak self] in
-                        guard let self,
-                              self.loadGeneration == generation,
-                              self.displayedLanguageMode == languageMode
+                        guard let self, loadGeneration == generation, displayedLanguageMode == languageMode
                         else { return }
-                        self.syntaxLoadPending = false
-                        switch result {
-                        case let .success(document):
-                            self.displayedDocument = document
-                            self.onDocumentChange?(file, document)
-                            let wasFocused = self.textView.isFocusMode
-                            let focusOffset = self.pendingFocusNavigationOffset
-                            self.pendingFocusNavigationOffset = nil
-                            self.textView.updateSyntax(
-                                document: document,
-                                focusByteOffset: focusOffset
-                            )
-                            self.renderScopeHeader(at: self.textView.byteOffset(
-                                forCharacterIndex:
-                                    self.textView.view.selectedRange().location
-                            ))
-                            if wasFocused,
-                               let focusOffset,
-                               self.textView.isFocusMode
-                            {
-                                _ = self.textView.followFocusForExplicitNavigation(
-                                    to: focusOffset
-                                )
-                            }
-                            if wasFocused && !self.textView.isFocusMode {
-                                self.onNotice?(localized("main.focus.ended.no.enclosing.scope"))
-                                self.refreshSkeleton()
-                            }
-                            self.onOutlineChange?(document.outlineFacets)
-                        case .failure:
-                            self.pendingFocusNavigationOffset = nil
-                            if self.textView.isFocusMode {
-                                _ = self.textView.exitFocusMode()
-                                self.onNotice?(localized("main.focus.ended.syntax.unavailable"))
-                                self.refreshSkeleton()
-                            }
-                            self.label.stringValue = localized("main.syntax.highlighting.failed")
-                            self.label.isHidden = false
-                            self.hideScopeHeader()
-                        }
+                        finishSyntax(result, for: file)
                     }
                 }
             }
@@ -3549,6 +2569,39 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
+    private func finishSyntax(_ result: Result<ReaderDocument, ReaderSyntaxError>, for file: URL) {
+        syntaxLoadPending = false
+        if case .success(let document) = result {
+            displayedDocument = document
+            onDocumentChange?(file, document)
+        }
+        let wasFocused = textView.isFocusMode
+        let focusOffset = pendingFocusNavigationOffset
+        pendingFocusNavigationOffset = nil
+        switch result {
+        case .success(let document):
+            textView.updateSyntax(document: document, focusByteOffset: focusOffset)
+            renderScopeHeader(at: textView.selectedByteOffset)
+            if wasFocused, let focusOffset, textView.isFocusMode {
+                _ = textView.followFocusForExplicitNavigation(to: focusOffset)
+            }
+            if wasFocused && !textView.isFocusMode {
+                onNotice?(localized("main.focus.ended.no.enclosing.scope"))
+                refreshSkeleton()
+            }
+            onOutlineChange?(document.outlineFacets)
+        case .failure:
+            if wasFocused {
+                _ = textView.exitFocusMode()
+                onNotice?(localized("main.focus.ended.syntax.unavailable"))
+                refreshSkeleton()
+            }
+            label.stringValue = localized("main.syntax.highlighting.failed")
+            label.isHidden = false
+            hideScopeHeader()
+        }
+    }
+
     func navigate(
         to file: URL,
         byteOffset: UInt32,
@@ -3556,17 +2609,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         source: DocumentLoader.ContentSource? = nil,
         languageMode: LanguageMode? = LanguageMode(language: .rust)
     ) {
-        display(
-            file,
-            snapshotID: snapshotID,
-            source: source,
-            languageMode: languageMode
-        )
-        if remoteRead != nil {
-            afterRemoteRead = { [weak self] success in if success { self?.revealLoaded(byteOffset) } }
-            return
-        }
-        revealLoaded(byteOffset)
+        display(file, snapshotID: snapshotID, source: source, languageMode: languageMode)
+        whenDisplayed { [weak self] in if $0 { self?.revealLoaded(byteOffset) } }
     }
 
     private func revealLoaded(_ byteOffset: UInt32) {
@@ -3596,12 +2640,10 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         scrollByteOffset: UInt32?,
         selectionByteOffset: UInt32?
     ) {
-        if remoteRead != nil {
-            afterRemoteRead = { [weak self] success in
-                guard success else { return }
-                self?.restoreReadingPosition(scrollByteOffset: scrollByteOffset, selectionByteOffset: selectionByteOffset)
+        guard remoteRead == nil else {
+            return whenDisplayed { [weak self] in
+                if $0 { self?.restoreReadingPosition(scrollByteOffset: scrollByteOffset, selectionByteOffset: selectionByteOffset) }
             }
-            return
         }
         let generation = loadGeneration
         let languageMode = displayedLanguageMode
@@ -3629,43 +2671,25 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    func currentReadingPosition(fallbackByteOffset: UInt32? = nil) -> (
-        file: URL,
-        contentID: ContentID,
-        byteOffset: UInt32,
-        line: UInt32,
-        column: UInt32,
-        symbolAnchor: String?
-    )? {
-        guard displayedFile != nil,
-              let document = displayedDocument
-        else { return nil }
+    typealias ReadingPosition = (
+        file: URL, contentID: ContentID, byteOffset: UInt32, line: UInt32, column: UInt32, symbolAnchor: String?
+    )
+
+    func currentReadingPosition(fallbackByteOffset: UInt32? = nil) -> ReadingPosition? {
+        guard let document = displayedDocument else { return nil }
         let top = isShowingSkeleton
             ? topSourceLine().flatMap { sourceLineStart($0) }
             : textView.firstVisibleByteOffset()
-        let byteOffset = min(
-            top ?? fallbackByteOffset ?? 0,
-            UInt32(clamping: document.bytes.count)
-        )
-        return readingPosition(at: byteOffset)
+        return readingPosition(at: min(top ?? fallbackByteOffset ?? 0, UInt32(clamping: document.bytes.count)))
     }
 
-    func readingPosition(at byteOffset: UInt32?) -> (
-        file: URL,
-        contentID: ContentID,
-        byteOffset: UInt32,
-        line: UInt32,
-        column: UInt32,
-        symbolAnchor: String?
-    )? {
+    func readingPosition(at byteOffset: UInt32?) -> ReadingPosition? {
         guard let byteOffset,
               let file = displayedFile,
               let document = displayedDocument,
-              document.byteUTF16Map.utf16Offset(forByte: Int(byteOffset)) != nil
+              document.byteUTF16Map.utf16Offset(forByte: Int(byteOffset)) != nil,
+              let coordinate = document.lineTable.lineColumn(at: byteOffset)
         else { return nil }
-        guard let coordinate = document.lineTable.lineColumn(at: byteOffset) else {
-            return nil
-        }
         return (
             file: file,
             contentID: document.contentID,
@@ -3693,20 +2717,31 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    @objc private func showCallers(_ sender: Any?) {
-        showRelation(.callers)
+    @objc private func jumpToTypeDefinitionFromMenu(_ sender: Any?) {
+        guard let offset = contextMenuOffset else { return }
+        onTypeDefinitionClick?(offset)
     }
 
-    @objc private func showCalls(_ sender: Any?) {
-        showRelation(.calls)
+    @objc private func showRelation(_ sender: NSMenuItem) {
+        guard let offset = contextMenuOffset, let direction = sender.representedObject as? RelationTreeModel.Direction
+        else { return }
+        onShowRelation?(offset, direction)
     }
 
-    @objc private func showImplementations(_ sender: Any?) {
-        showRelation(.implementations)
+    /// The name the context menu was opened on.
+    private var contextMenuName: (text: String, offset: UInt32, document: ReaderDocument)? {
+        guard let offset = contextMenuOffset, let document = displayedDocument,
+              let text = textView.identifier(atByteOffset: offset)
+        else { return nil }
+        return (text, offset, document)
     }
 
-    @objc private func showReferences(_ sender: Any?) {
-        showRelation(.references)
+    @objc private func toggleHighlightFromMenu(_ sender: Any?) {
+        if let name = contextMenuName { onToggleHighlightName?(name.text) }
+    }
+
+    @objc private func assignHighlightColorFromMenu(_ sender: NSMenuItem) {
+        if let name = contextMenuName, let slot = UInt8(exactly: sender.tag) { onAssignHighlightColor?(name.text, slot) }
     }
 
     @objc private func copyPathLine(_ sender: Any?) {
@@ -3715,10 +2750,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     @objc private func openInDash(_ sender: Any?) {
-        guard let offset = contextMenuOffset, let document = displayedDocument,
-              let identifier = textView.identifier(atByteOffset: offset)
-        else { return }
-        onOpenInDash?(identifier, offset, document)
+        if let name = contextMenuName { onOpenInDash?(name.text, name.offset, name.document) }
     }
 
     @objc private func traceFromMenu(_ sender: Any?) {
@@ -3752,10 +2784,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     @objc private func showInDocsPanel(_ sender: Any?) {
-        guard let offset = contextMenuOffset, let document = displayedDocument,
-              let identifier = textView.identifier(atByteOffset: offset)
-        else { return }
-        onShowInDocsPanel?(identifier, offset, document)
+        if let name = contextMenuName { onShowInDocsPanel?(name.text, name.offset, name.document) }
     }
 
     @objc private func revealInFinder(_ sender: Any?) {
@@ -3779,21 +2808,11 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
     }
 
     private func contextMenuLocation() -> (file: URL, line: UInt32)? {
-        guard let contextMenuOffset,
-              let file = displayedFile,
-              let document = displayedDocument,
-              let line = document.lineTable.lineColumn(
-                  at: contextMenuOffset
-              )?.line
+        guard let contextMenuOffset, let file = displayedFile,
+              let line = displayedDocument?.lineTable.lineColumn(at: contextMenuOffset)?.line
         else { return nil }
         return (file, line)
     }
-
-    private func showRelation(_ direction: RelationTreeModel.Direction) {
-        guard let contextMenuOffset else { return }
-        onShowRelation?(contextMenuOffset, direction)
-    }
-
 }
 
 // MARK: - Overview skeleton
@@ -3989,9 +3008,7 @@ extension ReaderViewController {
         } else {
             localized("main.overview.source.rules")
         }
-        skeletonSourceIcon.image = NSImage(
-            systemSymbolName: shownSkeletonScorer == nil ? "list.bullet.indent" : "sparkles", accessibilityDescription: tip
-        )
+        skeletonSourceIcon.image = NSImage(symbol: shownSkeletonScorer == nil ? "list.bullet.indent" : "sparkles", tip)
         skeletonSourceIcon.toolTip = tip
         skeletonSourceIcon.isHidden = false
     }
@@ -4016,7 +3033,6 @@ extension ReaderViewController {
         skeletonScrollView.hasVerticalScroller = true
         skeletonScrollView.hasHorizontalScroller = true
         skeletonScrollView.documentView = reader.view
-        skeletonScrollView.translatesAutoresizingMaskIntoConstraints = false
         reader.configureGutter(in: skeletonScrollView, lineNumbers: previewSettings.lineNumbers)
         reader.onGutterLineClick = { [weak self] line in self?.openSourceLine(fromSkeletonLine: line) }
         reader.onViewportChange = { [weak self] in self?.scheduleReadingPositionChange() }
@@ -4035,16 +3051,9 @@ extension ReaderViewController {
         }
         let menu = NSMenu()
         menu.autoenablesItems = false
-        let copy = NSMenuItem(title: localized("app.menu.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "")
-        copy.target = reader.view
-        menu.addItem(copy)
-        let open = NSMenuItem(
-            title: localized("main.overview.open.line"),
-            action: #selector(openSkeletonLineFromMenu(_:)),
-            keyEquivalent: ""
-        )
-        open.target = self
-        menu.addItem(open)
+        let copy = NSMenuItem(localized("app.menu.copy"), #selector(NSText.copy(_:)), target: reader.view)
+        let open = NSMenuItem(localized("main.overview.open.line"), #selector(openSkeletonLineFromMenu(_:)), target: self)
+        menu.items = [copy, open]
         reader.view.menu = menu
         reader.onContextMenu = { [weak self, weak reader] index in
             guard let self, let reader else { return }
@@ -4056,57 +3065,32 @@ extension ReaderViewController {
         }
         // Over the source reader and its overview ruler, whose marks are
         // source positions; under previews, reading sets and notices.
-        readerArea.addSubview(skeletonScrollView)
-        NSLayoutConstraint.activate([
-            skeletonScrollView.leadingAnchor.constraint(equalTo: readerArea.leadingAnchor),
-            skeletonScrollView.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor),
-            skeletonScrollView.topAnchor.constraint(equalTo: readerArea.topAnchor),
-            skeletonScrollView.bottomAnchor.constraint(equalTo: readerArea.bottomAnchor),
-        ])
+        readerArea.fill(with: skeletonScrollView)
         skeletonPendingLabel.textColor = .secondaryLabelColor
-        skeletonPendingLabel.translatesAutoresizingMaskIntoConstraints = false
         skeletonPendingLabel.isHidden = true
-        readerArea.addSubview(skeletonPendingLabel)
-        NSLayoutConstraint.activate([
-            skeletonPendingLabel.centerXAnchor.constraint(equalTo: readerArea.centerXAnchor),
-            skeletonPendingLabel.centerYAnchor.constraint(equalTo: readerArea.centerYAnchor),
-        ])
+        readerArea.place(skeletonPendingLabel, centerX: 0, centerY: 0)
         // Floats in the corner, clear of the scroller, so nothing moves.
         let spinner = NSProgressIndicator()
         spinner.style = .spinning
         spinner.controlSize = .small
         spinner.startAnimation(nil)
-        let refining = NSTextField(labelWithString: localized("main.overview.refining"))
-        refining.textColor = .secondaryLabelColor
-        refining.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        scoringIndicator.setViews([spinner, refining], in: .leading)
-        scoringIndicator.spacing = 6
-        scoringIndicator.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 8)
-        scoringIndicator.wantsLayer = true
-        scoringIndicator.layer?.cornerRadius = 6
-        scoringIndicator.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
-        scoringIndicator.isHidden = true
-        scoringIndicator.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(scoringIndicator)
-        NSLayoutConstraint.activate([
-            scoringIndicator.topAnchor.constraint(equalTo: readerArea.topAnchor, constant: 8),
-            scoringIndicator.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor, constant: -24),
-        ])
+        scoringIndicator.addArrangedSubview(spinner)
+        scoringIndicator.addArrangedSubview(NSTextField.label(
+            localized("main.overview.refining"), size: NSFont.smallSystemFontSize, color: .secondaryLabelColor
+        ))
+        readerArea.place(scoringIndicator, top: 8, trailing: 24)
         skeletonSourceIcon.symbolConfiguration = .init(pointSize: 11, weight: .regular)
         skeletonSourceIcon.contentTintColor = .secondaryLabelColor
-        skeletonSourceIcon.wantsLayer = true
-        skeletonSourceIcon.layer?.cornerRadius = 6
-        skeletonSourceIcon.layer?.backgroundColor = readerTheme.backgroundColor.withAlphaComponent(0.92).cgColor
-        skeletonSourceIcon.isHidden = true
-        skeletonSourceIcon.translatesAutoresizingMaskIntoConstraints = false
-        readerArea.addSubview(skeletonSourceIcon)
-        NSLayoutConstraint.activate([
-            skeletonSourceIcon.topAnchor.constraint(equalTo: readerArea.topAnchor, constant: 8),
-            skeletonSourceIcon.trailingAnchor.constraint(equalTo: readerArea.trailingAnchor, constant: -24),
-            skeletonSourceIcon.widthAnchor.constraint(equalToConstant: 22),
-            skeletonSourceIcon.heightAnchor.constraint(equalToConstant: 22),
-        ])
+        readerArea.place(skeletonSourceIcon, top: 8, trailing: 24, width: 22, height: 22)
+        for corner in [scoringIndicator, skeletonSourceIcon] { corner.isHidden = true }
+        paintSkeletonCorner()
         skeletonReader = reader
+    }
+
+    private func paintSkeletonCorner() {
+        for corner in [scoringIndicator, skeletonSourceIcon] {
+            corner.paint(readerTheme.backgroundColor.withAlphaComponent(0.92), cornerRadius: 6)
+        }
     }
 
     @objc private func openSkeletonLineFromMenu(_ sender: Any?) {
@@ -4193,7 +3177,7 @@ extension ReaderViewController {
         if let reader = skeletonReader, view.window?.firstResponder === reader.view {
             view.window?.makeFirstResponder(textView.view)
         }
-        renderScopeHeader(at: textView.byteOffset(forCharacterIndex: textView.view.selectedRange().location))
+        renderScopeHeader(at: textView.selectedByteOffset)
         if let anchor {
             view.layoutSubtreeIfNeeded()
             textView.restore(scrollByteOffset: anchor.byteOffset, selectionByteOffset: nil, topInset: -anchor.offsetIntoLine)
@@ -4268,7 +3252,7 @@ extension ReaderViewController {
     /// The scoring indicator's text while it shows over the skeleton.
     var selfTestScoringText: String? {
         guard isShowingSkeleton, !scoringIndicator.isHidden else { return nil }
-        return scoringIndicator.views.compactMap { ($0 as? NSTextField)?.stringValue }.first
+        return scoringIndicator.arrangedSubviews.compactMap { ($0 as? NSTextField)?.stringValue }.first
     }
 
     /// The source icon's hover text while it shows over the skeleton.
@@ -4313,9 +3297,7 @@ extension ReaderViewController {
     }
 
     private func skeletonCaretSourceLine() -> Int? {
-        guard let reader = skeletonReader else { return nil }
-        return reader.byteOffset(forCharacterIndex: reader.view.selectedRange().location)
-            .flatMap(skeletonSourceLine(at:))
+        skeletonReader?.selectedByteOffset.flatMap(skeletonSourceLine(at:))
     }
 
     /// The source line a skeleton byte offset's row stands for.

@@ -10,27 +10,9 @@ public struct DocumentationCandidate: Hashable, Sendable {
     public let loadURL: URL
     public let sourceName: String
     /// The docset's platform as the source names it (Dash: `python`, `crate`…).
-    public let platform: String
+    public var platform: String = ""
     /// Whether the docset documents the language of the file being read.
-    public var matchesLanguage: Bool
-
-    public init(
-        name: String,
-        kind: String,
-        docset: String,
-        loadURL: URL,
-        sourceName: String,
-        platform: String = "",
-        matchesLanguage: Bool = false
-    ) {
-        self.name = name
-        self.kind = kind
-        self.docset = docset
-        self.loadURL = loadURL
-        self.sourceName = sourceName
-        self.platform = platform
-        self.matchesLanguage = matchesLanguage
-    }
+    public var matchesLanguage: Bool = false
 
     /// Whether this is the entry `page` showed in `docset`, perhaps in an
     /// earlier run of the source: its port and the docset's number change.

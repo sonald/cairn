@@ -83,18 +83,8 @@ enum ReaderViewportGeometry {
         displayLocation location: Int,
         in textView: NSTextView
     ) -> NSRect? {
-        let string = textView.string as NSString
-        guard location >= 0, location <= string.length else { return nil }
-        // Geometry must not ask TextKit to shape half a surrogate or grapheme.
-        // This does not change the caller's source selection/search range.
-        let query = location < string.length
-            ? string.rangeOfComposedCharacterSequence(at: location)
-            : NSRange(location: location, length: 0)
         guard let manager = textView.textLayoutManager,
-              let content = manager.textContentManager,
-              let start = content.location(content.documentRange.location, offsetBy: query.location),
-              let end = content.location(start, offsetBy: query.length),
-              let range = NSTextRange(location: start, end: end)
+              let range = manager.textContentManager?.characterRange(at: location, in: textView.string as NSString)
         else { return nil }
         let origin = textView.textContainerOrigin
         var result: NSRect?
@@ -117,16 +107,14 @@ enum ReaderViewportGeometry {
         ofFragment fragment: NSTextLayoutFragment,
         in textView: NSTextView
     ) -> NSRect? {
-        guard let row = fragment.textLineFragments.first else { return nil }
-        let origin = textView.textContainerOrigin
-        return NSRect(
-            x: fragment.layoutFragmentFrame.minX
-                + row.typographicBounds.minX + origin.x,
-            y: fragment.layoutFragmentFrame.minY
-                + row.typographicBounds.minY + origin.y,
-            width: row.typographicBounds.width,
-            height: row.typographicBounds.height
-        )
+        fragment.textLineFragments.first.map { rect(of: $0, in: fragment, textView: textView) }
+    }
+
+    private static func rect(
+        of row: NSTextLineFragment, in fragment: NSTextLayoutFragment, textView: NSTextView
+    ) -> NSRect {
+        let origin = textView.textContainerOrigin, frame = fragment.layoutFragmentFrame
+        return row.typographicBounds.offsetBy(dx: frame.minX + origin.x, dy: frame.minY + origin.y)
     }
 
     /// All visible text segments of a display range, in text view
@@ -140,17 +128,8 @@ enum ReaderViewportGeometry {
         clipTo clipRect: NSRect? = nil
     ) -> [NSRect] {
         guard let manager = textView.textLayoutManager,
-              let content = manager.textContentManager,
-              let start = content.location(
-                  content.documentRange.location,
-                  offsetBy: range.location
-              )
+              let textRange = manager.textContentManager?.textRange(of: range)
         else { return [] }
-        let end = content.location(start, offsetBy: max(range.length, 0))
-        guard let textRange = NSTextRange(
-            location: start,
-            end: end ?? start
-        ) else { return [] }
         let origin = textView.textContainerOrigin
         let clip = clipRect ?? textView.visibleRect
         var rects: [NSRect] = []
@@ -174,42 +153,42 @@ enum ReaderViewportGeometry {
         containingDisplayLocation location: Int,
         in textView: NSTextView
     ) -> NSRect? {
-        guard let manager = textView.textLayoutManager,
-              let content = manager.textContentManager
+        guard let fragment = fragment(containingDisplayLocation: location, in: textView),
+              let start = textView.textLayoutManager?.textContentManager?
+                  .displayOffset(of: fragment.rangeInElement.location)
         else { return nil }
-        guard let fragment = fragment(containingDisplayLocation: location, in: textView)
-        else { return nil }
-        let containerOrigin = textView.textContainerOrigin
-        // Local offset of the character inside the fragment.
-        let fragmentStart = content.offset(
-            from: content.documentRange.location,
-            to: fragment.rangeInElement.location
-        )
-        guard fragmentStart != NSNotFound else { return nil }
-        let local = location - fragmentStart
-        for row in fragment.textLineFragments {
-            if local >= row.characterRange.location,
-               local < NSMaxRange(row.characterRange)
-            {
-                return NSRect(
-                    x: fragment.layoutFragmentFrame.minX
-                        + row.typographicBounds.minX + containerOrigin.x,
-                    y: fragment.layoutFragmentFrame.minY
-                        + row.typographicBounds.minY + containerOrigin.y,
-                    width: row.typographicBounds.width,
-                    height: row.typographicBounds.height
-                )
-            }
-        }
         // Location at the very end of the fragment: use its last row.
-        guard let last = fragment.textLineFragments.last else { return nil }
-        return NSRect(
-            x: fragment.layoutFragmentFrame.minX
-                + last.typographicBounds.minX + containerOrigin.x,
-            y: fragment.layoutFragmentFrame.minY
-                + last.typographicBounds.minY + containerOrigin.y,
-            width: last.typographicBounds.width,
-            height: last.typographicBounds.height
-        )
+        let row = fragment.textLineFragments.first { NSLocationInRange(location - start, $0.characterRange) }
+            ?? fragment.textLineFragments.last
+        return row.map { rect(of: $0, in: fragment, textView: textView) }
+    }
+}
+
+/// Display offsets are UTF-16 offsets from the start of the projected text.
+extension NSTextContentManager {
+    func displayOffset(of location: any NSTextLocation) -> Int? {
+        let offset = self.offset(from: documentRange.location, to: location)
+        return offset == NSNotFound ? nil : offset
+    }
+
+    func displayRange(of range: NSTextRange) -> NSRange? {
+        guard let start = displayOffset(of: range.location), let end = displayOffset(of: range.endLocation),
+              start <= end else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    func textRange(of range: NSRange) -> NSTextRange? {
+        guard let start = location(documentRange.location, offsetBy: range.location),
+              let end = location(start, offsetBy: range.length) else { return nil }
+        return NSTextRange(location: start, end: end)
+    }
+
+    /// The whole character at `offset`, empty at the end of `string`.
+    /// Geometry must not ask TextKit to shape half a surrogate or grapheme;
+    /// this does not change the caller's source selection/search range.
+    func characterRange(at offset: Int, in string: NSString) -> NSTextRange? {
+        guard offset >= 0, offset <= string.length else { return nil }
+        return textRange(of: offset < string.length
+            ? string.rangeOfComposedCharacterSequence(at: offset) : NSRange(location: offset, length: 0))
     }
 }

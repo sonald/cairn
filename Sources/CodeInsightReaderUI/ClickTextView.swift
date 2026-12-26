@@ -33,7 +33,6 @@ final class ClickTextView: NSTextView, NSTextViewDelegate {
         projectionRestoreRanges ?? newSelectedCharRanges
     }
 
-
     // Code is top-left aligned. AppKit's inferred origin can force full-document
     // layout during scrolling; all native drawing and hit-testing use this origin.
     override var textContainerOrigin: NSPoint {
@@ -67,15 +66,7 @@ final class ClickTextView: NSTextView, NSTextViewDelegate {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        track(&hoverTrackingArea, [.mouseMoved, .mouseEnteredAndExited, .activeInActiveApp])
     }
 
     override func mouseMoved(with event: NSEvent) {
@@ -96,6 +87,7 @@ final class ClickTextView: NSTextView, NSTextViewDelegate {
         super.mouseExited(with: event)
         if event.trackingArea === hoverTrackingArea { hoverHandler?(nil) }
     }
+
     var viewportNeedsValidationAfterLayout = false
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -118,26 +110,20 @@ final class ClickTextView: NSTextView, NSTextViewDelegate {
 
     override func viewDidMoveToSuperview() {
         super.viewDidMoveToSuperview()
-        NotificationCenter.default.removeObserver(
-            self,
-            name: NSView.boundsDidChangeNotification,
-            object: nil
-        )
-        NotificationCenter.default.removeObserver(self, name: NSScrollView.willStartLiveScrollNotification, object: nil)
-        NotificationCenter.default.removeObserver(self, name: NSScrollView.didLiveScrollNotification, object: nil)
+        let center = NotificationCenter.default
+        let scrolls = [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification]
+        for name in scrolls + [NSView.boundsDidChangeNotification] { center.removeObserver(self, name: name, object: nil) }
         guard let scrollView = enclosingScrollView else { return }
         let clipView = scrollView.contentView
-        for name in [NSScrollView.willStartLiveScrollNotification, NSScrollView.didLiveScrollNotification] {
-            NotificationCenter.default.addObserver(self, selector: #selector(userDidScroll(_:)), name: name, object: scrollView)
+        for name in scrolls {
+            center.addObserver(self, selector: #selector(userDidScroll(_:)), name: name, object: scrollView)
         }
         viewportBounds = clipView.bounds
         viewportNeedsValidationAfterLayout = true
         clipView.postsBoundsChangedNotifications = true
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(viewportDidChange(_:)),
-            name: NSView.boundsDidChangeNotification,
-            object: clipView
+        center.addObserver(
+            self, selector: #selector(viewportDidChange(_:)),
+            name: NSView.boundsDidChangeNotification, object: clipView
         )
     }
 

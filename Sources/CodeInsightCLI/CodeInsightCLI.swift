@@ -100,6 +100,88 @@ private func resolvedLanguage(
     return language
 }
 
+/// The shared part of `exact-def` and `exact-typedef`.
+struct ExactPositionQuery: ParsableArguments {
+    @Option(name: .long, help: "Git worktree root.")
+    var project: String
+
+    @Option(name: .long, help: "Project-relative Rust file.")
+    var file: String
+
+    @Option(name: .long, help: "One-based source line.")
+    var line: Int
+
+    @Option(name: .long, help: "One-based UTF-8 byte column.")
+    var column: Int
+
+    func validate() throws {
+        guard line > 0, column > 0 else {
+            throw ValidationError("--line and --column must be positive.")
+        }
+    }
+
+    /// `method` and `subject` name the query in errors.
+    func printTargets(
+        method: String, subject: String,
+        _ query: (any ExactSession, _ file: String, _ byteOffset: Int) throws -> ExactDefinitionQueryResult
+    ) throws {
+        guard let executableURL = RustAnalyzerProvider.findExecutable()
+        else { throw ValidationError("rust-analyzer not found") }
+
+        let root = URL(fileURLWithPath: project, isDirectory: true).standardizedFileURL
+        let relative = file.hasPrefix("./") ? String(file.dropFirst(2)) : file
+        guard !relative.hasPrefix("/") else {
+            throw ValidationError("--file must be project-relative.")
+        }
+        let snapshot = try WorktreeSnapshot(repositoryURL: root)
+        let byteOffset = try exactByteOffset(snapshot, file: relative, line: line, column: column)
+        let session = try RustAnalyzerProvider(projectURL: root, executableURL: executableURL)
+            .prepare(snapshot: snapshot, profile: ExactProfileKey(projectURL: root), trustMode: .safe)
+        defer { session.close() }
+        let targets: [ExactTarget] = switch try query(session, relative, byteOffset) {
+        case .completed(let targets): targets
+        case .cancelled: throw ValidationError("\(method) query cancelled")
+        case .unavailable(let reason): throw ValidationError(reason)
+        }
+        guard !targets.isEmpty else {
+            throw ValidationError("\(subject) not found")
+        }
+
+        for target in targets {
+            let location = target.location
+            print("\(location.file):\(location.line):\(location.column)")
+        }
+        let attribution = session.attribution
+        let trustMode = switch attribution.environment.trustMode {
+        case .safe: "safe"
+        case .trusted: "trusted"
+        }
+        print(
+            "attribution provider=\(attribution.provider) "
+                + "toolVersion=\(attribution.toolVersion) "
+                + "configFingerprint=\(attribution.configFingerprint) "
+                + "environmentFingerprint=\(attribution.environmentFingerprint) "
+                + "trustMode=\(trustMode) "
+                + "generatedAt=\(ISO8601DateFormatter().string(from: attribution.generatedAt)) "
+                + "limitations=\(limitationsText(attribution))"
+        )
+    }
+}
+
+private func exactByteOffset(
+    _ snapshot: any CodeInsightGit.Snapshot, file: String, line: Int, column: Int
+) throws -> Int {
+    guard let line = UInt32(exactly: line), let column = UInt32(exactly: column),
+          let offset = LineTable(bytes: try snapshot.readBytes(path: file)).byteOffset(line: line, column: column)
+    else { throw ValidationError("Position is outside \(file).") }
+    return Int(offset)
+}
+
+private func limitationsText(_ attribution: ExactAttribution) -> String {
+    let limitations = attribution.environment.limitations.map(\.rawValue).sorted()
+    return limitations.isEmpty ? "none" : limitations.joined(separator: ",")
+}
+
 extension CodeInsight {
     struct ExactDef: ParsableCommand {
         static let configuration = CommandConfiguration(
@@ -107,92 +189,12 @@ extension CodeInsight {
             abstract: "Resolve a definition with rust-analyzer."
         )
 
-        @Option(name: .long, help: "Git worktree root.")
-        var project: String
-
-        @Option(name: .long, help: "Project-relative Rust file.")
-        var file: String
-
-        @Option(name: .long, help: "One-based source line.")
-        var line: Int
-
-        @Option(name: .long, help: "One-based UTF-8 byte column.")
-        var column: Int
-
-        func validate() throws {
-            guard line > 0, column > 0 else {
-                throw ValidationError("--line and --column must be positive.")
-            }
-        }
+        @OptionGroup var position: ExactPositionQuery
 
         func run() throws {
-            guard let executableURL = RustAnalyzerProvider.findExecutable()
-            else { throw ValidationError("rust-analyzer not found") }
-
-            let root = URL(fileURLWithPath: project, isDirectory: true)
-                .standardizedFileURL
-            let relative = file.hasPrefix("./")
-                ? String(file.dropFirst(2)) : file
-            guard !relative.hasPrefix("/") else {
-                throw ValidationError("--file must be project-relative.")
+            try position.printTargets(method: "definition", subject: "definition") {
+                try $0.definition(file: $1, byteOffset: $2)
             }
-            let snapshot = try WorktreeSnapshot(repositoryURL: root)
-            let bytes = try snapshot.readBytes(path: relative)
-            guard let line = UInt32(exactly: line),
-                  let column = UInt32(exactly: column),
-                  let byteOffset = LineTable(bytes: bytes).byteOffset(
-                    line: line,
-                    column: column
-                  )
-            else {
-                throw ValidationError("Position is outside \(relative).")
-            }
-
-            let provider = try RustAnalyzerProvider(
-                projectURL: root,
-                executableURL: executableURL
-            )
-            let session = try provider.prepare(
-                snapshot: snapshot,
-                profile: ExactProfileKey(projectURL: root),
-                trustMode: .safe
-            )
-            defer { session.close() }
-            let result = try session.definition(
-                file: relative,
-                byteOffset: Int(byteOffset)
-            )
-            let locations: [ExactTarget] = switch result {
-            case .completed(let targets): targets
-            case .cancelled: throw ValidationError("definition query cancelled")
-            case .unavailable(let reason): throw ValidationError(reason)
-            }
-            guard !locations.isEmpty else {
-                throw ValidationError("definition not found")
-            }
-
-            for target in locations {
-                let location = target.location
-                print("\(location.file):\(location.line):\(location.column)")
-            }
-            let attribution = session.attribution
-            let limitations = attribution.environment.limitations
-                .map(\.rawValue)
-                .sorted()
-                .joined(separator: ",")
-            let trustMode = switch attribution.environment.trustMode {
-            case .safe: "safe"
-            case .trusted: "trusted"
-            }
-            print(
-                "attribution provider=\(attribution.provider) "
-                    + "toolVersion=\(attribution.toolVersion) "
-                    + "configFingerprint=\(attribution.configFingerprint) "
-                    + "environmentFingerprint=\(attribution.environmentFingerprint) "
-                    + "trustMode=\(trustMode) "
-                    + "generatedAt=\(ISO8601DateFormatter().string(from: attribution.generatedAt)) "
-                    + "limitations=\(limitations.isEmpty ? "none" : limitations)"
-            )
         }
     }
 
@@ -202,92 +204,12 @@ extension CodeInsight {
             abstract: "Resolve the type definition with rust-analyzer (R8.2)."
         )
 
-        @Option(name: .long, help: "Git worktree root.")
-        var project: String
-
-        @Option(name: .long, help: "Project-relative Rust file.")
-        var file: String
-
-        @Option(name: .long, help: "One-based source line.")
-        var line: Int
-
-        @Option(name: .long, help: "One-based UTF-8 byte column.")
-        var column: Int
-
-        func validate() throws {
-            guard line > 0, column > 0 else {
-                throw ValidationError("--line and --column must be positive.")
-            }
-        }
+        @OptionGroup var position: ExactPositionQuery
 
         func run() throws {
-            guard let executableURL = RustAnalyzerProvider.findExecutable()
-            else { throw ValidationError("rust-analyzer not found") }
-
-            let root = URL(fileURLWithPath: project, isDirectory: true)
-                .standardizedFileURL
-            let relative = file.hasPrefix("./")
-                ? String(file.dropFirst(2)) : file
-            guard !relative.hasPrefix("/") else {
-                throw ValidationError("--file must be project-relative.")
+            try position.printTargets(method: "typeDefinition", subject: "type definition") {
+                try $0.typeDefinition(file: $1, byteOffset: $2)
             }
-            let snapshot = try WorktreeSnapshot(repositoryURL: root)
-            let bytes = try snapshot.readBytes(path: relative)
-            guard let line = UInt32(exactly: line),
-                  let column = UInt32(exactly: column),
-                  let byteOffset = LineTable(bytes: bytes).byteOffset(
-                    line: line,
-                    column: column
-                  )
-            else {
-                throw ValidationError("Position is outside \(relative).")
-            }
-
-            let provider = try RustAnalyzerProvider(
-                projectURL: root,
-                executableURL: executableURL
-            )
-            let session = try provider.prepare(
-                snapshot: snapshot,
-                profile: ExactProfileKey(projectURL: root),
-                trustMode: .safe
-            )
-            defer { session.close() }
-            let result = try session.typeDefinition(
-                file: relative,
-                byteOffset: Int(byteOffset)
-            )
-            let locations: [ExactTarget] = switch result {
-            case .completed(let targets): targets
-            case .cancelled: throw ValidationError("typeDefinition query cancelled")
-            case .unavailable(let reason): throw ValidationError(reason)
-            }
-            guard !locations.isEmpty else {
-                throw ValidationError("type definition not found")
-            }
-
-            for target in locations {
-                let location = target.location
-                print("\(location.file):\(location.line):\(location.column)")
-            }
-            let attribution = session.attribution
-            let limitations = attribution.environment.limitations
-                .map(\.rawValue)
-                .sorted()
-                .joined(separator: ",")
-            let trustMode = switch attribution.environment.trustMode {
-            case .safe: "safe"
-            case .trusted: "trusted"
-            }
-            print(
-                "attribution provider=\(attribution.provider) "
-                    + "toolVersion=\(attribution.toolVersion) "
-                    + "configFingerprint=\(attribution.configFingerprint) "
-                    + "environmentFingerprint=\(attribution.environmentFingerprint) "
-                    + "trustMode=\(trustMode) "
-                    + "generatedAt=\(ISO8601DateFormatter().string(from: attribution.generatedAt)) "
-                    + "limitations=\(limitations.isEmpty ? "none" : limitations)"
-            )
         }
     }
 
@@ -336,11 +258,7 @@ extension CodeInsight {
             } else {
                 try WorktreeSnapshot(repositoryURL: root)
             }
-            let bytes = try snapshot.readBytes(path: file)
-            guard let line = UInt32(exactly: line),
-                  let column = UInt32(exactly: column),
-                  let byteOffset = LineTable(bytes: bytes).byteOffset(line: line, column: column)
-            else { throw ValidationError("Position is outside \(file).") }
+            let byteOffset = try exactByteOffset(snapshot, file: file, line: line, column: column)
 
             func under(_ base: URL) -> URL {
                 prefix.split(separator: "/").reduce(base) { $0.appendingPathComponent(String($1)) }
@@ -384,14 +302,14 @@ extension CodeInsight {
                 borrowed: borrowed
             )
             defer { session.close() }
-            switch try session.hover(file: unitFile, byteOffset: Int(byteOffset), batch: ExactRequestBatch()) {
+            switch try session.hover(file: unitFile, byteOffset: byteOffset, batch: ExactRequestBatch()) {
             case nil: print("hover unsupported")
             case .cancelled: print("hover cancelled")
             case .completed(nil): print("hover empty")
             case .completed(let markdown?): print(markdown)
             }
             if definition {
-                switch try session.definition(file: unitFile, byteOffset: Int(byteOffset)) {
+                switch try session.definition(file: unitFile, byteOffset: byteOffset) {
                 case .completed(let targets):
                     if targets.isEmpty { print("definition none") }
                     for target in targets {
@@ -402,11 +320,8 @@ extension CodeInsight {
                 case .unavailable(let reason): print("definition unavailable: \(reason)")
                 }
             }
-            let attribution = session.attribution
-            let limitations = attribution.environment.limitations
-                .map(\.rawValue).sorted().joined(separator: ",")
-            print("toolVersion=\(attribution.toolVersion)")
-            print("limitations=\(limitations.isEmpty ? "none" : limitations)")
+            print("toolVersion=\(session.attribution.toolVersion)")
+            print("limitations=\(limitationsText(session.attribution))")
         }
 
         private func prepareSession(
@@ -417,60 +332,16 @@ extension CodeInsight {
             pythonPath: URL?,
             borrowed: Bool
         ) throws -> any ExactSession {
-            switch language {
-            case .rust:
-                guard let executableURL = RustAnalyzerProvider.findExecutable()
-                else { throw ValidationError("rust-analyzer not found") }
-                return try RustAnalyzerProvider(projectURL: root, executableURL: executableURL)
-                    .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
-            case .python:
-                guard let executableURL = PyrightProvider.findExecutable(projectURL: root)
-                else { throw ValidationError("pyright-langserver not found") }
-                return try PyrightProvider(
-                    projectURL: root,
-                    executableURL: executableURL,
-                    pythonPath: pythonPath,
-                    borrowedFromWorkspace: borrowed
-                )
-                .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
-            case .typescript:
-                guard let node = TypeScriptLanguageServerProvider.findExecutable(
-                    named: "node", projectURL: root
-                ),
-                    let languageServer = TypeScriptLanguageServerProvider.findExecutable(
-                        named: "typescript-language-server", projectURL: root
-                    )
-                else { throw ValidationError("typescript-language-server not found") }
-                let tsserver = TypeScriptLanguageServerProvider.findExecutable(
-                    named: "tsserver.js", projectURL: root
-                )
-                    ?? TypeScriptLanguageServerProvider.tsserverURL(fromLanguageServer: languageServer)
-                    ?? [
-                        "/opt/homebrew/lib/node_modules/typescript/lib/tsserver.js",
-                        "/usr/local/lib/node_modules/typescript/lib/tsserver.js",
-                    ].first { FileManager.default.isReadableFile(atPath: $0) }
-                    .map(URL.init(fileURLWithPath:))
-                guard let tsserver else {
-                    throw ValidationError("tsserver.js not found")
-                }
-                return try TypeScriptLanguageServerProvider(
-                    projectURL: root,
-                    nodeURL: node,
-                    languageServerURL: languageServer,
-                    tsserverURL: tsserver,
-                    borrowedFromWorkspace: borrowed
-                )
-                .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
-            case .go:
-                guard let gopls = GoplsProvider.findExecutable(named: "gopls", projectURL: root),
-                      let go = GoplsProvider.findExecutable(named: "go", projectURL: root)
-                else {
-                    throw ValidationError("gopls or go not found")
-                }
-                return try GoplsProvider(projectURL: root, executableURL: gopls, goURL: go)
-                    .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
-            case .javascript, .swift:
+            guard language != .javascript, language != .swift else {
                 throw ValidationError("--language must be rust, python, typescript or go.")
+            }
+            do {
+                return try localExactProvider(
+                    for: language, projectURL: root, pythonPath: pythonPath, borrowedFromWorkspace: borrowed
+                )
+                .prepare(snapshot: snapshot, profile: profile, trustMode: .safe)
+            } catch let missing as ExactServerMissing {
+                throw ValidationError("\(missing.tools) not found")
             }
         }
     }
@@ -1838,19 +1709,10 @@ private func target(
     in session: EngineSession
 ) throws -> (index: ContentIndex, range: CodeInsightCore.ByteRange) {
     let index = try content(at: candidate.target.pathID, in: session)
-    let localIndex = Int(candidate.target.localIndex)
-    switch candidate.target.localKind {
-    case .binding where index.bindings.indices.contains(localIndex):
-        return (index, index.bindings[localIndex].declarationRange)
-    case .declarationFacet where index.symbols.indices.contains(localIndex):
-        return (index, index.symbols[localIndex].nameRange)
-    case .callSite where index.calls.indices.contains(localIndex):
-        return (index, index.calls[localIndex].range)
-    case .importBinding where index.imports.indices.contains(localIndex):
-        return (index, index.imports[localIndex].range)
-    default:
+    guard let range = index.range(of: candidate.target) else {
         throw ValidationError("Resolution target is unavailable.")
     }
+    return (index, range)
 }
 
 private func evidenceSummary(_ evidence: ResolutionEvidence) -> String {

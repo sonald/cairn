@@ -201,11 +201,7 @@ extension SnapshotSearchService {
                                 if let excluded = excludedPositions[unit] {
                                     if let near = query.near {
                                         let center = lines[condition][position]
-                                        var low = 0, high = excluded.count
-                                        while low < high {
-                                            let middle = (low + high) / 2
-                                            if excluded[middle] < center - near { low = middle + 1 } else { high = middle }
-                                        }
+                                        let low = excluded.sortedIndex { $0 >= center - near }
                                         if low < excluded.count && excluded[low] - center <= near { continue }
                                     } else { continue }
                                 }
@@ -320,11 +316,7 @@ extension SnapshotSearchService {
 
     static func area(at offset: UInt32, index: ContentIndex?) -> ProjectSearchQuery.Area {
         guard let regions = index?.regions else { return .code }
-        var low = 0, high = regions.count
-        while low < high {
-            let middle = (low + high) / 2
-            if regions[middle].range.lowerBound <= offset { low = middle + 1 } else { high = middle }
-        }
+        let low = regions.sortedIndex { $0.range.lowerBound > offset }
         guard low > 0, regions[low - 1].range.contains(offset) else { return .code }
         return regions[low - 1].kind == .comment ? .comment : .string
     }
@@ -344,11 +336,7 @@ extension SnapshotSearchService {
     }
 
     private static func functionUnit(at offset: UInt32, scopes: [ScopeRecord]) -> ScopeID? {
-        var low = 0, high = scopes.count
-        while low < high {
-            let middle = (low + high) / 2
-            if scopes[middle].range.lowerBound <= offset { low = middle + 1 } else { high = middle }
-        }
+        let low = scopes.sortedIndex { $0.range.lowerBound > offset }
         var closure: ScopeID?
         for i in (0..<low).reversed() where scopes[i].range.contains(offset) {
             if scopes[i].kind == .function { return scopes[i].id }
@@ -372,11 +360,7 @@ extension SnapshotSearchService {
 
     private func symbolName(at offset: UInt32, index: ContentIndex?, facets: [Int]) -> String? {
         guard let index else { return nil }
-        var low = 0, high = facets.count
-        while low < high {
-            let middle = (low + high) / 2
-            if index.symbols[facets[middle]].range.lowerBound <= offset { low = middle + 1 } else { high = middle }
-        }
+        let low = facets.sortedIndex { index.symbols[$0].range.lowerBound > offset }
         guard let closest = facets[..<low].reversed().first(where: { index.symbols[$0].range.contains(offset) }) else { return nil }
         let facet = index.symbols[closest]
         func name(of i: Int) -> String? {

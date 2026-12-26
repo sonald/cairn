@@ -53,16 +53,16 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     defer { controller.close() }
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileForSelfTest(file)
+    controller.navigate(to: file)
     controller.setPanelVisible(.guide, true)
     controller.showWindow(nil)
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1360, height: 860))
     let view = try #require(window.contentView)
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(source.utf8)))
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(source.utf8)))
     try #require(await mainWindowWaitUntil(controller.canTraceHistory))
-    _ = controller.selfTestActivateReading(at: 48)
-    let selection = controller.selfTestPrimarySelectionRange
+    _ = controller.readerController.textView.activate(atByteOffset: 48)
+    let selection = controller.readerController.textView.primarySelectionRange
     func find(_ id: String, in element: AnyObject) -> AnyObject? {
         if element.accessibilityIdentifier?() == id { return element }
         for child in element.accessibilityChildren?() ?? [] {
@@ -177,8 +177,8 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     try await wait("arch.peek.next", visible: false)
     try await escape()
     try await wait("arch.replay", visible: false)
-    #expect(controller.selfTestLeftReaderBytes == Array(source.utf8))
-    #expect(controller.selfTestPrimarySelectionRange == selection)
+    #expect(controller.readerController.displayedBytes == Array(source.utf8))
+    #expect(controller.readerController.textView.primarySelectionRange == selection)
     #expect(model.currentRevision == nil)
 
     // The setting and the question icon each keep the clock away.
@@ -209,7 +209,7 @@ func archaeologyReaderPeekCompareAndReturn() async throws {
     try await wait("arch.replay")
     let target = UInt32(source.utf8.count - 3)
     let last = source.utf8.count { $0 == 0x0A } + 1
-    controller.selfTestNavigate(to: file, byteOffset: target)
+    controller.navigate(to: file, byteOffset: target)
     #expect(!view.subviews.contains { $0.accessibilityIdentifier() == "arch.workspace" })
     #expect(model.selectedByteOffset == target)
     #expect(await mainWindowWaitUntil(hover.context?()?.2.contains { $0.line == last } == true))

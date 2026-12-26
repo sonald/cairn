@@ -11,18 +11,18 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     private let onOpen: (BookmarkRecord) -> Void
     private let onLineOpen: (BookmarkRecord, UInt32) -> Void
     private let searchField = NSSearchField()
-    private let statsLabel = NSTextField(labelWithString: "")
+    private let statsLabel = NSTextField.label(size: 11, truncating: .byTruncatingTail)
     private let emptyLabel = NSTextField(wrappingLabelWithString: "")
     private let errorLabel = NSTextField(wrappingLabelWithString: "")
-    private let exportButton = NSButton(title: localized("panel.bookmark.rawExport"), target: nil, action: nil)
-    private let tableView = NSTableView()
+    let exportButton = NSButton(title: localized("panel.bookmark.rawExport"), target: nil, action: nil)
+    let tableView = NSTableView()
     private let noteView = NSTextView()
-    private let noteLabel = NSTextField(labelWithString: localized("panel.bookmark.selectNote"))
-    private let copyButton = NSButton(title: localized("panel.bookmark.copyMarkdown"), target: nil, action: nil)
-    private let markdownExportButton = NSButton(title: localized("panel.bookmark.exportMarkdown"), target: nil, action: nil)
-    private var rows: [BookmarkRecord] = []
+    private let noteLabel = NSTextField.label(localized("panel.bookmark.selectNote"), size: 11)
+    let copyButton = NSButton(title: localized("panel.bookmark.copyMarkdown"), target: nil, action: nil)
+    let markdownExportButton = NSButton(title: localized("panel.bookmark.exportMarkdown"), target: nil, action: nil)
+    private(set) var rows: [BookmarkRecord] = []
     private var selectedID: UUID?
-    private var lastCopiedMarkdown = ""
+    private(set) var lastCopiedMarkdown = ""
     private var theme = ReaderTheme(settings: ReaderSettings())
 
     init(
@@ -117,59 +117,16 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
         }
     }
 
-    var selfTestState: (
-        visible: Bool,
-        rows: Int,
-        rowIDs: [String],
-        accessibilityLabel: String,
-        exportVisible: Bool,
-        exportEnabled: Bool,
-        exportAccessibilityLabel: String
-    ) {
-        (
-            window?.isVisible == true,
-            rows.count,
-            rows.map { $0.id.uuidString },
-            tableView.accessibilityLabel() ?? "",
-            !exportButton.isHidden,
-            exportButton.isEnabled,
-            exportButton.accessibilityLabel() ?? ""
-        )
-    }
-
-    var selfTestGeometry: (
-        content: NSRect,
-        table: NSRect,
-        row: NSRect,
-        copy: NSRect,
-        markdownExport: NSRect,
-        copyVisible: Bool,
-        markdownExportVisible: Bool
-    ) {
-        window?.contentView?.layoutSubtreeIfNeeded()
-        return (
-            window?.contentView?.bounds ?? .zero,
-            tableView.visibleRect,
-            tableView.numberOfRows > 0 ? tableView.rect(ofRow: 0) : .zero,
-            copyButton.alignmentRect(forFrame: copyButton.frame),
-            markdownExportButton.alignmentRect(forFrame: markdownExportButton.frame),
-            !copyButton.isHidden && copyButton.alphaValue > 0,
-            !markdownExportButton.isHidden && markdownExportButton.alphaValue > 0
-        )
-    }
-
     func selfTestSetFilter(_ query: String) {
         searchField.stringValue = query
-        controlTextDidChange(Notification(
-            name: NSControl.textDidChangeNotification,
-            object: searchField
-        ))
+        refresh()
     }
 
+    /// Selects a row, or clears the selection.
     @discardableResult
-    func selfTestSelectFirstRow() -> Bool {
-        guard !rows.isEmpty else { return false }
-        tableView.selectRowIndexes([0], byExtendingSelection: false)
+    func selfTestSelect(row: Int?) -> Bool {
+        if let row, !rows.indices.contains(row) { return false }
+        tableView.selectRowIndexes(row.map { [$0] } ?? [], byExtendingSelection: false)
         tableViewSelectionDidChange(Notification(name: NSTableView.selectionDidChangeNotification, object: tableView))
         return selectedID != nil
     }
@@ -179,41 +136,9 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
         textDidChange(Notification(name: NSText.didChangeNotification, object: noteView))
     }
 
-    func selfTestClearSelection() {
-        tableView.deselectAll(nil)
-        tableViewSelectionDidChange(Notification(
-            name: NSTableView.selectionDidChangeNotification,
-            object: tableView
-        ))
-    }
-
-    func selfTestFinalizeNote() { finalizeNote() }
-
-    func selfTestPressCopyMarkdown() { selfTestPress(copyButton) }
-
-    var selfTestLastCopiedMarkdown: String { lastCopiedMarkdown }
-
-    func selfTestPressExportMarkdown() { selfTestPress(markdownExportButton) }
-
-    @discardableResult
-    func selfTestPressFirstOpen() -> Bool {
-        guard !rows.isEmpty else { return false }
-        return selfTestPressOpen(id: rows[0].id)
-    }
-
-    @discardableResult
-    func selfTestPressOpen(id: UUID) -> Bool {
-        selfTestPress(title: localized("panel.bookmark.open"), id: id)
-    }
-
-    @discardableResult
-    func selfTestPressOpenLine(id: UUID) -> Bool {
-        selfTestPress(title: localized("panel.bookmark.openLine"), id: id)
-    }
-
     @discardableResult
     func selfTestPressReanchor(id: UUID) -> Bool {
-        guard selfTestPress(title: localized("panel.bookmark.reanchor"), id: id),
+        guard selfTestPress(localized("panel.bookmark.reanchor"), id: id),
               let window, let sheet = window.attachedSheet else { return false }
         window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
         return true
@@ -226,36 +151,19 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
             .first(where: { $0.toolTip != nil })?.toolTip ?? cell?.toolTip
     }
 
-    private func selfTestPress(title: String, id: UUID) -> Bool {
+    func selfTestPress(_ title: String, id: UUID) -> Bool {
         guard let row = rows.firstIndex(where: { $0.id == id }) else { return false }
         tableView.reloadData()
-        guard let cell = tableView.view(
-            atColumn: 0,
-            row: row,
-            makeIfNecessary: true
-        ), let button = buttons(in: cell).first(where: { $0.title == title })
-        else { return false }
-        selfTestPress(button)
-        return true
+        let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: true)
+        return cell.flatMap { buttons(in: $0).first { $0.title == title } }.map(selfTestPress) ?? false
     }
 
     /// Sends the button's action directly. `performClick` spins the event loop
     /// for its highlight and leaves a run-loop stop behind; in a test process
     /// that stops the main run loop and the runner exits 0 mid-run.
-    private func selfTestPress(_ button: NSButton) {
-        guard button.isEnabled else { return }
-        _ = button.sendAction(button.action, to: button.target)
-    }
-
     @discardableResult
-    func selfTestPressExport() -> Bool {
-        guard !exportButton.isHidden, exportButton.isEnabled else { return false }
-        selfTestPress(exportButton)
-        return true
-    }
-
-    var selfTestFirstRowToolTip: String? {
-        rows.first.flatMap { selfTestRowToolTip(id: $0.id) }
+    func selfTestPress(_ button: NSButton) -> Bool {
+        !button.isHidden && button.isEnabled && button.sendAction(button.action, to: button.target)
     }
 
     func selfTestAXTree() -> [[String: String]] {
@@ -272,38 +180,25 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
             view.subviews.forEach(visit)
         }
         if let content = window?.contentView { visit(content) }
-        if !rows.isEmpty,
-           let cell = tableView(
-            tableView,
-            viewFor: tableView.tableColumns.first,
-            row: 0
-           ) {
-            visit(cell)
-        }
+        if let cell = tableView(tableView, viewFor: nil, row: 0) { visit(cell) }
         return result
-    }
-
-    @discardableResult
-    func exportRawCopy(to url: URL) -> Bool {
-        guard let bytes = appModel.bookmarkModel.rescueBytes else { return false }
-        return export(bytes, to: url)
     }
 
     /// Writes an export; a failure is reported on this panel, never dropped.
     @discardableResult
-    private func export(_ data: Data, to url: URL) -> Bool {
+    func export(_ data: Data?, to url: URL) -> Bool {
+        guard let data else { return false }
         do {
             try data.write(to: url, options: .atomic)
             return true
         } catch {
-            guard let window else { return false }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = localized("panel.bookmark.exportFailed")
-            alert.informativeText = error.localizedDescription
-            alert.beginSheetModal(for: window)
+            warn(localized("panel.bookmark.exportFailed"), detail: error.localizedDescription)
             return false
         }
+    }
+
+    private func warn(_ message: String, detail: String = "") {
+        if let window { NSAlert(message, detail: detail).beginSheetModal(for: window) }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -315,89 +210,51 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     ) -> NSView? {
         guard rows.indices.contains(row) else { return nil }
         let record = rows[row]
-        let status = appModel.bookmarkModel.attemptMessage(for: record.id)
-            ?? appModel.bookmarkStatus(for: record).displayText
-        let cell = NSTableCellView()
-        let title = NSTextField(labelWithString: appModel.bookmarkModel.title(for: record))
-        title.font = .systemFont(ofSize: 13, weight: .semibold)
-        title.textColor = theme.foregroundColor
-        title.lineBreakMode = .byTruncatingMiddle
-        title.toolTip = title.stringValue
-        let detail = NSTextField(labelWithString: "")
-        detail.attributedStringValue = styledDetail(
-            path: record.path,
-            snapshot: snapshotText(record),
-            status: appModel.bookmarkModel.attemptMessage(for: record.id),
-            statusColor: statusColor(appModel.bookmarkStatus(for: record)),
-            historical: { if case .commit = record.snapshot { true } else { false } }()
+        let attempt = appModel.bookmarkModel.attemptMessage(for: record.id)
+        let status = appModel.bookmarkStatus(for: record)
+        let title = NSTextField.label(
+            appModel.bookmarkModel.title(for: record), size: 13, weight: .semibold,
+            color: theme.foregroundColor, truncating: .byTruncatingMiddle
         )
-        detail.lineBreakMode = .byTruncatingMiddle
+        title.toolTip = title.stringValue
+        let detail = NSTextField.label(truncating: .byTruncatingMiddle)
+        detail.attributedStringValue = styledDetail(record, status: attempt, statusColor: statusColor(status))
         detail.maximumNumberOfLines = 1
         detail.toolTip = detail.stringValue
-        let note = NSTextField(labelWithString: record.note.replacingOccurrences(of: "\n", with: " "))
+        let note = NSTextField.label(
+            record.note.replacingOccurrences(of: "\n", with: " "),
+            color: theme.foregroundColor, truncating: .byTruncatingTail
+        )
         note.font = cairnSerifFont(ofSize: 12)
-        note.textColor = theme.foregroundColor
-        note.lineBreakMode = .byTruncatingTail
         note.toolTip = record.note
         note.isHidden = record.note.isEmpty
-        let open = button(localized("panel.bookmark.open"), action: #selector(openBookmark(_:)), record: record)
-        let delete = button(localized("panel.bookmark.delete"), action: #selector(deleteBookmark(_:)), record: record)
-        let actions = NSStackView(views: [open, delete])
-        actions.orientation = .horizontal
-        actions.spacing = 4
-        if appModel.bookmarkStatus(for: record) == .drifted {
-            actions.addArrangedSubview(button(
-                localized("panel.bookmark.openLine"), action: #selector(openDriftedLine(_:)), record: record
-            ))
-            actions.addArrangedSubview(button(
-                localized("panel.bookmark.reanchor"), action: #selector(reanchorBookmark(_:)), record: record
-            ))
-        }
         // Status reads as a badge beside the title; the attempt message, when
         // there is one, stays in the detail line.
-        let statusValue = appModel.bookmarkStatus(for: record)
-        let badge = CairnBadgeView(
-            style: Self.badgeStyle(for: statusValue),
-            text: statusValue.displayText,
-            theme: theme
-        )
+        let badge = CairnBadgeView(style: Self.badgeStyle(for: status), text: status.displayText, theme: theme)
         badge.identifier = NSUserInterfaceItemIdentifier("BookmarkStatusBadge")
-        let titleRow = NSStackView(views: [title, badge])
-        titleRow.orientation = .horizontal
-        titleRow.alignment = .centerY
-        titleRow.spacing = 8
-        let stack = NSStackView(views: [titleRow, detail, note])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        actions.translatesAutoresizingMaskIntoConstraints = false
-        title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for label in [detail, note] {
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            label.trailingAnchor.constraint(equalTo: stack.trailingAnchor).isActive = true
-        }
+        let titleRow = NSStackView(.horizontal, [title, badge], spacing: 8, alignment: .centerY)
+        let stack = NSStackView(.vertical, [titleRow, detail, note], spacing: 2, alignment: .leading)
+        stack.stretch([detail, note])
+        titleRow.trailingAnchor.constraint(lessThanOrEqualTo: stack.trailingAnchor).isActive = true
         // The actions keep their own width; the text column takes the rest.
-        for action in actions.arrangedSubviews {
-            action.setContentCompressionResistancePriority(.required, for: .horizontal)
-            action.setContentHuggingPriority(.required, for: .horizontal)
-        }
+        let buttons = [
+            button(localized("panel.bookmark.open"), action: #selector(openBookmark(_:)), record: record),
+            button(localized("panel.bookmark.delete"), action: #selector(deleteBookmark(_:)), record: record),
+        ] + (status == .drifted ? [
+            button(localized("panel.bookmark.openLine"), action: #selector(openDriftedLine(_:)), record: record),
+            button(localized("panel.bookmark.reanchor"), action: #selector(reanchorBookmark(_:)), record: record),
+        ] : [])
+        for view in buttons + [badge] { view.resists(compression: .required, hugging: .required) }
+        for label in [title, detail, note] { label.resists(compression: .defaultLow) }
+        let actions = NSStackView(.horizontal, buttons, spacing: 4)
         actions.setHuggingPriority(.defaultHigh, for: .horizontal)
         stack.setHuggingPriority(.defaultLow, for: .horizontal)
-        badge.setContentCompressionResistancePriority(.required, for: .horizontal)
-        badge.setContentHuggingPriority(.required, for: .horizontal)
-        titleRow.trailingAnchor.constraint(lessThanOrEqualTo: stack.trailingAnchor).isActive = true
-        cell.addSubview(stack)
-        cell.addSubview(actions)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 10),
-            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            stack.trailingAnchor.constraint(equalTo: actions.leadingAnchor, constant: -8),
-            actions.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -8),
-            actions.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
+        let cell = NSTableCellView()
+        cell.place(stack, leading: 10, centerY: 0)
+        cell.place(actions, trailing: 8, centerY: 0)
+        stack.trailingAnchor.constraint(equalTo: actions.leadingAnchor, constant: -8).isActive = true
         cell.setAccessibilityLabel("\(title.stringValue), \(detail.stringValue), \(record.note)")
-        cell.toolTip = status
+        cell.toolTip = attempt ?? status.displayText
         return cell
     }
 
@@ -416,32 +273,29 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     }
 
     @objc private func openBookmark(_ sender: NSButton) {
-        guard let record = record(for: sender) else { return }
-        onOpen(record)
+        record(for: sender).map(onOpen)
     }
 
     @objc private func openDriftedLine(_ sender: NSButton) {
-        guard let record = record(for: sender) else { return }
-        onLineOpen(record, record.line)
+        if let record = record(for: sender) { onLineOpen(record, record.line) }
     }
 
     @objc private func reanchorBookmark(_ sender: NSButton) {
         guard let record = record(for: sender), let window else { return }
-        let alert = NSAlert()
         guard let document = appModel.bookmarkPreview(record) else {
-            alert.messageText = localized("panel.bookmark.retryAnchor")
-            alert.beginSheetModal(for: window)
+            warn(localized("panel.bookmark.retryAnchor"))
             return
         }
         let lines = record.candidateLines(in: document)
         guard !lines.isEmpty else {
-            alert.messageText = localized("panel.bookmark.noMatch")
-            alert.beginSheetModal(for: window)
+            warn(localized("panel.bookmark.noMatch"))
             return
         }
-        alert.messageText = localized("panel.bookmark.review")
-        alert.informativeText = "\(record.path):\(record.line)  \(record.symbolName ?? "")\n"
-            + Self.previewText(record.context ?? [])
+        let alert = NSAlert(
+            localized("panel.bookmark.review"),
+            detail: "\(record.path):\(record.line)  \(record.symbolName ?? "")\n" + Self.previewText(record.context ?? []),
+            buttons: localized("panel.bookmark.reanchor"), localized("panel.bookmark.cancel")
+        )
         let choices = NSPopUpButton(frame: .zero, pullsDown: false)
         for line in lines.prefix(32) {
             let context = BookmarkRecord.context(in: document, line: line)
@@ -449,35 +303,23 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
             choices.addItem(withTitle: "\(line)  \(symbol ?? context[1])")
             choices.lastItem?.representedObject = Self.previewText(context)
         }
-        let preview = NSTextField(labelWithString: "")
+        let preview = NSTextField.label(truncating: .byTruncatingTail)
         preview.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         preview.maximumNumberOfLines = 3
-        preview.lineBreakMode = .byTruncatingTail
-        let stack = NSStackView(views: [choices, preview])
-        stack.orientation = .vertical
-        stack.alignment = .leading
+        let stack = NSStackView(.vertical, [choices, preview], alignment: .leading)
         stack.frame.size = NSSize(width: 380, height: 84)
-        choices.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        preview.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        choices.target = self
-        choices.action = #selector(previewCandidate(_:))
+        stack.stretch([choices, preview])
+        choices.act(on: self, #selector(previewCandidate(_:)))
         previewCandidate(choices)
         alert.accessoryView = stack
-        alert.addButton(withTitle: localized("panel.bookmark.reanchor"))
-        alert.addButton(withTitle: localized("panel.bookmark.cancel"))
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self, response == .alertFirstButtonReturn,
-                  lines.indices.contains(choices.indexOfSelectedItem) else { return }
+        alert.ask(in: window) { [weak self] in
+            guard let self, lines.indices.contains(choices.indexOfSelectedItem) else { return }
             let result = appModel.reanchorBookmark(
                 record: record, expectedContentID: document.contentID,
                 line: lines[choices.indexOfSelectedItem]
             )
             refresh()
-            if result != .updated {
-                let warning = NSAlert()
-                warning.messageText = localized("panel.bookmark.retryAnchor")
-                warning.beginSheetModal(for: window)
-            }
+            if result != .updated { warn(localized("panel.bookmark.retryAnchor")) }
         }
     }
 
@@ -502,50 +344,34 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
             self?.refresh()
         }
         guard !record.note.isEmpty else { delete(); return }
-        let alert = NSAlert()
-        alert.messageText = localized("panel.bookmark.confirmDelete")
-        alert.informativeText = localized("panel.bookmark.deleteNote")
-        alert.addButton(withTitle: localized("panel.bookmark.delete"))
-        alert.addButton(withTitle: localized("panel.bookmark.cancel"))
-        if let window {
-            alert.beginSheetModal(for: window) { response in
-                if response == .alertFirstButtonReturn { delete() }
-            }
-        }
+        NSAlert(
+            localized("panel.bookmark.confirmDelete"), detail: localized("panel.bookmark.deleteNote"),
+            buttons: localized("panel.bookmark.delete"), localized("panel.bookmark.cancel")
+        ).ask(in: window, confirmed: delete)
     }
 
     @objc private func exportRawCopy(_ sender: Any?) {
-        if let path = ProcessInfo.processInfo.environment[
-            "CAIRN_BOOKMARK_RAW_EXPORT_PATH"
-        ] {
-            _ = exportRawCopy(to: URL(fileURLWithPath: path))
-            return
-        }
-        let save = NSSavePanel()
-        save.nameFieldStringValue = "bookmarks.raw.json"
-        guard let window else { return }
-        save.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = save.url else { return }
-            _ = self?.exportRawCopy(to: url)
-        }
+        save(appModel.bookmarkModel.rescueBytes, as: "bookmarks.raw.json", override: "CAIRN_BOOKMARK_RAW_EXPORT_PATH")
     }
 
     @objc private func copyMarkdown(_ sender: Any?) {
         lastCopiedMarkdown = markdownText()
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(lastCopiedMarkdown, forType: .string)
+        NSPasteboard.copy(lastCopiedMarkdown)
     }
 
     @objc private func exportMarkdown(_ sender: Any?) {
-        let data = Data(markdownText().utf8)
-        if let path = ProcessInfo.processInfo.environment["CAIRN_BOOKMARK_MARKDOWN_EXPORT_PATH"] {
+        save(Data(markdownText().utf8), as: "bookmarks.md", override: "CAIRN_BOOKMARK_MARKDOWN_EXPORT_PATH")
+    }
+
+    /// Asks where to write `data`, unless the environment already names the file.
+    private func save(_ data: Data?, as name: String, override: String) {
+        if let path = ProcessInfo.processInfo.environment[override] {
             export(data, to: URL(fileURLWithPath: path))
             return
         }
-        let save = NSSavePanel()
-        save.nameFieldStringValue = "bookmarks.md"
         guard let window else { return }
+        let save = NSSavePanel()
+        save.nameFieldStringValue = name
         save.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = save.url else { return }
             self?.export(data, to: url)
@@ -553,14 +379,19 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     }
 
     func textDidChange(_ notification: Notification) {
-        guard notification.object as? NSTextView === noteView, let selectedID,
+        editNote { appModel.bookmarkModel.updateNote(id: $0, text: noteView.string) }
+    }
+
+    /// Applies `edit` to the selected bookmark while it is still listed.
+    private func editNote(_ edit: (UUID) -> Bool) {
+        guard let selectedID,
               rows.contains(where: { $0.id == selectedID }),
               appModel.bookmarkModel.records.contains(where: { $0.id == selectedID })
         else {
             clearSelectedNote()
             return
         }
-        _ = appModel.bookmarkModel.updateNote(id: selectedID, text: noteView.string)
+        _ = edit(selectedID)
         refresh()
     }
 
@@ -575,62 +406,31 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
 
     private func configureView() {
         guard let content = window?.contentView else { return }
-        content.wantsLayer = true
         searchField.placeholderString = localized("panel.bookmark.filter")
         searchField.delegate = self
         searchField.setAccessibilityLabel(localized("panel.bookmark.filter"))
-        statsLabel.font = .systemFont(ofSize: 11)
-        statsLabel.textColor = theme.chromeSecondaryColor
-        statsLabel.lineBreakMode = .byTruncatingTail
-        statsLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        statsLabel.resists(compression: .defaultLow)
         emptyLabel.font = .systemFont(ofSize: 13)
-        emptyLabel.textColor = theme.chromeSecondaryColor
         emptyLabel.alignment = .center
-        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorLabel.textColor = theme.unresolvedColor
         errorLabel.setAccessibilityLabel(localized("panel.bookmark.storageError"))
-        exportButton.target = self
-        exportButton.action = #selector(exportRawCopy(_:))
-        exportButton.setAccessibilityLabel(localized("panel.bookmark.rawExport"))
+        exportButton.act(on: self, #selector(exportRawCopy(_:)))
+        copyButton.act(on: self, #selector(copyMarkdown(_:)))
+        markdownExportButton.act(on: self, #selector(exportMarkdown(_:)))
+        for button in [exportButton, copyButton, markdownExportButton] { button.setAccessibilityLabel(button.title) }
         noteView.delegate = self
         noteView.isRichText = false
         noteView.isEditable = false
-        noteView.font = cairnSerifFont(ofSize: 14)
         noteView.textContainerInset = NSSize(width: 6, height: 6)
         noteView.isHorizontallyResizable = false
         noteView.autoresizingMask = [.width]
         noteView.textContainer?.widthTracksTextView = true
         noteView.setAccessibilityLabel(localized("panel.bookmark.noteAX"))
-        noteLabel.font = .systemFont(ofSize: 11)
-        noteLabel.textColor = theme.chromeSecondaryColor
-        noteLabel.translatesAutoresizingMaskIntoConstraints = false
-        copyButton.target = self
-        copyButton.action = #selector(copyMarkdown(_:))
-        copyButton.setAccessibilityLabel(localized("panel.bookmark.copyMarkdown"))
-        copyButton.translatesAutoresizingMaskIntoConstraints = false
-        markdownExportButton.target = self
-        markdownExportButton.action = #selector(exportMarkdown(_:))
-        markdownExportButton.setAccessibilityLabel(localized("panel.bookmark.exportMarkdown"))
-        markdownExportButton.translatesAutoresizingMaskIntoConstraints = false
-        let column = NSTableColumn(identifier: .init("bookmark"))
-        column.resizingMask = .autoresizingMask
-        tableView.addTableColumn(column)
-        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
-        tableView.style = .plain
-        tableView.intercellSpacing = .zero
-        tableView.headerView = nil
-        tableView.dataSource = self
-        tableView.delegate = self
-        tableView.setAccessibilityLabel(localized("panel.bookmark.title"))
+        tableView.makeList("bookmark", label: localized("panel.bookmark.title"), owner: self)
         let scroll = NSScrollView()
-        scroll.documentView = tableView
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
+        scroll.show(tableView, autohides: true)
         scroll.automaticallyAdjustsContentInsets = false
         scroll.contentInsets = .init()
-        scroll.hasHorizontalScroller = false
         scroll.horizontalScrollElasticity = .none
-        scroll.translatesAutoresizingMaskIntoConstraints = false
         let noteScroll = NSScrollView()
         noteScroll.documentView = noteView
         noteScroll.hasVerticalScroller = true
@@ -638,46 +438,27 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
         noteScroll.automaticallyAdjustsContentInsets = false
         noteScroll.contentInsets = .init()
         noteScroll.borderType = .bezelBorder
-        noteScroll.translatesAutoresizingMaskIntoConstraints = false
-        let header = NSStackView(views: [searchField, statsLabel, errorLabel, exportButton])
-        header.orientation = .vertical
-        header.alignment = .leading
-        header.spacing = 6
-        header.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(header)
-        content.addSubview(scroll)
-        content.addSubview(emptyLabel)
-        content.addSubview(noteLabel)
-        content.addSubview(noteScroll)
-        content.addSubview(copyButton)
-        content.addSubview(markdownExportButton)
+        let header = NSStackView(
+            .vertical, [searchField, statsLabel, errorLabel, exportButton], spacing: 6, alignment: .leading
+        )
+        header.stretch([searchField, statsLabel, errorLabel])
+        content.place(header, top: 12, sides: 12)
+        content.place(scroll, below: header, top: 8, sides: 12)
+        content.place(emptyLabel)
+        content.place(noteLabel, below: scroll, top: 8, leading: 12)
+        content.place(noteScroll, below: noteLabel, top: 4, sides: 12, height: 88)
+        content.place(copyButton, below: noteScroll, top: 6, leading: 12, bottom: 10)
+        content.place(markdownExportButton)
         NSLayoutConstraint.activate([
-            header.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            header.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            header.topAnchor.constraint(equalTo: content.topAnchor, constant: 12),
-            searchField.widthAnchor.constraint(equalTo: header.widthAnchor),
-            statsLabel.widthAnchor.constraint(equalTo: header.widthAnchor),
-            errorLabel.widthAnchor.constraint(equalTo: header.widthAnchor),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            scroll.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
-            scroll.bottomAnchor.constraint(equalTo: noteLabel.topAnchor, constant: -8),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.leadingAnchor.constraint(greaterThanOrEqualTo: scroll.leadingAnchor, constant: 12),
             emptyLabel.trailingAnchor.constraint(lessThanOrEqualTo: scroll.trailingAnchor, constant: -12),
-            noteLabel.leadingAnchor.constraint(equalTo: noteScroll.leadingAnchor),
-            noteLabel.bottomAnchor.constraint(equalTo: noteScroll.topAnchor, constant: -4),
-            noteScroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            noteScroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            noteScroll.heightAnchor.constraint(equalToConstant: 88),
-            noteScroll.bottomAnchor.constraint(equalTo: copyButton.topAnchor, constant: -6),
-            copyButton.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
-            copyButton.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -10),
             markdownExportButton.leadingAnchor.constraint(equalTo: copyButton.trailingAnchor, constant: 8),
             markdownExportButton.centerYAnchor.constraint(equalTo: copyButton.centerYAnchor),
             markdownExportButton.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -12),
         ])
+        apply(settings: ReaderSettings())
     }
 
     private func button(_ title: String, action: Selector, record: BookmarkRecord) -> NSButton {
@@ -701,11 +482,9 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
         theme = ReaderTheme(settings: settings)
         window?.appearance = cairnAppearance(for: theme.variant)
         window?.backgroundColor = theme.chromeColor
-        window?.contentView?.layer?.backgroundColor = theme.chromeColor.cgColor
-        statsLabel.textColor = theme.chromeSecondaryColor
-        emptyLabel.textColor = theme.chromeSecondaryColor
+        window?.contentView?.paint(theme.chromeColor)
+        for label in [statsLabel, emptyLabel, noteLabel] { label.textColor = theme.chromeSecondaryColor }
         errorLabel.textColor = theme.unresolvedColor
-        noteLabel.textColor = theme.chromeSecondaryColor
         noteView.font = cairnSerifFont(ofSize: 14)
         noteView.textColor = theme.foregroundColor
         noteView.backgroundColor = theme.backgroundColor
@@ -732,41 +511,25 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
     }
 
     /// Keeps the plain text "path · snapshot · status" while coloring its parts.
-    private func styledDetail(
-        path: String, snapshot: String, status: String?,
-        statusColor: NSColor, historical: Bool
-    ) -> NSAttributedString {
-        let muted: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11),
-            .foregroundColor: theme.chromeSecondaryColor,
-        ]
-        let text = NSMutableAttributedString(string: "\(path) · ", attributes: muted)
-        var snapshotAttributes = muted
-        if historical { snapshotAttributes[.foregroundColor] = theme.histColor }
-        text.append(NSAttributedString(string: snapshot, attributes: snapshotAttributes))
-        guard let status else { return singleLine(text) }
-        text.append(NSAttributedString(string: " · ", attributes: muted))
-        text.append(NSAttributedString(string: status, attributes: [
-            .font: NSFont.systemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: statusColor,
-        ]))
-        return singleLine(text)
-    }
-
-    /// Attributed strings override the field's line break mode, so truncation
-    /// travels in the paragraph style.
-    private func singleLine(_ text: NSMutableAttributedString) -> NSAttributedString {
+    private func styledDetail(_ record: BookmarkRecord, status: String?, statusColor: NSColor) -> NSAttributedString {
+        // Attributed strings override the field's line break mode, so
+        // truncation travels in the paragraph style.
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingMiddle
-        text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-        return text
-    }
-
-    private func snapshotText(_ record: BookmarkRecord) -> String {
+        let font = NSFont.systemFont(ofSize: 11)
+        let text = NSMutableAttributedString()
+        text.append("\(record.path) · ", font, theme.chromeSecondaryColor, style)
         switch record.snapshot {
-        case .worktree: localized("panel.bookmark.worktree")
-        case let .commit(fullOID): localizedFormat("panel.bookmark.saved", String(fullOID.prefix(8)))
+        case .worktree:
+            text.append(localized("panel.bookmark.worktree"), font, theme.chromeSecondaryColor, style)
+        case let .commit(fullOID):
+            text.append(localizedFormat("panel.bookmark.saved", String(fullOID.prefix(8))), font, theme.histColor, style)
         }
+        if let status {
+            text.append(" · ", font, theme.chromeSecondaryColor, style)
+            text.append(status, .systemFont(ofSize: 11, weight: .semibold), statusColor, style)
+        }
+        return text
     }
 
     private func markdownText() -> String {
@@ -777,16 +540,8 @@ final class BookmarkPanel: NSWindowController, NSSearchFieldDelegate,
         )
     }
 
-    private func finalizeNote() {
-        guard let selectedID,
-              rows.contains(where: { $0.id == selectedID }),
-              appModel.bookmarkModel.records.contains(where: { $0.id == selectedID })
-        else {
-            clearSelectedNote()
-            return
-        }
-        _ = appModel.bookmarkModel.finalizeNote(id: selectedID)
-        refresh()
+    func finalizeNote() {
+        editNote { appModel.bookmarkModel.finalizeNote(id: $0) }
     }
 
     private func clearSelectedNote() {

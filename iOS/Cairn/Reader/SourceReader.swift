@@ -144,7 +144,7 @@ struct SourceReader: View {
                         }
                         let theme = ReaderTheme(settings: settings)
                         for (slot, lines) in colorRows {
-                            let rgb = theme.overviewHighlightRGB(slot: UInt8(clamping: slot), isDark: appearance == .dark)
+                            let rgb = theme.palette(isDark: appearance == .dark).overviewHighlight(slot: UInt8(clamping: slot))
                             mark(lines, Color(uiColor: UIColor(rgb: rgb)))
                         }
                         mark(Array(bookmarks), .accentColor)
@@ -201,7 +201,7 @@ struct SourceReader: View {
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(colors.keys.sorted(), id: \.self) { name in
-                    let rgb = theme.highlightRGB(slot: UInt8(clamping: colors[name] ?? 0), isDark: appearance == .dark)
+                    let rgb = theme.palette(isDark: appearance == .dark).highlight(slot: UInt8(clamping: colors[name] ?? 0))
                     Button { controls.view?.nextOccurrence(of: name) } label: {
                         HStack {
                             Circle().fill(Color(uiColor: UIColor(rgb: rgb))).frame(width: 12, height: 12)

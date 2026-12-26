@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import CodeInsightAppModel
 @testable import CodeInsightApp
 
 @MainActor
@@ -57,15 +58,15 @@ func localizationResourcesResolveBothLanguagesWithoutChangingMenuCommands() thro
         menu.items.flatMap { item in [item] + (item.submenu.map(descendants) ?? []) }
     }
     let items = descendants(delegate.makeMainMenu())
-    let commands: [(String, String, String, NSEvent.ModifierFlags)] = [
-        ("openProject:", "app.menu.open.project", "o", .command),
-        ("showSettings:", "app.menu.settings", ",", .command),
-        ("findInProject:", "app.menu.find.in.project", "f", [.command, .shift]),
-        ("showCallers:", "app.menu.show.callers", "h", [.command, .shift]),
-        ("toggleWrapLines:", "app.menu.wrap.lines", "z", .option),
+    let commands: [(CommandID, String, String, NSEvent.ModifierFlags)] = [
+        (.fileOpenProject, "app.menu.open.project", "o", .command),
+        (.appSettings, "app.menu.settings", ",", .command),
+        (.findInProject, "app.menu.find.in.project", "f", [.command, .shift]),
+        (.relationsShowCallers, "app.menu.show.callers", "h", [.command, .shift]),
+        (.viewWrapLines, "app.menu.wrap.lines", "z", .option),
     ]
-    for (selector, key, shortcut, modifiers) in commands {
-        let matches = items.filter { $0.action == NSSelectorFromString(selector) }
+    for (id, key, shortcut, modifiers) in commands {
+        let matches = items.filter { $0.representedObject as? String == id.rawValue }
         #expect(matches.count == 1)
         let item = try #require(matches.first)
         #expect(item.title == localized(key))

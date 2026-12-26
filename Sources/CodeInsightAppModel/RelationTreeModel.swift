@@ -36,11 +36,19 @@ public final class RelationTreeModel {
             case error
         }
 
-        package enum CandidateGroup: Hashable { case possible, corrected }
+        package enum CandidateGroup: Hashable {
+            case possible, corrected
+
+            func title(count: Int) -> String {
+                switch self {
+                case .possible: localizedFormat("model.relation.possible", count)
+                case .corrected: localizedFormat("model.relation.correctedCandidates", count)
+                }
+            }
+        }
 
         package var candidateGroup: CandidateGroup?
         package var isVerificationStatus = false
-        package var isUpstreamTruncation = false
         package var certainty: Certainty? { loadedEdge?.certainty }
         package var isCorrectedCandidate: Bool { loadedEdge?.isCorrectedCandidate == true }
 
@@ -51,10 +59,7 @@ public final class RelationTreeModel {
             modifiers.first { $0 == localized("model.relation.nameOnly") }
         }
         package var correctedModifier: String? {
-            let count = loadedEdge?.explanation?.reconciliationRefs.filter {
-                if case .correctedCandidate = $0.role { return true }
-                return false
-            }.count ?? 0
+            let count = loadedEdge?.explanation?.correctedCandidateCount ?? 0
             return modifiers.first {
                 $0 == localized("model.relation.corrected")
                     || $0 == localizedFormat("model.relation.correctedCount", count)
@@ -72,16 +77,16 @@ public final class RelationTreeModel {
         public fileprivate(set) var symbol: SymbolOccurrenceID?
         public let representsLocation: Bool
         public fileprivate(set) var expansionIdentity: ExpansionIdentity?
-        public fileprivate(set) var explanation: RelationRowExplanation?
+        public var explanation: RelationRowExplanation? { loadedEdge?.explanation }
         public internal(set) var explanationID: ResolutionExplanationID?
         public fileprivate(set) var children: [Node]?
         public fileprivate(set) var isExpandable: Bool
 
         public fileprivate(set) weak var parent: Node?
-        fileprivate var evidence: [ResolutionEvidence]
+        fileprivate var evidence: [ResolutionEvidence] { loadedEdge?.evidence ?? [] }
         fileprivate let cycleKey: CycleKey?
         fileprivate(set) var queryTarget: (path: String, byteOffset: UInt32)?
-        fileprivate var callSites: [ExactLocation]
+        fileprivate var callSites: [ExactLocation] { loadedEdge?.callSites ?? [] }
         fileprivate var nextCallSiteIndex = 0
         fileprivate var loadRequestID: UInt64?
         fileprivate var loadTask: Task<Void, Never>?
@@ -102,12 +107,7 @@ public final class RelationTreeModel {
             symbol: SymbolOccurrenceID? = nil,
             representsLocation: Bool = false,
             expansionIdentity: ExpansionIdentity? = nil,
-            explanation: RelationRowExplanation? = nil,
-            explanationID: ResolutionExplanationID? = nil,
-            evidence: [ResolutionEvidence] = [],
-            cycleKey: CycleKey? = nil,
             queryTarget: (path: String, byteOffset: UInt32)? = nil,
-            callSites: [ExactLocation] = [],
             loadedEdge: LoadedEdge? = nil
         ) {
             self.kind = kind
@@ -124,12 +124,8 @@ public final class RelationTreeModel {
             self.symbol = symbol
             self.representsLocation = representsLocation
             self.expansionIdentity = expansionIdentity
-            self.explanation = explanation
-            self.explanationID = explanationID
-            self.evidence = evidence
-            self.cycleKey = cycleKey
             self.queryTarget = queryTarget
-            self.callSites = callSites
+            cycleKey = (queryTarget ?? target).map { RelationTreeModel.cycleKey(path: $0.path, byteOffset: $0.byteOffset) }
             self.loadedEdge = loadedEdge
         }
     }
@@ -143,52 +139,33 @@ public final class RelationTreeModel {
         let byteOffset: UInt32
         let line: UInt32
         let evidence: [ResolutionEvidence]
-        var candidate: CandidateObservation?
-        let exactQuery: (file: String, byteOffset: UInt32, line: UInt32)?
-        let fuzzyTarget: (file: String, byteOffset: UInt32)?
-        let identityTarget: (file: String, byteOffset: UInt32)?
-        let exactItem: ExactCallHierarchyItem?
-        var callSites: [ExactLocation]
-        var exactOrigin: ExactOrigin?
-        var explanation: RelationRowExplanation?
-        var isCorrectedCandidate: Bool
+        var candidate: CandidateObservation? = nil
+        var exactQuery: (file: String, byteOffset: UInt32, line: UInt32)? = nil
+        var fuzzyTarget: (file: String, byteOffset: UInt32)? = nil
+        var identityTarget: (file: String, byteOffset: UInt32)? = nil
+        var exactItem: ExactCallHierarchyItem? = nil
+        var callSites: [ExactLocation] = []
+        var exactOrigin: ExactOrigin? = nil
+        var explanation: RelationRowExplanation? = nil
+        var isCorrectedCandidate: Bool = false
 
-        init(
-            title: String,
-            certainty: Certainty,
-            dispatch: DispatchKind,
-            symbol: SymbolOccurrenceID?,
-            path: String,
-            byteOffset: UInt32,
-            line: UInt32,
-            evidence: [ResolutionEvidence],
-            candidate: CandidateObservation? = nil,
-            exactQuery: (file: String, byteOffset: UInt32, line: UInt32)? = nil,
-            fuzzyTarget: (file: String, byteOffset: UInt32)? = nil,
-            identityTarget: (file: String, byteOffset: UInt32)? = nil,
-            exactItem: ExactCallHierarchyItem? = nil,
-            callSites: [ExactLocation] = [],
-            exactOrigin: ExactOrigin? = nil,
-            explanation: RelationRowExplanation? = nil,
-            isCorrectedCandidate: Bool = false
-        ) {
-            self.title = title
-            self.certainty = certainty
-            self.dispatch = dispatch
-            self.symbol = symbol
-            self.path = path
-            self.byteOffset = byteOffset
-            self.line = line
-            self.evidence = evidence
-            self.candidate = candidate
-            self.exactQuery = exactQuery
-            self.fuzzyTarget = fuzzyTarget
-            self.identityTarget = identityTarget
-            self.exactItem = exactItem
-            self.callSites = callSites
-            self.exactOrigin = exactOrigin
-            self.explanation = explanation
-            self.isCorrectedCandidate = isCorrectedCandidate
+        /// Where the row's symbol is, when that is not the row's own place.
+        var identity: (path: String, byteOffset: UInt32) {
+            (identityTarget?.file ?? path, identityTarget?.byteOffset ?? byteOffset)
+        }
+
+        /// What the static index says about the row.
+        var observation: CandidateObservation? {
+            candidate ?? symbol.map {
+                CandidateObservation(
+                    target: .occurrence($0),
+                    certainty: certainty,
+                    dispatch: dispatch,
+                    provenance: .fuzzyResolver,
+                    completeness: .unknown,
+                    evidence: evidence
+                )
+            }
         }
     }
 
@@ -255,18 +232,8 @@ public final class RelationTreeModel {
     private var session: EngineSession?
     private var context: QueryContext?
 
-    public init() {
-        loader = { session, context, symbol, direction in
-            try await Self.load(
-                session: session,
-                context: context,
-                symbol: symbol,
-                direction: direction
-            )
-        }
-        queryTimeout = .seconds(30)
-        exactResolver = nil
-        exactRelationsResolver = nil
+    public convenience init() {
+        self.init(loader: Self.load)
     }
 
     init(
@@ -307,30 +274,31 @@ public final class RelationTreeModel {
     }
 
     public func updateProjectState(_ state: ProjectState) {
-        cancelLoads()
-        generation &+= 1
         requestID &+= 1
+        startOver()
         root = nil
-        selectedRelationSymbol = nil
-        heuristicCandidateCount = 0
-        relationQueryContexts.removeAll()
-        onContextsReset()
+        session = nil
+        context = nil
         switch state {
         case let .ready(session, context):
             self.session = session
             self.context = context
         case .indexing:
-            session = nil
-            context = nil
             root = Node(kind: .loading, title: localized("model.relation.indexing"))
         case .browsing:
-            session = nil
-            context = nil
             root = Node(kind: .error, title: ProjectState.browseOnlyReason)
         case .empty, .failed:
-            session = nil
-            context = nil
+            break
         }
+    }
+
+    private func startOver() {
+        cancelLoads()
+        generation &+= 1
+        selectedRelationSymbol = nil
+        heuristicCandidateCount = 0
+        relationQueryContexts.removeAll()
+        onContextsReset()
     }
 
     @discardableResult
@@ -339,13 +307,8 @@ public final class RelationTreeModel {
         direction: Direction,
         document: ReaderDocument? = nil
     ) -> Task<Void, Never>? {
-        cancelLoads()
-        generation &+= 1
+        startOver()
         self.direction = direction
-        selectedRelationSymbol = nil
-        heuristicCandidateCount = 0
-        relationQueryContexts.removeAll()
-        onContextsReset()
         switch target {
         case let .localBinding(pathID, bindingIndex):
             guard direction == .references,
@@ -357,13 +320,9 @@ public final class RelationTreeModel {
                   session.content(at: file.pathID)?.0.languageMode
                     == document.languageMode,
                   let index = Int(exactly: bindingIndex),
-                  document.localBindings.indices.contains(index)
-            else {
-                root = nil
-                return nil
-            }
-            let binding = document.localBindings[index]
-            guard binding.kind == .param || binding.kind == .letBinding,
+                  document.localBindings.indices.contains(index),
+                  case let binding = document.localBindings[index],
+                  binding.kind == .param || binding.kind == .letBinding,
                   let coordinate = document.lineTable.lineColumn(
                       at: binding.declarationRange.lowerBound
                   ),
@@ -378,12 +337,7 @@ public final class RelationTreeModel {
                 title: title,
                 subtitle: binding.kind == .param ? localized("model.relation.parameter") : localized("model.relation.local"),
                 target: (path, binding.declarationRange.lowerBound),
-                line: coordinate.line,
-                children: [],
-                cycleKey: Self.cycleKey(
-                    path: path,
-                    byteOffset: binding.declarationRange.lowerBound
-                )
+                line: coordinate.line
             )
             node.children = makeReferenceChildren(
                 document.referencesByBinding[index],
@@ -424,10 +378,6 @@ public final class RelationTreeModel {
             ),
             symbol: symbol,
             expansionIdentity: .engine(symbol),
-            cycleKey: Self.cycleKey(
-                path: location.path,
-                byteOffset: location.byteOffset
-            ),
             queryTarget: (location.path, location.byteOffset)
         )
         if !node.isExpandable { node.children = [] }
@@ -458,8 +408,7 @@ public final class RelationTreeModel {
                 children: [],
                 isExpandable: false,
                 parent: parent,
-                representsLocation: true,
-                cycleKey: Self.cycleKey(path: path, byteOffset: range.lowerBound)
+                representsLocation: true
             )
         }
         guard references.count > 500 else { return rows }
@@ -552,7 +501,7 @@ public final class RelationTreeModel {
                     .map { (ObjectIdentifier($0.0), $0.1) },
                 uniquingKeysWith: { first, _ in first }
             )
-            var combined = relationEdgeRows(in: container).compactMap { row in
+            var combined = (container.children ?? []).flatMap(Self.edgeRows).compactMap { row in
                 selectedIDs[ObjectIdentifier(row)] ?? row.loadedEdge
             }
             combined += promoted.edges.dropFirst(rows.count)
@@ -595,49 +544,18 @@ public final class RelationTreeModel {
         for node: Node
     ) -> MaterializedResolutionExplanation? {
         guard let explanation = node.explanation else { return nil }
-        let context = relationQueryContexts[explanation.contextID]
-        let trace: MaterializedResolutionTrace
-        switch explanation.primaryTrace {
+        return switch explanation.primaryTrace {
         case .candidateOnly(let candidate):
-            trace = .candidateOnly(candidate)
+            .init(trace: .candidateOnly(candidate))
         case .verificationOnly(let verification):
-            trace = .verificationOnly(verification)
+            .init(trace: .verificationOnly(verification))
         case .corroborated(let candidate, let verification):
-            trace = .corroborated(
-                candidate: candidate,
-                verification: verification
-            )
+            .init(trace: .corroborated(candidate: candidate, verification: verification))
         case .conflict(let candidate, let reference):
-            guard let reconciliation = context?
-                .reconciliations[reference.reconciliationID]
-            else { return nil }
-            trace = .conflict(
-                candidate: candidate,
-                reconciliation: ReconciliationSnapshot(reconciliation)
-            )
+            relationQueryContexts[explanation.contextID]?.reconciliations[reference.reconciliationID].map {
+                .init(trace: .conflict(candidate: candidate, reconciliation: $0))
+            }
         }
-        let candidateRelationSet: RelationSetObservation? = if case
-            .completed(let observation) = context?.candidateQuery
-        {
-            observation
-        } else {
-            nil
-        }
-        let relationQuery: RelationQueryObservation? = if case
-            .completed(let observation) = context?.exactQuery
-        {
-            observation
-        } else {
-            nil
-        }
-        let facts = context == nil ? nil : RelationFactsSnapshot(
-            candidateRelationSet: candidateRelationSet,
-            relationQuery: relationQuery
-        )
-        return MaterializedResolutionExplanation(
-            trace: trace,
-            relationFacts: facts
-        )
     }
 
     private func cancelLoads() {
@@ -654,6 +572,15 @@ public final class RelationTreeModel {
         if let root { cancel(root) }
     }
 
+    /// What an expansion hears back, in whatever order the answers arrive.
+    private enum ExpansionUpdate: Sendable {
+        case candidates(LoadResult)
+        case candidatesFailed
+        case exact(ExactCoordinator.RelationQueryResult?)
+        case baseReferences(ExactCoordinator.RelationQueryResult)
+        case timedOut
+    }
+
     private func expansionTask(for node: Node) -> Task<Void, Never>? {
         guard node.isExpandable, node.children == nil,
               let identity = node.expansionIdentity, let session, let context,
@@ -664,14 +591,25 @@ public final class RelationTreeModel {
         let currentRequestID = requestID
         let currentGeneration = generation
         node.loadRequestID = currentRequestID
-        node.children = [Node(kind: .loading, title: localized("model.relation.loading"), parent: node)]
+        node.children = [Self.loadingNode(under: node)]
 
         let loader = self.loader
         let exactRelationsResolver = self.exactRelationsResolver
         let direction = self.direction
         let queryTimeout = self.queryTimeout
+        let root: SymbolOccurrenceID?
+        let exactItem: ExactCallHierarchyItem?
+        switch identity {
+        case let .engine(symbol): (root, exactItem) = (symbol, nil)
+        case let .exact(item): (root, exactItem) = (nil, item)
+        }
         let task = Task { [weak self, weak node] in
             guard let self, let node else { return }
+            @MainActor func isCurrent() -> Bool {
+                generation == currentGeneration
+                    && node.loadRequestID == currentRequestID
+                    && self.session === session
+            }
             var loaded = LoadResult(edges: [], isTruncated: false)
             var engineLoadFailed = false
             var exactResult: ExactCoordinator.RelationQueryResult?
@@ -679,39 +617,17 @@ public final class RelationTreeModel {
             var hasEngineResult = false
             var pendingQueryCount = 0
             let relationContextID = RelationQueryContextID()
-            let hasCandidateQuery: Bool = if case .engine = identity {
-                true
-            } else {
-                false
-            }
-            let exactItem: ExactCallHierarchyItem? = if case let .exact(item) = identity {
-                item
-            } else {
-                nil
-            }
             let query = node.queryTarget ?? node.target
-            let (updates, continuation) = AsyncStream<(
-                loaded: LoadResult?,
-                exact: ExactCoordinator.RelationQueryResult?,
-                engineFailed: Bool,
-                timedOut: Bool,
-                baseReferences: ExactCoordinator.RelationQueryResult?
-            )>.makeStream()
+            let (updates, continuation) = AsyncStream<ExpansionUpdate>.makeStream()
             var queryTasks: [Task<Void, Never>] = []
-            if case let .engine(symbol) = identity {
+            if let root {
                 pendingQueryCount += 1
                 queryTasks.append(Task.detached(priority: .userInitiated) {
                     guard !Task.isCancelled else { return }
                     do {
-                        continuation.yield((
-                            try await loader(session, context, symbol, direction),
-                            nil,
-                            false,
-                            false,
-                            nil
-                        ))
+                        continuation.yield(.candidates(try await loader(session, context, root, direction)))
                     } catch {
-                        continuation.yield((nil, nil, true, false, nil))
+                        continuation.yield(.candidatesFailed)
                     }
                 })
             }
@@ -719,48 +635,30 @@ public final class RelationTreeModel {
                 pendingQueryCount += 1
                 queryTasks.append(Task { @MainActor in
                     guard !Task.isCancelled else { return }
-                    continuation.yield((
-                        nil,
-                        await exactRelationsResolver(
-                            query.path,
-                            query.byteOffset,
-                            exactItem,
-                            direction,
-                            context.generation,
-                            exactBatch
-                        ),
-                        false,
-                        false,
-                        nil
-                    ))
+                    continuation.yield(.exact(await exactRelationsResolver(
+                        query.path, query.byteOffset, exactItem, direction, context.generation, exactBatch
+                    )))
                 })
             }
             // Servers answer implementations without subclasses (Pyright: not
             // at all; tsserver: no sub-interfaces; rust-analyzer: no
             // sub-traits). References to the base confirm the static ones.
             if direction == .implementations,
-               case let .engine(symbol) = identity,
-               session.analysisProfile.language != .go,
-               let kind = Self.facet(for: symbol, in: session)?.1.kind,
+               let root, session.analysisProfile.language != .go,
+               let kind = Self.facet(for: root, in: session)?.1.kind,
                [.pythonClass, .typescriptClass, .typescriptInterface, .rustTrait].contains(kind),
                let exactRelationsResolver, let query
             {
                 pendingQueryCount += 1
                 queryTasks.append(Task { @MainActor in
                     guard !Task.isCancelled else { return }
-                    let references = await exactRelationsResolver(
-                        query.path,
-                        query.byteOffset,
-                        nil,
-                        .references,
-                        context.generation,
-                        exactBatch
-                    )
-                    continuation.yield((nil, nil, false, false, references ?? .unsupported))
+                    continuation.yield(.baseReferences(await exactRelationsResolver(
+                        query.path, query.byteOffset, nil, .references, context.generation, exactBatch
+                    ) ?? .unsupported))
                 })
             }
             relationQueryContexts[relationContextID] = RelationQueryContext(
-                candidateQuery: hasCandidateQuery
+                candidateQuery: root != nil
                     ? .pending
                     : .completed(RelationSetObservation(
                         completeness: .complete,
@@ -777,7 +675,7 @@ public final class RelationTreeModel {
                 } catch {
                     return
                 }
-                continuation.yield((nil, nil, false, true, nil))
+                continuation.yield(.timedOut)
                 continuation.finish()
             }
             defer {
@@ -785,54 +683,43 @@ public final class RelationTreeModel {
                 queryTasks.forEach { $0.cancel() }
                 continuation.finish()
             }
-
             await withTaskCancellationHandler {
-                for await result in updates {
-                    if result.timedOut {
-                        pendingQueryCount = 0
-                        if !hasEngineResult { engineLoadFailed = true }
-                    } else {
-                        pendingQueryCount -= 1
-                    }
-                    guard generation == currentGeneration,
-                          node.loadRequestID == currentRequestID,
-                          self.session === session
-                    else {
-                        return
-                    }
-                    if let references = result.baseReferences {
-                        baseReferences = references
-                    } else if let engineResult = result.loaded {
-                        loaded = engineResult
+                for await update in updates {
+                    guard isCurrent() else { return }
+                    pendingQueryCount -= 1
+                    switch update {
+                    case .candidates(let candidates):
+                        loaded = candidates
                         hasEngineResult = true
-                        heuristicCandidateCount = engineResult.edges.count
+                        heuristicCandidateCount = candidates.edges.count
                         relationQueryContexts[relationContextID]?.candidateQuery =
                             .completed(RelationSetObservation(
-                                completeness: engineResult.isTruncated
-                                    ? .truncated
-                                    : .complete,
-                                returnedCount: engineResult.edges.count
+                                completeness: candidates.isTruncated ? .truncated : .complete,
+                                returnedCount: candidates.edges.count
                             ))
-                    } else if result.engineFailed {
+                    case .candidatesFailed:
                         engineLoadFailed = true
                         relationQueryContexts[relationContextID]?.candidateQuery = .failed
-                    } else if !result.timedOut {
-                        // A timeout carries no exact answer; it must not
-                        // erase one that already arrived.
+                    case .exact(let answer):
                         exactResult = direction == .implementations
                             && session.analysisProfile.language != .go
-                            ? result.exact.map { Self.droppingImportSites($0, session: session) }
-                            : result.exact
+                            ? answer.map { Self.droppingImportSites($0, session: session) }
+                            : answer
                         if let exactResult {
                             relationQueryContexts[relationContextID]?.exactQuery =
                                 .completed(Self.relationQueryObservation(exactResult))
                         }
+                    case .baseReferences(let references):
+                        baseReferences = references
+                    case .timedOut:
+                        // It must not erase an exact answer that already arrived.
+                        pendingQueryCount = 0
+                        if !hasEngineResult { engineLoadFailed = true }
                     }
                     guard hasEngineResult || exactResult != nil else {
                         if pendingQueryCount == 0 { break }
                         continue
                     }
-                    let root: SymbolOccurrenceID? = if case let .engine(symbol) = identity { symbol } else { nil }
                     let merged = Self.confirmingBases(
                         exactResult,
                         references: baseReferences,
@@ -849,19 +736,12 @@ public final class RelationTreeModel {
                             exactResult,
                             into: loaded,
                             direction: direction,
-                            root: { if case let .engine(symbol) = identity { symbol } else { nil } }(),
+                            root: root,
                             session: session,
                             contextID: relationContextID
                         )
                     } else {
-                        LoadResult(
-                            edges: candidateOnlyEdges(
-                                loaded.edges,
-                                contextID: relationContextID
-                            ),
-                            isTruncated: loaded.isTruncated,
-                            exactState: loaded.exactState
-                        )
+                        candidateOnly(loaded, contextID: relationContextID, exactState: loaded.exactState)
                     }
                     var children = makeChildren(
                         from: displayed,
@@ -874,11 +754,7 @@ public final class RelationTreeModel {
                                 || ($0.kind == .truncated
                                     && $0.isVerificationStatus)
                         }
-                        children.append(Node(
-                            kind: .loading,
-                            title: localized("model.relation.loading"),
-                            parent: node
-                        ))
+                        children.append(Self.loadingNode(under: node))
                     }
                     node.children = preservingPublishedRows(
                         children,
@@ -890,14 +766,8 @@ public final class RelationTreeModel {
             } onCancel: {
                 continuation.finish()
             }
-            guard !Task.isCancelled,
-                  generation == currentGeneration,
-                  node.loadRequestID == currentRequestID,
-                  self.session === session
-            else { return }
-            if (engineLoadFailed && exactResult == nil)
-                || (exactItem != nil && exactResult == nil)
-            {
+            guard !Task.isCancelled, isCurrent() else { return }
+            if exactResult == nil, engineLoadFailed || exactItem != nil {
                 node.children = [
                     Node(
                         kind: .error,
@@ -910,6 +780,10 @@ public final class RelationTreeModel {
         }
         node.loadTask = task
         return task
+    }
+
+    private nonisolated static func loadingNode(under parent: Node?) -> Node {
+        Node(kind: .loading, title: localized("model.relation.loading"), parent: parent)
     }
 
     private func promoteExactEdges(
@@ -925,7 +799,7 @@ public final class RelationTreeModel {
         for (index, edge) in edges.prefix(500).enumerated() {
             guard let query = edge.exactQuery,
                   edge.fuzzyTarget != nil,
-                  candidateObservation(for: edge) != nil
+                  edge.observation != nil
             else { continue }
             let site = SourceLocation(
                 path: query.file,
@@ -958,6 +832,9 @@ public final class RelationTreeModel {
         }
 
         let contextID = RelationQueryContextID()
+        func explain(_ trace: ResolutionTrace, _ refs: [ReconciliationRef]) -> RelationRowExplanation {
+            RelationRowExplanation(primaryTrace: trace, contextID: contextID, reconciliationRefs: refs)
+        }
         var context = RelationQueryContext(candidateQuery: .completed(
             RelationSetObservation(
                 completeness: loaded.isTruncated ? .truncated : .complete,
@@ -971,7 +848,7 @@ public final class RelationTreeModel {
                   let indexes = grouped[site]
             else { continue }
             let candidatePairs = indexes.compactMap { index in
-                candidateObservation(for: edges[index]).map { (index, $0) }
+                edges[index].observation.map { (index, $0) }
             }
             let candidates = candidatePairs.map(\.1)
             let providerTargets: [VerificationObservation] = entries.compactMap {
@@ -987,7 +864,6 @@ public final class RelationTreeModel {
             }
             var roles: [ReconciliationRole] = []
             var matchedTargets: Set<Int> = []
-            var candidateRoles: [Int: ReconciliationRole] = [:]
             for (candidateIndex, candidate) in candidates.enumerated() {
                 let edge = edges[candidatePairs[candidateIndex].0]
                 let comparisons = providerTargets.map {
@@ -998,36 +874,21 @@ public final class RelationTreeModel {
                         in: session
                     )
                 }
-                let role: ReconciliationRole
-                if let targetIndex = comparisons.firstIndex(where: {
-                    if case .same = $0 { return true }
-                    return false
-                }) {
-                    role = .corroborated(
-                        candidateIndex: candidateIndex,
-                        targetIndex: targetIndex
-                    )
-                    matchedTargets.insert(targetIndex)
+                let match = comparisons.firstIndex(of: .same)
+                if let match { matchedTargets.insert(match) }
+                let role: ReconciliationRole = if let match {
+                    .corroborated(candidateIndex: candidateIndex, targetIndex: match)
                 } else if comparisons.isEmpty {
-                    role = .notCorroboratedCandidate(
-                        candidateIndex: candidateIndex
-                    )
-                } else if comparisons.allSatisfy({
-                    if case .different = $0 { return true }
-                    return false
-                }) {
-                    role = .correctedCandidate(candidateIndex: candidateIndex)
+                    .notCorroboratedCandidate(candidateIndex: candidateIndex)
+                } else if comparisons.allSatisfy({ $0 == .different }) {
+                    .correctedCandidate(candidateIndex: candidateIndex)
                 } else {
-                    role = .inconclusiveCandidate(candidateIndex: candidateIndex)
+                    .inconclusiveCandidate(candidateIndex: candidateIndex)
                 }
                 roles.append(role)
-                candidateRoles[candidateIndex] = role
             }
-            for targetIndex in providerTargets.indices
-                where !matchedTargets.contains(targetIndex)
-            {
-                roles.append(.providerOnly(targetIndex: targetIndex))
-            }
+            let unmatchedTargets = providerTargets.indices.filter { !matchedTargets.contains($0) }
+            roles += unmatchedTargets.map { .providerOnly(targetIndex: $0) }
             let reconciliation = CallSiteReconciliation(
                 querySite: site,
                 candidates: candidates,
@@ -1043,45 +904,23 @@ public final class RelationTreeModel {
                 )
             }
 
-            for (candidateIndex, pair) in candidatePairs.enumerated() {
-                let (edgeIndex, candidate) = pair
-                guard let role = candidateRoles[candidateIndex] else { continue }
-                let ref = ReconciliationRef(
-                    contextID: contextID,
-                    reconciliationID: reconciliation.id,
-                    role: role
-                )
-                switch role {
+            for ((edgeIndex, candidate), ref) in zip(candidatePairs, refs) {
+                switch ref.role {
                 case .corroborated(_, let targetIndex):
                     edges[edgeIndex] = verificationEdge(
                         providerTargets[targetIndex],
                         replacing: edges[edgeIndex],
                         direction: direction,
-                        explanation: RelationRowExplanation(
-                            primaryTrace: .corroborated(
-                                candidate: candidate,
-                                verification: providerTargets[targetIndex]
-                            ),
-                            contextID: contextID,
-                            reconciliationRefs: refs
+                        explanation: explain(
+                            .corroborated(candidate: candidate, verification: providerTargets[targetIndex]),
+                            refs
                         )
                     )
                 case .correctedCandidate:
                     edges[edgeIndex].isCorrectedCandidate = true
-                    edges[edgeIndex].explanation = RelationRowExplanation(
-                        primaryTrace: .conflict(
-                            candidate: candidate,
-                            reconciliation: ref
-                        ),
-                        contextID: contextID,
-                        reconciliationRefs: [ref]
-                    )
+                    edges[edgeIndex].explanation = explain(.conflict(candidate: candidate, reconciliation: ref), [ref])
                 case .inconclusiveCandidate, .notCorroboratedCandidate:
-                    edges[edgeIndex].explanation = RelationRowExplanation(
-                        primaryTrace: .candidateOnly(candidate),
-                        contextID: contextID,
-                        reconciliationRefs: [ref]
-                    )
+                    edges[edgeIndex].explanation = explain(.candidateOnly(candidate), [ref])
                 case .providerOnly:
                     break
                 }
@@ -1089,23 +928,14 @@ public final class RelationTreeModel {
             // A caller's call site resolves to the callee, so an unmatched
             // definition answer says nothing about who calls the root; real
             // callers come from exact incoming calls.
-            for targetIndex in providerTargets.indices
-                where direction != .callers
-                    && !matchedTargets.contains(targetIndex)
-            {
+            for targetIndex in unmatchedTargets where direction != .callers {
                 let exemplar = edges[candidatePairs.first?.0 ?? indexes[0]]
                 additions.append(verificationEdge(
                     providerTargets[targetIndex],
                     replacing: exemplar,
                     direction: direction,
                     providerOnly: true,
-                    explanation: RelationRowExplanation(
-                        primaryTrace: .verificationOnly(
-                            providerTargets[targetIndex]
-                        ),
-                        contextID: contextID,
-                        reconciliationRefs: refs
-                    )
+                    explanation: explain(.verificationOnly(providerTargets[targetIndex]), refs)
                 ))
             }
         }
@@ -1114,21 +944,6 @@ public final class RelationTreeModel {
         }
         edges += additions
         return LoadResult(edges: edges, isTruncated: loaded.isTruncated)
-    }
-
-    private func candidateObservation(
-        for edge: LoadedEdge
-    ) -> CandidateObservation? {
-        if let candidate = edge.candidate { return candidate }
-        guard let symbol = edge.symbol else { return nil }
-        return CandidateObservation(
-            target: .occurrence(symbol),
-            certainty: edge.certainty,
-            dispatch: edge.dispatch,
-            provenance: .fuzzyResolver,
-            completeness: .unknown,
-            evidence: edge.evidence
-        )
     }
 
     nonisolated static func compare(
@@ -1204,11 +1019,7 @@ public final class RelationTreeModel {
         let line = UInt32(location.line)
         let symbol = session.flatMap { Self.symbol(at: location, in: $0) }
         return LoadedEdge(
-            title: providerOnly
-                ? symbol.flatMap { symbol in
-                    session.flatMap { Self.symbolTitle(symbol, in: $0) }
-                } ?? Self.locationTitle(location)
-                : edge.title,
+            title: providerOnly ? Self.title(of: symbol, at: location, in: session) : edge.title,
             certainty: .exact,
             dispatch: direction == .implementations
                 ? .traitDispatch
@@ -1234,17 +1045,9 @@ public final class RelationTreeModel {
     ) -> LoadResult {
         switch result {
         case .unsupported:
-            return LoadResult(
-                edges: candidateOnlyEdges(loaded.edges, contextID: contextID),
-                isTruncated: loaded.isTruncated,
-                exactState: .unsupported
-            )
+            return candidateOnly(loaded, contextID: contextID, exactState: .unsupported)
         case .notApplicable:
-            return LoadResult(
-                edges: candidateOnlyEdges(loaded.edges, contextID: contextID),
-                isTruncated: loaded.isTruncated,
-                exactState: .notApplicable
-            )
+            return candidateOnly(loaded, contextID: contextID, exactState: .notApplicable)
         case let .relations(relations, origin, attribution):
             let filesByPath = Self.filesByNormalizedPath(in: session)
             var exactEdges = relations.compactMap { relation -> LoadedEdge? in
@@ -1265,9 +1068,7 @@ public final class RelationTreeModel {
                     origin: origin
                 )
                 return LoadedEdge(
-                    title: relation.name
-                        ?? symbol.flatMap { Self.symbolTitle($0, in: session) }
-                        ?? Self.locationTitle(relation.location),
+                    title: relation.name ?? Self.title(of: symbol, at: relation.location, in: session),
                     certainty: .exact,
                     dispatch: direction == .implementations
                         ? .traitDispatch
@@ -1294,28 +1095,17 @@ public final class RelationTreeModel {
                 )
             }
             exactEdges = Self.deduplicateExact(exactEdges)
-            var exactIndexes: [CycleKey: Int] = [:]
-            for index in exactEdges.indices {
-                if let key = Self.relationKey(exactEdges[index]) {
-                    exactIndexes[key] = index
-                }
-            }
+            let exactIndexes = Dictionary(
+                exactEdges.enumerated().map { (Self.relationKey($1), $0) },
+                uniquingKeysWith: { _, last in last }
+            )
             var matchedExactIndexes: Set<Int> = []
             var edges = loaded.edges.map { heuristic in
-                guard let key = Self.relationKey(heuristic),
-                      let index = exactIndexes[key]
-                else {
-                    var candidateOnly = heuristic
-                    if let candidate = candidateObservation(for: heuristic) {
-                        candidateOnly.explanation = RelationRowExplanation(
-                            primaryTrace: .candidateOnly(candidate),
-                            contextID: contextID
-                        )
-                    }
-                    return candidateOnly
+                guard let index = exactIndexes[Self.relationKey(heuristic)] else {
+                    return candidateOnly(heuristic, contextID: contextID)
                 }
                 matchedExactIndexes.insert(index)
-                if let candidate = candidateObservation(for: heuristic),
+                if let candidate = heuristic.observation,
                    case .verificationOnly(let verification) =
                     exactEdges[index].explanation?.primaryTrace
                 {
@@ -1417,20 +1207,26 @@ public final class RelationTreeModel {
         return (.relations(confirmed, origin: origin, attribution: attribution), true)
     }
 
-    private func candidateOnlyEdges(
-        _ edges: [LoadedEdge],
-        contextID: RelationQueryContextID
-    ) -> [LoadedEdge] {
-        edges.map { edge in
-            var edge = edge
-            if let candidate = candidateObservation(for: edge) {
-                edge.explanation = RelationRowExplanation(
-                    primaryTrace: .candidateOnly(candidate),
-                    contextID: contextID
-                )
-            }
-            return edge
-        }
+    private func candidateOnly(
+        _ loaded: LoadResult,
+        contextID: RelationQueryContextID,
+        exactState: ExactState
+    ) -> LoadResult {
+        LoadResult(
+            edges: loaded.edges.map { candidateOnly($0, contextID: contextID) },
+            isTruncated: loaded.isTruncated,
+            exactState: exactState
+        )
+    }
+
+    private func candidateOnly(_ edge: LoadedEdge, contextID: RelationQueryContextID) -> LoadedEdge {
+        guard let candidate = edge.observation else { return edge }
+        var edge = edge
+        edge.explanation = RelationRowExplanation(
+            primaryTrace: .candidateOnly(candidate),
+            contextID: contextID
+        )
+        return edge
     }
 
     private nonisolated static func relationQueryObservation(
@@ -1467,38 +1263,20 @@ public final class RelationTreeModel {
             under: parent,
             direction: direction
         )
-        if !possible.isEmpty {
+        func addGroup(_ kind: Node.CandidateGroup, _ edges: [LoadedEdge]) {
+            guard !edges.isEmpty else { return }
             let group = Node(
                 kind: .group,
-                title: localizedFormat("model.relation.possible", possible.count),
-                children: [],
+                title: kind.title(count: edges.count),
                 isExpandable: true,
                 parent: parent
             )
-            group.candidateGroup = .possible
-            group.children = makeRows(
-                possible,
-                under: group,
-                direction: direction
-            )
+            group.candidateGroup = kind
+            group.children = makeRows(edges, under: group, direction: direction)
             children.append(group)
         }
-        if !corrected.isEmpty {
-            let group = Node(
-                kind: .group,
-                title: localizedFormat("model.relation.correctedCandidates", corrected.count),
-                children: [],
-                isExpandable: true,
-                parent: parent
-            )
-            group.candidateGroup = .corrected
-            group.children = makeRows(
-                corrected,
-                under: group,
-                direction: direction
-            )
-            children.append(group)
-        }
+        addGroup(.possible, possible)
+        addGroup(.corrected, corrected)
         if !main.contains(where: { $0.certainty == .exact }),
            let title = verifiedStatusTitle(
                state: loaded.exactState,
@@ -1519,9 +1297,7 @@ public final class RelationTreeModel {
                     ? localizedFormat("model.relation.relationsTruncated", loaded.edges.count)
                     : localized("model.relation.truncated")
             }
-            let truncation = Node(kind: .truncated, title: title, parent: parent)
-            truncation.isUpstreamTruncation = loaded.isTruncated
-            children.append(truncation)
+            children.append(Node(kind: .truncated, title: title, parent: parent))
         }
         children += evidenceNodes(parent.evidence, parent: parent)
         return children
@@ -1559,8 +1335,6 @@ public final class RelationTreeModel {
             localized("model.relation.unsupportedReferences")
         case (.notApplicable, .references):
             localized("model.relation.notReferenceable")
-        case (.legacy, .references):
-            localized("model.relation.noProvider")
         case (.legacy, _):
             localized("model.relation.noProvider")
         case (.queried, _):
@@ -1572,158 +1346,103 @@ public final class RelationTreeModel {
         _ children: [Node],
         from previousChildren: [Node]?
     ) -> [Node] {
-        let previousPublished = (previousChildren ?? []).filter {
-            $0.kind == .edge
-                || ($0.kind == .group && $0.children?.contains {
-                    $0.kind == .edge
-                } == true)
-        }
+        let previousPublished = (previousChildren ?? []).filter { !Self.edgeRows(of: $0).isEmpty }
         guard !previousPublished.isEmpty else { return children }
 
-        var previousRows: [CycleKey: Node] = [:]
-        for item in previousPublished {
-            if item.kind == .edge, let key = item.cycleKey {
-                previousRows[key] = item
-            } else if item.kind == .group {
-                for row in item.children ?? [] where row.kind == .edge {
-                    if let key = row.cycleKey {
-                        previousRows[key] = row
-                    }
-                }
+        func byKey(_ rows: [Node]) -> [CycleKey: Node] {
+            Dictionary(rows.compactMap { row in row.cycleKey.map { ($0, row) } }, uniquingKeysWith: { _, last in last })
+        }
+        let previousRows = byKey(previousPublished.flatMap(Self.edgeRows))
+        let currentRows = byKey(children.flatMap(Self.edgeRows))
+        // Duplicate keys are legitimate (two call sites to one callee), but
+        // an old row survives only while the new batch still has a row for it.
+        var remaining: [CycleKey: Int] = [:]
+        var topLevelKeys: Set<CycleKey> = []
+        var groupKeys: [Node.CandidateGroup?: Set<CycleKey>] = [:]
+        for child in children {
+            let keys = Self.edgeRows(of: child).compactMap(\.cycleKey)
+            for key in keys { remaining[key, default: 0] += 1 }
+            if child.kind == .group {
+                groupKeys[child.candidateGroup, default: []].formUnion(keys)
+            } else {
+                topLevelKeys.formUnion(keys)
             }
         }
 
-        var currentRows: [CycleKey: Node] = [:]
-        // Duplicate keys are legitimate (two call sites to one callee), but
-        // an old row survives only while the new batch still has a row for it.
-        var currentRowCounts: [CycleKey: Int] = [:]
-        var currentTopLevelKeys: Set<CycleKey> = []
-        var currentGroupRowKeys: [Node.CandidateGroup?: Set<CycleKey>] = [:]
-        for child in children {
-            if child.kind == .edge, let key = child.cycleKey {
-                currentRows[key] = child
-                currentRowCounts[key, default: 0] += 1
-                currentTopLevelKeys.insert(key)
-            }
-            if child.kind == .group {
-                for row in child.children ?? [] where row.kind == .edge {
-                    if let key = row.cycleKey {
-                        currentRows[key] = row
-                        currentRowCounts[key, default: 0] += 1
-                        currentGroupRowKeys[child.candidateGroup, default: []]
-                            .insert(key)
-                    }
-                }
-            }
-        }
         var consumed: Set<CycleKey> = []
+        func keep(_ row: Node, ifIn keys: Set<CycleKey>, under parent: Node?) -> Bool {
+            guard let key = row.cycleKey, keys.contains(key), remaining[key, default: 0] > 0,
+                  let current = currentRows[key],
+                  let parent = parent ?? current.parent
+            else { return false }
+            remaining[key, default: 0] -= 1
+            consumed.insert(key)
+            updatePublishedRow(row, from: current, parent: parent)
+            return true
+        }
+        func recount(_ group: Node) {
+            guard let kind = group.candidateGroup else { return }
+            group.title = kind.title(count: group.children?.count ?? 0)
+        }
         var result: [Node] = []
         for item in previousPublished {
             if item.kind == .edge {
-                guard let key = item.cycleKey,
-                      let current = currentRows[key],
-                      currentTopLevelKeys.contains(key),
-                      currentRowCounts[key, default: 0] > 0,
-                      let parent = item.parent ?? current.parent
-                else { continue }
-                currentRowCounts[key, default: 0] -= 1
-                consumed.insert(key)
-                updatePublishedRow(item, from: current, parent: parent)
-                result.append(item)
+                if keep(item, ifIn: topLevelKeys, under: item.parent) { result.append(item) }
                 continue
             }
-            let previousGroup = item.candidateGroup
-            item.children = item.children?.compactMap { previous in
-                guard let key = previous.cycleKey,
-                      let current = currentRows[key],
-                      currentGroupRowKeys[previousGroup]?.contains(key) == true,
-                      currentRowCounts[key, default: 0] > 0
-                else { return nil }
-                currentRowCounts[key, default: 0] -= 1
-                consumed.insert(key)
-                updatePublishedRow(previous, from: current, parent: item)
-                return previous
+            item.children = item.children?.filter {
+                keep($0, ifIn: groupKeys[item.candidateGroup] ?? [], under: item)
             }
             item.isExpandable = item.children?.isEmpty == false
-            if item.candidateGroup == .corrected {
-                item.title = localizedFormat("model.relation.correctedCandidates", item.children?.count ?? 0)
-            } else if item.candidateGroup == .possible {
-                item.title = localizedFormat("model.relation.possible", item.children?.count ?? 0)
-            }
-            if item.children?.isEmpty == false { result.append(item) }
+            recount(item)
+            if item.isExpandable { result.append(item) }
         }
 
         let isFinalBatch = children.contains { $0.kind == .loading } == false
         for child in children {
-            if child.kind == .edge {
-                guard let key = child.cycleKey,
-                      !consumed.contains(key)
-                else { continue }
-                if let old = previousRows[key],
-                   let parent = child.parent ?? old.parent
-                {
+            switch child.kind {
+            case .edge:
+                guard let key = child.cycleKey, consumed.insert(key).inserted else { continue }
+                if let old = previousRows[key], let parent = child.parent ?? old.parent {
                     updatePublishedRow(old, from: child, parent: parent)
                     result.append(old)
                 } else {
                     result.append(child)
                 }
-                consumed.insert(key)
-                continue
-            }
-            if child.kind == .group {
-                child.children = child.children?.filter { row in
-                    guard let key = row.cycleKey else { return true }
-                    return !consumed.contains(key)
+            case .group:
+                let fresh = (child.children ?? []).filter { row in
+                    row.cycleKey.map { !consumed.contains($0) } ?? true
                 }
-                child.children = child.children?.map { row in
-                    guard let key = row.cycleKey,
-                          let old = previousRows[key],
-                          consumed.contains(key) == false
+                let rows = fresh.map { row in
+                    guard let key = row.cycleKey, let old = previousRows[key],
+                          consumed.insert(key).inserted
                     else { return row }
-                    consumed.insert(key)
                     updatePublishedRow(old, from: row, parent: child)
                     return old
                 }
-                guard child.children?.isEmpty == false else { continue }
+                child.children = rows
+                guard !rows.isEmpty else { continue }
                 if let existing = result.first(where: {
-                    $0.kind == .group
-                        && $0.candidateGroup
-                            == child.candidateGroup
+                    $0.kind == .group && $0.candidateGroup == child.candidateGroup
                 }) {
-                    existing.children?.append(contentsOf: child.children ?? [])
+                    existing.children?.append(contentsOf: rows)
                     existing.children?.forEach { $0.parent = existing }
-                    if existing.candidateGroup == .corrected {
-                        existing.title = localizedFormat("model.relation.correctedCandidates", existing.children?.count ?? 0)
-                    } else if existing.candidateGroup == .possible {
-                        existing.title =
-                            localizedFormat("model.relation.possible", existing.children?.count ?? 0)
-                    }
+                    recount(existing)
                 } else {
                     result.append(child)
                 }
-                for row in child.children ?? [] {
-                    if let key = row.cycleKey { consumed.insert(key) }
-                }
-                continue
+                consumed.formUnion(rows.compactMap(\.cycleKey))
+            default:
+                if isFinalBatch { result.append(child) }
             }
-            if isFinalBatch { result.append(child) }
         }
-        if !isFinalBatch {
-            result.append(Node(
-                kind: .loading,
-                title: localized("model.relation.loading"),
-                parent: previousPublished[0].parent
-            ))
-        }
+        if !isFinalBatch { result.append(Self.loadingNode(under: previousPublished[0].parent)) }
         return result
     }
 
-    private func relationEdgeRows(in parent: Node) -> [Node] {
-        (parent.children ?? []).flatMap { child in
-            child.kind == .group
-                ? child.children?.filter { $0.kind == .edge } ?? []
-                : child.kind == .edge ? [child] : []
-        }
+    /// The relation rows `node` stands for: itself, or the ones in its group.
+    private nonisolated static func edgeRows(of node: Node) -> [Node] {
+        node.kind == .group ? node.children?.filter { $0.kind == .edge } ?? [] : node.kind == .edge ? [node] : []
     }
 
     private func reusingPublishedRows(
@@ -1733,13 +1452,11 @@ public final class RelationTreeModel {
     ) -> [Node] {
         // Rows sharing a key queue up in order; each old node is reused once.
         var previousRows = Dictionary(
-            grouping: previous.flatMap { child in
-                child.kind == .group ? child.children ?? [] : [child]
-            }.filter { $0.cycleKey != nil },
-            by: { $0.cycleKey! }
+            grouping: previous.flatMap { $0.kind == .group ? $0.children ?? [] : [$0] },
+            by: \.cycleKey
         )
-        func takePrevious(_ key: CycleKey) -> Node? {
-            guard previousRows[key]?.isEmpty == false else { return nil }
+        func takePrevious(_ row: Node) -> Node? {
+            guard let key = row.cycleKey, previousRows[key]?.isEmpty == false else { return nil }
             return previousRows[key]?.removeFirst()
         }
         let previousGroups = Dictionary(
@@ -1749,10 +1466,7 @@ public final class RelationTreeModel {
             uniquingKeysWith: { first, _ in first }
         )
         return children.map { child in
-            if child.kind == .edge,
-               let key = child.cycleKey,
-               let old = takePrevious(key)
-            {
+            if child.kind == .edge, let old = takePrevious(child) {
                 updatePublishedRow(old, from: child, parent: parent)
                 return old
             }
@@ -1762,9 +1476,7 @@ public final class RelationTreeModel {
             group.isExpandable = child.isExpandable
             group.parent = parent
             group.children = child.children?.map { row in
-                guard let key = row.cycleKey,
-                      let old = takePrevious(key)
-                else { return row }
+                guard let old = takePrevious(row) else { return row }
                 updatePublishedRow(old, from: row, parent: group)
                 return old
             }
@@ -1789,12 +1501,9 @@ public final class RelationTreeModel {
         previous.line = current.line
         previous.symbol = current.symbol
         previous.expansionIdentity = current.expansionIdentity
-        previous.explanation = current.explanation
         previous.queryTarget = current.queryTarget
         previous.isExpandable = current.isExpandable
         previous.parent = parent
-        previous.evidence = current.evidence
-        previous.callSites = current.callSites
         previous.loadedEdge = current.loadedEdge
         if previous.explanationID != nil {
             onExplanationChange(previous)
@@ -1817,10 +1526,7 @@ public final class RelationTreeModel {
             } else {
                 nil
             }
-            let cycleKey = Self.cycleKey(
-                path: edge.identityTarget?.file ?? edge.path,
-                byteOffset: edge.identityTarget?.byteOffset ?? edge.byteOffset
-            )
+            let cycleKey = Self.relationKey(edge)
             var expandable = (direction == .calls || direction == .callers)
                 && identity != nil && edge.certainty != .unresolved && !edge.isCorrectedCandidate
             var ancestor: Node? = parent
@@ -1857,17 +1563,14 @@ public final class RelationTreeModel {
                 modifiers.append(localized("model.relation.nameOnly"))
             }
             if edge.exactOrigin != nil,
-               (edge.identityTarget?.file ?? edge.path).hasPrefix("/")
+               edge.identity.path.hasPrefix("/")
             {
                 modifiers.append(localized("model.relation.dependency"))
             }
             if case .corroborated = edge.explanation?.primaryTrace {
                 modifiers.append(localized("model.relation.heuristic"))
             }
-            let correctedCount = edge.explanation?.reconciliationRefs.filter {
-                if case .correctedCandidate = $0.role { return true }
-                return false
-            }.count ?? 0
+            let correctedCount = edge.explanation?.correctedCandidateCount ?? 0
             if edge.certainty == .exact, correctedCount > 0 {
                 modifiers.append(localizedFormat("model.relation.correctedCount", correctedCount))
             }
@@ -1894,35 +1597,18 @@ public final class RelationTreeModel {
                 symbol: edge.symbol,
                 representsLocation: direction == .references,
                 expansionIdentity: identity,
-                explanation: edge.explanation,
-                evidence: edge.evidence,
-                cycleKey: cycleKey,
-                queryTarget: (
-                    edge.identityTarget?.file ?? edge.path,
-                    edge.identityTarget?.byteOffset ?? edge.byteOffset
-                ),
-                callSites: edge.callSites,
+                queryTarget: edge.identity,
                 loadedEdge: edge
             )
         }
     }
 
-    private nonisolated static func cycleKey(
-        path: String,
-        byteOffset: UInt32
-    ) -> CycleKey {
-        CycleKey(
-            path: normalizedPath(path),
-            identity: "selection:\(byteOffset)"
-        )
+    private nonisolated static func cycleKey(path: String, byteOffset: UInt32) -> CycleKey {
+        CycleKey(path: normalizedPath(path), byteOffset: Int(byteOffset))
     }
 
-    private nonisolated static func relationKey(_ edge: LoadedEdge) -> CycleKey? {
-        let target = edge.identityTarget ?? (
-            file: edge.path,
-            byteOffset: edge.byteOffset
-        )
-        return cycleKey(path: target.file, byteOffset: target.byteOffset)
+    private nonisolated static func relationKey(_ edge: LoadedEdge) -> CycleKey {
+        cycleKey(path: edge.identity.path, byteOffset: edge.identity.byteOffset)
     }
 
     private nonisolated static func deduplicateExact(
@@ -1931,45 +1617,27 @@ public final class RelationTreeModel {
         var result: [LoadedEdge] = []
         var indexes: [CycleKey: Int] = [:]
         for edge in edges {
-            guard edge.certainty == .exact else {
+            let key = relationKey(edge)
+            guard edge.certainty == .exact, let index = indexes[key] else {
+                if edge.certainty == .exact { indexes[key] = result.count }
                 result.append(edge)
                 continue
             }
-            guard let key = relationKey(edge) else {
-                result.append(edge)
-                continue
+            func callSiteKey(_ site: ExactLocation) -> CycleKey {
+                CycleKey(path: normalizedPath(site.file), byteOffset: site.byteOffset)
             }
-            if let index = indexes[key] {
-                var existingCallSites = Set(result[index].callSites.map {
-                    CycleKey(
-                        path: normalizedPath($0.file),
-                        identity: "selection:\($0.byteOffset)"
-                    )
-                })
-                result[index].callSites += edge.callSites.filter {
-                    existingCallSites.insert(CycleKey(
-                        path: normalizedPath($0.file),
-                        identity: "selection:\($0.byteOffset)"
-                    )).inserted
-                }
-                if let existing = result[index].explanation,
-                   let added = edge.explanation
-                {
-                    var refs = existing.reconciliationRefs
-                    for ref in added.reconciliationRefs where !refs.contains(ref) {
-                        refs.append(ref)
-                    }
-                    result[index].explanation = RelationRowExplanation(
-                        primaryTrace: existing.primaryTrace,
-                        contextID: existing.contextID,
-                        reconciliationRefs: refs
-                    )
-                } else if result[index].explanation == nil {
-                    result[index].explanation = edge.explanation
-                }
+            var existingCallSites = Set(result[index].callSites.map(callSiteKey))
+            result[index].callSites += edge.callSites.filter {
+                existingCallSites.insert(callSiteKey($0)).inserted
+            }
+            if result[index].explanation == nil {
+                result[index].explanation = edge.explanation
             } else {
-                indexes[key] = result.count
-                result.append(edge)
+                for ref in edge.explanation?.reconciliationRefs ?? []
+                    where result[index].explanation?.reconciliationRefs.contains(ref) == false
+                {
+                    result[index].explanation?.reconciliationRefs.append(ref)
+                }
             }
         }
         return result
@@ -1982,8 +1650,13 @@ public final class RelationTreeModel {
         return NSString(string: path).standardizingPath
     }
 
-    private nonisolated static func locationTitle(_ location: ExactLocation) -> String {
-        "\(URL(fileURLWithPath: location.file).lastPathComponent):\(location.line)"
+    private nonisolated static func title(
+        of symbol: SymbolOccurrenceID?,
+        at location: ExactLocation,
+        in session: EngineSession?
+    ) -> String {
+        if let symbol, let session, let title = symbolTitle(symbol, in: session) { return title }
+        return "\(URL(fileURLWithPath: location.file).lastPathComponent):\(location.line)"
     }
 
     /// The first manifest file per normalized path, built once for a list of
@@ -2063,20 +1736,12 @@ public final class RelationTreeModel {
                             localIndex: $0
                         )
                     }
-                    let callerTarget = callerSymbol.flatMap {
-                        Self.location(for: $0, in: session)
-                    }
-                    return LoadedEdge(
+                    var edge = LoadedEdge(
                         title: caller.associatedFacet.map {
                             session.names.resolve($0.nameID)
                         } ?? location.path,
-                        certainty: caller.certainty,
-                        dispatch: caller.dispatch,
                         symbol: callerSymbol,
-                        path: location.path,
-                        byteOffset: location.byteOffset,
-                        line: location.line,
-                        evidence: caller.evidence,
+                        at: location,
                         candidate: CandidateObservation(
                             target: .occurrence(symbol),
                             certainty: caller.certainty,
@@ -2084,17 +1749,14 @@ public final class RelationTreeModel {
                             provenance: caller.provenance,
                             completeness: caller.completeness,
                             evidence: caller.evidence
-                        ),
-                        exactQuery: (
-                            location.path,
-                            location.byteOffset,
-                            location.line
-                        ),
-                        fuzzyTarget: fuzzyTarget.map { ($0.path, $0.byteOffset) },
-                        identityTarget: callerTarget.map {
-                            ($0.path, $0.byteOffset)
-                        }
+                        )
                     )
+                    edge.exactQuery = (location.path, location.byteOffset, location.line)
+                    edge.fuzzyTarget = fuzzyTarget.map { ($0.path, $0.byteOffset) }
+                    edge.identityTarget = callerSymbol
+                        .flatMap { Self.location(for: $0, in: session) }
+                        .map { ($0.path, $0.byteOffset) }
+                    return edge
                 },
                 isTruncated: callers.contains { isTruncated($0.completeness) }
             )
@@ -2104,40 +1766,20 @@ public final class RelationTreeModel {
             var edges: [LoadedEdge] = []
             for outgoing in result.calls {
                 let callSite = location(for: outgoing.callSite, in: session)
-                var appendedCandidate = false
-                for candidate in outgoing.candidates {
-                    guard let location = location(
-                        for: candidate.target,
-                        in: session
-                    ) else { continue }
-                    appendedCandidate = true
-                    edges.append(LoadedEdge(
+                let rows = outgoing.candidates.compactMap { candidate -> LoadedEdge? in
+                    guard let location = location(for: candidate.target, in: session) else { return nil }
+                    var edge = LoadedEdge(
                         title: outgoing.calleeName,
-                        certainty: candidate.certainty,
-                        dispatch: candidate.dispatch,
-                        symbol: candidate.target.localKind == .binding
-                            ? nil : candidate.target,
-                        path: location.path,
-                        byteOffset: location.byteOffset,
-                        line: location.line,
-                        evidence: candidate.evidence,
-                        candidate: CandidateObservation(
-                            target: .occurrence(candidate.target),
-                            certainty: candidate.certainty,
-                            dispatch: candidate.dispatch,
-                            provenance: candidate.provenance,
-                            completeness: candidate.completeness,
-                            evidence: candidate.evidence
-                        ),
-                        exactQuery: callSite.map {
-                            ($0.path, $0.byteOffset, $0.line)
-                        },
-                        fuzzyTarget: (location.path, location.byteOffset)
-                    ))
+                        symbol: candidate.target.localKind == .binding ? nil : candidate.target,
+                        at: location,
+                        candidate: CandidateObservation(candidate)
+                    )
+                    edge.exactQuery = callSite.map { ($0.path, $0.byteOffset, $0.line) }
+                    edge.fuzzyTarget = (location.path, location.byteOffset)
+                    return edge
                 }
-                if !appendedCandidate,
-                   let location = location(for: outgoing.callSite, in: session)
-                {
+                edges += rows
+                if rows.isEmpty, let callSite {
                     let hintKind: UnresolvedSymbolHintKind = switch
                         outgoing.call.syntacticKind
                     {
@@ -2147,13 +1789,8 @@ public final class RelationTreeModel {
                     }
                     edges.append(LoadedEdge(
                         title: outgoing.calleeName,
-                        certainty: .unresolved,
-                        dispatch: .direct,
                         symbol: nil,
-                        path: location.path,
-                        byteOffset: location.byteOffset,
-                        line: location.line,
-                        evidence: [],
+                        at: callSite,
                         candidate: CandidateObservation(
                             target: .unresolved(UnresolvedSymbolRef(
                                 nameID: outgoing.call.nameID,
@@ -2179,27 +1816,12 @@ public final class RelationTreeModel {
             }
             func candidateEdges(_ candidates: [ResolutionCandidate]) -> [LoadedEdge] {
                 candidates.compactMap { candidate in
-                    guard let location = location(
-                        for: candidate.target,
-                        in: session
-                    ) else { return nil }
+                    guard let location = location(for: candidate.target, in: session) else { return nil }
                     return LoadedEdge(
                         title: symbolTitle(candidate.target, in: session) ?? location.path,
-                        certainty: candidate.certainty,
-                        dispatch: candidate.dispatch,
                         symbol: candidate.target,
-                        path: location.path,
-                        byteOffset: location.byteOffset,
-                        line: location.line,
-                        evidence: candidate.evidence,
-                        candidate: CandidateObservation(
-                            target: .occurrence(candidate.target),
-                            certainty: candidate.certainty,
-                            dispatch: candidate.dispatch,
-                            provenance: candidate.provenance,
-                            completeness: candidate.completeness,
-                            evidence: candidate.evidence
-                        )
+                        at: location,
+                        candidate: CandidateObservation(candidate)
                     )
                 }
             }
@@ -2220,13 +1842,8 @@ public final class RelationTreeModel {
                         ) else { return nil }
                         return LoadedEdge(
                             title: implementation.typeName,
-                            certainty: implementation.certainty,
-                            dispatch: .traitDispatch,
                             symbol: implementation.implementation,
-                            path: location.path,
-                            byteOffset: location.byteOffset,
-                            line: location.line,
-                            evidence: implementation.traitDefinitions.flatMap(\.evidence),
+                            at: location,
                             candidate: CandidateObservation(
                                 target: .occurrence(implementation.implementation),
                                 certainty: implementation.certainty,
@@ -2240,11 +1857,7 @@ public final class RelationTreeModel {
                     isTruncated: false
                 )
             }
-            guard facet.kind == .rustMethod,
-                  let parent = facet.parentFacetIndex,
-                  index.symbols.indices.contains(Int(parent)),
-                  index.symbols[Int(parent)].kind == .rustTrait
-            else { return LoadResult(edges: [], isTruncated: false) }
+            guard isTraitMethod(facet, in: index) else { return LoadResult(edges: [], isTruncated: false) }
             return LoadResult(
                 edges: candidateEdges(try session.overrides(
                     ofTraitMethod: symbol,
@@ -2276,13 +1889,8 @@ public final class RelationTreeModel {
                         LoadedEdge(
                             title: "\(URL(fileURLWithPath: path).lastPathComponent):"
                                 + "\($0.line):\($0.column)",
-                            certainty: .possible,
-                            dispatch: .direct,
                             symbol: nil,
-                            path: path,
-                            byteOffset: $0.byteRange.lowerBound,
-                            line: $0.line,
-                            evidence: [.nameOnly(nameID: facet.nameID)],
+                            at: (path, $0.byteRange.lowerBound, $0.line),
                             candidate: CandidateObservation(
                                 target: .unresolved(UnresolvedSymbolRef(
                                     nameID: facet.nameID,
@@ -2312,27 +1920,19 @@ public final class RelationTreeModel {
         direction: Direction,
         session: EngineSession
     ) -> Bool {
-        guard symbol.localKind == .declarationFacet,
-              let (index, facet) = facet(for: symbol, in: session)
-        else { return false }
-        switch direction {
-        case .callers, .calls:
-            return true
+        guard let (index, facet) = facet(for: symbol, in: session) else { return false }
+        return switch direction {
+        case .callers, .calls, .references: true
+        // Python and TypeScript have no syntactic implementations; the
+        // language server answers or reports that it can't.
         case .implementations:
-            // Python and TypeScript have no syntactic implementations; the
-            // language server answers or reports that it can't.
-            if session.analysisProfile.language != .rust {
-                return true
-            }
-            if facet.kind == .rustTrait { return true }
-            guard facet.kind == .rustMethod,
-                  let parent = facet.parentFacetIndex,
-                  index.symbols.indices.contains(Int(parent))
-            else { return false }
-            return index.symbols[Int(parent)].kind == .rustTrait
-        case .references:
-            return true
+            session.analysisProfile.language != .rust || facet.kind == .rustTrait
+                || isTraitMethod(facet, in: index)
         }
+    }
+
+    private nonisolated static func isTraitMethod(_ facet: DeclarationFacet, in index: ContentIndex) -> Bool {
+        facet.kind == .rustMethod && index.facet(facet.parentFacetIndex)?.kind == .rustTrait
     }
 
     private nonisolated static func bindingTitle(
@@ -2361,46 +1961,21 @@ public final class RelationTreeModel {
         in session: EngineSession
     ) -> (ContentIndex, DeclarationFacet)? {
         guard symbol.snapshotID == session.snapshotID,
-              symbol.localKind == .declarationFacet,
               let index = contentIndex(at: symbol.pathID, in: session),
-              index.symbols.indices.contains(Int(symbol.localIndex))
+              let facet = index.facet(for: symbol)
         else { return nil }
-        return (index, index.symbols[Int(symbol.localIndex)])
+        return (index, facet)
     }
 
     private nonisolated static func location(
         for symbol: SymbolOccurrenceID,
         in session: EngineSession
-    ) -> (path: String, byteOffset: UInt32, line: UInt32)? {
+    ) -> LoadedEdge.Place? {
         guard symbol.snapshotID == session.snapshotID,
-              let index = contentIndex(at: symbol.pathID, in: session)
+              let index = contentIndex(at: symbol.pathID, in: session),
+              let offset = index.range(of: symbol)?.lowerBound,
+              let line = index.lineTable.lineColumn(at: offset)?.line
         else { return nil }
-        let offset: UInt32
-        switch symbol.localKind {
-        case .binding:
-            guard index.bindings.indices.contains(Int(symbol.localIndex)) else {
-                return nil
-            }
-            offset = index.bindings[Int(symbol.localIndex)].declarationRange.lowerBound
-        case .declarationFacet:
-            guard index.symbols.indices.contains(Int(symbol.localIndex)) else {
-                return nil
-            }
-            offset = index.symbols[Int(symbol.localIndex)].nameRange.lowerBound
-        case .callSite:
-            guard index.calls.indices.contains(Int(symbol.localIndex)) else {
-                return nil
-            }
-            offset = index.calls[Int(symbol.localIndex)].range.lowerBound
-        case .importBinding:
-            guard index.imports.indices.contains(Int(symbol.localIndex)) else {
-                return nil
-            }
-            offset = index.imports[Int(symbol.localIndex)].range.lowerBound
-        }
-        guard let line = index.lineTable.lineColumn(at: offset)?.line else {
-            return nil
-        }
         return (session.paths.resolve(symbol.pathID), offset, line)
     }
 
@@ -2437,6 +2012,25 @@ public final class RelationTreeModel {
 
     fileprivate struct CycleKey: Hashable {
         let path: String
-        let identity: String
+        let byteOffset: Int
+    }
+}
+
+extension RelationTreeModel.LoadedEdge {
+    typealias Place = (path: String, byteOffset: UInt32, line: UInt32)
+
+    /// A row the static index proposes, before the language server is asked.
+    init(title: String, symbol: SymbolOccurrenceID?, at place: Place, candidate: CandidateObservation) {
+        self.init(
+            title: title,
+            certainty: candidate.certainty,
+            dispatch: candidate.dispatch,
+            symbol: symbol,
+            path: place.path,
+            byteOffset: place.byteOffset,
+            line: place.line,
+            evidence: candidate.evidence,
+            candidate: candidate
+        )
     }
 }

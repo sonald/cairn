@@ -151,12 +151,6 @@ public final class SymbolHoverModel {
         startDwell(token, after: delay)
     }
 
-    public func pointerExitedText() {
-        cancelDwell()
-        if case .dwelling = phase { phase = .idle }
-        if shownToken != nil { scheduleClose() }
-    }
-
     public func pointerEnteredCard() {
         pointerInCard = true
         cancelClose()
@@ -470,12 +464,6 @@ private func strippingDeclarationKindPrefix(_ signature: String) -> String {
 }
 
 private func hoverSignatureLanguageHint(_ language: LanguageID) -> String {
-    switch language {
-    case .rust: "rust"
-    case .python: "python"
-    case .typescript, .javascript: "typescript"
-    case .go: "go"
-    case .swift: "swift"
-    }
+    (language == .javascript ? .typescript : language).displayName.lowercased()
 }
 
