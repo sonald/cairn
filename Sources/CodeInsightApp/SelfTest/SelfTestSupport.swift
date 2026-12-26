@@ -144,7 +144,7 @@ extension NSMenuItem {
             && (action == nil || self.action == action)
     }
 
-    func selfTestSend() -> Bool {
+    @MainActor func selfTestSend() -> Bool {
         action.map { NSApplication.shared.sendAction($0, to: target, from: self) } ?? false
     }
 }
