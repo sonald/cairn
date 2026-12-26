@@ -42,12 +42,8 @@ package struct ProjectedLines: Sendable {
     /// The start of the first source line shown on `displayLine`.
     package func sourceByte(ofDisplayLine displayLine: Int) -> UInt32 {
         guard !lineStarts.isEmpty else { return 0 }
-        var low = 0, high = lineStarts.count - 1
-        while low < high {
-            let middle = (low + high) / 2
-            if self.displayLine(ofByte: lineStarts[middle]).line < displayLine { low = middle + 1 } else { high = middle }
-        }
-        return lineStarts[low]
+        let shown = lineStarts.dropLast()
+        return lineStarts[shown.sortedIndex { self.displayLine(ofByte: $0).line >= displayLine }]
     }
 
     private static func line(of byte: UInt32, in starts: [UInt32]) -> Int {
@@ -55,11 +51,6 @@ package struct ProjectedLines: Sendable {
     }
 
     private static func countNotAbove(_ value: UInt32, in sorted: [UInt32]) -> Int {
-        var low = 0, high = sorted.count
-        while low < high {
-            let middle = (low + high) / 2
-            if sorted[middle] <= value { low = middle + 1 } else { high = middle }
-        }
-        return low
+        sorted.sortedIndex { $0 > value }
     }
 }

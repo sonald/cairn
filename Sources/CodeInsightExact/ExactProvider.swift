@@ -821,17 +821,7 @@ struct LSPPositionMap {
     }
 
     private func lastLineStart(atMost offset: Int) -> Int {
-        var low = 0
-        var high = lineStarts.count
-        while low < high {
-            let middle = (low + high) / 2
-            if lineStarts[middle] <= offset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        return low - 1
+        lineStarts.sortedIndex { $0 > offset } - 1
     }
 
     private func scalarWidth(firstByte: UInt8) -> Int {

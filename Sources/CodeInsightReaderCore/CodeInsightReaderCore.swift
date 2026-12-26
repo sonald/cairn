@@ -199,6 +199,12 @@ public final class ReaderDocument: Sendable {
     /// so `localBindings` itself is not sorted.
     private let localBindingIndicesByDeclaration: [Int]
 
+    /// The source under `range`; nil when the range ends past the file.
+    package func text(in range: CodeInsightCore.ByteRange) -> String? {
+        guard Int(range.upperBound) <= bytes.count else { return nil }
+        return String(decoding: bytes[range.indices], as: UTF8.self)
+    }
+
     package init(
         bytes: [UInt8],
         languageMode: LanguageMode = LanguageMode(language: .rust),
@@ -305,37 +311,20 @@ public final class ReaderDocument: Sendable {
         references: [CodeInsightCore.ByteRange]
     )? {
         let order = localBindingIndicesByDeclaration
-        var low = 0
-        var high = order.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localBindings[order[middle]].declarationRange.lowerBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
+        let nextDeclaration = order.sortedIndex {
+            localBindings[$0].declarationRange.lowerBound > byteOffset
+        }
+        if nextDeclaration > 0 {
+            let index = order[nextDeclaration - 1]
+            if localBindings[index].declarationRange.contains(byteOffset) {
+                return (index, localBindings[index], referencesByBinding[index])
             }
         }
-        if low > 0,
-           localBindings[order[low - 1]].declarationRange.contains(byteOffset)
-        {
-            let index = order[low - 1]
-            return (index, localBindings[index], referencesByBinding[index])
-        }
-
-        low = 0
-        high = localReferenceRanges.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localReferenceRanges[middle].lowerBound <= byteOffset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        guard low > 0,
-              localReferenceRanges[low - 1].contains(byteOffset)
+        let nextReference = localReferenceRanges.sortedIndex { $0.lowerBound > byteOffset }
+        guard nextReference > 0,
+              localReferenceRanges[nextReference - 1].contains(byteOffset)
         else { return nil }
-        let index = localReferenceBindingIndices[low - 1]
+        let index = localReferenceBindingIndices[nextReference - 1]
         return (index, localBindings[index], referencesByBinding[index])
     }
 
@@ -356,17 +345,7 @@ public final class ReaderDocument: Sendable {
         ))
         guard lower < upper else { return [] }
 
-        var low = 0
-        var high = localReferenceRanges.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if localReferenceRanges[middle].upperBound <= lower {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-
+        let low = localReferenceRanges.sortedIndex { $0.upperBound > lower }
         var result: [(
             range: CodeInsightCore.ByteRange,
             bindingIndex: Int,
@@ -787,17 +766,7 @@ public enum ViewportGating {
         let buffered = CodeInsightCore.ByteRange(lowerBound: lower, upperBound: upper)
         guard buffered.lowerBound < buffered.upperBound else { return [] }
 
-        var low = 0
-        var high = spans.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if spans[middle].range.upperBound <= buffered.lowerBound {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-
+        let low = spans.sortedIndex { $0.range.upperBound > buffered.lowerBound }
         var result: [HighlightSpan] = []
         for span in spans[low...] {
             guard span.range.lowerBound < buffered.upperBound else { break }

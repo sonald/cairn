@@ -237,7 +237,7 @@ func ligatureReflowsPreserveFoldAttachmentAndSourceCopyAcrossIt() throws {
         settleLigatureLayout(reader)
         #expect(reader.view.string == (display as String))
         #expect(reader.projectionInstallCount == installs)
-        #expect(reader.renderedFoldIDsForTesting.contains(fold.id))
+        #expect(reader.renderedFoldIDs.contains(fold.id))
         #expect(reader.view.selectedRange() == selection)
         #expect(reader.sourceText(forDisplaySelection: selection) == expected)
         #expect((storage.attribute(.attachment, at: placeholder.location,
@@ -474,11 +474,11 @@ func nativeBlankClicksKeepTheReadingPositionAndFoldState() async throws {
     settleLigatureLayout(reader)
     let placeholder = (reader.view.string as NSString).range(of: "\u{FFFC}")
     let chip = try #require(ReaderViewportGeometry.characterRect(displayLocation: placeholder.location, in: reader.view))
-    let folded = reader.renderedFoldIDsForTesting
+    let folded = reader.renderedFoldIDs
     for x in [chip.maxX + 8, chip.maxX + 80, reader.view.visibleRect.maxX - 20] {
         let point = NSPoint(x: x, y: chip.midY)
         try #require(reader.view.visibleRect.contains(point))
         try click(point)
-        #expect(reader.renderedFoldIDsForTesting == folded, "Blank space beside a fold must not expand it")
+        #expect(reader.renderedFoldIDs == folded, "Blank space beside a fold must not expand it")
     }
 }

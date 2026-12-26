@@ -1,3 +1,4 @@
+import CodeInsightCore
 import Foundation
 
 public struct ByteUTF16Map: Sendable {
@@ -77,17 +78,7 @@ public struct ByteUTF16Map: Sendable {
         atMost value: Int,
         key: KeyPath<Checkpoint, Int>
     ) -> Int {
-        var low = 0
-        var high = checkpoints.count
-        while low < high {
-            let middle = (low + high) / 2
-            if checkpoints[middle][keyPath: key] <= value {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        return low - 1
+        checkpoints.sortedIndex { $0[keyPath: key] > value } - 1
     }
 
     private static func scalarWidth(firstByte: UInt8) -> Int {

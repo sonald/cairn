@@ -27,15 +27,7 @@ final class ReaderRulerView: NSRulerView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverTrackingArea { removeTrackingArea(hoverTrackingArea) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        hoverTrackingArea = area
+        track(&hoverTrackingArea, [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow])
     }
 
     override func viewDidMoveToWindow() {
@@ -56,11 +48,11 @@ final class ReaderRulerView: NSRulerView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if reader?.clickAskMarker(at: convert(event.locationInWindow, from: nil), in: self) == true { return }
-        if reader?.clickGutterLine(at: convert(event.locationInWindow, from: nil), in: self) == true { return }
-        reader?.clickFoldHandle(
-            at: convert(event.locationInWindow, from: nil),
-            in: self,
+        guard let reader else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        if reader.clickAskMarker(at: point, in: self) || reader.clickGutterLine(at: point, in: self) { return }
+        reader.clickFoldHandle(
+            at: point, in: self,
             modifiers: event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         )
     }

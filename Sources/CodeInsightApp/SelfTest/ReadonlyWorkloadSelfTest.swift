@@ -187,7 +187,7 @@ func runReadonlyWorkloadSelfTest(arguments: [String]) -> Never {
                     let point = NSPoint(x: reader.rulerThickness - 6,
                                         y: ruler.convert(NSPoint(x: 0, y: row.midY), from: reader.view).y)
                     reader.setFoldGutterHoverForTesting(point)
-                    if reader.foldGutterIsHovered { hoverHits += 1 }
+                    if reader.foldGutterHoveredFoldID != nil { hoverHits += 1 }
                     draw()
                 }
             }

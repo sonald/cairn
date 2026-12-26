@@ -67,7 +67,7 @@ func readonlyProjectionNativeSmallPatchVisitsOnlyChangedParagraphs() async throw
     #expect(folded.paragraphRecordsVisited - before.paragraphRecordsVisited < 12)
     #expect(reader.projectionInstallCount == installs)
     #expect(reader.view.string == ReadonlyDisplayMapOracle(
-        document: document, renderedFoldIDs: [.init(rawValue: 1)])?.projectedString)
+        document: document, renderedFoldIDs: [.init(rawValue: 1)])?.materialize())
     let beforeExpansion = ReaderWorkCounters.snapshot()
     #expect(reader.toggleFold(id: .init(rawValue: 1)))
     let expanded = ReaderWorkCounters.snapshot()
@@ -142,7 +142,7 @@ func readonlyProjectionPreflightFallbackAndDisabledPathKeepTextAndSelections() a
     #expect(reader.projectionFallbackReason == "forced-preflight")
     #expect(reader.projectionFallbackCount == 1)
     #expect(reader.view.string == ReadonlyDisplayMapOracle(
-        document: document, renderedFoldIDs: [.init(rawValue: 1)])?.projectedString)
+        document: document, renderedFoldIDs: [.init(rawValue: 1)])?.materialize())
     #expect(try readonlyCopiedText(reader.view) == "v201")
     reader.forceProjectionPreflightFailureForTesting = false
     reader.localProjectionUpdatesEnabled = false
@@ -181,7 +181,7 @@ func readonlyProjectionShiftedAttachmentGetsItsNewNativeLocation() async throws 
     #expect(offsets.contains(second.location))
     #expect(!offsets.contains(oldOffset))
     #expect(reader.view.string == ReadonlyDisplayMapOracle(document: document,
-        renderedFoldIDs: [.init(rawValue: 1), .init(rawValue: 2)])?.projectedString)
+        renderedFoldIDs: [.init(rawValue: 1), .init(rawValue: 2)])?.materialize())
 }
 
 @MainActor @Test
@@ -365,7 +365,7 @@ func readonlyProjectionStalePreparedTargetCannotOverwriteNewDocumentOrAnalysis()
         #expect(reader.projectionFallbackCount == fallbacks)
         #expect(reader.displayedBytes == replacementBytes)
         #expect(reader.view.string == String(decoding: replacementBytes, as: UTF8.self))
-        #expect(reader.logicalFoldIDsForTesting.isEmpty)
+        #expect(reader.logicalFoldIDs.isEmpty)
         #expect(reader.byteOffset(forCharacterIndex: 0) == 0)
     }
 
@@ -382,7 +382,7 @@ func readonlyProjectionStalePreparedTargetCannotOverwriteNewDocumentOrAnalysis()
     #expect(reader.projectionCommitRejectionReason == "stale-target")
     #expect(reader.projectionFallbackCount == 0)
     #expect(reader.view.string == String(decoding: original.bytes, as: UTF8.self))
-    #expect(reader.logicalFoldIDsForTesting.isEmpty)
+    #expect(reader.logicalFoldIDs.isEmpty)
 }
 
 @MainActor @Test

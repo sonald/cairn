@@ -12,6 +12,9 @@ public struct ByteRange: Codable, Comparable, Hashable, Sendable {
         upperBound - lowerBound
     }
 
+    /// The same bounds for indexing a byte array.
+    public var indices: Range<Int> { Int(lowerBound)..<Int(upperBound) }
+
     public func contains(_ offset: UInt32) -> Bool {
         lowerBound <= offset && offset < upperBound
     }
@@ -83,21 +86,35 @@ public struct LineTable: Codable, Equatable, Sendable {
     ) -> (line: UInt32, column: UInt32)? {
         guard offset <= byteCount else { return nil }
 
-        var lower = 0
-        var upper = lineStarts.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if lineStarts[middle] <= offset {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
-
-        let lineIndex = lower - 1
+        let lineIndex = lineStarts.sortedIndex { $0 > offset } - 1
         return (
             line: UInt32(lineIndex + 1),
             column: offset - lineStarts[lineIndex] + 1
         )
+    }
+
+    /// The 1-based line holding `offset`; nil past the end.
+    public func line(at offset: UInt32) -> Int? {
+        lineColumn(at: offset).map { Int($0.line) }
+    }
+
+    /// Where 1-based `line` starts; nil when there is no such line.
+    public func start(ofLine line: Int) -> UInt32? {
+        lineStarts.indices.contains(line - 1) ? lineStarts[line - 1] : nil
+    }
+}
+
+extension RandomAccessCollection where Index == Int {
+    /// Binary search: the first index whose element is past the wanted place,
+    /// or `endIndex`. Once one element is past it, all later ones must be too.
+    @inlinable
+    public func sortedIndex(where isPast: (Element) -> Bool) -> Int {
+        var low = startIndex
+        var high = endIndex
+        while low < high {
+            let middle = low + (high - low) / 2
+            if isPast(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
     }
 }

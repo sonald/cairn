@@ -149,16 +149,7 @@ public func hoverIdentifierRange(
     let range = ByteRange(lowerBound: UInt32(lower), upperBound: UInt32(upper))
 
     let spans = document.highlightSpans
-    var low = 0
-    var high = spans.count
-    while low < high {
-        let middle = (low + high) / 2
-        if spans[middle].range.lowerBound <= range.lowerBound {
-            low = middle + 1
-        } else {
-            high = middle
-        }
-    }
+    let low = spans.sortedIndex { $0.range.lowerBound > range.lowerBound }
     // Spans starting at or before the identifier; a covering span is among
     // the nearest few because spans are sorted and rarely nest deeply.
     for span in spans[max(0, low - 8)..<low].reversed()
