@@ -129,12 +129,7 @@ public enum TextFormat: Equatable, Hashable, Sendable {
             // snippet limit (~0.4 s in a debug build) the file stays plain.
             guard units.count <= CodeSnippetHighlighter.snippetUTF16Limit else { return [] }
             let text = String(utf16CodeUnits: units, count: units.count)
-            return CodeSnippetHighlighter.syntaxSpans(
-                for: text,
-                mode: mode.language == .javascript
-                    ? LanguageMode(language: .typescript, variant: "tsx")
-                    : mode
-            )
+            return CodeSnippetHighlighter.syntaxSpans(for: text, mode: mode.parsed)
         case .jinja(let host):
             return Self.jinja(units: units, host: host)
         }
@@ -211,11 +206,39 @@ public enum TextFormat: Equatable, Hashable, Sendable {
 
 // MARK: - Lexer
 
+/// A set of ASCII units, written as the characters themselves.
+struct Units: ExpressibleByStringLiteral, Sendable {
+    private var low: UInt64 = 0
+    private var high: UInt64 = 0
+
+    init(stringLiteral characters: String) {
+        for unit in characters.utf16 {
+            if unit < 64 { low |= 1 << unit } else { high |= 1 << (unit - 64) }
+        }
+    }
+
+    static func + (a: Units, b: Units) -> Units {
+        var both = a
+        both.low |= b.low
+        both.high |= b.high
+        return both
+    }
+
+    func contains(_ unit: UInt16) -> Bool {
+        unit < 64 ? low >> unit & 1 == 1 : unit < 128 && high >> (unit - 64) & 1 == 1
+    }
+}
+
 /// Operates on UTF-16 code units: every delimiter these formats use is
 /// ASCII, so offsets map directly onto NSString ranges.
 struct TextLexer {
     static let newline: UInt16 = 0x0A
     static let x: UInt16 = 0x78
+    static let blanks: Units = " \t\r"
+    static let digits: Units = "0123456789"
+    static let letters: Units = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    static let wordUnits = letters + digits + "_"
+    static let bareKey = wordUnits + "-"
 
     let s: [UInt16]
     let n: Int
@@ -226,44 +249,77 @@ struct TextLexer {
         n = units.count
     }
 
-    mutating func emit(_ start: Int, _ end: Int, _ kind: HighlightKind) {
+    /// Records a span and returns its end, where lexing goes on.
+    @discardableResult
+    mutating func emit(_ start: Int, _ end: Int, _ kind: HighlightKind) -> Int {
         if end > start { spans.append(TextFormatSpan(range: start..<end, kind: kind)) }
+        return end
     }
 
-    // MARK: Character classes
+    /// `emit` without the blanks before `end`.
+    @discardableResult
+    mutating func emitTrimmed(_ start: Int, _ end: Int, _ kind: HighlightKind) -> Int {
+        emit(start, trimEnd(start, end), kind)
+    }
+
+    // MARK: Scanning
 
     static func isSpace(_ c: UInt16) -> Bool { c == 0x20 || c == 0x09 || c == 0x0D }
     static func isDigit(_ c: UInt16) -> Bool { c >= 0x30 && c <= 0x39 }
     static func isAlpha(_ c: UInt16) -> Bool { (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A }
     static func isWord(_ c: UInt16) -> Bool { isAlpha(c) || isDigit(c) || c == 0x5F }
-    static func isBareKey(_ c: UInt16) -> Bool { isWord(c) || c == 0x2D }
+    static func isQuote(_ c: UInt16) -> Bool { c == 0x22 || c == 0x27 }
 
     func char(_ i: Int) -> UInt16 { i < n ? s[i] : 0 }
+    /// The first index from `i` on, short of `end`, whose unit is not one of `units`.
+    func skip(_ i: Int, _ end: Int, _ units: Units) -> Int {
+        var j = i
+        while j < end, units.contains(s[j]) { j += 1 }
+        return j
+    }
+    /// The first index from `i` on, short of `end`, whose unit is one of `units`.
+    func find(_ i: Int, _ end: Int, _ units: Units) -> Int {
+        var j = i
+        while j < end, !units.contains(s[j]) { j += 1 }
+        return j
+    }
     func lineEnd(_ i: Int) -> Int {
         var j = i
         while j < n, s[j] != Self.newline { j += 1 }
         return j
     }
-    func skipSpaces(_ i: Int, _ end: Int) -> Int {
-        var j = i
-        while j < end, Self.isSpace(s[j]) { j += 1 }
-        return j
-    }
+    func skipSpaces(_ i: Int, _ end: Int) -> Int { skip(i, end, Self.blanks) }
     func trimEnd(_ start: Int, _ end: Int) -> Int {
         var j = end
         while j > start, Self.isSpace(s[j - 1]) { j -= 1 }
         return j
     }
+    /// Whether a token before `i` ends there: at `end` or a blank.
+    func breaks(_ i: Int, _ end: Int) -> Bool { i == end || Self.isSpace(s[i]) }
     func word(_ start: Int, _ end: Int) -> String {
         String(utf16CodeUnits: Array(s[start..<end]), count: end - start)
     }
-    func matches(_ i: Int, _ literal: String) -> Bool {
+    func has(_ marker: some Collection<UInt16>, at i: Int) -> Bool {
+        i <= n && s[i...].starts(with: marker)
+    }
+    func matches(_ i: Int, _ literal: String) -> Bool { has(literal.utf16, at: i) }
+    /// The index past the next `marker` from `i` on; the end without one.
+    func past(_ marker: some Collection<UInt16>, from i: Int) -> Int {
         var j = i
-        for unit in literal.utf16 {
-            guard j < n, s[j] == unit else { return false }
-            j += 1
+        while j < n, !has(marker, at: j) { j += 1 }
+        return min(n, j + marker.count)
+    }
+
+    /// Where every line starts and ends, its line break left out.
+    var lines: [(start: Int, end: Int)] {
+        var found: [(Int, Int)] = []
+        var i = 0
+        while i < n {
+            let end = lineEnd(i)
+            found.append((i, end))
+            i = end + 1
         }
-        return true
+        return found
     }
 
     /// Scans a quoted string starting at `i`; returns the index past the
@@ -280,33 +336,53 @@ struct TextLexer {
         return limit
     }
 
+    /// `quoted` where only double quotes take escapes (TOML, YAML).
+    func literal(_ i: Int, limit: Int) -> Int { quoted(i, limit: limit, escapes: s[i] == 0x22) }
+
+    /// The end of the `"""` or `'''` block opening at `i`; nil when none does.
+    func tripleQuoted(_ i: Int) -> Int? {
+        let quote = s[i]
+        func isTriple(_ j: Int) -> Bool { s[j] == quote && char(j + 1) == quote && char(j + 2) == quote }
+        guard isTriple(i) else { return nil }
+        var j = i + 3
+        while j < n, !isTriple(j) { j += quote == 0x22 && s[j] == 0x5C ? 2 : 1 }
+        return min(n, j + 3)
+    }
+
+    /// Past the bracket closing the `(` or `{` at `i`; the line's end or
+    /// `end` while it stays open.
+    func pastBracket(_ i: Int, _ end: Int) -> Int {
+        let open = s[i]
+        let close: UInt16 = open == 0x28 ? 0x29 : 0x7D
+        var depth = 0
+        for j in i..<end {
+            if s[j] == open { depth += 1 }
+            if s[j] == close { depth -= 1; if depth == 0 { return j + 1 } }
+            if s[j] == Self.newline { return j }
+        }
+        return end
+    }
+
     /// A scalar token such as `-1_000.5e3`, `0x1F`, `1979-05-27T07:32:00Z`.
     func isNumberLike(_ start: Int, _ end: Int) -> Bool {
         guard start < end else { return false }
-        var j = start
-        if s[j] == 0x2B || s[j] == 0x2D { j += 1 }
+        let j = s[start] == 0x2B || s[start] == 0x2D ? start + 1 : start
         guard j < end else { return false }
-        if matches(j, ".inf") || matches(j, ".Inf") || matches(j, ".nan") || matches(j, ".NaN")
-            || matches(j, "inf") || matches(j, "nan")
-        {
+        if [".inf", ".Inf", ".nan", ".NaN", "inf", "nan"].contains(where: { matches(j, $0) }) {
             return end - j <= 4
         }
         guard Self.isDigit(s[j]) || (s[j] == 0x2E && j + 1 < end && Self.isDigit(s[j + 1]))
         else { return false }
         if s[j] == 0x30, j + 1 < end, [0x78, 0x6F, 0x62].contains(s[j + 1] | 0x20) {
-            return s[(j + 2)..<end].allSatisfy { Self.isWord($0) }
+            return skip(j + 2, end, Self.wordUnits) == end
         }
-        for c in s[j..<end] {
-            guard Self.isDigit(c) || c == 0x5F || c == 0x2E || c == 0x2D || c == 0x2B
-                || c == 0x3A || c == 0x65 || c == 0x45 || c == 0x54 || c == 0x5A || c == 0x20
-            else { return false }
-        }
-        return true
+        return skip(j, end, Self.digits + "_.-+:eETZ ") == end
     }
 
     // MARK: TOML
 
     mutating func toml() {
+        let number = Self.wordUnits + ".:+-"
         var i = 0
         var stack: [UInt16] = []
         var expectKey = true
@@ -320,104 +396,60 @@ struct TextLexer {
                 continue
             }
             if Self.isSpace(c) { i += 1; continue }
-            if c == 0x23 {
-                let end = lineEnd(i)
-                emit(i, end, .comment)
-                i = end
-                continue
-            }
+            if c == 0x23 { i = emit(i, lineEnd(i), .comment); continue }
             if lineStart, stack.isEmpty, c == 0x5B {
-                var end = i
-                while end < n, s[end] != Self.newline, s[end] != 0x23 { end += 1 }
-                end = trimEnd(i, end)
-                emit(i, end, .declarationTitle)
-                i = end
+                i = emitTrimmed(i, find(i, n, "\n#"), .declarationTitle)
                 lineStart = false
                 expectKey = false
                 continue
             }
             lineStart = false
-            if expectKey, Self.isBareKey(c) || c == 0x22 || c == 0x27 {
+            if expectKey, Self.bareKey.contains(c) || Self.isQuote(c) {
                 var j = i
                 var last = i
                 while j < n {
-                    let k = s[j]
-                    if k == 0x22 || k == 0x27 {
-                        j = quoted(j, limit: lineEnd(j), escapes: k == 0x22)
+                    if Self.isQuote(s[j]) {
+                        j = literal(j, limit: lineEnd(j))
                         last = j
-                    } else if Self.isBareKey(k) {
+                    } else if Self.bareKey.contains(s[j]) {
                         j += 1
                         last = j
-                    } else if k == 0x2E || Self.isSpace(k) {
+                    } else if s[j] == 0x2E || Self.isSpace(s[j]) {
                         j += 1
                     } else {
                         break
                     }
                 }
-                emit(i, last, .property)
-                i = last
+                i = emit(i, last, .property)
                 expectKey = false
                 continue
             }
             expectKey = false
             switch c {
             case 0x22, 0x27:
-                let triple = i + 2 < n && s[i + 1] == c && s[i + 2] == c
-                var end: Int
-                if triple {
-                    end = i + 3
-                    while end < n {
-                        if c == 0x22, s[end] == 0x5C { end += 2; continue }
-                        if s[end] == c, end + 2 < n, s[end + 1] == c, s[end + 2] == c {
-                            end += 3
-                            while end < n, s[end] == c { end += 1 }
-                            break
-                        }
-                        end += 1
-                    }
-                    end = min(end, n)
-                } else {
-                    end = quoted(i, limit: lineEnd(i), escapes: c == 0x22)
-                }
-                emit(i, end, .string)
-                i = end
-            case 0x5B:
+                // A block may close on more quotes than three; the extra ones are text.
+                let end = tripleQuoted(i).map { skip($0, n, c == 0x22 ? "\"" : "'") }
+                i = emit(i, end ?? literal(i, limit: lineEnd(i)), .string)
+            case 0x5B, 0x7B:
                 stack.append(c)
-                i += 1
-            case 0x7B:
-                stack.append(c)
-                expectKey = true
+                expectKey = c == 0x7B
                 i += 1
             case 0x5D, 0x7D:
                 if !stack.isEmpty { stack.removeLast() }
                 i += 1
             case 0x2C:
-                if stack.last == 0x7B { expectKey = true }
+                expectKey = stack.last == 0x7B
                 i += 1
             default:
                 if Self.isDigit(c) || c == 0x2B || c == 0x2D {
-                    var j = i + 1
-                    while j < n, Self.isWord(s[j]) || s[j] == 0x2E || s[j] == 0x3A
-                        || s[j] == 0x2B || s[j] == 0x2D
-                    {
-                        j += 1
-                    }
+                    var j = skip(i + 1, n, number)
                     // Local date-times may separate date and time with a space.
-                    if j + 2 < n, s[j] == 0x20, Self.isDigit(s[j + 1]), Self.isDigit(s[j + 2]),
-                       j + 3 < n, s[j + 3] == 0x3A
-                    {
-                        j += 1
-                        while j < n, Self.isWord(s[j]) || s[j] == 0x2E || s[j] == 0x3A
-                            || s[j] == 0x2B || s[j] == 0x2D
-                        {
-                            j += 1
-                        }
+                    if char(j) == 0x20, Self.isDigit(char(j + 1)), Self.isDigit(char(j + 2)), char(j + 3) == 0x3A {
+                        j = skip(j + 1, n, number)
                     }
-                    emit(i, j, .number)
-                    i = j
+                    i = emit(i, j, .number)
                 } else if Self.isAlpha(c) {
-                    var j = i
-                    while j < n, Self.isBareKey(s[j]) { j += 1 }
+                    let j = skip(i, n, Self.bareKey)
                     switch word(i, j) {
                     case "true", "false": emit(i, j, .keyword)
                     case "inf", "nan": emit(i, j, .number)
@@ -434,134 +466,95 @@ struct TextLexer {
     // MARK: YAML
 
     mutating func yaml() {
-        var i = 0
         var blockParentIndent: Int?
-        while i < n {
-            let ls = i
-            let le = lineEnd(i)
-            i = le + 1
-            let p0 = skipSpaces(ls, le)
-            let indent = p0 - ls
-            if let parent = blockParentIndent {
-                if p0 == le { continue }
-                if indent > parent {
-                    emit(p0, trimEnd(p0, le), .string)
-                    continue
-                }
-                blockParentIndent = nil
-            }
-            guard p0 < le else { continue }
-            var p = p0
-            if indent == 0, matches(p, "---") || matches(p, "..."),
-               p + 3 == le || Self.isSpace(char(p + 3))
-            {
-                emit(p, p + 3, .keyword)
-                p = skipSpaces(p + 3, le)
-                if p < le { blockParentIndent = yamlValue(p, le, parentIndent: -1) }
+        for (start, end) in lines {
+            var p = skipSpaces(start, end)
+            guard p < end else { continue }
+            let indent = p - start
+            if let parent = blockParentIndent, indent > parent {
+                emitTrimmed(p, end, .string)
                 continue
             }
-            if indent == 0, s[p] == 0x25 {
-                emit(p, trimEnd(p, le), .attribute)
+            blockParentIndent = nil
+            if indent == 0, matches(p, "---") || matches(p, "..."), breaks(p + 3, end) {
+                blockParentIndent = yamlValue(emit(p, p + 3, .keyword), end, parentIndent: -1)
                 continue
             }
-            if s[p] == 0x23 {
-                emit(p, trimEnd(p, le), .comment)
+            if s[p] == 0x23 || (indent == 0 && s[p] == 0x25) {
+                emitTrimmed(p, end, s[p] == 0x23 ? .comment : .attribute)
                 continue
             }
             var parentIndent = indent
             var sawDash = false
-            while p < le, s[p] == 0x2D, p + 1 == le || Self.isSpace(s[p + 1]) {
-                parentIndent = p - ls
+            while p < end, s[p] == 0x2D, breaks(p + 1, end) {
+                parentIndent = p - start
                 sawDash = true
-                p = skipSpaces(p + 1, le)
+                p = skipSpaces(p + 1, end)
             }
-            if p < le, let colon = yamlKeyColon(p, le) {
-                let keyEnd = trimEnd(p, colon)
-                emit(p, keyEnd, indent == 0 && !sawDash ? .declarationTitle : .property)
-                blockParentIndent = yamlValue(colon + 1, le, parentIndent: p - ls)
-            } else if p < le {
-                blockParentIndent = yamlValue(p, le, parentIndent: parentIndent)
+            if let colon = yamlKeyColon(p, end) {
+                emitTrimmed(p, colon, indent == 0 && !sawDash ? .declarationTitle : .property)
+                blockParentIndent = yamlValue(colon + 1, end, parentIndent: p - start)
+            } else {
+                blockParentIndent = yamlValue(p, end, parentIndent: parentIndent)
             }
         }
     }
 
     /// The colon ending a block-mapping key on this line, if any.
-    func yamlKeyColon(_ p: Int, _ le: Int) -> Int? {
-        var j = p
-        let first = s[p]
-        if first == 0x22 || first == 0x27 {
-            j = quoted(p, limit: le, escapes: first == 0x22)
-            j = skipSpaces(j, le)
-            return j < le && s[j] == 0x3A && (j + 1 == le || Self.isSpace(s[j + 1])) ? j : nil
+    func yamlKeyColon(_ p: Int, _ end: Int) -> Int? {
+        guard p < end else { return nil }
+        if Self.isQuote(s[p]) {
+            let j = skipSpaces(literal(p, limit: end), end)
+            return j < end && s[j] == 0x3A && breaks(j + 1, end) ? j : nil
         }
-        // Indicators that cannot begin a plain key.
-        if [0x5B, 0x7B, 0x26, 0x2A, 0x21, 0x7C, 0x3E, 0x40, 0x60, 0x23].contains(first) {
-            return nil
-        }
-        while j < le {
-            let c = s[j]
-            if c == 0x3A, j + 1 == le || Self.isSpace(s[j + 1]) { return j }
-            if c == 0x23, j > p, Self.isSpace(s[j - 1]) { return nil }
-            j += 1
+        let indicators: Units = "[{&*!|>@`#"  // None of them can begin a plain key.
+        guard !indicators.contains(s[p]) else { return nil }
+        for j in p..<end {
+            if s[j] == 0x3A, breaks(j + 1, end) { return j }
+            if s[j] == 0x23, j > p, Self.isSpace(s[j - 1]) { return nil }
         }
         return nil
     }
 
     /// Returns the parent indent when the value opens a block scalar.
-    mutating func yamlValue(_ start: Int, _ le: Int, parentIndent: Int) -> Int? {
-        var p = skipSpaces(start, le)
-        while p < le {
+    mutating func yamlValue(_ start: Int, _ end: Int, parentIndent: Int) -> Int? {
+        var p = skipSpaces(start, end)
+        while p < end {
             let c = s[p]
             switch c {
             case 0x23:
-                emit(p, trimEnd(p, le), .comment)
+                emitTrimmed(p, end, .comment)
                 return nil
-            case 0x26, 0x2A:
-                var j = p + 1
-                while j < le, !Self.isSpace(s[j]), s[j] != 0x2C, s[j] != 0x5D, s[j] != 0x7D { j += 1 }
-                emit(p, j, .attribute)
-                p = skipSpaces(j, le)
-            case 0x21:
-                var j = p + 1
-                while j < le, !Self.isSpace(s[j]) { j += 1 }
-                emit(p, j, .attribute)
-                p = skipSpaces(j, le)
+            case 0x21, 0x26, 0x2A:
+                p = skipSpaces(emit(p, find(p + 1, end, c == 0x21 ? " \t\r" : " \t\r,]}"), .attribute), end)
             case 0x7C, 0x3E:
-                var j = p + 1
-                while j < le, s[j] == 0x2D || s[j] == 0x2B || Self.isDigit(s[j]) { j += 1 }
-                let rest = skipSpaces(j, le)
-                guard rest == le || s[rest] == 0x23 else {
-                    yamlPlain(p, le)
+                let j = skip(p + 1, end, Self.digits + "-+")
+                let rest = skipSpaces(j, end)
+                guard rest == end || s[rest] == 0x23 else {
+                    yamlPlain(p, end)
                     return nil
                 }
                 emit(p, j, .keyword)
-                if rest < le { emit(rest, trimEnd(rest, le), .comment) }
+                emitTrimmed(rest, end, .comment)
                 return parentIndent
             case 0x22, 0x27:
-                let end = quoted(p, limit: le, escapes: c == 0x22)
-                emit(p, end, .string)
-                p = skipSpaces(end, le)
-                if p < le, s[p] != 0x23 { p += 1 }
+                p = skipSpaces(emit(p, literal(p, limit: end), .string), end)
+                if p < end, s[p] != 0x23 { p += 1 }
             case 0x5B, 0x7B:
-                yamlFlow(p, le)
+                yamlFlow(p, end)
                 return nil
             default:
-                yamlPlain(p, le)
+                yamlPlain(p, end)
                 return nil
             }
         }
         return nil
     }
 
-    mutating func yamlPlain(_ p: Int, _ le: Int) {
-        var end = p
-        while end < le {
-            if s[end] == 0x23, end > p, Self.isSpace(s[end - 1]) { break }
-            end += 1
-        }
-        let valueEnd = trimEnd(p, end)
-        yamlScalar(p, valueEnd)
-        if end < le { emit(end, trimEnd(end, le), .comment) }
+    mutating func yamlPlain(_ p: Int, _ end: Int) {
+        let comment = (p..<end).first { $0 > p && s[$0] == 0x23 && Self.isSpace(s[$0 - 1]) } ?? end
+        yamlScalar(p, trimEnd(p, comment))
+        emitTrimmed(comment, end, .comment)
     }
 
     mutating func yamlScalar(_ start: Int, _ end: Int) {
@@ -575,37 +568,30 @@ struct TextLexer {
         }
     }
 
-    mutating func yamlFlow(_ start: Int, _ le: Int) {
+    mutating func yamlFlow(_ start: Int, _ end: Int) {
+        let punctuation: Units = ",[]{}"
         var p = start
-        while p < le {
+        while p < end {
             let c = s[p]
-            if Self.isSpace(c) || c == 0x5B || c == 0x5D || c == 0x7B || c == 0x7D || c == 0x2C {
-                p += 1
-                continue
-            }
+            if Self.isSpace(c) || punctuation.contains(c) { p += 1; continue }
             if c == 0x23, p > start, Self.isSpace(s[p - 1]) {
-                emit(p, trimEnd(p, le), .comment)
+                emitTrimmed(p, end, .comment)
                 return
             }
-            if c == 0x22 || c == 0x27 {
-                let end = quoted(p, limit: le, escapes: c == 0x22)
-                let after = skipSpaces(end, le)
-                emit(p, end, after < le && s[after] == 0x3A ? .property : .string)
-                p = end
+            if Self.isQuote(c) {
+                let close = literal(p, limit: end)
+                let after = skipSpaces(close, end)
+                p = emit(p, close, after < end && s[after] == 0x3A ? .property : .string)
                 continue
             }
-            var end = p
-            while end < le, ![0x2C, 0x5B, 0x5D, 0x7B, 0x7D].contains(s[end]) {
-                if s[end] == 0x3A, end + 1 == le || Self.isSpace(s[end + 1]) { break }
-                end += 1
-            }
-            let tokenEnd = trimEnd(p, end)
-            if end < le, s[end] == 0x3A {
-                emit(p, tokenEnd, .property)
-                p = end + 1
+            var j = p
+            while j < end, !punctuation.contains(s[j]), !(s[j] == 0x3A && breaks(j + 1, end)) { j += 1 }
+            if j < end, s[j] == 0x3A {
+                emitTrimmed(p, j, .property)
+                p = j + 1
             } else {
-                yamlScalar(p, tokenEnd)
-                p = max(end, p + 1)
+                yamlScalar(p, trimEnd(p, j))
+                p = max(j, p + 1)
             }
         }
     }
@@ -616,38 +602,22 @@ struct TextLexer {
         var i = 0
         while i < n {
             let c = s[i]
-            if c == 0x22 || c == 0x27 {
+            if Self.isQuote(c) {
                 let end = quoted(i, limit: lineEnd(i))
-                var after = end
-                while after < n, Self.isSpace(s[after]) || s[after] == Self.newline { after += 1 }
-                emit(i, end, after < n && s[after] == 0x3A ? .property : .string)
-                i = end
+                i = emit(i, end, char(skip(end, n, " \t\r\n")) == 0x3A ? .property : .string)
             } else if c == 0x2F, char(i + 1) == 0x2F {
-                let end = lineEnd(i)
-                emit(i, end, .comment)
-                i = end
+                i = emit(i, lineEnd(i), .comment)
             } else if c == 0x2F, char(i + 1) == 0x2A {
-                var end = i + 2
-                while end < n, !(s[end] == 0x2A && char(end + 1) == 0x2F) { end += 1 }
-                end = min(n, end + 2)
-                emit(i, end, .comment)
-                i = end
+                i = emit(i, past("*/".utf16, from: i + 2), .comment)
             } else if Self.isDigit(c) || c == 0x2D {
-                var end = i + 1
-                while end < n, Self.isWord(s[end]) || s[end] == 0x2E || s[end] == 0x2B || s[end] == 0x2D {
-                    end += 1
-                }
-                emit(i, end, .number)
-                i = end
+                i = emit(i, skip(i + 1, n, Self.wordUnits + ".+-"), .number)
             } else if Self.isAlpha(c) {
-                var end = i
-                while end < n, Self.isWord(s[end]) { end += 1 }
-                switch word(i, end) {
-                case "true", "false", "null": emit(i, end, .keyword)
-                default:
+                let end = skip(i, n, Self.wordUnits)
+                if ["true", "false", "null"].contains(word(i, end)) {
+                    emit(i, end, .keyword)
+                } else if char(skipSpaces(end, n)) == 0x3A {
                     // JSON5 unquoted keys.
-                    let after = skipSpaces(end, n)
-                    if after < n, s[after] == 0x3A { emit(i, end, .property) }
+                    emit(i, end, .property)
                 }
                 i = end
             } else {
@@ -659,63 +629,39 @@ struct TextLexer {
     // MARK: INI / .env / properties
 
     mutating func ini() {
-        var i = 0
         var continuing = false
-        while i < n {
-            let ls = i
-            let le = lineEnd(i)
-            i = le + 1
-            let p = skipSpaces(ls, le)
-            guard p < le else { continuing = false; continue }
-            let c = s[p]
-            if c == 0x3B || c == 0x23 {
-                emit(p, trimEnd(p, le), .comment)
-                continue
-            }
-            if c == 0x5B {
-                emit(p, trimEnd(p, le), .declarationTitle)
+        for (start, end) in lines {
+            let p = skipSpaces(start, end)
+            guard p < end else { continuing = false; continue }
+            switch s[p] {
+            case 0x23, 0x3B:
+                emitTrimmed(p, end, .comment)
+            case 0x5B:
+                emitTrimmed(p, end, .declarationTitle)
                 continuing = false
-                continue
+            case _ where continuing && p > start:
+                iniValue(p, end)
+            default:
+                var key = p
+                if matches(p, "export "), p + 7 < end { key = skipSpaces(emit(p, p + 6, .keyword), end) }
+                let separator = find(key, end, "=:")
+                emitTrimmed(key, separator, .property)
+                let value = skipSpaces(separator + 1, end)
+                // A separator with nothing after it; without one `value` is past the end.
+                continuing = value == end
+                iniValue(value, end)
             }
-            if continuing, p > ls {
-                iniValue(p, le)
-                continue
-            }
-            var key = p
-            if matches(p, "export "), p + 7 < le {
-                emit(p, p + 6, .keyword)
-                key = skipSpaces(p + 7, le)
-            }
-            var sep = key
-            while sep < le, s[sep] != 0x3D, s[sep] != 0x3A { sep += 1 }
-            guard sep < le else {
-                emit(key, trimEnd(key, le), .property)
-                continuing = false
-                continue
-            }
-            emit(key, trimEnd(key, sep), .property)
-            let value = skipSpaces(sep + 1, le)
-            continuing = value == le
-            iniValue(value, le)
         }
     }
 
-    mutating func iniValue(_ start: Int, _ le: Int) {
-        guard start < le else { return }
-        var end = le
-        var j = start
-        while j < le {
-            if s[j] == 0x22 || s[j] == 0x27 {
-                j = quoted(j, limit: le)
-                continue
-            }
-            if (s[j] == 0x23 || s[j] == 0x3B), j > start, Self.isSpace(s[j - 1]) {
-                end = j
-                break
-            }
-            j += 1
+    mutating func iniValue(_ start: Int, _ end: Int) {
+        guard start < end else { return }
+        var comment = start
+        while comment < end {
+            if s[comment] == 0x23 || s[comment] == 0x3B, comment > start, Self.isSpace(s[comment - 1]) { break }
+            comment = Self.isQuote(s[comment]) ? quoted(comment, limit: end) : comment + 1
         }
-        let valueEnd = trimEnd(start, end)
+        let valueEnd = trimEnd(start, comment)
         switch word(start, valueEnd).lowercased() {
         case "true", "false", "yes", "no", "on", "off", "none", "null":
             emit(start, valueEnd, .keyword)
@@ -726,7 +672,7 @@ struct TextLexer {
                 emitInterpolated(start, valueEnd, base: .string)
             }
         }
-        if end < le { emit(end, trimEnd(end, le), .comment) }
+        emitTrimmed(comment, end, .comment)
     }
 
     /// Emits `base` over the range with `${VAR}` / `$VAR` holes as parameters.
@@ -734,21 +680,13 @@ struct TextLexer {
         var run = start
         var j = start
         while j < end {
-            if s[j] == 0x24, j + 1 < end, s[j + 1] == 0x7B || Self.isAlpha(s[j + 1]) || s[j + 1] == 0x5F {
-                var k = j + 1
-                if s[k] == 0x7B {
-                    while k < end, s[k] != 0x7D { k += 1 }
-                    k = min(end, k + 1)
-                } else {
-                    while k < end, Self.isWord(s[k]) { k += 1 }
-                }
-                emit(run, j, base)
-                emit(j, k, .parameter)
-                run = k
-                j = k
-            } else {
+            guard s[j] == 0x24, j + 1 < end, s[j + 1] == 0x7B || Self.isAlpha(s[j + 1]) || s[j + 1] == 0x5F else {
                 j += 1
+                continue
             }
+            emit(run, j, base)
+            j = emit(j, s[j + 1] == 0x7B ? min(end, find(j + 1, end, "}") + 1) : skip(j + 1, end, Self.wordUnits), .parameter)
+            run = j
         }
         emit(run, end, base)
     }
@@ -767,19 +705,32 @@ struct TextLexer {
         "HEALTHCHECK", "SHELL",
     ]
 
-    /// Keywords whose next word is a command name (`if grep …`, `do make`).
-    private static let shellCommandKeywords: Set<String> = [
-        "if", "then", "else", "elif", "do", "while", "until", "!", "time", "exec",
-    ]
+    /// What the next shell word can be.
+    private enum ShellPlace {
+        /// The name of a program, or `NAME=`.
+        case program
+        /// `NAME=` only, as after `export`.
+        case assignment
+        case argument
+
+        init(afterKeyword keyword: String) {
+            switch keyword {
+            // Their next word is a command name (`if grep …`, `do make`).
+            case "if", "then", "else", "elif", "do", "while", "until", "!", "time", "exec": self = .program
+            case "unset", "return", "exit", "shift", "source", "for", "select", "case": self = .argument
+            default: self = .assignment
+            }
+        }
+    }
 
     /// Command names read as declaration titles and `-`/`--` options as
     /// attributes, so README command lines show their structure.
     mutating func shell(_ start: Int, _ end: Int, dockerfile: Bool) {
+        let separators: Units = " \t\r\n;|&(){}`"
+        let wordStarts = Self.wordUnits + "[]!-./"
+        let wordParts = wordStarts + ":+@%,"
         var i = start
-        var command = true
-        // `command` also stays set after `export` for `NAME=` assignments;
-        // this one marks where the next word names a program.
-        var expectsCommand = true
+        var place = ShellPlace.program
         var lineStart = true
         var expectIn = 0
         var heredocs: [(delimiter: String, stripTabs: Bool)] = []
@@ -787,51 +738,24 @@ struct TextLexer {
             let c = s[i]
             if c == Self.newline {
                 i += 1
-                let continued = i >= 2 && s[i - 2] == 0x5C
-                lineStart = !continued
-                if !continued { command = true; expectsCommand = true }
-                for heredoc in heredocs {
-                    let bodyStart = i
-                    var matched = false
-                    while i < end {
-                        let le = min(lineEnd(i), end)
-                        let contentEnd = le > i && s[le - 1] == 0x0D ? le - 1 : le
-                        var content = i
-                        if heredoc.stripTabs {
-                            while content < contentEnd, s[content] == 0x09 { content += 1 }
-                        }
-                        if s[content..<contentEnd].elementsEqual(heredoc.delimiter.utf16) {
-                            emit(bodyStart, i, .string)
-                            emit(content, contentEnd, .keyword)
-                            i = min(end, le + 1)
-                            matched = true
-                            break
-                        }
-                        i = le + 1
-                    }
-                    if !matched { emit(bodyStart, end, .string); i = end }
-                }
+                lineStart = i < 2 || s[i - 2] != 0x5C
+                if lineStart { place = .program }
+                for heredoc in heredocs { i = hereDocument(heredoc.delimiter, stripTabs: heredoc.stripTabs, i, end) }
                 heredocs.removeAll()
                 continue
             }
             if Self.isSpace(c) { i += 1; continue }
-            let atWordStart = i == start || Self.isSpace(s[i - 1]) || s[i - 1] == Self.newline
-                || [0x3B, 0x7C, 0x26, 0x28, 0x29, 0x7B, 0x7D, 0x60].contains(s[i - 1])
-            if c == 0x23, atWordStart {
-                let le = min(lineEnd(i), end)
-                emit(i, le, .comment)
-                i = le
+            if c == 0x23, i == start || separators.contains(s[i - 1]) {
+                i = emit(i, min(lineEnd(i), end), .comment)
                 continue
             }
             if dockerfile, lineStart, Self.isAlpha(c) {
-                var j = i
-                while j < end, Self.isAlpha(s[j]) { j += 1 }
-                if Self.dockerInstructions.contains(word(i, j).uppercased()) {
-                    emit(i, j, .keyword)
+                let j = skip(i, end, Self.letters)
+                let instruction = word(i, j).uppercased()
+                if Self.dockerInstructions.contains(instruction) {
+                    i = emit(i, j, .keyword)
                     // RUN takes a command; ARG/ENV take assignments.
-                    command = ["RUN", "ARG", "ENV"].contains(word(i, j).uppercased())
-                    expectsCommand = word(i, j).uppercased() == "RUN"
-                    i = j
+                    place = instruction == "RUN" ? .program : ["ARG", "ENV"].contains(instruction) ? .assignment : .argument
                     lineStart = false
                     continue
                 }
@@ -839,169 +763,122 @@ struct TextLexer {
             lineStart = false
             switch c {
             case 0x27:
-                let close = quoted(i, limit: end, escapes: false)
-                emit(i, close, .string)
-                i = close
-                command = false
-                expectsCommand = false
+                i = emit(i, quoted(i, limit: end, escapes: false), .string)
+                place = .argument
             case 0x22:
                 var j = i + 1
                 var run = i
                 while j < end, s[j] != 0x22 {
                     if s[j] == 0x5C { j += 2; continue }
-                    if s[j] == 0x24, j + 1 < end, s[j + 1] != 0x28 {
-                        let varEnd = shellVariableEnd(j, end)
-                        if varEnd > j + 1 {
-                            emit(run, j, .string)
-                            emit(j, varEnd, .parameter)
-                            run = varEnd
-                            j = varEnd
-                            continue
-                        }
+                    let hole = s[j] == 0x24 && j + 1 < end && s[j + 1] != 0x28 ? shellVariableEnd(j, end) : j
+                    if hole > j + 1 {
+                        emit(run, j, .string)
+                        j = emit(j, hole, .parameter)
+                        run = j
+                    } else {
+                        j += 1
                     }
-                    j += 1
                 }
-                j = min(end, j + 1)
-                emit(run, j, .string)
-                i = j
-                command = false
-                expectsCommand = false
+                i = emit(run, min(end, j + 1), .string)
+                place = .argument
+            case 0x24 where char(i + 1) == 0x27:
+                i = emit(i, quoted(i + 1, limit: end), .string)
+            case 0x24 where char(i + 1) == 0x28:
+                i += 2
+                place = .program
             case 0x24:
-                if char(i + 1) == 0x27 {
-                    let close = quoted(i + 1, limit: end)
-                    emit(i, close, .string)
-                    i = close
-                } else if char(i + 1) == 0x28 {
-                    i += 2
-                    command = true
-                    expectsCommand = true
-                } else {
-                    let varEnd = shellVariableEnd(i, end)
-                    emit(i, varEnd, .parameter)
-                    i = max(varEnd, i + 1)
-                    expectsCommand = false
-                }
+                i = max(emit(i, shellVariableEnd(i, end), .parameter), i + 1)
+                if place == .program { place = .assignment }
             case 0x3C where char(i + 1) == 0x3C && char(i + 2) == 0x3C:
                 i += 3
             case 0x3C where char(i + 1) == 0x3C:
-                var j = i + 2
-                var strip = false
-                if char(j) == 0x2D { strip = true; j += 1 }
-                j = skipSpaces(j, end)
-                var delimiterStart = j
-                var delimiterEnd = j
-                if char(j) == 0x27 || char(j) == 0x22 {
-                    let close = quoted(j, limit: end, escapes: false)
-                    delimiterStart = j + 1
-                    delimiterEnd = close - 1
-                    j = close
-                } else {
-                    while j < end, Self.isWord(s[j]) || s[j] == 0x2D { j += 1 }
-                    delimiterEnd = j
+                let stripTabs = char(i + 2) == 0x2D
+                let j = skipSpaces(i + (stripTabs ? 3 : 2), end)
+                let quote = Self.isQuote(char(j)) ? 1 : 0
+                let close = quote == 1 ? quoted(j, limit: end, escapes: false) : skip(j, end, Self.bareKey)
+                if close - quote > j + quote {
+                    emit(i, close, .keyword)
+                    heredocs.append((word(j + quote, close - quote), stripTabs))
                 }
-                if delimiterEnd > delimiterStart {
-                    emit(i, j, .keyword)
-                    heredocs.append((word(delimiterStart, delimiterEnd), strip))
-                }
-                i = max(j, i + 2)
+                i = max(close, i + 2)
             case 0x3B, 0x7C, 0x26, 0x28, 0x7B, 0x60:
-                command = true
-                expectsCommand = true
+                place = .program
                 i += 1
             case 0x5C where i + 1 >= end || char(i + 1) == Self.newline || char(i + 1) == 0x0D:
                 // A line continuation recedes like a comment.
-                emit(i, i + 1, .comment)
-                i += 1
+                i = emit(i, i + 1, .comment)
             default:
-                guard Self.isWord(c) || c == 0x5B || c == 0x5D || c == 0x21 || c == 0x2D
-                    || c == 0x2E || c == 0x2F
-                else {
-                    i += 1
-                    continue
-                }
-                var j = i
-                while j < end, Self.isWord(s[j]) || s[j] == 0x2D || s[j] == 0x2E || s[j] == 0x2F
-                    || s[j] == 0x5B || s[j] == 0x5D || s[j] == 0x21 || s[j] == 0x3A || s[j] == 0x2B
-                    || s[j] == 0x40 || s[j] == 0x25 || s[j] == 0x2C
-                {
-                    j += 1
-                }
-                if j < end, s[j] == 0x3D, command, s[i..<j].allSatisfy(Self.isWord) {
-                    emit(i, j, .property)
-                    i = j + 1
+                guard wordStarts.contains(c) else { i += 1; continue }
+                let j = skip(i, end, wordParts)
+                if j < end, s[j] == 0x3D, place != .argument, skip(i, j, Self.wordUnits) == j {
+                    i = emit(i, j, .property) + 1
                     continue
                 }
                 let token = word(i, j)
                 if dockerfile, token == "AS" || token == "as" {
-                    emit(i, j, .keyword)
-                    i = j
+                    i = emit(i, j, .keyword)
                     continue
                 }
                 if expectIn > 0 {
                     expectIn -= 1
                     if expectIn == 0, token == "in" {
-                        emit(i, j, .keyword)
-                        i = j
-                        command = false
-                        expectsCommand = false
+                        i = emit(i, j, .keyword)
+                        place = .argument
                         continue
                     }
                 }
-                if command, Self.shellKeywords.contains(token) {
-                    emit(i, j, .keyword)
-                    if token == "for" || token == "select" || token == "case" { expectIn = 2 }
+                if place != .argument, Self.shellKeywords.contains(token) {
+                    i = emit(i, j, .keyword)
+                    if ["for", "select", "case"].contains(token) { expectIn = 2 }
+                    // Declarations keep command position so `export NAME=` reads as an assignment.
+                    place = ShellPlace(afterKeyword: token)
                     if token == "function" {
                         let name = skipSpaces(j, end)
-                        var nameEnd = name
-                        while nameEnd < end, Self.isWord(s[nameEnd]) || s[nameEnd] == 0x2D { nameEnd += 1 }
-                        emit(name, nameEnd, .functionName)
-                        i = nameEnd
-                        command = false
-                        expectsCommand = false
-                        continue
+                        i = emit(name, skip(name, end, Self.bareKey), .functionName)
+                        place = .argument
                     }
-                    // Declarations keep command position so `export NAME=` reads as an assignment.
-                    command = !["unset", "return", "exit", "shift", "source", "for", "select", "case"]
-                        .contains(token)
-                    expectsCommand = Self.shellCommandKeywords.contains(token)
-                    i = j
                     continue
                 }
                 let after = skipSpaces(j, end)
-                if command, after + 1 < end, s[after] == 0x28, s[after + 1] == 0x29 {
+                if place != .argument, after + 1 < end, s[after] == 0x28, s[after + 1] == 0x29 {
                     emit(i, j, .functionName)
-                } else if s[i..<j].allSatisfy(Self.isDigit) {
+                } else if skip(i, j, Self.digits) == j {
                     emit(i, j, .number)
-                } else if expectsCommand {
+                } else if place == .program {
                     emit(i, j, .declarationTitle)
                 } else if s[i] == 0x2D, j > i + 1 {
                     emit(i, j, .attribute)
                 }
-                command = false
-                expectsCommand = false
+                place = .argument
                 i = j
             }
         }
     }
 
-    func shellVariableEnd(_ i: Int, _ end: Int) -> Int {
-        var j = i + 1
-        guard j < end else { return j }
-        if s[j] == 0x7B {
-            var depth = 0
-            while j < end {
-                if s[j] == 0x7B { depth += 1 }
-                if s[j] == 0x7D { depth -= 1; if depth == 0 { return j + 1 } }
-                if s[j] == Self.newline { return j }
-                j += 1
+    /// Emits the lines of a here-document and its closing delimiter; returns
+    /// where the script goes on.
+    private mutating func hereDocument(_ delimiter: String, stripTabs: Bool, _ start: Int, _ end: Int) -> Int {
+        var i = start
+        while i < end {
+            let lineStop = min(lineEnd(i), end)
+            let contentEnd = lineStop > i && s[lineStop - 1] == 0x0D ? lineStop - 1 : lineStop
+            let content = stripTabs ? skip(i, contentEnd, "\t") : i
+            if s[content..<contentEnd].elementsEqual(delimiter.utf16) {
+                emit(start, i, .string)
+                emit(content, contentEnd, .keyword)
+                return min(end, lineStop + 1)
             }
-            return end
+            i = lineStop + 1
         }
-        if [0x40, 0x2A, 0x23, 0x3F, 0x24, 0x21, 0x2D].contains(s[j]) || Self.isDigit(s[j]) {
-            return j + 1
-        }
-        while j < end, Self.isWord(s[j]) { j += 1 }
-        return j
+        return emit(start, end, .string)
+    }
+
+    func shellVariableEnd(_ i: Int, _ end: Int) -> Int {
+        let j = i + 1
+        guard j < end else { return j }
+        if s[j] == 0x7B { return pastBracket(j, end) }
+        let special = Self.digits + "@*#?$!-"
+        return special.contains(s[j]) ? j + 1 : skip(j, end, Self.wordUnits)
     }
 
     // MARK: Makefile
@@ -1012,49 +889,36 @@ struct TextLexer {
     ]
 
     mutating func makefile() {
-        var i = 0
-        while i < n {
-            let ls = i
-            let le = lineEnd(i)
-            i = le + 1
-            guard ls < le else { continue }
+        for (start, end) in lines where start < end {
             let first = spans.count
-            if s[ls] == 0x09 {
-                shell(ls + 1, le, dockerfile: false)
-                makeVariables(ls, le, lineSpans: first)
+            if s[start] == 0x09 {
+                shell(start + 1, end, dockerfile: false)
+                makeVariables(start, end, lineSpans: first)
                 continue
             }
-            let p = skipSpaces(ls, le)
-            guard p < le else { continue }
+            let p = skipSpaces(start, end)
+            guard p < end else { continue }
             if s[p] == 0x23 {
-                emit(p, trimEnd(p, le), .comment)
+                emitTrimmed(p, end, .comment)
                 continue
             }
-            var w = p
-            while w < le, !Self.isSpace(s[w]), s[w] != 0x3A, s[w] != 0x3D { w += 1 }
-            if Self.makeDirectives.contains(word(p, w)) {
-                emit(p, w, .keyword)
-                makeVariables(w, le, lineSpans: first)
+            let directive = find(p, end, " \t\r:=")
+            if Self.makeDirectives.contains(word(p, directive)) {
+                makeVariables(emit(p, directive, .keyword), end, lineSpans: first)
                 continue
             }
-            var j = p
-            while j < le, s[j] != 0x3A, s[j] != 0x3D, s[j] != 0x23 { j += 1 }
-            if j < le, s[j] == 0x3D
-                || (s[j] == 0x3A && char(j + 1) == 0x3D)
-                || (j > p && [0x3F, 0x2B, 0x21].contains(s[j - 1]) && s[j] == 0x3D)
-            {
+            let j = find(p, end, ":=#")
+            if char(j) == 0x3D || matches(j, ":=") {
                 var keyEnd = trimEnd(p, j)
                 if keyEnd > p, [0x3F, 0x2B, 0x21, 0x3A].contains(s[keyEnd - 1]) { keyEnd -= 1 }
-                emit(p, trimEnd(p, keyEnd), .property)
-                makeVariables(j, le, lineSpans: first)
-            } else if j < le, s[j] == 0x3A {
-                emit(p, trimEnd(p, j), s[p] == 0x2E ? .keyword : .functionName)
-                makeVariables(j, le, lineSpans: first)
-                var comment = j
-                while comment < le, s[comment] != 0x23 { comment += 1 }
-                if comment < le { emit(comment, trimEnd(comment, le), .comment) }
+                emitTrimmed(p, keyEnd, .property)
+                makeVariables(j, end, lineSpans: first)
+            } else if char(j) == 0x3A {
+                emitTrimmed(p, j, s[p] == 0x2E ? .keyword : .functionName)
+                makeVariables(j, end, lineSpans: first)
+                emitTrimmed(find(j, end, "#"), end, .comment)
             } else {
-                makeVariables(p, le, lineSpans: first)
+                makeVariables(p, end, lineSpans: first)
             }
         }
         spans.sort { $0.range.lowerBound < $1.range.lowerBound }
@@ -1063,28 +927,17 @@ struct TextLexer {
     /// `lineSpans` is where this line's spans begin; earlier lines' spans
     /// end before it, so only this line's can overlap a variable.
     mutating func makeVariables(_ start: Int, _ end: Int, lineSpans first: Int) {
+        let automatic: Units = "@<^*?%+"
         var j = start
         while j < end {
             guard s[j] == 0x24, j + 1 < end else { j += 1; continue }
-            let open = s[j + 1]
-            if open == 0x28 || open == 0x7B {
-                let close: UInt16 = open == 0x28 ? 0x29 : 0x7D
-                var k = j + 2
-                var depth = 1
-                while k < end {
-                    if s[k] == open { depth += 1 }
-                    if s[k] == close { depth -= 1; if depth == 0 { break } }
-                    k += 1
-                }
-                k = min(end, k + 1)
-                let kept = spans[first...].filter { !$0.range.overlaps(j..<k) }
+            if s[j + 1] == 0x28 || s[j + 1] == 0x7B {
+                let close = pastBracket(j + 1, end)
+                let kept = spans[first...].filter { !$0.range.overlaps(j..<close) }
                 spans.replaceSubrange(first..., with: kept)
-                emit(j, k, .parameter)
-                j = k
-            } else if [0x40, 0x3C, 0x5E, 0x2A, 0x3F, 0x25, 0x2B].contains(open) {
-                emit(j, j + 2, .parameter)
-                j += 2
+                j = emit(j, close, .parameter)
             } else {
+                if automatic.contains(s[j + 1]) { emit(j, j + 2, .parameter) }
                 j += 2
             }
         }
@@ -1093,23 +946,13 @@ struct TextLexer {
     // MARK: Diff
 
     mutating func diff() {
-        var i = 0
-        while i < n {
-            let ls = i
-            let le = lineEnd(i)
-            i = le + 1
-            guard ls < le else { continue }
-            let end = trimEnd(ls, le)
-            if matches(ls, "+++") || matches(ls, "---") || matches(ls, "diff ")
-                || matches(ls, "index ")
-            {
-                emit(ls, end, .declarationTitle)
-            } else if matches(ls, "@@") {
-                emit(ls, end, .attribute)
-            } else if s[ls] == 0x2B {
-                emit(ls, end, .string)
-            } else if s[ls] == 0x2D {
-                emit(ls, end, .keyword)
+        for (start, end) in lines where start < end {
+            if ["+++", "---", "diff ", "index "].contains(where: { matches(start, $0) }) {
+                emitTrimmed(start, end, .declarationTitle)
+            } else if matches(start, "@@") {
+                emitTrimmed(start, end, .attribute)
+            } else if s[start] == 0x2B || s[start] == 0x2D {
+                emitTrimmed(start, end, s[start] == 0x2B ? .string : .keyword)
             }
         }
     }
@@ -1117,68 +960,34 @@ struct TextLexer {
     // MARK: Markup
 
     mutating func markup() {
+        let tagName = Self.wordUnits + "-:."
         var i = 0
         while i < n {
-            guard s[i] == 0x3C else {
-                if s[i] == 0x26 {
-                    var j = i + 1
-                    while j < n, j - i < 12, Self.isWord(s[j]) || s[j] == 0x23 { j += 1 }
-                    if j < n, s[j] == 0x3B, j > i + 1 {
-                        emit(i, j + 1, .number)
-                        i = j + 1
-                        continue
-                    }
-                }
-                i += 1
+            if s[i] == 0x26 {
+                let j = skip(i + 1, min(n, i + 12), Self.wordUnits + "#")
+                i = j > i + 1 && char(j) == 0x3B ? emit(i, j + 1, .number) : i + 1
                 continue
             }
-            if matches(i, "<!--") {
-                var j = i + 4
-                while j < n, !matches(j, "-->") { j += 1 }
-                j = min(n, j + 3)
-                emit(i, j, .comment)
-                i = j
-                continue
-            }
+            guard s[i] == 0x3C else { i += 1; continue }
+            if matches(i, "<!--") { i = emit(i, past("-->".utf16, from: i + 4), .comment); continue }
             if char(i + 1) == 0x21 || char(i + 1) == 0x3F {
-                var j = i + 2
-                while j < n, s[j] != 0x3E { j += 1 }
-                j = min(n, j + 1)
-                emit(i, j, char(i + 1) == 0x3F ? .attribute : .keyword)
-                i = j
+                i = emit(i, past(">".utf16, from: i + 2), char(i + 1) == 0x3F ? .attribute : .keyword)
                 continue
             }
-            var j = i + 1
-            if char(j) == 0x2F { j += 1 }
-            guard j < n, Self.isAlpha(s[j]) || s[j] == 0x5F else {
-                i += 1
-                continue
-            }
-            while j < n, Self.isWord(s[j]) || s[j] == 0x2D || s[j] == 0x3A || s[j] == 0x2E { j += 1 }
-            emit(i, j, .typeName)
-            while j < n, s[j] != 0x3E, s[j] != 0x3C {
+            var j = char(i + 1) == 0x2F ? i + 2 : i + 1
+            guard Self.isAlpha(char(j)) || char(j) == 0x5F else { i += 1; continue }
+            j = emit(i, skip(j, n, tagName), .typeName)
+            while j < n, s[j] != 0x3E, s[j] != 0x3C, !matches(j, "/>") {
                 let c = s[j]
-                if c == 0x22 || c == 0x27 {
-                    let close = quoted(j, limit: n, escapes: false)
-                    emit(j, close, .string)
-                    j = close
+                if Self.isQuote(c) {
+                    j = emit(j, quoted(j, limit: n, escapes: false), .string)
                 } else if Self.isAlpha(c) || c == 0x5F || c == 0x40 || c == 0x3A {
-                    var k = j
-                    while k < n, Self.isWord(s[k]) || s[k] == 0x2D || s[k] == 0x3A
-                        || s[k] == 0x2E || s[k] == 0x40
-                    {
-                        k += 1
-                    }
-                    emit(j, k, .property)
-                    j = k
-                } else if c == 0x2F, char(j + 1) == 0x3E {
-                    break
+                    j = emit(j, skip(j, n, tagName + "@"), .property)
                 } else {
                     j += 1
                 }
             }
-            if j < n, s[j] == 0x2F { emit(j, j + 2, .typeName); j += 2 }
-            else if j < n, s[j] == 0x3E { emit(j, j + 1, .typeName); j += 1 }
+            if char(j) == 0x2F || char(j) == 0x3E { j = emit(j, char(j) == 0x2F ? j + 2 : j + 1, .typeName) }
             i = j
         }
     }
@@ -1198,64 +1007,38 @@ struct TextLexer {
 
     /// Emits template spans and returns every `{{ }}`, `{% %}`, `{# #}` region.
     mutating func jinjaRegions() -> [Range<Int>] {
+        let whitespaceMarks: Units = "-+~"
         var regions: [Range<Int>] = []
         var i = 0
         var inRaw = false
         while i + 1 < n {
-            guard s[i] == 0x7B else { i += 1; continue }
             let kind = s[i + 1]
-            let close: UInt16
-            switch kind {
-            case 0x7B: close = 0x7D
-            case 0x25: close = 0x25
-            case 0x23: close = 0x23
-            default: i += 1; continue
-            }
+            guard s[i] == 0x7B, [0x7B, 0x25, 0x23].contains(kind) else { i += 1; continue }
+            let close = kind == 0x7B ? 0x7D : kind
             var j = i + 2
-            var closeAt = -1
-            while j + 1 < n {
-                if kind != 0x23, s[j] == 0x22 || s[j] == 0x27 {
-                    j = quoted(j, limit: n)
-                    continue
-                }
-                if s[j] == close, s[j + 1] == 0x7D { closeAt = j; break }
-                j += 1
+            while j + 1 < n, !(s[j] == close && s[j + 1] == 0x7D) {
+                j = kind != 0x23 && Self.isQuote(s[j]) ? quoted(j, limit: n) : j + 1
             }
-            guard closeAt >= 0 else { i += 2; continue }
-            let end = closeAt + 2
-            let tag = inner(i + 2, closeAt)
+            guard j + 1 < n else { i += 2; continue }
+            let end = j + 2
+            func isTag(_ name: String) -> Bool { kind == 0x25 && matches(skip(i + 2, j, " \t\r\n-+"), name) }
             if inRaw {
-                if kind == 0x25, word(tag.lowerBound, tag.upperBound).hasPrefix("endraw") {
-                    inRaw = false
-                } else {
-                    i += 2
-                    continue
-                }
+                guard isTag("endraw") else { i += 2; continue }
+                inRaw = false
             }
             regions.append(i..<end)
             if kind == 0x23 {
                 emit(i, end, .comment)
             } else {
-                var open = i + 2
-                if open < closeAt, s[open] == 0x2D || s[open] == 0x2B || s[open] == 0x7E { open += 1 }
-                var shut = closeAt
-                if shut > open, s[shut - 1] == 0x2D || s[shut - 1] == 0x2B || s[shut - 1] == 0x7E { shut -= 1 }
-                emit(i, open, .macro)
-                jinjaExpression(open, shut)
+                let open = i + 2 < j && whitespaceMarks.contains(s[i + 2]) ? i + 3 : i + 2
+                let shut = j > open && whitespaceMarks.contains(s[j - 1]) ? j - 1 : j
+                inRaw = isTag("raw")
+                jinjaExpression(emit(i, open, .macro), shut)
                 emit(shut, end, .macro)
-                if kind == 0x25, word(tag.lowerBound, tag.upperBound).hasPrefix("raw") { inRaw = true }
             }
             i = end
         }
         return regions
-    }
-
-    private func inner(_ start: Int, _ end: Int) -> Range<Int> {
-        var a = start
-        while a < end, Self.isSpace(s[a]) || s[a] == 0x2D || s[a] == 0x2B || s[a] == Self.newline { a += 1 }
-        var b = end
-        while b > a, Self.isSpace(s[b - 1]) || s[b - 1] == 0x2D || s[b - 1] == Self.newline { b -= 1 }
-        return a..<b
     }
 
     mutating func jinjaExpression(_ start: Int, _ end: Int) {
@@ -1264,34 +1047,25 @@ struct TextLexer {
         var afterDot = false
         while j < end {
             let c = s[j]
-            if c == 0x22 || c == 0x27 || c == 0x60 {
-                let close = min(end, quoted(j, limit: end))
-                emit(j, close, .string)
-                j = close
+            if Self.isQuote(c) || c == 0x60 {
+                j = emit(j, min(end, quoted(j, limit: end)), .string)
                 afterPipe = false
                 afterDot = false
             } else if Self.isDigit(c) {
-                var k = j
-                while k < end, Self.isWord(s[k]) || s[k] == 0x2E { k += 1 }
-                emit(j, k, .number)
-                j = k
+                j = emit(j, skip(j, end, Self.wordUnits + "."), .number)
             } else if Self.isAlpha(c) || c == 0x5F || c == 0x24 {
-                var k = j + 1
-                while k < end, Self.isWord(s[k]) { k += 1 }
-                let token = word(j, k)
+                let k = skip(j + 1, end, Self.wordUnits)
                 let next = skipSpaces(k, end)
-                if afterPipe || (next < end && s[next] == 0x28) {
-                    emit(j, k, .functionCall)
+                let kind: HighlightKind = if afterPipe || (next < end && s[next] == 0x28) {
+                    .functionCall
                 } else if afterDot {
-                    emit(j, k, .property)
-                } else if Self.jinjaKeywords.contains(token) {
-                    emit(j, k, .keyword)
+                    .property
                 } else {
-                    emit(j, k, .parameter)
+                    Self.jinjaKeywords.contains(word(j, k)) ? .keyword : .parameter
                 }
+                j = emit(j, k, kind)
                 afterPipe = false
                 afterDot = false
-                j = k
             } else {
                 if c == 0x7C { afterPipe = true }
                 if c == 0x2E { afterDot = true }

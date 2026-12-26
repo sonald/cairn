@@ -58,59 +58,77 @@ public func syntacticSymbolDoc(
     in document: ReaderDocument,
     location: String? = nil
 ) -> SymbolDoc {
-    switch document.languageMode.language {
+    let language = document.languageMode.language
+    var signature: String?
+    var markdown = ""
+    switch language {
     case .rust:
-        return SymbolDoc(
-            location: location,
-            signature: rustSignature(at: range, in: document),
-            signatureLanguage: "rust",
-            markdown: linkingIntraDocReferences(
-                hidingRustdocLines(rustDocComment(above: range, in: document))
-            ),
-            source: .syntactic
-        )
+        signature = bracedSignature(at: range, in: document, .rust, aggregates: ["struct", "enum", "union"])
+        markdown = linkingIntraDocReferences(hidingRustdocLines(docComment(above: range, in: document)))
     case .python:
-        return pythonSymbolDoc(at: range, in: document, location: location)
+        if let header = pythonSignature(at: range, in: document) {
+            signature = header.signature
+            markdown = markdownFromPythonDocstring(pythonDocstring(after: header.bodyStart, in: document))
+        }
     case .typescript:
-        return typescriptSymbolDoc(at: range, in: document, location: location)
+        signature = bracedSignature(at: range, in: document, .typescript, aggregates: ["class", "interface", "enum"])
+        markdown = linkingTypeScriptDocReferences(markdownFromJSDoc(docComment(above: range, in: document)))
     case .go:
-        return goSymbolDoc(at: range, in: document, location: location)
+        signature = goSignature(at: range, in: document)
+        markdown = linkingIntraDocReferences(markdownFromGoDoc(goDocComment(above: range, in: document)?.lines ?? []))
     case .javascript, .swift:
-        return SymbolDoc(
-            location: location,
-            signature: firstLineSignature(at: range, in: document),
-            signatureLanguage: languageHint(document.languageMode.language),
-            source: .syntactic
-        )
+        signature = firstLineSignature(at: range, in: document)
+    }
+    return SymbolDoc(
+        location: location, signature: signature, signatureLanguage: language.displayName.lowercased(),
+        markdown: markdown, source: .syntactic
+    )
+}
+
+private func isBlank(_ character: Character) -> Bool { character == " " || character == "\t" }
+
+private extension StringProtocol {
+    /// Without the spaces around it.
+    var bare: String { trimmingCharacters(in: .whitespaces) }
+    /// Without the spaces and line breaks around it.
+    var trimmed: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var indent: Int { prefix(while: isBlank).count }
+    var words: [SubSequence] { split { !$0.isLetter && !$0.isNumber && $0 != "_" } }
+    func dedented(by width: Int) -> String { String(dropFirst(Swift.min(width, indent))) }
+}
+
+/// `change` applied to every line outside fenced code.
+private func mapProse(_ markdown: String, _ change: (String) -> String) -> String {
+    var inFence = false
+    return markdown.components(separatedBy: "\n").map { line in
+        if line.bare.hasPrefix("```") {
+            inFence.toggle()
+            return line
+        }
+        return inFence ? line : change(line)
+    }.joined(separator: "\n")
+}
+
+private extension NSRegularExpression {
+    func replacing(in line: String, with template: String) -> String {
+        stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: template)
     }
 }
 
 /// Drops the lines rustdoc hides in Rust code examples (`# setup`, a lone
 /// `#`) and unescapes `##`, as rustdoc renders them. Other fences are kept.
 func hidingRustdocLines(_ markdown: String) -> String {
-    var inRustFence = false
-    var inOtherFence = false
+    enum Fence { case rust, other }
+    var fence: Fence?
     var output: [String] = []
     for line in markdown.components(separatedBy: "\n") {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.bare
         if trimmed.hasPrefix("```") {
-            if inRustFence || inOtherFence {
-                inRustFence = false
-                inOtherFence = false
-            } else {
-                let info = trimmed.dropFirst(3).split(separator: ",").first
-                    .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-                let rustInfo = ["rust", "ignore", "no_run", "should_panic", "compile_fail", "test_harness"]
-                if info.isEmpty || rustInfo.contains(info) || info.hasPrefix("edition") {
-                    inRustFence = true
-                } else {
-                    inOtherFence = true
-                }
-            }
-            output.append(line)
-            continue
-        }
-        if inRustFence {
+            let info = trimmed.dropFirst(3).split(separator: ",").first?.bare ?? ""
+            let isRust = ["", "rust", "ignore", "no_run", "should_panic", "compile_fail", "test_harness"].contains(info)
+                || info.hasPrefix("edition")
+            fence = fence != nil ? nil : isRust ? .rust : .other
+        } else if fence == .rust {
             if trimmed == "#" || trimmed.hasPrefix("# ") { continue }
             if trimmed.hasPrefix("##") {
                 output.append(line.replacingOccurrences(of: "##", with: "#", options: [], range: line.range(of: "##")))
@@ -199,34 +217,10 @@ private let intraDocReference = try! NSRegularExpression(
 /// Turns rustdoc intra-doc references (``[`Oid`]``, `[Oid]`) into links the
 /// card can resolve; fenced code is left untouched.
 public func linkingIntraDocReferences(_ markdown: String) -> String {
-    var inFence = false
-    return markdown.components(separatedBy: "\n").map { line in
-        if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-            inFence.toggle()
-            return line
-        }
-        guard !inFence else { return line }
-        let range = NSRange(line.startIndex..., in: line)
-        return intraDocReference.stringByReplacingMatches(
-            in: line,
-            range: range,
-            withTemplate: "[$1$2$3$1](\(symbolLinkScheme):$2)"
-        )
-    }.joined(separator: "\n")
+    mapProse(markdown) { intraDocReference.replacing(in: $0, with: "[$1$2$3$1](\(symbolLinkScheme):$2)") }
 }
 
-private func languageHint(_ language: LanguageID) -> String {
-    switch language {
-    case .rust: "rust"
-    case .python: "python"
-    case .typescript: "typescript"
-    case .javascript: "javascript"
-    case .go: "go"
-    case .swift: "swift"
-    }
-}
-
-// MARK: - Rust doc comments
+// MARK: - Doc comments
 
 /// R5.2 (P3): the byte range of the doc comment directly above a
 /// declaration — `///` runs, `#[doc = "..."]`, or `/** ... */` blocks — using
@@ -236,81 +230,49 @@ public func docCommentRange(
     above range: ByteRange,
     in document: ReaderDocument
 ) -> ByteRange? {
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound) else {
-        return nil
-    }
-    if document.languageMode.language == .go {
-        guard let firstLine = goDocComment(above: range, in: document)?.firstLine,
-              let begin = document.lineTable.byteOffset(line: UInt32(firstLine + 1), column: 1)
-        else { return nil }
-        return ByteRange(lowerBound: begin, upperBound: range.lowerBound)
-    }
-    var index = Int(start.line) - 2
-    var firstLine = Int(start.line) - 1
-    var found = false
-    while index >= 0 {
-        let trimmed = sourceLine(index, in: document)
-            .trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("///"), !trimmed.hasPrefix("////") {
-            firstLine = index
-            found = true
-            index -= 1
-        } else if trimmed.hasPrefix("#[doc") {
-            firstLine = index
-            found = true
-            index -= 1
-        } else if trimmed.hasPrefix("#["), trimmed.hasSuffix("]") {
-            index -= 1
-        } else if trimmed.hasSuffix("*/"),
-                  let (_, opening) = docBlock(endingAt: index, in: document)
-        {
-            firstLine = opening
-            found = true
-            index = opening - 1
-        } else {
-            break
-        }
-    }
-    guard found,
-          let begin = document.lineTable.byteOffset(
-            line: UInt32(firstLine + 1), column: 1
-          )
-    else { return nil }
-    return ByteRange(lowerBound: begin, upperBound: range.lowerBound)
+    let isGo = document.languageMode.language == .go
+    let firstLine = isGo ? goDocComment(above: range, in: document)?.firstLine
+        : docLines(above: range, in: document)?.firstLine
+    return firstLine.flatMap { document.lineTable.start(ofLine: $0 + 1) }
+        .map { ByteRange(lowerBound: $0, upperBound: range.lowerBound) }
 }
 
-private func rustDocComment(
+private func docComment(above range: ByteRange, in document: ReaderDocument) -> String {
+    let typeScript = document.languageMode.language == .typescript
+    return normalizedDocLines(docLines(above: range, in: document, typeScript: typeScript)?.lines ?? [])
+}
+
+/// The doc comments directly above a declaration, from their 0-based first
+/// line on. Attributes and decorators may sit between them and it; ordinary
+/// comments end the search.
+private func docLines(
     above range: ByteRange,
-    in document: ReaderDocument
-) -> String {
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound) else {
-        return ""
-    }
-    var index = Int(start.line) - 2
+    in document: ReaderDocument,
+    typeScript: Bool = false
+) -> (firstLine: Int, lines: [String])? {
+    guard let line = document.lineTable.line(at: range.lowerBound) else { return nil }
+    var index = line - 2
+    var firstLine: Int?
     // Collected bottom-up; each group is already in top-down order.
     var groups: [[String]] = []
     while index >= 0 {
-        let trimmed = sourceLine(index, in: document)
-            .trimmingCharacters(in: .whitespaces)
-        if trimmed.hasPrefix("///"), !trimmed.hasPrefix("////") {
+        let trimmed = sourceLine(index, in: document).bare
+        if !typeScript, trimmed.hasPrefix("///"), !trimmed.hasPrefix("////") {
             groups.append([String(trimmed.dropFirst(3))])
-            index -= 1
-        } else if trimmed.hasPrefix("#[doc"), let text = docAttributeText(trimmed) {
-            groups.append(text.components(separatedBy: "\n"))
-            index -= 1
-        } else if trimmed.hasPrefix("#["), trimmed.hasSuffix("]") {
-            index -= 1
-        } else if trimmed.hasSuffix("*/"),
-                  let (block, opening) = docBlock(endingAt: index, in: document)
-        {
+            firstLine = index
+        } else if !typeScript, trimmed.hasPrefix("#[doc") {
+            if let text = docAttributeText(trimmed) { groups.append(text.components(separatedBy: "\n")) }
+            firstLine = index
+        } else if trimmed.hasSuffix("*/"), let (block, opening) = docBlock(endingAt: index, in: document) {
             groups.append(block)
-            index = opening - 1
-        } else {
+            index = opening
+            firstLine = index
+        } else if !(typeScript ? trimmed.hasPrefix("@") : trimmed.hasPrefix("#[") && trimmed.hasSuffix("]")) {
             break
         }
+        index -= 1
     }
-    let lines = groups.reversed().flatMap { $0 }
-    return normalizedDocLines(lines)
+    return firstLine.map { ($0, groups.reversed().flatMap { $0 }) }
 }
 
 private func docAttributeText(_ attribute: String) -> String? {
@@ -318,23 +280,7 @@ private func docAttributeText(_ attribute: String) -> String? {
           let close = attribute.lastIndex(of: "\""),
           open < close
     else { return nil }
-    var result = ""
-    var escaped = false
-    for character in attribute[attribute.index(after: open)..<close] {
-        if escaped {
-            switch character {
-            case "n": result.append("\n")
-            case "t": result.append("\t")
-            default: result.append(character)
-            }
-            escaped = false
-        } else if character == "\\" {
-            escaped = true
-        } else {
-            result.append(character)
-        }
-    }
-    return result
+    return unescapingStringLiterals(attribute[attribute.index(after: open)..<close])
 }
 
 /// Returns the body lines of a `/** … */` block ending on `endLine`, and the
@@ -348,7 +294,7 @@ private func docBlock(
     while line >= 0 {
         let text = sourceLine(line, in: document)
         raw.insert(text, at: 0)
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        let trimmed = text.bare
         if trimmed.hasPrefix("/*") {
             guard trimmed.hasPrefix("/**"),
                   !trimmed.hasPrefix("/***"),
@@ -361,27 +307,31 @@ private func docBlock(
     }
     guard line >= 0 else { return nil }
     var joined = raw.joined(separator: "\n")
-    joined = String(joined.drop { $0 == " " || $0 == "\t" }.dropFirst(3))
+    joined = String(joined.drop(while: isBlank).dropFirst(3))
     if joined.hasSuffix("*/") { joined.removeLast(2) }
     let body = joined.components(separatedBy: "\n").map { line -> String in
-        let trimmed = line.drop { $0 == " " || $0 == "\t" }
-        guard trimmed.hasPrefix("*") else { return line }
-        return String(trimmed.dropFirst())
+        let trimmed = line.drop(while: isBlank)
+        return trimmed.hasPrefix("*") ? String(trimmed.dropFirst()) : line
     }
     return (body, line)
 }
 
-private func normalizedDocLines(_ lines: [String]) -> String {
+/// The lines without trailing blanks, and without empty ones at either end.
+private func trimmedLines(_ lines: [String]) -> [String] {
     var lines = lines.map { line in
-        String(line.reversed().drop { $0 == " " || $0 == "\t" || $0 == "\r" }.reversed())
+        String(line.reversed().drop { isBlank($0) || $0 == "\r" }.reversed())
     }
     while lines.first?.isEmpty == true { lines.removeFirst() }
     while lines.last?.isEmpty == true { lines.removeLast() }
+    return lines
+}
+
+private func normalizedDocLines(_ lines: [String]) -> String {
+    let lines = trimmedLines(lines)
     let indent = lines.filter { !$0.isEmpty }.map { line in
         line.prefix { $0 == " " }.count
     }.min() ?? 0
-    return lines.map { $0.isEmpty ? $0 : String($0.dropFirst(indent)) }
-        .joined(separator: "\n")
+    return lines.map { String($0.dropFirst(indent)) }.joined(separator: "\n")
 }
 
 // MARK: - Declaration headers
@@ -517,58 +467,32 @@ private func skipQuoted(
     return nil
 }
 
-private func rustSignature(
-    at range: ByteRange,
-    in document: ReaderDocument
+/// The header up to its terminator, with a short type's members (`struct`,
+/// `class` and their like, named by `aggregates`).
+private func bracedSignature(
+    at range: ByteRange, in document: ReaderDocument,
+    _ configuration: HeaderScanConfiguration, aggregates: Set<Substring>
 ) -> String? {
     let bytes = document.bytes
     let lower = Int(range.lowerBound)
-    let limit = min(
-        bytes.count,
-        Int(range.upperBound),
-        lower + maximumSignatureBytes
-    )
-    guard lower < limit,
-          let header = scanHeader(
-              from: lower,
-              in: bytes,
-              limit: limit,
-              configuration: .rust
-          )
+    let limit = min(bytes.count, Int(range.upperBound), lower + maximumSignatureBytes)
+    guard let header = scanHeader(from: lower, in: bytes, limit: limit, configuration: configuration)
     else { return nil }
-
-    let headerText = String(decoding: bytes[lower..<header.headerEnd], as: UTF8.self)
-    var signature = headerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    var signature = String(decoding: bytes[lower..<header.headerEnd], as: UTF8.self).trimmed
+    if document.languageMode.language == .typescript { signature = trimmingHangingOperators(signature) }
     guard !signature.isEmpty else { return nil }
-    if let bodyOpen = header.bodyOpen, declaresAggregate(signature) {
+    if let bodyOpen = header.bodyOpen, signature.words.contains(where: aggregates.contains) {
         signature += " " + aggregateBody(from: bodyOpen, in: document)
     }
     return dedentContinuationLines(signature, declarationStart: range.lowerBound, in: document)
 }
 
-private func declaresAggregate(_ header: String) -> Bool {
-    let words = header.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
-    return words.contains { $0 == "struct" || $0 == "enum" || $0 == "union" }
-}
-
 private func aggregateBody(from open: Int, in document: ReaderDocument) -> String {
     let bytes = document.bytes
-    var depth = 0
-    var index = open
     let limit = min(bytes.count, open + maximumSignatureBytes)
-    while index < limit {
-        if bytes[index] == 0x7B { depth += 1 }
-        if bytes[index] == 0x7D {
-            depth -= 1
-            if depth == 0 { break }
-        }
-        index += 1
-    }
-    guard index < limit else { return "{ … }" }
-    let body = String(decoding: bytes[open...index], as: UTF8.self)
-    let lines = body.components(separatedBy: "\n").filter { line in
-        !line.trimmingCharacters(in: .whitespaces).hasPrefix("//")
-    }
+    guard let close = matchingBrace(from: open, in: bytes, limit: limit) else { return "{ … }" }
+    let lines = String(decoding: bytes[open...close], as: UTF8.self).components(separatedBy: "\n")
+        .filter { !$0.bare.hasPrefix("//") }
     guard lines.count <= maximumInlineBodyLines else { return "{ … }" }
     return lines.joined(separator: "\n")
 }
@@ -578,37 +502,13 @@ private func dedentContinuationLines(
     declarationStart: UInt32,
     in document: ReaderDocument
 ) -> String {
-    guard let start = document.lineTable.lineColumn(at: declarationStart) else {
-        return signature
-    }
-    let indent = sourceLine(Int(start.line) - 1, in: document)
-        .prefix { $0 == " " || $0 == "\t" }.count
-    guard indent > 0 else { return signature }
-    return signature.components(separatedBy: "\n").enumerated().map { offset, line in
-        guard offset > 0 else { return line }
-        let leading = line.prefix { $0 == " " || $0 == "\t" }.count
-        return String(line.dropFirst(min(indent, leading)))
-    }.joined(separator: "\n")
+    guard let line = document.lineTable.line(at: declarationStart) else { return signature }
+    let indent = sourceLine(line - 1, in: document).indent
+    let lines = signature.components(separatedBy: "\n")
+    return ([lines[0]] + lines.dropFirst().map { $0.dedented(by: indent) }).joined(separator: "\n")
 }
 
 // MARK: - Python declarations
-
-private func pythonSymbolDoc(
-    at range: ByteRange,
-    in document: ReaderDocument,
-    location: String?
-) -> SymbolDoc {
-    let header = pythonSignature(at: range, in: document)
-    return SymbolDoc(
-        location: location,
-        signature: header?.signature,
-        signatureLanguage: "python",
-        markdown: header.map {
-            markdownFromPythonDocstring(pythonDocstring(after: $0.bodyStart, in: document))
-        } ?? "",
-        source: .syntactic
-    )
-}
 
 private func pythonSignature(
     at range: ByteRange,
@@ -623,21 +523,11 @@ private func pythonSignature(
         limit: min(bytes.count, Int(range.upperBound))
     )
     let limit = min(bytes.count, lower + maximumSignatureBytes)
-    guard let header = scanHeader(
-        from: lower,
-        in: bytes,
-        limit: limit,
-        configuration: .python
-    ) else { return nil }
-    let headerText = String(decoding: bytes[lower..<header.headerEnd], as: UTF8.self)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let header = scanHeader(from: lower, in: bytes, limit: limit, configuration: .python) else { return nil }
+    let headerText = String(decoding: bytes[lower..<header.headerEnd], as: UTF8.self).trimmed
     guard !headerText.isEmpty else { return nil }
     return (
-        dedentContinuationLines(
-            headerText,
-            declarationStart: UInt32(lower),
-            in: document
-        ),
+        dedentContinuationLines(headerText, declarationStart: UInt32(lower), in: document),
         header.headerEnd + 1
     )
 }
@@ -672,22 +562,12 @@ private func pythonDocstring(
     let bytes = document.bytes
     let upper = min(bytes.count, bodyStart + maximumDocstringBytes)
     var index = bodyStart
-    while index < upper {
-        let byte = bytes[index]
-        guard byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D
-        else { break }
-        index += 1
-    }
+    while index < upper, [0x20, 0x09, 0x0A, 0x0D].contains(bytes[index]) { index += 1 }
     guard index + 2 < upper,
           bytes[index] == 0x22 || bytes[index] == 0x27,
           bytes[index + 1] == bytes[index],
           bytes[index + 2] == bytes[index],
-          let close = skipQuoted(
-              from: index,
-              in: bytes,
-              limit: upper,
-              tripleQuoted: true
-          )
+          let close = skipQuoted(from: index, in: bytes, limit: upper, tripleQuoted: true)
     else { return "" }
     let raw = unescapingStringLiterals(
         String(decoding: bytes[(index + 3)..<(close - 3)], as: UTF8.self)
@@ -695,9 +575,9 @@ private func pythonDocstring(
     return normalizedPythonDocstring(raw.components(separatedBy: "\n"))
 }
 
-/// A docstring is a string literal, so `\\` escapes read back as the
-/// characters they name.
-private func unescapingStringLiterals(_ text: String) -> String {
+/// Docstrings and `#[doc = "…"]` are string literals, so `\\` escapes read
+/// back as the characters they name.
+private func unescapingStringLiterals(_ text: some StringProtocol) -> String {
     var result = ""
     var escaped = false
     for character in text {
@@ -723,21 +603,10 @@ private func unescapingStringLiterals(_ text: String) -> String {
 /// the triple quote, so only the continuation lines' common indent is
 /// removed.
 private func normalizedPythonDocstring(_ lines: [String]) -> String {
-    var lines = lines.map { line in
-        String(line.reversed().drop { $0 == " " || $0 == "\t" || $0 == "\r" }.reversed())
-    }
-    while lines.first?.isEmpty == true { lines.removeFirst() }
-    while lines.last?.isEmpty == true { lines.removeLast() }
-    guard !lines.isEmpty else { return "" }
-    let indent = lines.dropFirst().filter { !$0.isEmpty }
-        .map { $0.prefix { $0 == " " || $0 == "\t" }.count }
-        .min() ?? 0
-    var result = [lines[0].trimmingCharacters(in: .whitespaces)]
-    for line in lines.dropFirst() {
-        let leading = line.prefix { $0 == " " || $0 == "\t" }.count
-        result.append(String(line.dropFirst(min(indent, leading))))
-    }
-    return result.joined(separator: "\n")
+    let lines = trimmedLines(lines)
+    guard let first = lines.first else { return "" }
+    let indent = lines.dropFirst().filter { !$0.isEmpty }.map(\.indent).min() ?? 0
+    return ([first.bare] + lines.dropFirst().map { $0.dedented(by: indent) }).joined(separator: "\n")
 }
 
 /// Docstrings are plain text, not Markdown: a line break before an indented
@@ -747,129 +616,29 @@ private func normalizedPythonDocstring(_ lines: [String]) -> String {
 /// one; wrapped prose at the same indent still reflows.
 func markdownFromPythonDocstring(_ docstring: String) -> String {
     let lines = docstring.components(separatedBy: "\n")
-    let indents = lines.map { line in
-        line.prefix { $0 == " " || $0 == "\t" }
-            .reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
-    }
+    let indents = lines.map { $0.prefix(while: isBlank).reduce(0) { $0 + ($1 == "\t" ? 4 : 1) } }
     var inFence = false
-    var result: [String] = []
-    for (index, line) in lines.enumerated() {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+    return lines.indices.map { index in
+        let line = lines[index]
+        let trimmed = line.bare
         if trimmed.hasPrefix("```") {
             inFence.toggle()
-            result.append(line)
-            continue
+            return line
         }
-        guard !inFence, !trimmed.isEmpty else {
-            result.append(line)
-            continue
-        }
-        var converted = String(repeating: "&nbsp;", count: indents[index]) + trimmed
-        let next = index + 1 < lines.count ? lines[index + 1] : ""
-        let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
-        if !nextTrimmed.isEmpty,
-           !nextTrimmed.hasPrefix("```"),
-           indents[index] > 0 || indents[index + 1] > 0
-        {
-            converted += "  "
-        }
-        result.append(converted)
-    }
-    return result.joined(separator: "\n")
+        guard !inFence, !trimmed.isEmpty else { return line }
+        let next = index + 1 < lines.count ? lines[index + 1].bare : ""
+        let breaks = !next.isEmpty && !next.hasPrefix("```") && (indents[index] > 0 || indents[index + 1] > 0)
+        return String(repeating: "&nbsp;", count: indents[index]) + trimmed + (breaks ? "  " : "")
+    }.joined(separator: "\n")
 }
 
 // MARK: - TypeScript declarations
 
-private func typescriptSymbolDoc(
-    at range: ByteRange,
-    in document: ReaderDocument,
-    location: String?
-) -> SymbolDoc {
-    return SymbolDoc(
-        location: location,
-        signature: typescriptSignature(at: range, in: document),
-        signatureLanguage: "typescript",
-        markdown: linkingTypeScriptDocReferences(
-            markdownFromJSDoc(typeScriptDocComment(above: range, in: document))
-        ),
-        source: .syntactic
-    )
-}
-
-private func typescriptSignature(
-    at range: ByteRange,
-    in document: ReaderDocument
-) -> String? {
-    let bytes = document.bytes
-    let lower = Int(range.lowerBound)
-    let limit = min(
-        bytes.count,
-        Int(range.upperBound),
-        lower + maximumSignatureBytes
-    )
-    guard let header = scanHeader(
-        from: lower,
-        in: bytes,
-        limit: limit,
-        configuration: .typescript
-    ) else { return nil }
-
-    var signature = trimmingHangingTypeScriptOperators(
-        String(decoding: bytes[lower..<header.headerEnd], as: UTF8.self)
-    )
-    guard !signature.isEmpty else { return nil }
-    if let bodyOpen = header.bodyOpen, declaresTypeScriptAggregate(signature) {
-        signature += " " + aggregateBody(from: bodyOpen, in: document)
-    }
-    return dedentContinuationLines(signature, declarationStart: range.lowerBound, in: document)
-}
-
 /// Drops the `=>` of arrow functions and the `=` of type aliases left
 /// hanging when the header ends at their body's `{`.
-private func trimmingHangingTypeScriptOperators(_ header: String) -> String {
-    var trimmed = header.trimmingCharacters(in: .whitespacesAndNewlines)
-    if trimmed.hasSuffix("=>") {
-        trimmed.removeLast(2)
-    } else if trimmed.hasSuffix("="), !trimmed.hasSuffix("==") {
-        trimmed.removeLast()
-    }
-    return trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-private func declaresTypeScriptAggregate(_ header: String) -> Bool {
-    let words = header.split { !$0.isLetter && !$0.isNumber && $0 != "_" }
-    return words.contains {
-        $0 == "class" || $0 == "interface" || $0 == "enum"
-    }
-}
-
-/// JSDoc blocks above the declaration; decorators may sit between the docs
-/// and the declaration. Ordinary `//` comments end the search.
-private func typeScriptDocComment(
-    above range: ByteRange,
-    in document: ReaderDocument
-) -> String {
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound) else {
-        return ""
-    }
-    var index = Int(start.line) - 2
-    var groups: [[String]] = []
-    while index >= 0 {
-        let trimmed = sourceLine(index, in: document)
-            .trimmingCharacters(in: .whitespaces)
-        if trimmed.hasSuffix("*/"),
-           let (block, opening) = docBlock(endingAt: index, in: document)
-        {
-            groups.append(block)
-            index = opening - 1
-        } else if trimmed.hasPrefix("@") {
-            index -= 1
-        } else {
-            break
-        }
-    }
-    let lines = groups.reversed().flatMap { $0 }
-    return normalizedDocLines(lines)
+private func trimmingHangingOperators(_ header: String) -> String {
+    if header.hasSuffix("=>") { return header.dropLast(2).trimmed }
+    return header.hasSuffix("=") && !header.hasSuffix("==") ? header.dropLast().trimmed : header
 }
 
 private let jsDocLinkWithLabel = try! NSRegularExpression(
@@ -893,14 +662,14 @@ func markdownFromJSDoc(_ comment: String) -> String {
     var tags: [(name: String, lines: [String])] = []
     var inFence = false
     for line in comment.components(separatedBy: "\n") {
-        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        let trimmed = line.bare
         if trimmed.hasPrefix("```") { inFence.toggle() }
         if !inFence, trimmed.hasPrefix("@"),
            let name = trimmed.dropFirst().split(separator: " ", maxSplits: 1).first,
            name.allSatisfy({ $0.isLetter })
         {
             let rest = trimmed.dropFirst(name.count + 1)
-                .trimmingCharacters(in: .whitespaces)
+                .bare
             tags.append((String(name), [rest]))
         } else if tags.isEmpty {
             description.append(line)
@@ -911,7 +680,7 @@ func markdownFromJSDoc(_ comment: String) -> String {
     guard !tags.isEmpty else { return comment }
     var blocks: [String] = []
     let head = description.joined(separator: "\n")
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmed
     if !head.isEmpty { blocks.append(head) }
     for tag in tags {
         var first = tag.lines[0]
@@ -919,7 +688,7 @@ func markdownFromJSDoc(_ comment: String) -> String {
         if jsDocNamedTags.contains(tag.name) {
             if first.hasPrefix("{"), let close = first.firstIndex(of: "}") {
                 first = first[first.index(after: close)...]
-                    .trimmingCharacters(in: .whitespaces)
+                    .bare
             }
             let parts = first.split(separator: " ", maxSplits: 1)
             if let rawName = parts.first {
@@ -933,7 +702,7 @@ func markdownFromJSDoc(_ comment: String) -> String {
             }
         }
         let text = ([first] + tag.lines.dropFirst()).joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmed
         if text.isEmpty {
             blocks.append(label)
         } else if first.isEmpty {
@@ -948,44 +717,15 @@ func markdownFromJSDoc(_ comment: String) -> String {
 /// Turns JSDoc `{@link Target}` and `{@link Target label}` into links the
 /// card can resolve; fenced code is left untouched.
 func linkingTypeScriptDocReferences(_ markdown: String) -> String {
-    var inFence = false
-    return markdown.components(separatedBy: "\n").map { line in
-        if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
-            inFence.toggle()
-            return line
-        }
-        guard !inFence else { return line }
-        let range = NSRange(line.startIndex..., in: line)
-        let labeled = jsDocLinkWithLabel.stringByReplacingMatches(
-            in: line,
-            range: range,
-            withTemplate: "[$2](\(symbolLinkScheme):$1)"
+    mapProse(markdown) {
+        jsDocLinkWithoutLabel.replacing(
+            in: jsDocLinkWithLabel.replacing(in: $0, with: "[$2](\(symbolLinkScheme):$1)"),
+            with: "[$1](\(symbolLinkScheme):$1)"
         )
-        return jsDocLinkWithoutLabel.stringByReplacingMatches(
-            in: labeled,
-            range: NSRange(labeled.startIndex..., in: labeled),
-            withTemplate: "[$1](\(symbolLinkScheme):$1)"
-        )
-    }.joined(separator: "\n")
+    }
 }
 
 // MARK: - Go declarations
-
-private func goSymbolDoc(
-    at range: ByteRange,
-    in document: ReaderDocument,
-    location: String?
-) -> SymbolDoc {
-    SymbolDoc(
-        location: location,
-        signature: goSignature(at: range, in: document),
-        signatureLanguage: "go",
-        markdown: linkingIntraDocReferences(
-            markdownFromGoDoc(goDocComment(above: range, in: document)?.lines ?? [])
-        ),
-        source: .syntactic
-    )
-}
 
 /// The declaration up to its body: `{` of a function, the newline after a
 /// `var`, field or interface method. `struct {…}` and `interface {…}` types
@@ -996,15 +736,15 @@ private func goSignature(
     in document: ReaderDocument
 ) -> String? {
     let bytes = document.bytes
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound),
-          let lineStart = document.lineTable.byteOffset(line: start.line, column: 1)
+    guard let line = document.lineTable.line(at: range.lowerBound),
+          let lineStart = document.lineTable.start(ofLine: line)
     else { return nil }
     var lower = Int(range.lowerBound)
     var first = Int(lineStart)
     while first < lower, bytes[first] == 0x20 || bytes[first] == 0x09 { first += 1 }
     // A range may open at the name; its keyword or receiver belongs in the signature.
     let prefix = String(decoding: bytes[first..<lower], as: UTF8.self)
-        .trimmingCharacters(in: .whitespaces)
+        .bare
     if prefix.isEmpty || prefix == "type" || prefix == "var" || prefix == "const"
         || prefix.hasPrefix("func")
     {
@@ -1024,7 +764,7 @@ private func goSignature(
             break
         }
         let before = String(decoding: bytes[lower..<open], as: UTF8.self)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmed
         let keyword = ["struct", "interface"].first { endsWithWord(before, $0) }
         if let keyword, isGoTypeHead(before.dropLast(keyword.count)) {
             aggregateOpen = open
@@ -1050,7 +790,7 @@ private func goSignature(
         cursor = close + 1
     }
     var signature = String(decoding: bytes[lower..<end], as: UTF8.self)
-        .trimmingCharacters(in: .whitespacesAndNewlines)
+        .trimmed
     guard !signature.isEmpty else { return nil }
     if let aggregateOpen {
         signature += " " + aggregateBody(from: aggregateOpen, in: document)
@@ -1069,10 +809,10 @@ private func endsWithWord(_ text: String, _ word: String) -> Bool {
 /// `type Name`, `Name` or `Name[T any]`: the text before a type's `struct`
 /// or `interface` when the declaration is that type.
 private func isGoTypeHead(_ head: Substring) -> Bool {
-    var rest = head.trimmingCharacters(in: .whitespaces)[...]
+    var rest = head.bare[...]
     if rest.hasPrefix("type ") { rest = rest.dropFirst(5).drop { $0 == " " } }
     let name = rest.prefix { $0.isLetter || $0.isNumber || $0 == "_" }
-    let tail = rest.dropFirst(name.count).trimmingCharacters(in: .whitespaces)
+    let tail = rest.dropFirst(name.count).bare
     return !name.isEmpty && (tail.isEmpty || (tail.hasPrefix("[") && tail.hasSuffix("]")))
 }
 
@@ -1095,17 +835,14 @@ private func goDocComment(
     above range: ByteRange,
     in document: ReaderDocument
 ) -> (firstLine: Int, lines: [String])? {
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound) else {
-        return nil
-    }
-    let last = Int(start.line) - 2
-    guard last >= 0 else { return nil }
-    let lastText = sourceLine(last, in: document).trimmingCharacters(in: .whitespaces)
+    guard let line = document.lineTable.line(at: range.lowerBound), line > 1 else { return nil }
+    let last = line - 2
+    let lastText = sourceLine(last, in: document).bare
     if lastText.hasSuffix("*/") {
         var opening = last
         while opening >= 0, !sourceLine(opening, in: document).contains("/*") { opening -= 1 }
         guard opening >= 0,
-              sourceLine(opening, in: document).trimmingCharacters(in: .whitespaces).hasPrefix("/*")
+              sourceLine(opening, in: document).bare.hasPrefix("/*")
         else { return nil }
         let joined = (opening...last).map { sourceLine($0, in: document) }.joined(separator: "\n")
         guard let open = joined.range(of: "/*"),
@@ -1118,15 +855,13 @@ private func goDocComment(
     var index = last
     var lines: [String] = []
     while index >= 0 {
-        let trimmed = sourceLine(index, in: document).trimmingCharacters(in: .whitespaces)
+        let trimmed = sourceLine(index, in: document).bare
         guard trimmed.hasPrefix("//") else { break }
         lines.append(String(trimmed.dropFirst(2)))
         index -= 1
     }
     guard !lines.isEmpty else { return nil }
-    var text = lines.reversed()
-        .filter { !isGoDirective($0) }
-        .map { $0.hasPrefix(" ") ? String($0.dropFirst()) : $0 }
+    var text = lines.reversed().filter { !isGoDirective($0) }.map { $0.hasPrefix(" ") ? String($0.dropFirst()) : $0 }
     while text.first?.isEmpty == true { text.removeFirst() }
     while text.last?.isEmpty == true { text.removeLast() }
     return (index + 1, text)
@@ -1171,7 +906,7 @@ func markdownFromGoDoc(_ lines: [String]) -> String {
         var span: [String] = []
         while index < lines.count {
             let current = lines[index]
-            let blank = current.trimmingCharacters(in: .whitespaces).isEmpty
+            let blank = current.bare.isEmpty
             if isIndented(current) && !blank {
                 span.append(current)
             } else if blank, index + 1 < lines.count, isIndented(lines[index + 1]) {
@@ -1181,9 +916,9 @@ func markdownFromGoDoc(_ lines: [String]) -> String {
             }
             index += 1
         }
-        if isListItem(span[0].trimmingCharacters(in: .whitespaces)) {
+        if isListItem(span[0].bare) {
             for item in span {
-                let trimmed = item.trimmingCharacters(in: .whitespaces)
+                let trimmed = item.bare
                 if trimmed.isEmpty { continue }
                 let marked = trimmed.hasPrefix("• ") ? "- " + trimmed.dropFirst(2) : trimmed
                 result.append(isListItem(trimmed) ? marked : "  " + trimmed)
@@ -1203,14 +938,11 @@ private func firstLineSignature(
     at range: ByteRange,
     in document: ReaderDocument
 ) -> String? {
-    guard let start = document.lineTable.lineColumn(at: range.lowerBound) else {
-        return nil
-    }
-    var line = sourceLine(Int(start.line) - 1, in: document)
-        .trimmingCharacters(in: .whitespaces)
+    guard let number = document.lineTable.line(at: range.lowerBound) else { return nil }
+    var line = sourceLine(number - 1, in: document).bare
     while let last = line.last, last == "{" || last == ":" {
         line.removeLast()
-        line = line.trimmingCharacters(in: .whitespaces)
+        line = line.bare
     }
     return line.isEmpty ? nil : line
 }

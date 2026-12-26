@@ -464,12 +464,6 @@ private func strippingDeclarationKindPrefix(_ signature: String) -> String {
 }
 
 private func hoverSignatureLanguageHint(_ language: LanguageID) -> String {
-    switch language {
-    case .rust: "rust"
-    case .python: "python"
-    case .typescript, .javascript: "typescript"
-    case .go: "go"
-    case .swift: "swift"
-    }
+    (language == .javascript ? .typescript : language).displayName.lowercased()
 }
 

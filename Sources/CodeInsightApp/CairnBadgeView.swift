@@ -81,13 +81,13 @@ final class CairnBadgeView: NSView {
         case .inferred:
             Colors(text: theme.inferredColor, fill: theme.slateSoftColor, border: nil)
         case .unresolved:
-            Colors(text: theme.unresolvedColor, fill: .clear, border: theme.unresolvedBorderColor)
+            Colors(text: theme.unresolvedColor, fill: .clear, border: theme.unresolvedColor)
         case .corrected:
             Colors(text: theme.unresolvedColor, fill: theme.rustSoftColor, border: nil)
         case .dispatch:
             Colors(text: theme.chromeSecondaryColor, fill: .clear, border: theme.chromeDividerColor)
         case .dependency, .captured:
-            Colors(text: theme.chipForegroundColor, fill: theme.chipBackgroundColor, border: nil)
+            Colors(text: theme.chipForegroundColor, fill: theme.chromeHeaderColor, border: nil)
         case .commit:
             Colors(text: theme.histColor, fill: theme.histSoftColor, border: nil)
         case .limited:

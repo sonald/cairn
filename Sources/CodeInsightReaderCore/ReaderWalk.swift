@@ -10,10 +10,14 @@ package typealias ReaderSyntax = (
     referencesByBinding: [[CodeInsightCore.ByteRange]]
 )
 
-/// Parses `bytes`, or throws what the reader reports for a file it cannot parse.
+/// Parses `bytes`, or throws what the reader reports for a file it cannot
+/// parse; with `shouldCancel`, parsing halts early with `CancellationError`.
 func readerTree(_ language: OpaquePointer?, _ bytes: [UInt8], shouldCancel: (() -> Bool)?) throws -> Tree {
     guard let language, let parser = Parser(language: language) else { throw ReaderSyntaxError.parserUnavailable }
-    return try parseReaderTree(parser, bytes, shouldCancel: shouldCancel)
+    let tree = if let shouldCancel { parser.parse(bytes, shouldCancel: shouldCancel) } else { parser.parse(bytes) }
+    if let tree { return tree }
+    try checkReaderCancellation(shouldCancel)
+    throw ReaderSyntaxError.parseFailed
 }
 
 /// What a language's walk collects. The Python, TypeScript and Go walks extend it.

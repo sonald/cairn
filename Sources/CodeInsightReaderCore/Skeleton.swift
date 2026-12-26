@@ -260,7 +260,7 @@ private struct SkeletonFunction {
     /// The impl type, trait or class the function belongs to.
     let owner: String?
     /// A Go method's receiver variable: `e` of `func (e *Engine) …`.
-    var receiver: String?
+    let receiver: String?
     let lines: ClosedRange<Int>
     let headerEndLine: Int
     /// Lines after the header that hold code: not blank, comment or docstring.
@@ -353,7 +353,7 @@ private struct SkeletonDistiller {
             forEachNode(in: root) { node in
                 let body = node.kind == "module" ? node
                     : ["function_definition", "class_definition"].contains(node.kind) ? node.field("body") : nil
-                if let body, let docstring = docstring(of: body) { docstrings.insert(docstring.start..<docstring.end) }
+                if let body, let docstring = docstring(of: body) { docstrings.insert(docstring.span) }
                 return true
             }
         }
@@ -380,26 +380,25 @@ private struct SkeletonDistiller {
 
         // Everything in source order: types as one row, functions distilled
         // or as one signature row.
-        var items: [(start: Int, rows: [Row])] = typeNodes.map { ($0.start, [typeRow($0)]) }
-        for index in functions.indices {
-            items.append((functions[index].node.start, distilled[index] ?? [helperRow(functions[index])]))
-        }
-        items.sort { $0.start < $1.start }
+        let items = (typeNodes.map { ($0.start, [typeRow($0)]) } + functions.indices.map {
+            (functions[$0].node.start, distilled[$0] ?? [helperRow(functions[$0])])
+        }).sorted { $0.0 < $1.0 }
 
         // Rows starting on one source line read as one row, so each gutter
         // number appears once and the numbers only grow.
         var blocks: [[Row]] = []
-        for item in items {
-            for (offset, row) in item.rows.enumerated() {
+        for (_, rows) in items {
+            for (offset, row) in rows.enumerated() {
+                let block = blocks.count - 1
                 if let last = blocks.last?.last, last.lines.lowerBound == row.lines.lowerBound {
-                    blocks[blocks.count - 1][blocks[blocks.count - 1].count - 1] = Row(
+                    blocks[block][blocks[block].count - 1] = Row(
                         text: last.text + " " + row.text, depth: last.depth,
                         lines: last.lines.lowerBound...max(last.lines.upperBound, row.lines.upperBound)
                     )
                 } else if offset == 0 {
                     blocks.append([row])
                 } else {
-                    blocks[blocks.count - 1].append(row)
+                    blocks[block].append(row)
                 }
             }
         }
@@ -410,11 +409,8 @@ private struct SkeletonDistiller {
             if index > 0, block.count > 1 || blocks[index - 1].count > 1 {
                 out.append(SkeletonLine(text: "", sourceLines: nil))
             }
-            for row in block {
-                out.append(SkeletonLine(
-                    text: String(repeating: "    ", count: row.depth) + row.text,
-                    sourceLines: row.lines
-                ))
+            out += block.map {
+                SkeletonLine(text: String(repeating: "    ", count: $0.depth) + $0.text, sourceLines: $0.lines)
             }
         }
         return out
@@ -430,7 +426,7 @@ private struct SkeletonDistiller {
 
     /// Whether a statement the rules drop is kept by its score.
     func keptByScore(_ statement: SkeletonStatement) -> Bool {
-        guard let current, !docstrings.contains(statement.node.start..<statement.node.end) else { return false }
+        guard let current, !docstrings.contains(statement.node.span) else { return false }
         // A returning `if err != nil` stays dropped: scores near 0.5 kept
         // about half of them, so the error plumbing came and went. One with
         // an initializer reads as that call, which is work to score.
@@ -458,8 +454,8 @@ private struct SkeletonDistiller {
         // What `state` leaves out: comments and docstrings.
         var code = [Bool](repeating: true, count: bytes.count)
         forEachNode(in: root) { node in
-            guard isComment(node) || docstrings.contains(node.start..<node.end) else { return true }
-            for index in node.start..<node.end { code[index] = false }
+            guard isComment(node) || docstrings.contains(node.span) else { return true }
+            for index in node.span { code[index] = false }
             return false
         }
         func codeText(_ range: Range<Int>) -> String {
@@ -484,7 +480,6 @@ private struct SkeletonDistiller {
             number += 1
         }
 
-        func lines(_ range: Range<Int>) -> ClosedRange<Int> { line(range.lowerBound)...line(range.upperBound - 1) }
         func name(_ function: SkeletonFunction) -> String {
             function.owner.map { $0 + (language == .rust ? "::" : ".") + function.name } ?? function.name
         }
@@ -537,20 +532,20 @@ private struct SkeletonDistiller {
                     collectRust(body, owner: baseTypeName(type))
                 }
             case "trait_item":
-                if let body = child.field("body"), let name = child.field("name") {
-                    typeNames.insert(text(name))
-                    collectRust(body, owner: text(name))
+                if let body = child.field("body"), let name = text(child, "name") {
+                    typeNames.insert(name)
+                    collectRust(body, owner: name)
                 }
             case "mod_item":
-                if let body = child.field("body"), let name = child.field("name") {
-                    moduleNames.insert(text(name))
+                if let body = child.field("body"), let name = text(child, "name") {
+                    moduleNames.insert(name)
                     collectRust(body, owner: nil)
                 }
             case "struct_item", "enum_item":
-                guard owner == nil, let name = child.field("name") else { break }
+                guard owner == nil, let name = text(child, "name") else { break }
                 typeNodes.append(child)
-                typeNames.insert(text(name))
-                if child.kind == "enum_item" { enumNames.insert(text(name)) }
+                typeNames.insert(name)
+                if child.kind == "enum_item" { enumNames.insert(name) }
             default:
                 break
             }
@@ -563,15 +558,13 @@ private struct SkeletonDistiller {
                 ? child.field("definition") ?? child : child
             switch definition.kind {
             case "function_definition":
-                if let name = definition.field("name"), !text(name).hasPrefix("test") {
+                if let name = text(definition, "name"), !name.hasPrefix("test") {
                     addFunction(definition, owner: owner)
                 }
             case "class_definition":
-                guard owner == nil, let name = definition.field("name") else { break }
+                guard owner == nil, let name = text(definition, "name") else { break }
                 typeNodes.append(definition)
-                if let body = definition.field("body") {
-                    collectPython(body, owner: text(name))
-                }
+                if let body = definition.field("body") { collectPython(body, owner: name) }
             default:
                 break
             }
@@ -588,20 +581,20 @@ private struct SkeletonDistiller {
                 addFunction(node, owner: nil)
             case "lexical_declaration", "variable_declaration":
                 // ponytail: one declarator only, so the function's id (its start) stays unique.
-                let declarators = node.namedChildren.filter { $0.kind == "variable_declarator" }
+                let declarators = node.named("variable_declarator")
                 guard declarators.count == 1, let name = declarators[0].field("name"), name.kind == "identifier",
                       let value = functionValue(declarators[0])
                 else { break }
                 addFunction(node, owner: nil, name: name, body: value.field("body"))
             case "class_declaration", "abstract_class_declaration":
-                guard let name = node.field("name") else { break }
+                guard let name = text(node, "name") else { break }
                 typeNodes.append(node)
                 for member in node.field("body")?.namedChildren ?? [] {
                     if member.kind == "method_definition" {
-                        addFunction(member, owner: text(name))
+                        addFunction(member, owner: name)
                     } else if member.kind == "public_field_definition", let field = member.field("name"),
                               let value = functionValue(member) {
-                        addFunction(member, owner: text(name), name: field, body: value.field("body"))
+                        addFunction(member, owner: name, name: field, body: value.field("body"))
                     }
                 }
             case "interface_declaration", "enum_declaration", "type_alias_declaration":
@@ -618,18 +611,16 @@ private struct SkeletonDistiller {
         for node in file.namedChildren {
             switch node.kind {
             case "function_declaration":
-                if let name = node.field("name"), !isGoTest(node, name: text(name)) { addFunction(node, owner: nil) }
+                if let name = text(node, "name"), !isGoTest(node, name: name) { addFunction(node, owner: nil) }
             case "method_declaration":
-                let receiver = node.field("receiver")?.namedChildren.first { $0.kind == "parameter_declaration" }
-                guard let type = receiver?.field("type") else { break }
-                addFunction(node, owner: baseTypeName(type))
-                if !functions.isEmpty, functions[functions.count - 1].node.start == node.start {
-                    functions[functions.count - 1].receiver = receiver?.field("name").map(text)
-                }
+                guard let receiver = node.field("receiver")?.named("parameter_declaration").first,
+                      let type = receiver.field("type")
+                else { break }
+                addFunction(node, owner: baseTypeName(type), receiver: text(receiver, "name"))
             case "type_declaration":
                 for spec in node.namedChildren where ["type_spec", "type_alias"].contains(spec.kind) {
                     typeNodes.append(spec)
-                    if let name = spec.field("name") { typeNames.insert(text(name)) }
+                    if let name = text(spec, "name") { typeNames.insert(name) }
                 }
             default:
                 break
@@ -642,7 +633,7 @@ private struct SkeletonDistiller {
     func isGoTest(_ node: Node, name: String) -> Bool {
         guard let prefix = ["Test", "Benchmark", "Fuzz", "Example"].first(where: name.hasPrefix) else { return false }
         if let next = name.dropFirst(prefix.count).unicodeScalars.first, next.properties.isLowercase { return false }
-        let parameters = node.field("parameters").map(text) ?? ""
+        let parameters = text(node, "parameters") ?? ""
         return prefix == "Example" ? parameters == "()" && node.field("result") == nil : parameters.contains("testing.")
     }
 
@@ -654,7 +645,9 @@ private struct SkeletonDistiller {
     }
 
     /// `name` and `body` default to the node's own fields.
-    mutating func addFunction(_ node: Node, owner: String?, name: Node? = nil, body: Node? = nil) {
+    mutating func addFunction(
+        _ node: Node, owner: String?, receiver: String? = nil, name: Node? = nil, body: Node? = nil
+    ) {
         guard let body = body ?? node.field("body"), let nameNode = name ?? node.field("name"), node.end > node.start
         else { return }
         var headerEnd = body.start
@@ -672,7 +665,8 @@ private struct SkeletonDistiller {
             body: body,
             name: name,
             owner: owner,
-            lines: line(node.start)...line(node.end - 1),
+            receiver: receiver,
+            lines: lines(node.span),
             headerEndLine: headerEndLine,
             bodyLineCount: codeLines(in: body, after: headerEndLine)
         ))
@@ -687,23 +681,19 @@ private struct SkeletonDistiller {
     /// Lines after `headerEndLine` holding a token that is neither a
     /// comment nor part of a Python docstring.
     func codeLines(in body: Node, after headerEndLine: Int) -> Int {
-        let docstring = docstring(of: body)
-        var lines = Set<Int>()
+        let docstring = docstring(of: body)?.span
+        var found = Set<Int>()
         forEachNode(in: body) { node in
-            if isComment(node) || (docstring.map { $0.start == node.start && $0.end == node.end } ?? false) {
-                return false
-            }
-            if node.childCount == 0, node.end > node.start {
-                for line in line(node.start)...line(node.end - 1) where line > headerEndLine { lines.insert(line) }
-            }
+            if isComment(node) || node.span == docstring { return false }
+            if node.childCount == 0, !node.span.isEmpty { found.formUnion(lines(node.span)) }
             return true
         }
-        return lines.count
+        return found.filter { $0 > headerEndLine }.count
     }
 
     /// A Python body's docstring: its first statement, when that is a lone string.
     func docstring(of body: Node) -> Node? {
-        guard language == .python, let first = body.namedChildren.first(where: { !isComment($0) }),
+        guard language == .python, let first = parts(body).first,
               first.kind == "expression_statement", first.namedChildren.count == 1,
               first.namedChildren[0].kind == "string"
         else { return nil }
@@ -714,19 +704,14 @@ private struct SkeletonDistiller {
 
     /// In-file functions this one calls, in order of first call site.
     func callees(of function: SkeletonFunction) -> [Int] {
-        var found: [(position: Int, index: Int)] = []
+        var found: [(Int, Int)] = []
         forEachNode(in: function.body) { node in
-            for (position, index) in resolvedCalls(node, owner: function.owner, receiver: function.receiver) {
-                found.append((position, index))
-            }
+            found += resolvedCalls(node, owner: function.owner, receiver: function.receiver)
             return true
         }
-        var seen = Set<Int>()
         let own = functions.firstIndex { $0.node.start == function.node.start }
-        return found.sorted { $0.position < $1.position }.compactMap { call in
-            guard call.index != own, seen.insert(call.index).inserted else { return nil }
-            return call.index
-        }
+        var seen = Set([own].compactMap { $0 })
+        return found.sorted { $0.0 < $1.0 }.map(\.1).filter { seen.insert($0).inserted }
     }
 
     /// In-file functions `node` calls directly: free and qualified calls to
@@ -766,7 +751,7 @@ private struct SkeletonDistiller {
         if callee.kind == "identifier", let index = freeFunctions[text(callee)] {
             return [(callee.start, index)]
         }
-        if callee.kind == member, !receiver.isEmpty, let object = callee.field(object), text(object) == receiver,
+        if callee.kind == member, !receiver.isEmpty, text(callee, object) == receiver,
            let attribute = callee.field(name),
            let index = method(text(attribute), owner: owner) {
             return [(attribute.start, index)]
@@ -779,20 +764,16 @@ private struct SkeletonDistiller {
         case "identifier":
             return freeFunctions[text(callee)]
         case "scoped_identifier":
-            guard let path = callee.field("path"), let name = callee.field("name") else { return nil }
-            let segments = text(path).components(separatedBy: "::")
+            guard let path = text(callee, "path"), let name = text(callee, "name") else { return nil }
+            let segments = path.components(separatedBy: "::")
             let last = segments.last ?? ""
-            if last == "Self", let owner { return methods[owner]?[text(name)] }
-            if typeNames.contains(last) { return methods[last]?[text(name)] }
-            let local = segments.allSatisfy {
-                ["crate", "self", "super"].contains($0) || moduleNames.contains($0)
-            }
-            return local ? freeFunctions[text(name)] : nil
+            if last == "Self", let owner { return methods[owner]?[name] }
+            if typeNames.contains(last) { return methods[last]?[name] }
+            let local = segments.allSatisfy { ["crate", "self", "super"].contains($0) || moduleNames.contains($0) }
+            return local ? freeFunctions[name] : nil
         case "field_expression":
-            guard let value = callee.field("value"), value.kind == "self",
-                  let field = callee.field("field")
-            else { return nil }
-            return method(text(field), owner: owner)
+            guard callee.field("value")?.kind == "self", let field = text(callee, "field") else { return nil }
+            return method(field, owner: owner)
         default:
             return nil
         }
@@ -831,7 +812,10 @@ private struct SkeletonDistiller {
         for function in functions {
             for callee in function.callees { callers[callee] += 1 }
         }
-        let reach = functions.indices.map { reachable(from: $0).count }
+        let reach = functions.indices.map { index in
+            var seen = Set<Int>()
+            return reachable(from: index, seen: &seen).count
+        }
         func isMain(_ index: Int) -> Bool {
             (functions[index].name == "main" || (language == .go && functions[index].name == "init"))
                 && functions[index].owner == nil
@@ -847,25 +831,20 @@ private struct SkeletonDistiller {
         }
         var seen = Set<Int>()
         var order: [Int] = []
-        for entry in entries {
-            var stack = [entry]
-            while let index = stack.popLast() {
-                guard seen.insert(index).inserted else { continue }
-                order.append(index)
-                stack.append(contentsOf: functions[index].callees.reversed())
-            }
-        }
+        for entry in entries { order += reachable(from: entry, seen: &seen) }
         return (Set(entries), order)
     }
 
-    func reachable(from start: Int) -> Set<Int> {
-        var seen: Set<Int> = []
+    /// The function and all it leads to depth-first, but for those `seen`.
+    func reachable(from start: Int, seen: inout Set<Int>) -> [Int] {
+        var found: [Int] = []
         var stack = [start]
         while let index = stack.popLast() {
             guard seen.insert(index).inserted else { continue }
-            stack.append(contentsOf: functions[index].callees)
+            found.append(index)
+            stack.append(contentsOf: functions[index].callees.reversed())
         }
-        return seen
+        return found
     }
 
     // MARK: Statement walk
@@ -877,16 +856,9 @@ private struct SkeletonDistiller {
         defer { current = nil }
         let body = renderBody(function.body, depth: 1)
         guard !body.rows.isEmpty else { return nil }
-        var rows = [Row(
-            text: signature(function) + (braces ? " {" : ""),
-            depth: 0,
-            lines: function.lines.lowerBound...max(function.lines.lowerBound, function.headerEndLine)
-        )]
-        rows += body.rows
-        if braces {
-            rows.append(Row(text: "}", depth: 0, lines: function.lines.upperBound...function.lines.upperBound))
-        }
-        return rows
+        let first = function.lines.lowerBound, last = function.lines.upperBound
+        return [Row(text: signature(function) + (braces ? " {" : ""), depth: 0, lines: first...max(first, function.headerEndLine))]
+            + body.rows + (braces ? [Row(text: "}", depth: 0, lines: last...last)] : [])
     }
 
     func statements(of body: Node) -> [SkeletonStatement] {
@@ -999,12 +971,12 @@ private struct SkeletonDistiller {
             }
         case .typescript:
             if node.kind == "lexical_declaration" || node.kind == "variable_declaration" {
-                return node.namedChildren.filter { $0.kind == "variable_declarator" }.compactMap { $0.field("name") }
+                return node.named("variable_declarator").compactMap { $0.field("name") }
             }
         case .go:
             if node.kind == "short_var_declaration", let left = node.field("left") { return [left] }
             if node.kind == "var_declaration" {
-                return node.namedChildren.filter { $0.kind == "var_spec" }.compactMap { $0.field("name") }
+                return node.named("var_spec").compactMap { $0.field("name") }
             }
         }
         return []
@@ -1015,9 +987,7 @@ private struct SkeletonDistiller {
     func names(in node: Node, outside: [Node] = []) -> Set<String> {
         var found = Set<String>()
         forEachNode(in: node) { child in
-            if outside.contains(where: { $0.start == child.start && $0.end == child.end && $0.kind == child.kind }) {
-                return false
-            }
+            if outside.contains(where: { $0.span == child.span && $0.kind == child.kind }) { return false }
             if ["identifier", "shorthand_property_identifier", "shorthand_property_identifier_pattern"]
                 .contains(child.kind) { found.insert(text(child)) }
             if language == .python,
@@ -1036,7 +1006,7 @@ private struct SkeletonDistiller {
     func renderStatement(_ statement: SkeletonStatement, depth: Int, extra: [Edit] = []) -> ([Row], Bool) {
         let node = statement.node
         let range = statement.range
-        let whole = line(range.lowerBound)...line(range.upperBound - 1)
+        let whole = lines(range)
         var edits = noiseEdits(in: node) + extra
         if language == .rust, let happy = successPath(node) {
             edits += happy
@@ -1044,7 +1014,7 @@ private struct SkeletonDistiller {
         }
         // `if err := f(); err != nil { return … }` reads as `f()`.
         if let check = errorCheck(node), let call = check.initializer?.field("right") {
-            return renderStatement(SkeletonStatement(node: call, range: call.start..<call.end, isValue: false), depth: depth)
+            return renderStatement(SkeletonStatement(node: call, range: call.span, isValue: false), depth: depth)
         }
         if depth < Self.maxDepth, let colon = caseColon(node) {
             return (caseRows(statement, colon: colon, edits: edits, depth: depth), true)
@@ -1069,13 +1039,10 @@ private struct SkeletonDistiller {
         clauses.append(clause(node, cursor..<max(cursor, range.upperBound), edits, depth))
 
         // A branch with nothing left in it goes, with its clause.
-        var index = rendered.count - 1
-        while index >= 1 {
-            if rendered[index].rows.isEmpty, let clause = clauses[index], isBranch(clause.text) {
-                clauses.remove(at: index)
-                rendered.remove(at: index)
-            }
-            index -= 1
+        for index in rendered.indices.dropFirst().reversed() where rendered[index].rows.isEmpty {
+            guard let clause = clauses[index], isBranch(clause.text) else { continue }
+            clauses.remove(at: index)
+            rendered.remove(at: index)
         }
 
         if rendered.allSatisfy({ $0.rows.isEmpty }) {
@@ -1109,8 +1076,9 @@ private struct SkeletonDistiller {
             let children = block.children
             return (children.first { $0.kind == "{" }?.end ?? block.end, children.last { $0.kind == "}" }?.start ?? block.end)
         }
-        let opens = braces && block.end > block.start && bytes[block.start] == UInt8(ascii: "{")
-        let closes = braces && block.end > block.start && bytes[block.end - 1] == UInt8(ascii: "}")
+        let isBraced = braces && !block.span.isEmpty
+        let opens = isBraced && bytes[block.start] == UInt8(ascii: "{")
+        let closes = isBraced && bytes[block.end - 1] == UInt8(ascii: "}")
         return (block.start + (opens ? 1 : 0), block.end - (closes ? 1 : 0))
     }
 
@@ -1142,12 +1110,8 @@ private struct SkeletonDistiller {
         var found = false
         forEachNode(in: current?.body ?? block) { node in
             if found { return false }
-            if node.kind == "closure_expression", let body = node.field("body"),
-               body.start == block.start, body.end == block.end {
-                found = true
-                return false
-            }
-            return node.start <= block.start && node.end >= block.end
+            found = node.kind == "closure_expression" && node.field("body")?.span == block.span
+            return !found && node.start <= block.start && node.end >= block.end
         }
         return found
     }
@@ -1175,7 +1139,7 @@ private struct SkeletonDistiller {
     /// line when a single short statement is left.
     func caseRows(_ statement: SkeletonStatement, colon: Node, edits: [Edit], depth: Int) -> [Row] {
         let node = statement.node
-        let whole = line(statement.range.lowerBound)...line(statement.range.upperBound - 1)
+        let whole = lines(statement.range)
         guard let head = clause(node, statement.range.lowerBound..<colon.end, edits, depth) else {
             return [Row(text: render(node, statement.range, edits), depth: depth, lines: whole)]
         }
@@ -1242,74 +1206,41 @@ private struct SkeletonDistiller {
                 found = true
                 return false
             }
-            switch language {
-            case .rust: found = rustEffect(node)
-            case .python: found = pythonEffect(node)
-            case .typescript: found = typeScriptEffect(node)
-            case .go: found = goEffect(node)
-            }
+            found = isEffect(node)
             return !found
         }
         return found
     }
 
-    func rustEffect(_ node: Node) -> Bool {
+    /// Statements and expressions that are work whatever they hold.
+    static let effectKinds: [SkeletonLanguage: Set<String>] = [
+        .rust: ["await_expression", "yield_expression", "break_expression", "continue_expression"],
+        .python: ["await", "yield", "return_statement", "break_statement", "continue_statement"],
+        .typescript: ["await_expression", "yield_expression", "return_statement", "break_statement", "continue_statement"],
+        .go: ["go_statement", "defer_statement", "send_statement", "break_statement", "continue_statement"],
+    ]
+
+    func isEffect(_ node: Node) -> Bool {
+        if Self.effectKinds[language]!.contains(node.kind) { return true }
         switch node.kind {
-        case "call_expression":
+        case "call", "call_expression":
             return calleeName(node).map(isEffectName) ?? false
         case "macro_invocation":
             guard let macro = node.field("macro") else { return false }
-            let name = macro.field("name").map(text) ?? text(macro)
-            return name.hasPrefix("write")
-        case "assignment_expression", "compound_assignment_expr":
-            return node.field("left")?.kind == "field_expression"
-        case "await_expression", "yield_expression", "break_expression", "continue_expression":
-            return true
+            return (text(macro, "name") ?? text(macro)).hasPrefix("write")
+        // An assignment is work when it changes a field.
+        case "assignment_expression", "compound_assignment_expr", "augmented_assignment_expression":
+            return node.field("left")?.kind == (language == .rust ? "field_expression" : "member_expression")
+        case "assignment", "augmented_assignment":
+            guard let left = node.field("left") else { return false }
+            return left.kind == "attribute" || !left.named("attribute").isEmpty
+        case "assignment_statement":
+            return node.field("left")?.named("selector_expression").isEmpty == false
+        case "inc_statement", "dec_statement":
+            return node.namedChildren.first?.kind == "selector_expression"
         case "return_expression":
             guard let value = node.namedChildren.first else { return true }
             return !text(value).hasPrefix("Err")
-        default:
-            return false
-        }
-    }
-
-    func pythonEffect(_ node: Node) -> Bool {
-        switch node.kind {
-        case "call":
-            return calleeName(node).map(isEffectName) ?? false
-        case "assignment", "augmented_assignment":
-            guard let left = node.field("left") else { return false }
-            return left.kind == "attribute" || left.namedChildren.contains { $0.kind == "attribute" }
-        case "await", "yield", "return_statement", "break_statement", "continue_statement":
-            return true
-        default:
-            return false
-        }
-    }
-
-    func typeScriptEffect(_ node: Node) -> Bool {
-        switch node.kind {
-        case "call_expression":
-            return calleeName(node).map(isEffectName) ?? false
-        case "assignment_expression", "augmented_assignment_expression":
-            return node.field("left")?.kind == "member_expression"
-        case "await_expression", "yield_expression", "return_statement", "break_statement", "continue_statement":
-            return true
-        default:
-            return false
-        }
-    }
-
-    func goEffect(_ node: Node) -> Bool {
-        switch node.kind {
-        case "call_expression":
-            return calleeName(node).map(isEffectName) ?? false
-        case "assignment_statement":
-            return node.field("left")?.namedChildren.contains { $0.kind == "selector_expression" } ?? false
-        case "inc_statement", "dec_statement":
-            return node.namedChildren.first?.kind == "selector_expression"
-        case "go_statement", "defer_statement", "send_statement", "break_statement", "continue_statement":
-            return true
         case "return_statement":
             return !returnsOnlyAnError(node)
         default:
@@ -1320,16 +1251,14 @@ private struct SkeletonDistiller {
     /// `return err`, `return nil, errClosed`, `return nil, fmt.Errorf(…)`:
     /// an error after zero values.
     func returnsOnlyAnError(_ node: Node) -> Bool {
-        guard let values = node.namedChildren.first(where: { $0.kind == "expression_list" })?.namedChildren
-            .filter({ !isComment($0) }), let last = values.last
-        else { return false }
+        guard let values = node.named("expression_list").first.map(parts), let last = values.last else { return false }
         let error: Bool
         switch last.kind {
         case "identifier":
             let name = text(last).lowercased()
             error = name.hasPrefix("err") || name.hasSuffix("err")
         case "call_expression":
-            let callee = last.field("function").map(text) ?? ""
+            let callee = text(last, "function") ?? ""
             error = callee == "fmt.Errorf" || callee.hasPrefix("errors.")
         default:
             error = false
@@ -1337,15 +1266,14 @@ private struct SkeletonDistiller {
         let zeros: Set<String> = ["nil", "0", "\"\"", "false"]
         return error && values.dropLast().allSatisfy { value in
             zeros.contains(text(value)) || (value.kind == "composite_literal"
-                && value.field("body").map { $0.namedChildren.filter { !isComment($0) }.isEmpty } ?? false)
+                && value.field("body").map { parts($0).isEmpty } ?? false)
         }
     }
 
     /// `if err != nil { … return … }` with no `else`; its initializer if it has one.
     func errorCheck(_ node: Node) -> (initializer: Node?, Void)? {
         guard language == .go, node.kind == "if_statement", node.field("alternative") == nil,
-              let condition = node.field("condition"),
-              text(condition).filter({ !$0.isWhitespace }) == "err!=nil",
+              text(node, "condition")?.filter({ !$0.isWhitespace }) == "err!=nil",
               let consequence = node.field("consequence"),
               statements(of: consequence).last?.node.kind == "return_statement"
         else { return nil }
@@ -1362,9 +1290,9 @@ private struct SkeletonDistiller {
         guard ["short_var_declaration", "assignment_statement"].contains(node.kind),
               let left = node.field("left"), let right = node.field("right")
         else { return [] }
-        let names = left.namedChildren.filter { !isComment($0) }
+        let names = parts(left)
         guard let last = names.last, last.kind == "identifier", text(last) == "err" else { return [] }
-        if node.kind == "assignment_statement", node.field("operator").map(text) != "=" { return [] }
+        if node.kind == "assignment_statement", text(node, "operator") != "=" { return [] }
         // `_, err := f()` reads as `f()` too.
         return names.dropLast().allSatisfy({ text($0) == "_" }) ? [Edit(range: node.start..<right.start)]
             : [Edit(range: names[names.count - 2].end..<last.end)]
@@ -1379,14 +1307,13 @@ private struct SkeletonDistiller {
     func calleeName(_ call: Node) -> String? {
         guard var callee = call.field("function") else { return nil }
         if callee.kind == "generic_function", let inner = callee.field("function") { callee = inner }
-        switch callee.kind {
-        case "identifier": return text(callee)
-        case "scoped_identifier": return callee.field("name").map(text)
-        case "field_expression": return callee.field("field").map(text)
-        case "attribute": return callee.field("attribute").map(text)
-        case "member_expression": return callee.field("property").map(text)
-        case "selector_expression": return callee.field("field").map(text)
-        default: return nil
+        return switch callee.kind {
+        case "identifier": text(callee)
+        case "scoped_identifier": text(callee, "name")
+        case "field_expression", "selector_expression": text(callee, "field")
+        case "attribute": text(callee, "attribute")
+        case "member_expression": text(callee, "property")
+        default: nil
         }
     }
 
@@ -1409,7 +1336,7 @@ private struct SkeletonDistiller {
         guard value.kind == "match_expression", let subject = value.field("value"),
               let block = value.field("body")
         else { return nil }
-        let arms = block.namedChildren.filter { $0.kind == "match_arm" }
+        let arms = block.named("match_arm")
         guard arms.count == 2 else { return nil }
         func success(_ arm: Node) -> Bool {
             guard let pattern = armPattern(arm), let binding = wrappedBinding(pattern, ["Some", "Ok"]),
@@ -1419,7 +1346,7 @@ private struct SkeletonDistiller {
         }
         func failure(_ arm: Node) -> Bool {
             guard let pattern = armPattern(arm), let value = arm.field("value") else { return false }
-            let name = pattern.kind == "tuple_struct_pattern" ? pattern.field("type").map(text) : text(pattern)
+            let name = pattern.kind == "tuple_struct_pattern" ? text(pattern, "type") : text(pattern)
             guard name == "Err" || name == "None" else { return false }
             return value.kind == "return_expression" || (value.kind == "block" && onlyReturns(value))
         }
@@ -1441,28 +1368,31 @@ private struct SkeletonDistiller {
         guard pattern.kind == "tuple_struct_pattern", let type = pattern.field("type"),
               wrappers.contains(text(type))
         else { return nil }
-        let inner = pattern.namedChildren.filter { $0.start != type.start && !isComment($0) }
+        let inner = parts(pattern).filter { $0.start != type.start }
         guard inner.count == 1, ["identifier", "mut_pattern"].contains(inner[0].kind) else { return nil }
         return inner[0]
     }
 
     func onlyReturns(_ block: Node) -> Bool {
-        let inner = block.namedChildren.filter { !isComment($0) }
+        let inner = parts(block)
         guard inner.count == 1 else { return false }
         let statement = inner[0].kind == "expression_statement" ? inner[0].namedChildren.first : inner[0]
         return statement?.kind == "return_expression"
     }
 
+    /// Where a statement awaits nothing but a name, which reads as nothing without its `await`.
+    func loneAwait(_ statement: Node) -> Int? {
+        guard statement.kind == "expression_statement", let awaited = statement.namedChildren.first,
+              awaited.kind == "await_expression", awaited.namedChildren.first?.kind == "identifier"
+        else { return nil }
+        return awaited.start
+    }
+
     /// Deletions that strip Rust noise from a statement.
     func rustEdits(in root: Node) -> [Edit] {
         var edits: [Edit] = []
-        var keptAwait: Int?
-        if root.kind == "expression_statement", let awaited = root.namedChildren.first,
-           awaited.kind == "await_expression", awaited.namedChildren.first?.kind == "identifier" {
-            keptAwait = awaited.start
-        }
-        if root.kind == "let_declaration", let pattern = root.field("pattern"), text(pattern) == "_",
-           let value = root.field("value"), value.kind == "await_expression" {
+        var keptAwait = loneAwait(root)
+        if root.kind == "let_declaration", text(root, "pattern") == "_", let value = root.field("value"), value.kind == "await_expression" {
             edits.append(Edit(range: root.start..<value.start))
             if value.namedChildren.first?.kind == "identifier" { keptAwait = value.start }
         }
@@ -1502,13 +1432,13 @@ private struct SkeletonDistiller {
             guard let pattern = node.field("pattern"), let type = node.field("type") else { return [] }
             return [Edit(range: pattern.end..<type.end)]
         case "type_arguments", "type_parameters":
-            let named = node.namedChildren
-            let lifetimes = named.filter { $0.kind == "lifetime" || $0.kind == "lifetime_parameter" }
-            if !lifetimes.isEmpty, lifetimes.count == named.count { return [Edit(range: node.start..<node.end)] }
             let children = node.children
+            func isLifetime(_ node: Node) -> Bool { node.kind == "lifetime" || node.kind == "lifetime_parameter" }
+            let named = node.namedChildren
+            if !named.isEmpty, named.allSatisfy(isLifetime) { return [Edit(range: node.span)] }
             return children.indices.compactMap { index in
                 let child = children[index]
-                guard child.kind == "lifetime" || child.kind == "lifetime_parameter" else { return nil }
+                guard isLifetime(child) else { return nil }
                 let next = index + 1 < children.count && children[index + 1].kind == ","
                     ? spaceEnd(children[index + 1].end) : child.end
                 return Edit(range: child.start..<next)
@@ -1516,7 +1446,7 @@ private struct SkeletonDistiller {
         case "lifetime":
             return [Edit(range: node.start..<spaceEnd(node.end))]
         case "call_expression":
-            return noiseCall(node).map { [$0] } ?? chain(node).map { [$0] } ?? []
+            return (noiseCall(node) ?? chain(node)).map { [$0] } ?? []
         case "scoped_identifier", "scoped_type_identifier":
             guard let path = node.field("path"), let name = node.field("name") else { return [] }
             return dropsPrefix(path: text(path), name: text(name))
@@ -1597,7 +1527,7 @@ private struct SkeletonDistiller {
 
     /// `json!({"type": T, …})`: only the `type` field stays.
     func jsonFields(_ macro: Node) -> [Edit] {
-        guard let name = macro.field("macro"), text(name) == "json" || text(name).hasSuffix("::json"),
+        guard let name = text(macro, "macro"), name == "json" || name.hasSuffix("::json"),
               let outer = macro.namedChildren.last, outer.kind == "token_tree",
               let object = outer.namedChildren.first, object.kind == "token_tree",
               object.end - object.start >= 2, bytes[object.start] == UInt8(ascii: "{")
@@ -1670,14 +1600,14 @@ private struct SkeletonDistiller {
     func signature(_ function: SkeletonFunction) -> String {
         let node = function.node
         if language == .python {
-            let async = node.children.contains { $0.kind == "async" } ? "async " : ""
+            let async = node.has("async") ? "async " : ""
             let parameters = node.field("parameters")?.namedChildren.compactMap { parameter -> String? in
                 switch parameter.kind {
                 case "comment": return nil
                 case "typed_parameter": return parameter.namedChildren.first.map(inline)
                 case "typed_default_parameter":
-                    guard let name = parameter.field("name"), let value = parameter.field("value") else { return nil }
-                    return text(name) + "=" + inline(value)
+                    guard let name = text(parameter, "name"), let value = parameter.field("value") else { return nil }
+                    return name + "=" + inline(value)
                 default: return inline(parameter)
                 }
             } ?? []
@@ -1695,9 +1625,7 @@ private struct SkeletonDistiller {
         }
         var text = words.joined(separator: " ") + " " + function.name
         if let generics = node.field("type_parameters") {
-            let kept = generics.namedChildren.filter {
-                !["lifetime", "lifetime_parameter"].contains($0.kind) && !isComment($0)
-            }.map(inline)
+            let kept = parts(generics).filter { !["lifetime", "lifetime_parameter"].contains($0.kind) }.map(inline)
             if !kept.isEmpty { text += "<" + kept.joined(separator: ", ") + ">" }
         }
         let parameters = node.field("parameters")?.namedChildren.compactMap { parameter -> String? in
@@ -1722,7 +1650,7 @@ private struct SkeletonDistiller {
         var text: String
         switch node.kind {
         case "lexical_declaration", "variable_declaration":
-            callable = node.namedChildren.first { $0.kind == "variable_declarator" }.flatMap(functionValue) ?? node
+            callable = node.named("variable_declarator").first.flatMap(functionValue) ?? node
             text = (node.children.first.map(self.text) ?? "const") + " " + function.name + " = "
         case "method_definition", "public_field_definition":
             text = ""
@@ -1740,10 +1668,9 @@ private struct SkeletonDistiller {
             text = "function" + (node.kind == "generator_function_declaration" ? "* " : " ") + function.name
         }
         if callable.kind == "function_expression" {
-            text += "function" + (callable.children.contains { $0.kind == "*" } ? "*" : "")
-                + (callable.field("name").map { " " + self.text($0) } ?? "")
+            text += "function" + (callable.has("*") ? "*" : "") + (self.text(callable, "name").map { " " + $0 } ?? "")
         }
-        if let generics = callable.field("type_parameters") { text += render(generics, generics.start..<generics.end, []) }
+        if let generics = callable.field("type_parameters") { text += render(generics, generics.span, []) }
         if let single = callable.field("parameter") {
             text += inline(single)
         } else {
@@ -1759,7 +1686,7 @@ private struct SkeletonDistiller {
             } ?? []
             text += "(" + parameters.joined(separator: ", ") + ")"
         }
-        if let result = callable.field("return_type") { text += render(result, result.start..<result.end, []) }
+        if let result = callable.field("return_type") { text += render(result, result.span, []) }
         if callable.kind == "arrow_function" { text += " =>" }
         return fitted(text)
     }
@@ -1771,7 +1698,7 @@ private struct SkeletonDistiller {
         let parameters = node.field("parameters")?.namedChildren.flatMap { parameter -> [String] in
             guard parameter.kind == "parameter_declaration" || parameter.kind == "variadic_parameter_declaration"
             else { return [] }
-            let names = parameter.namedChildren.filter { $0.kind == "identifier" }.map(text)
+            let names = parameter.named("identifier").map(text)
             // An unnamed parameter is its type.
             return names.isEmpty ? parameter.field("type").map { [inline($0)] } ?? [] : names
         } ?? []
@@ -1788,8 +1715,8 @@ private struct SkeletonDistiller {
     }
 
     func typeRow(_ node: Node) -> Row {
-        let lines = line(node.start)...line(node.end - 1)
-        let name = node.field("name").map(text) ?? ""
+        let lines = lines(node.span)
+        let name = text(node, "name") ?? ""
         if language == .python {
             let bases = node.field("superclasses").map(inline) ?? ""
             return Row(text: "class " + name + bases + ":", depth: 0, lines: lines)
@@ -1799,7 +1726,7 @@ private struct SkeletonDistiller {
         let children: [Node]
         switch node.kind {
         case "class_declaration", "abstract_class_declaration":
-            let heritage = node.namedChildren.first { $0.kind == "class_heritage" }.map { " " + inline($0) } ?? ""
+            let heritage = node.named("class_heritage").first.map { " " + inline($0) } ?? ""
             let keyword = node.kind == "class_declaration" ? "class " : "abstract class "
             return Row(text: fitted(keyword + name + heritage), depth: 0, lines: lines)
         case "interface_declaration", "enum_declaration":
@@ -1819,7 +1746,7 @@ private struct SkeletonDistiller {
             "field_declaration", "enum_variant", "property_signature", "method_signature", "enum_assignment",
         ]
         let members = children.compactMap { member -> String? in
-            if memberKinds.contains(member.kind) { return member.field("name").map(self.text) }
+            if memberKinds.contains(member.kind) { return self.text(member, "name") }
             // A plain TypeScript enum member is its name.
             return node.kind == "enum_declaration" && !isComment(member) ? self.text(member) : nil
         }
@@ -1852,16 +1779,16 @@ private struct SkeletonDistiller {
               type.kind == "struct_type" || type.kind == "interface_type"
         else { return Row(text: head, depth: 0, lines: lines) }
         let keyword = type.kind == "struct_type" ? " struct" : " interface"
-        let list = type.kind == "struct_type" ? type.namedChildren.first { $0.kind == "field_declaration_list" } : type
+        let list = type.kind == "struct_type" ? type.named("field_declaration_list").first : type
         let members = (list?.namedChildren ?? []).flatMap { member -> [String] in
             switch member.kind {
             case "field_declaration":
-                let names = member.namedChildren.filter { $0.kind == "field_identifier" }.map(text)
+                let names = member.named("field_identifier").map(text)
                 return names.isEmpty ? member.field("type").map { [embeddedName($0)] } ?? [] : names
             case "method_elem":
-                return member.field("name").map { [text($0)] } ?? []
+                return text(member, "name").map { [$0] } ?? []
             case "type_elem":
-                let inner = member.namedChildren.filter { !isComment($0) }
+                let inner = parts(member)
                 return [inner.count == 1 ? embeddedName(inner[0]) : inline(member)]
             default:
                 return []
@@ -1877,7 +1804,7 @@ private struct SkeletonDistiller {
     }
 
     func inline(_ node: Node) -> String {
-        render(node, node.start..<node.end, noiseEdits(in: node))
+        render(node, node.span, noiseEdits(in: node))
     }
 
     func noiseEdits(in node: Node) -> [Edit] {
@@ -1893,7 +1820,7 @@ private struct SkeletonDistiller {
     func goEdits(in root: Node) -> [Edit] {
         var edits: [Edit] = []
         forEachNode(in: root) { node in
-            if node.kind == "unary_expression", node.field("operator").map(text) == "&",
+            if node.kind == "unary_expression", text(node, "operator") == "&",
                let operand = node.field("operand") {
                 edits.append(Edit(range: node.start..<operand.start))
             } else if node.kind == "call_expression", let edit = chain(node) {
@@ -1906,18 +1833,14 @@ private struct SkeletonDistiller {
 
     /// Deletions that strip types and `async`/`await` from a TypeScript statement.
     func typeScriptEdits(in root: Node) -> [Edit] {
-        var keptAwait: Int?
-        if root.kind == "expression_statement", let awaited = root.namedChildren.first,
-           awaited.kind == "await_expression", awaited.namedChildren.first?.kind == "identifier" {
-            keptAwait = awaited.start
-        }
+        let keptAwait = loneAwait(root)
         var edits: [Edit] = []
         forEachNode(in: root) { node in
             // `(await x)` reads as `x`: an await's operand never needs the
             // parentheses. A statement's own condition keeps them.
             if !["if_statement", "while_statement", "do_statement", "switch_statement"].contains(node.kind) {
-                for child in node.namedChildren where child.kind == "parenthesized_expression" {
-                    let inner = child.namedChildren.filter { !isComment($0) }
+                for child in node.named("parenthesized_expression") {
+                    let inner = parts(child)
                     guard inner.count == 1, inner[0].kind == "await_expression", inner[0].start != keptAwait,
                           child.end - child.start >= 2
                     else { continue }
@@ -1927,7 +1850,7 @@ private struct SkeletonDistiller {
             }
             switch node.kind {
             case "type_annotation", "type_arguments", "asserts_annotation", "type_predicate_annotation":
-                edits.append(Edit(range: node.start..<node.end))
+                edits.append(Edit(range: node.span))
                 return false
             case "as_expression", "satisfies_expression", "non_null_expression":
                 if let inner = node.namedChildren.first { edits.append(Edit(range: inner.end..<node.end)) }
@@ -1938,7 +1861,7 @@ private struct SkeletonDistiller {
             case "arrow_function", "function_expression", "for_in_statement":
                 edits += node.children.filter { $0.kind == "async" || $0.kind == "await" }.map { Edit(range: $0.start..<spaceEnd($0.end)) }
             case "optional_parameter":
-                edits += node.children.filter { $0.kind == "?" }.map { Edit(range: $0.start..<$0.end) }
+                edits += node.children.filter { $0.kind == "?" }.map { Edit(range: $0.span) }
             case "call_expression":
                 if let edit = noiseCall(node) ?? chain(node) { edits.append(edit) }
             default:
@@ -2023,13 +1946,11 @@ private struct SkeletonDistiller {
             while nextEdit < edits.count, edits[nextEdit].range.lowerBound <= position {
                 let edit = edits[nextEdit]
                 nextEdit += 1
-                if edit.insert.isEmpty {
-                    deleted.append(edit.range)
-                } else {
+                if !edit.insert.isEmpty {
                     emit(Array(edit.insert.utf8), at: edit.range.lowerBound, through: edit.range.upperBound - 1)
                     previousEnd = edit.range.lowerBound
-                    deleted.append(edit.range)
                 }
+                deleted.append(edit.range)
                 active = edit
             }
         }
@@ -2039,7 +1960,7 @@ private struct SkeletonDistiller {
             if let active, node.start >= active.range.lowerBound, node.end <= active.range.upperBound { continue }
             let inside = node.start >= range.lowerBound && node.end <= range.upperBound
             if inside, isComment(node) {
-                deleted.append(node.start..<node.end)
+                deleted.append(node.span)
                 continue
             }
             let overlapsEdit = (active.map { node.start < $0.range.upperBound && node.end > $0.range.upperBound } ?? false)
@@ -2081,7 +2002,7 @@ private struct SkeletonDistiller {
 
     /// A leaf's bytes; a string over several lines keeps its first line.
     func leaf(_ node: Node) -> [UInt8] {
-        let piece = bytes[node.start..<node.end]
+        let piece = bytes[node.span]
         guard let newline = piece.firstIndex(where: { $0 == 0x0A || $0 == 0x0D }) else { return Array(piece) }
         var closing = node.end
         let closers = language == .typescript || language == .go ? "\"'`" : "\"'#"
@@ -2106,14 +2027,14 @@ private struct SkeletonDistiller {
 
     // MARK: Small helpers
 
-    func text(_ node: Node) -> String {
-        String(decoding: bytes[node.start..<node.end], as: UTF8.self)
-    }
+    func text(_ node: Node) -> String { String(decoding: bytes[node.span], as: UTF8.self) }
+    func text(_ node: Node, _ field: String) -> String? { node.field(field).map(text) }
 
-    func line(_ offset: Int) -> Int {
-        let clamped = UInt32(max(0, min(offset, bytes.count)))
-        return Int(lineTable.lineColumn(at: clamped)?.line ?? 1)
-    }
+    /// The named children that are not comments.
+    func parts(_ node: Node) -> [Node] { node.namedChildren.filter { !isComment($0) } }
+
+    func line(_ offset: Int) -> Int { lineTable.line(at: UInt32(max(0, min(offset, bytes.count)))) ?? 1 }
+    func lines(_ range: Range<Int>) -> ClosedRange<Int> { line(range.lowerBound)...line(range.upperBound - 1) }
 
     func spaceEnd(_ offset: Int) -> Int {
         var end = offset
@@ -2126,13 +2047,14 @@ private struct SkeletonDistiller {
     }
 
     func baseTypeName(_ type: Node) -> String {
-        switch type.kind {
-        case "generic_type": return type.field("type").map(baseTypeName) ?? text(type)
-        case "scoped_type_identifier": return type.field("name").map(text) ?? text(type)
-        case "qualified_type" where language == .go: return type.field("name").map(text) ?? text(type)
-        case "pointer_type" where language == .go: return type.namedChildren.first.map(baseTypeName) ?? text(type)
-        default: return text(type)
+        let base: String? = switch type.kind {
+        case "generic_type": type.field("type").map(baseTypeName)
+        case "scoped_type_identifier": text(type, "name")
+        case "qualified_type" where language == .go: text(type, "name")
+        case "pointer_type" where language == .go: type.namedChildren.first.map(baseTypeName)
+        default: nil
         }
+        return base ?? text(type)
     }
 
     /// Visits `root` and its descendants in source order; `visit` returns
@@ -2164,8 +2086,11 @@ private enum Scalars {
 private extension Node {
     var start: Int { Int(byteRange.lowerBound) }
     var end: Int { Int(byteRange.upperBound) }
+    var span: Range<Int> { start..<end }
     var children: [Node] { (0..<childCount).compactMap { child(at: $0) } }
     func field(_ name: String) -> Node? { child(namedField: name) }
+    func has(_ kind: String) -> Bool { children.contains { $0.kind == kind } }
+    func named(_ kind: String) -> [Node] { namedChildren.filter { $0.kind == kind } }
 }
 
 private extension String {

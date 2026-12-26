@@ -79,14 +79,15 @@ struct DocumentPreview: View {
         }
 
         func palette(dark: Bool) -> String {
+            let colors = theme.palette(isDark: dark)
             func color(_ rgb: UInt32) -> String { String(format: "#%06x", rgb) }
             var css = """
-            html { color: \(color(theme.foregroundRGB(isDark: dark))); background: \(color(theme.backgroundRGB(isDark: dark))) }
-            a, summary::marker { color: \(color(theme.accentRGB(isDark: dark))) }
+            html { color: \(color(colors.foreground)); background: \(color(colors.background)) }
+            a, summary::marker { color: \(color(colors.accent)) }
             """
             if markdown && theme.syntaxFormatting {
                 for kind in (UInt8.min...UInt8.max).compactMap(HighlightKind.init(rawValue:)) {
-                    css += ".s\(kind.rawValue) { color: \(color(theme.rgb(for: kind, isDark: dark))) }"
+                    css += ".s\(kind.rawValue) { color: \(color(colors.syntax(kind))) }"
                 }
             }
             return css

@@ -272,19 +272,10 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
     }
     private func swatch(_ condition: Int, width: CGFloat = 8) -> NSView {
         let swatch = NSView()
-        swatch.paint(conditionColor(condition), cornerRadius: 2)
+        swatch.paint(theme.queryConditionColor(index: condition), cornerRadius: 2)
         swatch.fix(width: width, height: 8)
         return swatch
     }
-    private func conditionColor(_ index: Int) -> NSColor {
-        let theme = theme
-        return NSColor(name: nil) { appearance in
-            let rgb = theme.queryConditionRGB(index: index, isDark: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
-            return NSColor(srgbRed: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
-                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
-        }
-    }
-
     func controlTextDidChange(_ notification: Notification) {
         guard notification.object as? NSTextField === input else { return }
         hintDismissedQuery = nil
@@ -697,7 +688,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
                     let upper = min(hit.upperBound, match.lineTextRange.upperBound)
                     guard lower < upper, let range = map.nsRange(byteLowerBound: Int(lower - match.lineTextRange.lowerBound), byteUpperBound: Int(upper - match.lineTextRange.lowerBound)) else { continue }
                     firstHit = min(firstHit, range.location)
-                    value.addAttributes([.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: conditionColor(condition)], range: range)
+                    value.addAttributes([.underlineStyle: NSUnderlineStyle.thick.rawValue, .underlineColor: theme.queryConditionColor(index: condition)], range: range)
                 }
             }
         }

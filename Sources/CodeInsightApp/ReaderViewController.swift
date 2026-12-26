@@ -1684,7 +1684,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
             let button = NSButton(title: "", target: self, action: #selector(openFunctionChange(_:)))
             button.configure(label: "\(Self.title(change.kind)) · \(change.displayName)", bordered: false)
             button.attributedTitle = functionChangeTitle(change)
-            button.paint(readerTheme.chipBackgroundColor, cornerRadius: 5)
+            button.paint(readerTheme.chromeHeaderColor, cornerRadius: 5)
             button.tag = index
             functionSummaryStack.addArrangedSubview(button)
             if change.kind == .removed {

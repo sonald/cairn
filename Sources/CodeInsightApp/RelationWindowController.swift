@@ -1232,7 +1232,7 @@ final class RelationCellView: NSTableCellView {
                 if group == .possible { showStones(.possible, theme: theme) }
                 countChip.display(
                     (node.children?.count ?? 0).formatted(), foreground: theme.chromeSecondaryColor,
-                    background: theme.chipBackgroundColor, border: theme.chipBackgroundColor)
+                    background: theme.chromeHeaderColor, border: theme.chromeHeaderColor)
             } else {
                 title = node.title.uppercased()
                 font = .systemFont(ofSize: 10, weight: .semibold)
@@ -1277,7 +1277,7 @@ final class RelationCellView: NSTableCellView {
         dispatchChip.display(node.dispatchLabel, as: .dispatch, theme)
         scopeChip.display(
             node.dependencyModifier, foreground: theme.chromeSecondaryColor, background: .clear,
-            border: theme.unresolvedBorderColor, dashed: true)
+            border: theme.unresolvedColor, dashed: true)
         for (chip, text) in [(caveatChip, node.nameOnlyModifier), (correctedChip, node.correctedModifier)] {
             chip.display(text, foreground: theme.warningColor, background: theme.warningBackgroundColor,
                          border: theme.warningBorderColor)

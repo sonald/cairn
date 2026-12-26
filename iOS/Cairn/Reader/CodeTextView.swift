@@ -250,16 +250,17 @@ final class CodeTextView: UITextView, UITextViewDelegate, UIGestureRecognizerDel
     }
 
     private func render(_ doc: ReaderDocument, plan: ReaderProjection, theme: ReaderTheme) {
+        let palette = theme.palette(isDark: dark)
         let size = UIFontMetrics(forTextStyle: .body).scaledValue(for: theme.fontSize)
         var code = UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
         if case .postScriptName(let name) = theme.codeFont, let custom = UIFont(name: name, size: size) {
             code = custom
         }
         numberFont = .monospacedDigitSystemFont(ofSize: size * 0.84, weight: .regular)
-        lineColor = UIColor(rgb: theme.currentLineRGB(isDark: dark))
-        numberColor = UIColor(rgb: theme.lineNumberRGB(isDark: dark))
-        backgroundColor = UIColor(rgb: theme.backgroundRGB(isDark: dark))
-        tintColor = UIColor(rgb: theme.accentRGB(isDark: dark))
+        lineColor = UIColor(rgb: palette.currentLine)
+        numberColor = UIColor(rgb: palette.lineNumber)
+        backgroundColor = UIColor(rgb: palette.background)
+        tintColor = UIColor(rgb: palette.accent)
         let finalLine = map?.ranges.reversed().lazy.compactMap { $0?.upperBound }.first ?? doc.lineTable.lineStarts.count
         let digits = max(3, String(finalLine).count)
         let width = settings?.lineNumbers == true ? max(32, CGFloat(digits) * size * 0.55 + 11) + foldWidth : 6
@@ -271,13 +272,13 @@ final class CodeTextView: UITextView, UITextViewDelegate, UIGestureRecognizerDel
         paragraph.defaultTabInterval = ("    " as NSString).size(withAttributes: [.font: code]).width
         let output = NSMutableAttributedString(string: plan.materialize(), attributes: [
             .font: code, .paragraphStyle: paragraph,
-            .foregroundColor: UIColor(rgb: theme.foregroundRGB(isDark: dark)),
+            .foregroundColor: UIColor(rgb: palette.foreground),
             .ligature: theme.codeLigatures == .disabled ? 0 : 1
         ])
         output.beginEditing()
         var styles: [HighlightKind: [NSAttributedString.Key: Any]] = [:]
         for kind in Set(doc.highlightSpans.map(\.kind)) {
-            var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor(rgb: theme.rgb(for: kind, isDark: dark))]
+            var attributes: [NSAttributedString.Key: Any] = [.foregroundColor: UIColor(rgb: palette.syntax(kind))]
             if theme.syntaxFormatting && [.functionName, .declarationEmphasis, .declarationTitle].contains(kind) {
                 attributes[.font] = UIFont.monospacedSystemFont(ofSize: size, weight: .semibold)
             } else if theme.humanistComments && kind == .comment {
@@ -571,7 +572,7 @@ extension CodeTextView {
 
     private func highlightColor(_ slot: Int) -> UIColor {
         guard let settings else { return .systemYellow }
-        return UIColor(rgb: ReaderTheme(settings: settings).highlightRGB(slot: UInt8(clamping: slot), isDark: dark))
+        return UIColor(rgb: ReaderTheme(settings: settings).palette(isDark: dark).highlight(slot: UInt8(clamping: slot)))
     }
 
     private func paintColors() {

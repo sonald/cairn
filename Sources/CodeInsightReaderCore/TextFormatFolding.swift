@@ -10,12 +10,11 @@ extension TextFormat {
         let lineTable = LineTable(bytes: bytes)
         let map = ByteUTF16Map(validUTF8: bytes)
         if case .syntaxTree(let mode) = format, map.utf16Count <= CodeSnippetHighlighter.snippetUTF16Limit {
-            let parseMode = mode.language == .javascript ? LanguageMode(language: .typescript, variant: "tsx") : mode
             if let highlighted = try? DocumentLoader.highlightWithFolds(
-                bytes: bytes, languageMode: parseMode, resolutionObserver: nil
+                bytes: bytes, languageMode: mode.parsed, resolutionObserver: nil
             ) {
                 return ReaderDocument(
-                    bytes: bytes, languageMode: parseMode, lineTable: lineTable, byteUTF16Map: map,
+                    bytes: bytes, languageMode: mode.parsed, lineTable: lineTable, byteUTF16Map: map,
                     highlightSpans: highlighted.spans, outlineFacets: highlighted.outlineFacets,
                     foldRegions: highlighted.folds, localBindings: highlighted.bindings,
                     referencesByBinding: highlighted.referencesByBinding, analysisPhase: .syntax

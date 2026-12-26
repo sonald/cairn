@@ -255,30 +255,8 @@ public final class ReaderDocument: Sendable {
         bytes: [UInt8],
         languageMode: LanguageMode = LanguageMode(language: .rust),
         contentID: ContentID? = nil,
-        lineTable: LineTable,
-        byteUTF16Map: ByteUTF16Map,
-        highlightSpans: [HighlightSpan],
-        outlineFacets: [OutlineFacet],
-        localBindings: [BindingRecord] = [],
-        referencesByBinding: [[CodeInsightCore.ByteRange]] = []
-    ) {
-        self.init(
-            bytes: bytes,
-            languageMode: languageMode,
-            contentID: contentID,
-            lineTable: lineTable,
-            byteUTF16Map: byteUTF16Map,
-            highlightSpans: highlightSpans,
-            outlineFacets: outlineFacets,
-            foldRegions: [],
-            localBindings: localBindings,
-            referencesByBinding: referencesByBinding
-        )
-    }
-
-    public convenience init(
-        bytes: [UInt8],
-        languageMode: LanguageMode = LanguageMode(language: .rust),
+        lineTable: LineTable? = nil,
+        byteUTF16Map: ByteUTF16Map? = nil,
         highlightSpans: [HighlightSpan] = [],
         outlineFacets: [OutlineFacet] = [],
         localBindings: [BindingRecord] = [],
@@ -287,10 +265,12 @@ public final class ReaderDocument: Sendable {
         self.init(
             bytes: bytes,
             languageMode: languageMode,
-            lineTable: LineTable(bytes: bytes),
-            byteUTF16Map: ByteUTF16Map(validUTF8: bytes),
+            contentID: contentID,
+            lineTable: lineTable ?? LineTable(bytes: bytes),
+            byteUTF16Map: byteUTF16Map ?? ByteUTF16Map(validUTF8: bytes),
             highlightSpans: highlightSpans,
             outlineFacets: outlineFacets,
+            foldRegions: [],
             localBindings: localBindings,
             referencesByBinding: referencesByBinding
         )
@@ -336,32 +316,12 @@ public final class ReaderDocument: Sendable {
         bindingIndex: Int,
         kind: BindingKind
     )] {
-        let lower = viewport.lowerBound > buffer
-            ? viewport.lowerBound - buffer
-            : 0
-        let upper = UInt32(min(
-            UInt64(UInt32.max),
-            UInt64(viewport.upperBound) + UInt64(buffer)
-        ))
-        guard lower < upper else { return [] }
-
-        let low = localReferenceRanges.sortedIndex { $0.upperBound > lower }
-        var result: [(
-            range: CodeInsightCore.ByteRange,
-            bindingIndex: Int,
-            kind: BindingKind
-        )] = []
-        for referenceIndex in low..<localReferenceRanges.count {
-            let range = localReferenceRanges[referenceIndex]
-            guard range.lowerBound < upper else { break }
-            let bindingIndex = localReferenceBindingIndices[referenceIndex]
-            result.append((
-                range,
-                bindingIndex,
-                localBindings[bindingIndex].kind
-            ))
-        }
-        return result
+        let viewport = widened(viewport, by: buffer)
+        guard !viewport.isEmpty else { return [] }
+        let first = localReferenceRanges.sortedIndex { $0.upperBound > viewport.lowerBound }
+        return zip(localReferenceRanges[first...], localReferenceBindingIndices[first...])
+            .prefix { $0.0.lowerBound < viewport.upperBound }
+            .map { ($0, $1, localBindings[$1].kind) }
     }
 
     /// Compatibility entry point: builds synchronously. Interactive readers use prepared data.
@@ -431,26 +391,6 @@ public enum ReaderSyntaxError: Error, Sendable {
     case parseFailed
 }
 
-/// Parses for a Reader syntax pass. With `shouldCancel`, parsing halts early
-/// and a cancelled pass throws `CancellationError` instead of `parseFailed`.
-func parseReaderTree(
-    _ parser: Parser,
-    _ bytes: [UInt8],
-    shouldCancel: (() -> Bool)?
-) throws -> Tree {
-    guard let shouldCancel else {
-        guard let tree = parser.parse(bytes) else {
-            throw ReaderSyntaxError.parseFailed
-        }
-        return tree
-    }
-    guard let tree = parser.parse(bytes, shouldCancel: shouldCancel) else {
-        if shouldCancel() { throw CancellationError() }
-        throw ReaderSyntaxError.parseFailed
-    }
-    return tree
-}
-
 /// Checked between the phases of a Reader syntax pass.
 func checkReaderCancellation(_ shouldCancel: (() -> Bool)?) throws {
     if shouldCancel?() == true { throw CancellationError() }
@@ -489,13 +429,8 @@ public struct RustHighlighter: Sendable {
         bindings: [BindingRecord],
         referencesByBinding: [[CodeInsightCore.ByteRange]]
     ) {
-        let highlighted = try highlightWithFolds(bytes: bytes)
-        return (
-            highlighted.spans,
-            highlighted.outlineFacets,
-            highlighted.bindings,
-            highlighted.referencesByBinding
-        )
+        let (spans, facets, _, bindings, references) = try highlightWithFolds(bytes: bytes)
+        return (spans, facets, bindings, references)
     }
 
     package func highlightWithFolds(
@@ -737,42 +672,32 @@ public struct RustHighlighter: Sendable {
 
 }
 
-public enum ViewportGating {
-    public static func spans(
-        _ spans: [HighlightSpan],
-        intersectingBytes viewport: Range<UInt32>,
-        buffer: UInt32
-    ) -> [HighlightSpan] {
-        Self.spans(
-            spans,
-            intersecting: CodeInsightCore.ByteRange(
-                lowerBound: viewport.lowerBound,
-                upperBound: viewport.upperBound
-            ),
-            buffer: buffer
-        )
-    }
+/// `viewport` and `buffer` bytes on each side of it.
+private func widened(_ viewport: Range<UInt32>, by buffer: UInt32) -> Range<UInt32> {
+    let (upper, overflows) = viewport.upperBound.addingReportingOverflow(buffer)
+    return (viewport.lowerBound > buffer ? viewport.lowerBound - buffer : 0)..<(overflows ? .max : upper)
+}
 
+public enum ViewportGating {
     public static func spans(
         _ spans: [HighlightSpan],
         intersecting viewport: CodeInsightCore.ByteRange,
         buffer: UInt32
     ) -> [HighlightSpan] {
-        let lower = viewport.lowerBound > buffer ? viewport.lowerBound - buffer : 0
-        let upper = UInt32(min(
-            UInt64(UInt32.max),
-            UInt64(viewport.upperBound) + UInt64(buffer)
-        ))
-        let buffered = CodeInsightCore.ByteRange(lowerBound: lower, upperBound: upper)
-        guard buffered.lowerBound < buffered.upperBound else { return [] }
+        Self.spans(spans, intersectingBytes: viewport.lowerBound..<viewport.upperBound, buffer: buffer)
+    }
 
-        let low = spans.sortedIndex { $0.range.upperBound > buffered.lowerBound }
-        var result: [HighlightSpan] = []
-        for span in spans[low...] {
-            guard span.range.lowerBound < buffered.upperBound else { break }
-            if span.range.overlaps(buffered) { result.append(span) }
-        }
-        return result
+    public static func spans(
+        _ spans: [HighlightSpan],
+        intersectingBytes viewport: Range<UInt32>,
+        buffer: UInt32
+    ) -> [HighlightSpan] {
+        let viewport = widened(viewport, by: buffer)
+        guard !viewport.isEmpty else { return [] }
+        let first = spans.sortedIndex { $0.range.upperBound > viewport.lowerBound }
+        return spans[first...]
+            .prefix { $0.range.lowerBound < viewport.upperBound }
+            .filter { $0.range.upperBound > viewport.lowerBound && $0.range.length > 0 }
     }
 }
 
@@ -782,33 +707,17 @@ public struct DocumentLoader: Sendable {
     private let source: ContentSource
     private let foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)?
 
-    public init(source: @escaping ContentSource = { file in
-        Array(try Data(contentsOf: file, options: .mappedIfSafe))
-    }) {
-        self.source = source
-        foldResolutionObserver = nil
-    }
-
-    package init(
-        source: @escaping ContentSource,
-        foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)?
+    public init(
+        source: @escaping ContentSource = { Array(try Data(contentsOf: $0, options: .mappedIfSafe)) },
+        foldResolutionObserver: (@Sendable (Double, Int, Int) -> Void)? = nil
     ) {
         self.source = source
         self.foldResolutionObserver = foldResolutionObserver
     }
 
     public func load(
-        file: URL
-    ) throws -> (document: ReaderDocument, tier: FileTier) {
-        try load(
-            file: file,
-            languageMode: LanguageMode(language: .rust)
-        )
-    }
-
-    public func load(
         file: URL,
-        languageMode: LanguageMode
+        languageMode: LanguageMode = LanguageMode(language: .rust)
     ) throws -> (document: ReaderDocument, tier: FileTier) {
         try Self.requireSupported(languageMode)
         let bytes = try source(file)
@@ -835,14 +744,7 @@ public struct DocumentLoader: Sendable {
     }
 
     private static func requireSupported(_ languageMode: LanguageMode) throws {
-        switch languageMode.language {
-        case .rust, .python, .go, .swift:
-            return
-        case .typescript:
-            try requireSupportedTypeScriptReaderMode(languageMode)
-        case .javascript:
-            return
-        }
+        if languageMode.language == .typescript { try requireSupportedTypeScriptReaderMode(languageMode) }
     }
 
     package func loadSyntax(
@@ -877,71 +779,27 @@ public struct DocumentLoader: Sendable {
         resolutionObserver: (@Sendable (Double, Int, Int) -> Void)?,
         shouldCancel: (() -> Bool)? = nil
     ) throws -> ReaderSyntax {
-        switch languageMode.language {
+        try requireSupported(languageMode)
+        return switch languageMode.language {
         case .rust:
-            return try RustHighlighter().highlightWithFolds(
-                bytes: bytes,
-                resolutionObserver: resolutionObserver,
-                shouldCancel: shouldCancel
+            try RustHighlighter().highlightWithFolds(
+                bytes: bytes, resolutionObserver: resolutionObserver, shouldCancel: shouldCancel
             )
-        case .python:
-            try Self.requireSupported(languageMode)
-            return try onLargeStack {
-                try pythonReaderHighlightWithFolds(
-                    bytes: bytes,
-                    shouldCancel: shouldCancel
-                )
-            }
-        case .typescript:
-            try Self.requireSupported(languageMode)
-            return try onLargeStack {
-                try typeScriptReaderHighlightWithFolds(
-                    bytes: bytes,
-                    mode: languageMode,
-                    shouldCancel: shouldCancel
-                )
-            }
         case .swift:
-            return try swiftReaderSyntax(bytes: bytes, shouldCancel: shouldCancel)
+            try swiftReaderSyntax(bytes: bytes, shouldCancel: shouldCancel)
+        case .python:
+            try onLargeStack { try pythonReaderHighlightWithFolds(bytes: bytes, shouldCancel: shouldCancel) }
         case .go:
-            return try onLargeStack {
-                try goReaderHighlightWithFolds(
-                    bytes: bytes,
-                    shouldCancel: shouldCancel
-                )
-            }
-        case .javascript:
-            // Read as TSX for colour, folds and outline; the document keeps
-            // `.javascript`, so identifier analysis, the index and Exact stay off.
-            return try onLargeStack {
+            try onLargeStack { try goReaderHighlightWithFolds(bytes: bytes, shouldCancel: shouldCancel) }
+        case .typescript, .javascript:
+            // JavaScript's document keeps `.javascript`, so identifier
+            // analysis, the index and Exact stay off.
+            try onLargeStack {
                 try typeScriptReaderHighlightWithFolds(
-                    bytes: bytes,
-                    mode: LanguageMode(language: .typescript, variant: "tsx"),
-                    shouldCancel: shouldCancel
+                    bytes: bytes, mode: languageMode.parsed, shouldCancel: shouldCancel
                 )
             }
         }
-    }
-
-    /// The Python, TypeScript and Go walks recurse once per syntax node, and a
-    /// long `+` chain nests thousands deep; the Rust highlighter keeps its
-    /// own stack. Cooperative and Dispatch threads have 512 KB stacks, so
-    /// the walk runs on a thread with a large stack while the caller waits,
-    /// and the loader stays synchronous.
-    private static func onLargeStack<T>(_ body: @escaping () throws -> T) throws -> T {
-        let work = UncheckedSendable(body)
-        let outcome = UncheckedSendable<Result<T, Error>?>(nil)
-        let finished = DispatchSemaphore(value: 0)
-        let thread = Thread {
-            outcome.value = Result { try work.value() }
-            finished.signal()
-        }
-        thread.name = "CodeInsight.DocumentLoader.syntax"
-        thread.qualityOfService = .userInitiated
-        thread.stackSize = 64 << 20
-        thread.start()
-        finished.wait()
-        return try outcome.value!.get()
     }
 
     /// Builds syntax off the caller's thread. Cancelling the returned task
@@ -980,10 +838,30 @@ extension DocumentLoader {
 }
 #endif
 
-/// Carries a non-Sendable value across the one thread hop in
-/// `DocumentLoader.onLargeStack`; the caller blocks until the thread is done,
-/// so nothing is shared concurrently.
-private final class UncheckedSendable<Value>: @unchecked Sendable {
-    var value: Value
-    init(_ value: Value) { self.value = value }
+extension LanguageMode {
+    /// The mode the source is parsed in: JavaScript reads as TSX.
+    var parsed: LanguageMode {
+        language == .javascript ? LanguageMode(language: .typescript, variant: "tsx") : self
+    }
+}
+
+/// Runs `body` on a thread with a large stack while the caller waits: the
+/// Python, TypeScript and Go walks and extractors recurse once per syntax
+/// node, a long `+` chain nests thousands deep, and cooperative and Dispatch
+/// threads have 512 KB stacks. (The Rust highlighter keeps its own stack.)
+/// Nothing is shared concurrently, as the caller blocks until the thread ends.
+func onLargeStack<T>(_ body: @escaping () throws -> T) throws -> T {
+    nonisolated(unsafe) let work = body
+    nonisolated(unsafe) var outcome: Result<T, Error>?
+    let finished = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        outcome = Result { try work() }
+        finished.signal()
+    }
+    thread.name = "CodeInsight.ReaderCore.syntax"
+    thread.qualityOfService = .userInitiated
+    thread.stackSize = 64 << 20
+    thread.start()
+    finished.wait()
+    return try outcome!.get()
 }

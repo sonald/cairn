@@ -83,7 +83,7 @@ struct ReaderSettings: View {
         let active = file.startAccessingSecurityScopedResource()
         defer { if active { file.stopAccessingSecurityScopedResource() } }
         let target = themesFolder.appending(path: file.deletingPathExtension().lastPathComponent + ".yaml")
-        let theme = CodeInsightReaderCore.ReaderSettings.Theme(id: "base16:" + target.deletingPathExtension().lastPathComponent)
+        let theme = CodeInsightReaderCore.ReaderSettings.Theme(rawValue: "base16:" + target.deletingPathExtension().lastPathComponent)
         do {
             guard ThemeCatalog.entry(for: theme) == nil,
                   let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 1_000_000
