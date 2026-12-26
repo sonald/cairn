@@ -95,6 +95,26 @@ struct AIConversationTests {
         }
     }
 
+    /// The service fails after the tools ran: the same round, with their
+    /// results, goes out again and the question gets its answer.
+    @Test func aMomentsOutageDoesNotEndTheQuestion() async throws {
+        let provider = try FakeProvider(replies: [
+            .init(body: FakeProvider.fixture("openai-1-tools")),
+            .init(body: "", status: "503 Service Unavailable"),
+            .init(body: FakeProvider.fixture("openai-2-answer")),
+        ])
+        defer { provider.stop() }
+        guard let f = try fixture(provider: provider, wire: .openAI) else { return }
+        f.model.ask("What do a.txt and b.txt contain?", snapshot: f.snapshot)
+        try await waitUntil { !f.model.isRunning }
+        let turn = try #require(f.model.turns.last)
+        #expect(turn.state == .done && turn.steps.count == 2)
+        #expect(turn.answer.contains("alpha") && turn.answer.contains("beta"))
+        let requests = provider.requests
+        try #require(requests.count == 3)
+        #expect(requests[1].body == requests[2].body)
+    }
+
     /// The recorded answer, cut off at the output limit.
     func cutOffAnswer(_ wire: AIProviderSettings.WireProtocol) -> String {
         wire == .openAI

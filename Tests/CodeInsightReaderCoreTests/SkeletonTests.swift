@@ -181,13 +181,14 @@ import Testing
         let signatures = texts.filter { $0.hasPrefix("fn ") && $0.hasSuffix(" {") }
             .map { String($0.dropFirst(3).prefix { $0 != "(" }) }
         #expect(signatures == [
-            "endpoint", "client", "chat_options", "run_round", "stream_round", "forward", "trim", "list_models",
+            "endpoint", "client", "chat_options", "run_round", "stream_round", "forward", "too_long", "resend_wait",
+            "trim", "list_models",
             "drop_unanswered_tail", "rollback_failed_round", "matches_pending_tool_calls", "handle", "main",
         ])
 
         let helpers = lines.filter { $0.text.hasPrefix("fn ") && $0.text.hasSuffix(" { … }") }
         #expect(helpers.map { String($0.text.dropFirst(3).prefix { $0 != "(" }) }
-            == ["adapter_kind", "send", "owned_by_this_round", "mark_cache_breakpoints", "too_long"])
+            == ["adapter_kind", "send", "owned_by_this_round", "mark_cache_breakpoints", "refusal"])
         // Type rows run together; a distilled function stands apart from them.
         let firstFunction = try #require(lines.firstIndex { $0.text.hasPrefix("fn endpoint(") })
         #expect(lines[firstFunction - 1].sourceLines == nil)

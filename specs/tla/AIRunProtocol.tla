@@ -15,6 +15,9 @@
  *   - `abort()` stops a tokio task only at its next yield, so an aborted round may
  *     still reach the conversation lock and try to commit or roll back.
  *
+ *   - A round that the service could not take (5xx) waits and sends its request again. An
+ *     ask, a cancel or a close may land during the wait. AIRetry.tla takes that step apart.
+ *
  *   - The helper checks that tool results answer the pending call and rejects them
  *     otherwise. FixRoundOwnership already keeps that from happening, so the check is a
  *     backup: the model always has it, and NoRejectedToolResults says it is never needed.
@@ -53,7 +56,7 @@ VARIABLES
     activeRounds,       \* SUBSET (1..MaxRound): spawned run_round tasks not yet aborted (should be <= 1!)
     abortedRounds,      \* SUBSET (1..MaxRound): aborted tasks that have not yielded yet
     trackedRound,       \* 0..MaxRound: Conversation.round, the handle cancel can abort (0 = None)
-    lastSentValid,      \* BOOLEAN: witness that last request sent to LLM had valid history
+    lastSentValid,      \* BOOLEAN: witness that every request sent to LLM had valid history and was the tracked round's
     rejectedToolRes,    \* BOOLEAN: witness that the helper rejected tool_results Cairn sent
     consecSameRole      \* BOOLEAN: witness that two User or two Asst messages appeared consecutively
 
@@ -247,6 +250,20 @@ RoundEnds(r) ==
     /\ abortedRounds' = abortedRounds \ {r}
     /\ trackedRound' = 0
 
+(* main.rs stream_round after resend_wait: holding the lock, the round checks that it is still the
+   tracked one and sends the history as it is now. Nothing of the refused attempt was recorded, so
+   the history still ends with what this round has to answer. *)
+RustRoundResends(r) ==
+    /\ r \in activeRounds \cup abortedRounds
+    /\ FixRoundOwnership => r = trackedRound
+    /\ lastSentValid' = (/\ lastSentValid
+                         /\ r = trackedRound
+                         /\ HistoryTailKind(history) \in {"User", "ToolRes"}
+                         /\ ~HistoryHasConsecSameRole(history)
+                         /\ ~HistoryHasOrphanToolRes(history))
+    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, toSwift,
+                   history, activeRounds, abortedRounds, trackedRound, rejectedToolRes, consecSameRole>>
+
 (* main.rs:161-240 run_round finishes with Done (text answer) *)
 RustRoundDone(r) ==
     /\ RoundEnds(r)
@@ -290,6 +307,7 @@ Next ==
     \/ SwiftAcceptTerminal
     \/ RustHandleRequest
     \/ \E r \in 1..MaxRound : RustAbortLands(r)
+    \/ \E r \in 1..MaxRound : RustRoundResends(r)
     \/ \E r \in 1..MaxRound : RustRoundDone(r)
     \/ \E r \in 1..MaxRound, t \in BOOLEAN : RustRoundToolCalls(r, t)
     \/ \E r \in 1..MaxRound, tr \in BOOLEAN : RustRoundError(r, tr)
@@ -316,5 +334,9 @@ SingleActiveRustRound == Cardinality(activeRounds) <= 1
 
 (* INV 5: a running round is the tracked one, so cancel can always stop it *)
 RunningRoundIsCancellable == activeRounds \subseteq {trackedRound}
+
+(* INV 6: what is sent, the first time or again, is a history providers accept, and never a
+   request of a round that was cancelled or replaced *)
+SentRequestsAreValid == lastSentValid
 
 =============================================================================
