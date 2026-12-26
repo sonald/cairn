@@ -1070,7 +1070,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }()
 
     private static func windowCommand(of item: NSMenuItem) -> WindowCommand? {
-        (item.representedObject as? String).flatMap { windowCommands[CommandID(rawValue: $0)] }
+        (item.representedObject as? String).flatMap(CommandID.init).flatMap { windowCommands[$0] }
     }
 
     @objc private func runWindowCommand(_ sender: NSMenuItem) {

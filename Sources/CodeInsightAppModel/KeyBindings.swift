@@ -6,7 +6,7 @@ import Foundation
 /// command` and appends the key name, e.g. `control+command+j`. It is the
 /// persistence and test format; display order is a presentation concern.
 public struct KeyChord: Hashable, Codable, Sendable {
-    public enum Modifier: String, Codable, CaseIterable, Sendable {
+    public enum Modifier: String, CaseIterable, Sendable {
         case control, option, shift, command
     }
 
@@ -16,7 +16,7 @@ public struct KeyChord: Hashable, Codable, Sendable {
         case special(Special)
     }
 
-    public enum Special: String, Codable, Sendable, CaseIterable {
+    public enum Special: String, Sendable, CaseIterable {
         case left, right, up, down, `return`, escape, space, delete, tab
     }
 
@@ -36,39 +36,24 @@ public struct KeyChord: Hashable, Codable, Sendable {
 
     /// `control+command+j` — the canonical persistence form (K0a).
     public var canonicalString: String {
-        let orderedModifiers = Modifier.allCases.filter { modifiers.contains($0) }
-        return orderedModifiers.map(\.rawValue).joined(separator: "+")
-            + (orderedModifiers.isEmpty ? "" : "+")
-            + keyToken
-    }
-
-    public init?(canonicalString: String) {
-        let components = canonicalString.components(separatedBy: "+")
-        var remaining = components[...]
-        var parsed: Set<Modifier> = []
-        while let first = remaining.first, let modifier = Modifier(rawValue: first) {
-            parsed.insert(modifier)
-            remaining = remaining.dropFirst()
-        }
-        guard remaining.first != nil,
-              remaining.count == 1 || remaining.allSatisfy({ $0.isEmpty })
-        else { return nil }
-        let keyText = remaining.joined(separator: "+")
-        self.modifiers = parsed
-        if let special = Special(rawValue: keyText) {
-            self.key = .special(special)
-        } else if keyText.count == 1 {
-            self.key = .character(keyText)
-        } else {
-            return nil
-        }
-    }
-
-    private var keyToken: String {
-        switch key {
+        let name = switch key {
         case let .character(character): character
         case let .special(special): special.rawValue
         }
+        return (modifiers.names + [name]).joined(separator: "+")
+    }
+
+    public init?(canonicalString: String) {
+        let parts = canonicalString.components(separatedBy: "+")
+        let modifiers = parts.prefix { Modifier(rawValue: $0) != nil }
+        let rest = parts.dropFirst(modifiers.count)
+        // A literal "+" key splits into empty parts.
+        guard rest.count == 1 || !rest.isEmpty && rest.allSatisfy(\.isEmpty) else { return nil }
+        let name = rest.joined(separator: "+")
+        guard let key = Special(rawValue: name).map(Key.special) ?? (name.count == 1 ? .character(name) : nil)
+        else { return nil }
+        self.modifiers = Set(modifiers.compactMap(Modifier.init))
+        self.key = key
     }
 
     // MARK: Codable (single canonical string)
@@ -89,9 +74,19 @@ public struct KeyChord: Hashable, Codable, Sendable {
     }
 }
 
+extension Set where Element == KeyChord.Modifier {
+    /// The modifiers' names in canonical order.
+    fileprivate var names: [String] { KeyChord.Modifier.allCases.filter(contains).map(\.rawValue) }
+
+    /// macOS display order (K-R2.6): ⌃⌥⇧⌘.
+    fileprivate var symbols: String {
+        zip(KeyChord.Modifier.allCases, "⌃⌥⇧⌘").filter { contains($0.0) }.map { String($0.1) }.joined()
+    }
+}
+
 /// A command binding: keyboard chord, reader mouse gesture, or a read-only
 /// panel key that the settings page displays but cannot rebind (K-R1.2).
-public enum KeyBinding: Hashable, Codable, Sendable {
+public enum KeyBinding: Hashable, Sendable {
     case keyboard(KeyChord)
     case click(Set<KeyChord.Modifier>)
     case fixed(KeyChord)
@@ -103,144 +98,136 @@ public enum KeyBinding: Hashable, Codable, Sendable {
         case .click: nil
         }
     }
-}
 
-/// Stable command identifier, e.g. `navigate.back` (K-R1.1).
-public struct CommandID: Hashable, Sendable {
-    public let rawValue: String
-
-    public init(rawValue: String) { self.rawValue = rawValue }
-}
-
-extension CommandID: Codable {
-    public init(from decoder: Decoder) throws {
-        self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
+    /// The form the settings store.
+    fileprivate var stored: String {
+        switch self {
+        case let .keyboard(chord), let .fixed(chord): chord.canonicalString
+        case let .click(modifiers): modifiers.names.sorted().joined(separator: "+") + "+click"
+        }
     }
 
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        try container.encode(rawValue)
+    fileprivate init?(stored: String) {
+        if let chord = KeyChord(canonicalString: stored) {
+            self = .keyboard(chord)
+        } else if stored.hasSuffix("+click") {
+            let names = stored.dropLast("+click".count).components(separatedBy: "+").filter { !$0.isEmpty }
+            let modifiers = names.compactMap(KeyChord.Modifier.init)
+            guard modifiers.count == names.count else { return nil }
+            self = .click(Set(modifiers))
+        } else {
+            return nil
+        }
     }
 }
 
-extension CommandID {
-    public static let appAbout = CommandID(rawValue: "app.about")
-    public static let appSettings = CommandID(rawValue: "app.settings")
-    public static let appQuit = CommandID(rawValue: "app.quit")
+/// Stable command identifier (K-R1.1); the raw value is what is stored.
+public enum CommandID: String, Sendable {
+    case appAbout = "app.about"
+    case appSettings = "app.settings"
+    case appQuit = "app.quit"
 
-    public static let fileOpenProject = CommandID(rawValue: "file.openProject")
-    public static let fileOpenRemote = CommandID(rawValue: "file.openRemote")
-    public static let fileNewWindow = CommandID(rawValue: "file.newWindow")
-    public static let fileQuickOpen = CommandID(rawValue: "file.quickOpen")
-    public static let fileOpenInNewTab = CommandID(rawValue: "file.openInNewTab")
-    public static let fileCloseTab = CommandID(rawValue: "file.closeTab")
-    public static let fileCloseWindow = CommandID(rawValue: "file.closeWindow")
-    public static let fileExportReading = CommandID(rawValue: "file.exportReading")
-    public static let fileImportReading = CommandID(rawValue: "file.importReading")
-    public static let fileClearReadingSession = CommandID(rawValue: "file.clearReadingSession")
-    public static let fileRefreshIndex = CommandID(rawValue: "file.refreshIndex")
-    public static let fileExclusionRules = CommandID(rawValue: "file.exclusionRules")
-    public static let fileTrustRepository = CommandID(rawValue: "file.trustRepository")
+    case fileOpenProject = "file.openProject"
+    case fileOpenRemote = "file.openRemote"
+    case fileNewWindow = "file.newWindow"
+    case fileQuickOpen = "file.quickOpen"
+    case fileOpenInNewTab = "file.openInNewTab"
+    case fileCloseTab = "file.closeTab"
+    case fileCloseWindow = "file.closeWindow"
+    case fileExportReading = "file.exportReading"
+    case fileImportReading = "file.importReading"
+    case fileClearReadingSession = "file.clearReadingSession"
+    case fileRefreshIndex = "file.refreshIndex"
+    case fileExclusionRules = "file.exclusionRules"
+    case fileTrustRepository = "file.trustRepository"
 
-    public static let editCut = CommandID(rawValue: "edit.cut")
-    public static let editCopy = CommandID(rawValue: "edit.copy")
-    public static let editPaste = CommandID(rawValue: "edit.paste")
-    public static let editSelectAll = CommandID(rawValue: "edit.selectAll")
+    case editCut = "edit.cut"
+    case editCopy = "edit.copy"
+    case editPaste = "edit.paste"
+    case editSelectAll = "edit.selectAll"
 
-    public static let findInFile = CommandID(rawValue: "find.inFile")
-    public static let findNext = CommandID(rawValue: "find.next")
-    public static let findPrevious = CommandID(rawValue: "find.previous")
-    public static let findInProject = CommandID(rawValue: "find.inProject")
-    public static let nextProjectSearchResult = CommandID(rawValue: "find.nextProjectSearchResult")
-    public static let previousProjectSearchResult = CommandID(rawValue: "find.previousProjectSearchResult")
-    public static let toggleProjectSearchResults = CommandID(rawValue: "find.toggleProjectSearchResults")
-    public static let findToggleHighlight = CommandID(rawValue: "find.toggleHighlight")
-    public static let findClearHighlights = CommandID(rawValue: "find.clearHighlights")
+    case findInFile = "find.inFile"
+    case findNext = "find.next"
+    case findPrevious = "find.previous"
+    case findInProject = "find.inProject"
+    case nextProjectSearchResult = "find.nextProjectSearchResult"
+    case previousProjectSearchResult = "find.previousProjectSearchResult"
+    case toggleProjectSearchResults = "find.toggleProjectSearchResults"
+    case findToggleHighlight = "find.toggleHighlight"
+    case findClearHighlights = "find.clearHighlights"
 
-    public static let goCommandPalette = CommandID(rawValue: "go.commandPalette")
-    public static let goOpenSymbol = CommandID(rawValue: "go.openSymbol")
-    public static let goToLine = CommandID(rawValue: "go.toLine")
-    public static let goBack = CommandID(rawValue: "go.back")
-    public static let goForward = CommandID(rawValue: "go.forward")
-    public static let goPreviousTab = CommandID(rawValue: "go.previousTab")
-    public static let goNextTab = CommandID(rawValue: "go.nextTab")
-    public static let goPreviousDiffHunk = CommandID(rawValue: "go.previousDiffHunk")
-    public static let goNextDiffHunk = CommandID(rawValue: "go.nextDiffHunk")
-    public static let navigateTypeDefinition = CommandID(rawValue: "navigate.typeDefinition")
-    public static let goMatchingBracket = CommandID(rawValue: "go.matchingBracket")
-    public static let goSelectInsideBrackets = CommandID(rawValue: "go.selectInsideBrackets")
+    case goCommandPalette = "go.commandPalette"
+    case goOpenSymbol = "go.openSymbol"
+    case goToLine = "go.toLine"
+    case goBack = "go.back"
+    case goForward = "go.forward"
+    case goPreviousTab = "go.previousTab"
+    case goNextTab = "go.nextTab"
+    case goPreviousDiffHunk = "go.previousDiffHunk"
+    case goNextDiffHunk = "go.nextDiffHunk"
+    case navigateTypeDefinition = "navigate.typeDefinition"
+    case goMatchingBracket = "go.matchingBracket"
+    case goSelectInsideBrackets = "go.selectInsideBrackets"
 
-    public static let viewPresetReading = CommandID(rawValue: "view.preset.reading")
-    public static let viewPresetRelations = CommandID(rawValue: "view.preset.relations")
-    public static let viewPresetCompare = CommandID(rawValue: "view.preset.compare")
-    public static let viewPresetFocus = CommandID(rawValue: "view.preset.focus")
-    public static let viewCloseComparison = CommandID(rawValue: "view.closeComparison")
-    public static let viewPanelFiles = CommandID(rawValue: "view.panel.files")
-    public static let viewPanelOutline = CommandID(rawValue: "view.panel.outline")
-    public static let viewPanelContext = CommandID(rawValue: "view.panel.context")
-    public static let viewPanelDocs = CommandID(rawValue: "view.panel.docs")
-    public static let viewPanelSymbols = CommandID(rawValue: "view.panel.symbols")
-    public static let viewPanelAI = CommandID(rawValue: "view.panel.ai")
-    public static let viewPanelGuide = CommandID(rawValue: "view.panel.guide")
-    public static let viewLocateProjectSymbol = CommandID(rawValue: "view.symbols.locate")
-    public static let viewRestoreDefaultLayout = CommandID(rawValue: "view.restoreDefaultLayout")
-    public static let viewOpenToSide = CommandID(rawValue: "view.openToSide")
-    public static let viewCloseSplit = CommandID(rawValue: "view.closeSplit")
-    public static let viewToggleFold = CommandID(rawValue: "view.toggleFold")
-    public static let viewReadingHeightFull = CommandID(rawValue: "view.readingHeight.full")
-    public static let viewReadingHeightStructure = CommandID(rawValue: "view.readingHeight.structure")
-    public static let viewReadingHeightOverview = CommandID(rawValue: "view.readingHeight.overview")
-    public static let viewFocusCurrentScope = CommandID(rawValue: "view.focusCurrentScope")
-    public static let viewArchaeology = CommandID(rawValue: "view.archaeology")
-    public static let viewToggleBookmark = CommandID(rawValue: "view.toggleBookmark")
-    public static let viewShowBookmarks = CommandID(rawValue: "view.showBookmarks")
-    public static let viewHideBookmarks = CommandID(rawValue: "view.hideBookmarks")
-    public static let viewIncreaseFontSize = CommandID(rawValue: "view.increaseFontSize")
-    public static let viewDecreaseFontSize = CommandID(rawValue: "view.decreaseFontSize")
-    public static let viewWrapLines = CommandID(rawValue: "view.wrapLines")
-    public static let viewShowReadingTrail = CommandID(rawValue: "view.showReadingTrail")
+    case viewPresetReading = "view.preset.reading"
+    case viewPresetRelations = "view.preset.relations"
+    case viewPresetCompare = "view.preset.compare"
+    case viewPresetFocus = "view.preset.focus"
+    case viewCloseComparison = "view.closeComparison"
+    case viewPanelFiles = "view.panel.files"
+    case viewPanelOutline = "view.panel.outline"
+    case viewPanelContext = "view.panel.context"
+    case viewPanelDocs = "view.panel.docs"
+    case viewPanelSymbols = "view.panel.symbols"
+    case viewPanelAI = "view.panel.ai"
+    case viewPanelGuide = "view.panel.guide"
+    case viewLocateProjectSymbol = "view.symbols.locate"
+    case viewRestoreDefaultLayout = "view.restoreDefaultLayout"
+    case viewOpenToSide = "view.openToSide"
+    case viewCloseSplit = "view.closeSplit"
+    case viewToggleFold = "view.toggleFold"
+    case viewReadingHeightFull = "view.readingHeight.full"
+    case viewReadingHeightStructure = "view.readingHeight.structure"
+    case viewReadingHeightOverview = "view.readingHeight.overview"
+    case viewFocusCurrentScope = "view.focusCurrentScope"
+    case viewArchaeology = "view.archaeology"
+    case viewToggleBookmark = "view.toggleBookmark"
+    case viewShowBookmarks = "view.showBookmarks"
+    case viewHideBookmarks = "view.hideBookmarks"
+    case viewIncreaseFontSize = "view.increaseFontSize"
+    case viewDecreaseFontSize = "view.decreaseFontSize"
+    case viewWrapLines = "view.wrapLines"
+    case viewShowReadingTrail = "view.showReadingTrail"
 
-    public static let relationsToggle = CommandID(rawValue: "relations.toggle")
-    public static let relationsShowCallers = CommandID(rawValue: "relations.showCallers")
-    public static let relationsShowCalls = CommandID(rawValue: "relations.showCalls")
-    public static let relationsShowImplementations = CommandID(rawValue: "relations.showImplementations")
-    public static let relationsShowSymbolDocumentation =
-        CommandID(rawValue: "relations.showSymbolDocumentation")
-    public static let relationsShowResolutionInspector =
-        CommandID(rawValue: "relations.showResolutionInspector")
-    public static let relationsShowInDocsPanel = CommandID(rawValue: "relations.showInDocsPanel")
-    public static let relationsAskAI = CommandID(rawValue: "relations.askAI")
+    case relationsToggle = "relations.toggle"
+    case relationsShowCallers = "relations.showCallers"
+    case relationsShowCalls = "relations.showCalls"
+    case relationsShowImplementations = "relations.showImplementations"
+    case relationsShowSymbolDocumentation = "relations.showSymbolDocumentation"
+    case relationsShowResolutionInspector = "relations.showResolutionInspector"
+    case relationsShowInDocsPanel = "relations.showInDocsPanel"
+    case relationsAskAI = "relations.askAI"
 
-    public static let lensPreviousCandidate = CommandID(rawValue: "lens.previousCandidate")
-    public static let lensNextCandidate = CommandID(rawValue: "lens.nextCandidate")
+    case lensPreviousCandidate = "lens.previousCandidate"
+    case lensNextCandidate = "lens.nextCandidate"
     // K-R4 (P3): the tracking-mode commands carry no default chords.
-    public static let lensTrackSymbol = CommandID(rawValue: "lens.trackSymbol")
-    public static let lensTrackEnclosing = CommandID(rawValue: "lens.trackEnclosing")
-    public static let lensTogglePin = CommandID(rawValue: "lens.togglePin")
+    case lensTrackSymbol = "lens.trackSymbol"
+    case lensTrackEnclosing = "lens.trackEnclosing"
+    case lensTogglePin = "lens.togglePin"
 
-    public static let readerGestureDefinition = CommandID(rawValue: "reader.gesture.definition")
-    public static let readerGestureSymbolDoc = CommandID(rawValue: "reader.gesture.symbolDoc")
-    public static let readerGestureTypeDefinition =
-        CommandID(rawValue: "reader.gesture.typeDefinition")
+    case readerGestureDefinition = "reader.gesture.definition"
+    case readerGestureSymbolDoc = "reader.gesture.symbolDoc"
+    case readerGestureTypeDefinition = "reader.gesture.typeDefinition"
 
-    public static let panelMoveSelection = CommandID(rawValue: "panel.moveSelection")
-    public static let panelOpenSelection = CommandID(rawValue: "panel.openSelection")
-    public static let panelClosePanel = CommandID(rawValue: "panel.closePanel")
+    case panelMoveSelection = "panel.moveSelection"
+    case panelOpenSelection = "panel.openSelection"
+    case panelClosePanel = "panel.closePanel"
 }
 
 /// Settings-page section; case order is the display order (K1=A). Mirrors the
 /// menu bar, plus the gesture and read-only panel sections from the prototype.
-public enum CommandGroup: String, Codable, CaseIterable, Sendable {
-    case application
-    case file
-    case edit
-    case find
-    case go
-    case view
-    case relations
-    case lens
-    case readerGestures
-    case panels
+public enum CommandGroup: String, CaseIterable, Sendable {
+    case application, file, edit, find, go, view, relations, lens, readerGestures, panels
 }
 
 public struct CommandDefinition: Sendable {
@@ -276,231 +263,121 @@ public extension KeyBindingScheme {
     /// item's binding first, hidden alternates after.
     static let `default`: KeyBindingScheme = {
         func def(
-            _ id: CommandID, _ group: CommandGroup, _ titleKey: String, _ defaults: [KeyBinding]
+            _ id: CommandID, _ group: CommandGroup, _ titleKey: String, _ defaults: KeyBinding...
         ) -> CommandDefinition {
             CommandDefinition(id: id, group: group, titleKey: titleKey, defaults: defaults)
         }
-        func keyboard(_ modifiers: [KeyChord.Modifier], _ key: KeyChord.Key) -> KeyBinding {
-            .keyboard(KeyChord(modifiers: Set(modifiers), key: key))
+        func key(_ character: String, _ modifiers: KeyChord.Modifier...) -> KeyBinding {
+            .keyboard(KeyChord(modifiers: Set(modifiers), key: .character(character)))
         }
-        func fixed(_ modifiers: [KeyChord.Modifier], _ key: KeyChord.Key) -> KeyBinding {
-            .fixed(KeyChord(modifiers: Set(modifiers), key: key))
+        func key(_ special: KeyChord.Special, _ modifiers: KeyChord.Modifier...) -> KeyBinding {
+            .keyboard(KeyChord(modifiers: Set(modifiers), key: .special(special)))
         }
-        let none: [KeyChord.Modifier] = []
+        func fixed(_ special: KeyChord.Special) -> KeyBinding { .fixed(KeyChord(key: .special(special))) }
         return KeyBindingScheme(id: "default", commands: [
-            def(.appAbout, .application, "app.menu.about.cairn", []),
-            def(.appSettings, .application, "app.menu.settings", [
-                .keyboard(KeyChord(modifiers: [.command], key: .character(","))),
-            ]),
-            def(.appQuit, .application, "app.menu.quit.cairn", [keyboard([.command], .character("q"))]),
+            def(.appAbout, .application, "app.menu.about.cairn"),
+            def(.appSettings, .application, "app.menu.settings", key(",", .command)),
+            def(.appQuit, .application, "app.menu.quit.cairn", key("q", .command)),
 
-            def(.fileOpenProject, .file, "app.menu.open.project",
-                [keyboard([.command], .character("o"))]),
-            def(.fileOpenRemote, .file, "app.menu.open.remote",
-                [keyboard([.command, .shift], .character("o"))]),
-            def(.fileNewWindow, .file, "app.menu.new.window",
-                [keyboard([.command], .character("n"))]),
-            def(.fileQuickOpen, .file, "app.menu.quick.open",
-                [keyboard([.command], .character("p"))]),
-            def(.fileOpenInNewTab, .file, "app.menu.open.in.new.tab", [
-                keyboard([.command, .shift], .special(.return)),
-            ]),
-            def(.fileCloseTab, .file, "app.menu.close.tab",
-                [keyboard([.command], .character("w"))]),
-            def(.fileCloseWindow, .file, "app.menu.close.window", [
-                keyboard([.command, .shift], .character("w")),
-            ]),
-            def(.fileExportReading, .file, "app.menu.exportReading", []),
-            def(.fileImportReading, .file, "app.menu.importReading", []),
-            def(.fileClearReadingSession, .file, "app.menu.clear.reading.session", []),
-            def(.fileRefreshIndex, .file, "app.menu.refresh.index",
-                [keyboard([.command], .character("r"))]),
-            def(.fileExclusionRules, .file, "app.menu.exclusion.rules", []),
-            def(.fileTrustRepository, .file, "app.menu.trust.this.repository", []),
+            def(.fileOpenProject, .file, "app.menu.open.project", key("o", .command)),
+            def(.fileOpenRemote, .file, "app.menu.open.remote", key("o", .shift, .command)),
+            def(.fileNewWindow, .file, "app.menu.new.window", key("n", .command)),
+            def(.fileQuickOpen, .file, "app.menu.quick.open", key("p", .command)),
+            def(.fileOpenInNewTab, .file, "app.menu.open.in.new.tab", key(.return, .shift, .command)),
+            def(.fileCloseTab, .file, "app.menu.close.tab", key("w", .command)),
+            def(.fileCloseWindow, .file, "app.menu.close.window", key("w", .shift, .command)),
+            def(.fileExportReading, .file, "app.menu.exportReading"),
+            def(.fileImportReading, .file, "app.menu.importReading"),
+            def(.fileClearReadingSession, .file, "app.menu.clear.reading.session"),
+            def(.fileRefreshIndex, .file, "app.menu.refresh.index", key("r", .command)),
+            def(.fileExclusionRules, .file, "app.menu.exclusion.rules"),
+            def(.fileTrustRepository, .file, "app.menu.trust.this.repository"),
 
-            def(.editCut, .edit, "app.menu.cut", [keyboard([.command], .character("x"))]),
-            def(.editCopy, .edit, "app.menu.copy", [keyboard([.command], .character("c"))]),
-            def(.editPaste, .edit, "app.menu.paste", [keyboard([.command], .character("v"))]),
-            def(.editSelectAll, .edit, "app.menu.select.all",
-                [keyboard([.command], .character("a"))]),
+            def(.editCut, .edit, "app.menu.cut", key("x", .command)),
+            def(.editCopy, .edit, "app.menu.copy", key("c", .command)),
+            def(.editPaste, .edit, "app.menu.paste", key("v", .command)),
+            def(.editSelectAll, .edit, "app.menu.select.all", key("a", .command)),
 
-            def(.findInFile, .find, "app.menu.find.in.file",
-                [keyboard([.command], .character("f"))]),
-            def(.findNext, .find, "app.menu.find.next",
-                [keyboard([.command], .character("g"))]),
-            def(.findPrevious, .find, "app.menu.find.previous", [
-                keyboard([.command, .shift], .character("g")),
-            ]),
-            def(.findInProject, .find, "app.menu.find.in.project", [
-                keyboard([.command, .shift], .character("f")),
-            ]),
-            def(.nextProjectSearchResult, .find, "app.menu.find.project.next", [
-                keyboard([.option, .command], .character("g")),
-            ]),
-            def(.previousProjectSearchResult, .find, "app.menu.find.project.previous", [
-                keyboard([.shift, .option, .command], .character("g")),
-            ]),
-            def(.toggleProjectSearchResults, .find, "app.menu.find.project.toggle.results", []),
-            def(.findToggleHighlight, .find, "app.menu.toggle.highlight", [
-                keyboard([.control, .command], .character("h")),
-            ]),
-            def(.findClearHighlights, .find, "app.menu.clear.highlights", [
-                keyboard([.control, .option, .command], .character("h")),
-            ]),
+            def(.findInFile, .find, "app.menu.find.in.file", key("f", .command)),
+            def(.findNext, .find, "app.menu.find.next", key("g", .command)),
+            def(.findPrevious, .find, "app.menu.find.previous", key("g", .shift, .command)),
+            def(.findInProject, .find, "app.menu.find.in.project", key("f", .shift, .command)),
+            def(.nextProjectSearchResult, .find, "app.menu.find.project.next", key("g", .option, .command)),
+            def(.previousProjectSearchResult, .find, "app.menu.find.project.previous",
+                key("g", .option, .shift, .command)),
+            def(.toggleProjectSearchResults, .find, "app.menu.find.project.toggle.results"),
+            def(.findToggleHighlight, .find, "app.menu.toggle.highlight", key("h", .control, .command)),
+            def(.findClearHighlights, .find, "app.menu.clear.highlights", key("h", .control, .option, .command)),
 
-            def(.goCommandPalette, .go, "app.menu.command.palette", [
-                keyboard([.command, .shift], .character("p")),
-            ]),
-            def(.goOpenSymbol, .go, "app.menu.open.symbol",
-                [keyboard([.command], .character("t"))]),
-            def(.goToLine, .go, "app.menu.go.to.line",
-                [keyboard([.command], .character("l"))]),
-            def(.goBack, .go, "app.menu.back", [
-                keyboard([.control, .command], .special(.left)),
-                keyboard([.command], .character("[")),
-            ]),
-            def(.goForward, .go, "app.menu.forward", [
-                keyboard([.control, .command], .special(.right)),
-                keyboard([.command], .character("]")),
-            ]),
-            def(.goPreviousTab, .go, "app.menu.previous.tab", [
-                keyboard([.command, .shift], .character("[")),
-            ]),
-            def(.goNextTab, .go, "app.menu.next.tab", [
-                keyboard([.command, .shift], .character("]")),
-            ]),
-            def(.goPreviousDiffHunk, .go, "app.menu.previous.diff.hunk", [
-                keyboard([.option, .command], .special(.up)),
-            ]),
-            def(.goNextDiffHunk, .go, "app.menu.next.diff.hunk", [
-                keyboard([.option, .command], .special(.down)),
-            ]),
+            def(.goCommandPalette, .go, "app.menu.command.palette", key("p", .shift, .command)),
+            def(.goOpenSymbol, .go, "app.menu.open.symbol", key("t", .command)),
+            def(.goToLine, .go, "app.menu.go.to.line", key("l", .command)),
+            def(.goBack, .go, "app.menu.back", key(.left, .control, .command), key("[", .command)),
+            def(.goForward, .go, "app.menu.forward", key(.right, .control, .command), key("]", .command)),
+            def(.goPreviousTab, .go, "app.menu.previous.tab", key("[", .shift, .command)),
+            def(.goNextTab, .go, "app.menu.next.tab", key("]", .shift, .command)),
+            def(.goPreviousDiffHunk, .go, "app.menu.previous.diff.hunk", key(.up, .option, .command)),
+            def(.goNextDiffHunk, .go, "app.menu.next.diff.hunk", key(.down, .option, .command)),
             // K-R4 (P1): 跳到类型定义 — menu ⌃⌘J and the ⌘⇧+click gesture.
-            def(.navigateTypeDefinition, .go, "app.menu.type.definition", [
-                keyboard([.control, .command], .character("j")),
-            ]),
-            def(.goMatchingBracket, .go, "app.menu.matching.bracket", [
-                keyboard([.control, .command], .character("m")),
-            ]),
-            def(.goSelectInsideBrackets, .go, "app.menu.select.inside.brackets", [
-                keyboard([.control, .shift, .command], .character("m")),
-            ]),
+            def(.navigateTypeDefinition, .go, "app.menu.type.definition", key("j", .control, .command)),
+            def(.goMatchingBracket, .go, "app.menu.matching.bracket", key("m", .control, .command)),
+            def(.goSelectInsideBrackets, .go, "app.menu.select.inside.brackets", key("m", .control, .shift, .command)),
 
-            def(.viewPresetReading, .view, "app.menu.reading",
-                [keyboard([.command], .character("1"))]),
-            def(.viewPresetRelations, .view, "app.menu.relations",
-                [keyboard([.command], .character("2"))]),
-            def(.viewPresetCompare, .view, "app.menu.compare",
-                [keyboard([.command], .character("3"))]),
-            def(.viewPresetFocus, .view, "app.menu.focus",
-                [keyboard([.command], .character("4"))]),
-            def(.viewCloseComparison, .view, "app.menu.close.comparison", [
-                keyboard([.control, .command], .character("w")),
-            ]),
-            def(.viewPanelFiles, .view, "app.menu.show.hide.files", []),
-            def(.viewPanelOutline, .view, "app.menu.show.hide.outline", []),
-            def(.viewPanelContext, .view, "app.menu.show.hide.context", []),
-            def(.viewPanelDocs, .view, "app.menu.show.hide.docs", []),
-            def(.viewPanelSymbols, .view, "app.menu.show.hide.symbols", [
-                keyboard([.control, .command], .character("s")),
-            ]),
-            def(.viewPanelAI, .view, "app.menu.show.hide.ai", []),
-            def(.viewPanelGuide, .view, "app.menu.show.hide.guide", []),
-            def(.viewLocateProjectSymbol, .view, "panel.symbols.locate", []),
-            def(.viewRestoreDefaultLayout, .view, "app.menu.restore.default.layout", []),
-            def(.viewOpenToSide, .view, "app.menu.open.to.side", [
-                keyboard([.command], .character("\\")),
-            ]),
-            def(.viewCloseSplit, .view, "app.menu.close.split", []),
-            def(.viewToggleFold, .view, "app.menu.toggle.fold", [
-                keyboard([.control, .command], .character("[")),
-            ]),
-            def(.viewReadingHeightFull, .view, "app.menu.full", [
-                keyboard([.option, .command], .character("0")),
-            ]),
-            def(.viewReadingHeightStructure, .view, "app.menu.structure", [
-                keyboard([.option, .command], .character("1")),
-            ]),
-            def(.viewReadingHeightOverview, .view, "app.menu.overview", [
-                keyboard([.option, .command], .character("2")),
-            ]),
-            def(.viewFocusCurrentScope, .view, "app.menu.focus.current.scope", [
-                keyboard([.option, .command], .character("f")),
-            ]),
-            def(.viewArchaeology, .view, "app.menu.archaeology", [
-                keyboard([.option, .command], .character("a")),
-            ]),
-            def(.viewToggleBookmark, .view, "app.menu.toggle.bookmark", [
-                keyboard([.command, .shift], .character("m")),
-            ]),
-            def(.viewShowBookmarks, .view, "app.menu.show.bookmarks", [
-                keyboard([.option, .command], .character("b")),
-            ]),
-            def(.viewHideBookmarks, .view, "app.menu.hide.bookmarks", []),
-            def(.viewIncreaseFontSize, .view, "app.menu.increase.font.size", [
-                keyboard([.command], .character("+")),
-            ]),
-            def(.viewDecreaseFontSize, .view, "app.menu.decrease.font.size", [
-                keyboard([.command], .character("-")),
-            ]),
-            def(.viewWrapLines, .view, "app.menu.wrap.lines",
-                [keyboard([.option], .character("z"))]),
-            def(.viewShowReadingTrail, .view, "app.menu.show.reading.trail", [
-                keyboard([.option, .command], .character("t")),
-            ]),
+            def(.viewPresetReading, .view, "app.menu.reading", key("1", .command)),
+            def(.viewPresetRelations, .view, "app.menu.relations", key("2", .command)),
+            def(.viewPresetCompare, .view, "app.menu.compare", key("3", .command)),
+            def(.viewPresetFocus, .view, "app.menu.focus", key("4", .command)),
+            def(.viewCloseComparison, .view, "app.menu.close.comparison", key("w", .control, .command)),
+            def(.viewPanelFiles, .view, "app.menu.show.hide.files"),
+            def(.viewPanelOutline, .view, "app.menu.show.hide.outline"),
+            def(.viewPanelContext, .view, "app.menu.show.hide.context"),
+            def(.viewPanelDocs, .view, "app.menu.show.hide.docs"),
+            def(.viewPanelSymbols, .view, "app.menu.show.hide.symbols", key("s", .control, .command)),
+            def(.viewPanelAI, .view, "app.menu.show.hide.ai"),
+            def(.viewPanelGuide, .view, "app.menu.show.hide.guide"),
+            def(.viewLocateProjectSymbol, .view, "panel.symbols.locate"),
+            def(.viewRestoreDefaultLayout, .view, "app.menu.restore.default.layout"),
+            def(.viewOpenToSide, .view, "app.menu.open.to.side", key("\\", .command)),
+            def(.viewCloseSplit, .view, "app.menu.close.split"),
+            def(.viewToggleFold, .view, "app.menu.toggle.fold", key("[", .control, .command)),
+            def(.viewReadingHeightFull, .view, "app.menu.full", key("0", .option, .command)),
+            def(.viewReadingHeightStructure, .view, "app.menu.structure", key("1", .option, .command)),
+            def(.viewReadingHeightOverview, .view, "app.menu.overview", key("2", .option, .command)),
+            def(.viewFocusCurrentScope, .view, "app.menu.focus.current.scope", key("f", .option, .command)),
+            def(.viewArchaeology, .view, "app.menu.archaeology", key("a", .option, .command)),
+            def(.viewToggleBookmark, .view, "app.menu.toggle.bookmark", key("m", .shift, .command)),
+            def(.viewShowBookmarks, .view, "app.menu.show.bookmarks", key("b", .option, .command)),
+            def(.viewHideBookmarks, .view, "app.menu.hide.bookmarks"),
+            def(.viewIncreaseFontSize, .view, "app.menu.increase.font.size", key("+", .command)),
+            def(.viewDecreaseFontSize, .view, "app.menu.decrease.font.size", key("-", .command)),
+            def(.viewWrapLines, .view, "app.menu.wrap.lines", key("z", .option)),
+            def(.viewShowReadingTrail, .view, "app.menu.show.reading.trail", key("t", .option, .command)),
 
-            def(.relationsToggle, .relations, "app.menu.show.hide.relations", [
-                keyboard([.control, .command], .character("r")),
-            ]),
-            def(.relationsShowCallers, .relations, "app.menu.show.callers", [
-                keyboard([.command, .shift], .character("h")),
-            ]),
-            def(.relationsShowCalls, .relations, "app.menu.show.calls", []),
-            def(.relationsShowImplementations, .relations, "app.menu.show.implementations", []),
-            def(.relationsShowSymbolDocumentation, .relations, "app.menu.show.symbol.documentation", [
-                keyboard([.control, .shift], .special(.space)),
-            ]),
-            def(.relationsShowResolutionInspector, .relations, "app.menu.show.resolution.inspector", [
-                keyboard([.command, .option], .character("i")),
-            ]),
+            def(.relationsToggle, .relations, "app.menu.show.hide.relations", key("r", .control, .command)),
+            def(.relationsShowCallers, .relations, "app.menu.show.callers", key("h", .shift, .command)),
+            def(.relationsShowCalls, .relations, "app.menu.show.calls"),
+            def(.relationsShowImplementations, .relations, "app.menu.show.implementations"),
+            def(.relationsShowSymbolDocumentation, .relations, "app.menu.show.symbol.documentation",
+                key(.space, .control, .shift)),
+            def(.relationsShowResolutionInspector, .relations, "app.menu.show.resolution.inspector",
+                key("i", .option, .command)),
             // ⌃⌘D is the system's Look Up in text views and never reaches the menu.
-            def(.relationsShowInDocsPanel, .relations, "main.show.in.docs.panel", [
-                keyboard([.control, .shift], .character("d")),
-            ]),
-            def(.relationsAskAI, .relations, "app.menu.ask.ai", [
-                keyboard([.command], .character("i")),
-            ]),
+            def(.relationsShowInDocsPanel, .relations, "main.show.in.docs.panel", key("d", .control, .shift)),
+            def(.relationsAskAI, .relations, "app.menu.ask.ai", key("i", .command)),
 
-            def(.lensTrackSymbol, .lens, "lens.trackSymbol", []),
-            def(.lensTrackEnclosing, .lens, "lens.trackEnclosing", []),
-            def(.lensTogglePin, .lens, "lens.togglePin", []),
-            def(.lensPreviousCandidate, .lens, "app.menu.previous.context.candidate", [
-                keyboard([.option, .command], .special(.left)),
-            ]),
-            def(.lensNextCandidate, .lens, "app.menu.next.context.candidate", [
-                keyboard([.option, .command], .special(.right)),
-            ]),
+            def(.lensTrackSymbol, .lens, "lens.trackSymbol"),
+            def(.lensTrackEnclosing, .lens, "lens.trackEnclosing"),
+            def(.lensTogglePin, .lens, "lens.togglePin"),
+            def(.lensPreviousCandidate, .lens, "app.menu.previous.context.candidate", key(.left, .option, .command)),
+            def(.lensNextCandidate, .lens, "app.menu.next.context.candidate", key(.right, .option, .command)),
 
-            def(.readerGestureDefinition, .readerGestures, "keybinding.gesture.definition", [
-                .click([.command]),
-            ]),
-            def(.readerGestureSymbolDoc, .readerGestures, "app.menu.show.symbol.documentation", [
-                .click([.option]),
-            ]),
-            def(.readerGestureTypeDefinition, .readerGestures, "app.menu.type.definition", [
-                .click([.command, .shift]),
-            ]),
+            def(.readerGestureDefinition, .readerGestures, "keybinding.gesture.definition", .click([.command])),
+            def(.readerGestureSymbolDoc, .readerGestures, "app.menu.show.symbol.documentation", .click([.option])),
+            def(.readerGestureTypeDefinition, .readerGestures, "app.menu.type.definition", .click([.command, .shift])),
 
-            def(.panelMoveSelection, .panels, "keybinding.panel.move", [
-                fixed(none, .special(.up)),
-                fixed(none, .special(.down)),
-            ]),
-            def(.panelOpenSelection, .panels, "keybinding.panel.open", [
-                fixed(none, .special(.return)),
-            ]),
-            def(.panelClosePanel, .panels, "keybinding.panel.close", [
-                fixed(none, .special(.escape)),
-            ]),
+            def(.panelMoveSelection, .panels, "keybinding.panel.move", fixed(.up), fixed(.down)),
+            def(.panelOpenSelection, .panels, "keybinding.panel.open", fixed(.return)),
+            def(.panelClosePanel, .panels, "keybinding.panel.close", fixed(.escape)),
         ])
     }()
 }
@@ -556,25 +433,22 @@ public struct KeyBindingTable: Sendable {
         var owners: [KeyBinding: CommandID] = [:]
         effective = [:]
         withheldByID = [:]
+        func claim(_ binding: KeyBinding, for id: CommandID, records: Bool) {
+            if let owner = owners[binding], owner != id {
+                withheldByID[id, default: []].append(Withheld(binding: binding, owner: owner))
+            } else {
+                if records { owners[binding] = id }
+                effective[id, default: []].append(binding)
+            }
+        }
         for command in scheme.commands {
-            guard let bindings = overrides[command.id] else { continue }
-            for binding in bindings where !isLocked(binding) || command.defaults.contains(binding) {
-                if let owner = owners[binding], owner != command.id {
-                    withheldByID[command.id, default: []].append(Withheld(binding: binding, owner: owner))
-                } else {
-                    owners[binding] = command.id
-                    effective[command.id, default: []].append(binding)
-                }
+            for binding in overrides[command.id] ?? []
+            where !isLocked(binding) || command.defaults.contains(binding) {
+                claim(binding, for: command.id, records: true)
             }
         }
         for command in scheme.commands where overrides[command.id] == nil {
-            for binding in command.defaults {
-                if let owner = owners[binding] {
-                    withheldByID[command.id, default: []].append(Withheld(binding: binding, owner: owner))
-                } else {
-                    effective[command.id, default: []].append(binding)
-                }
-            }
+            for binding in command.defaults { claim(binding, for: command.id, records: false) }
         }
     }
 
@@ -601,21 +475,13 @@ public struct KeyBindingTable: Sendable {
 
     /// Commands the user customized.
     public var modifiedCommands: [CommandID] {
-        scheme.commands
-            .filter { command in overrides[command.id] != nil }
-            .map(\.id)
+        scheme.commands.map(\.id).filter { overrides[$0] != nil }
     }
 
     /// K-R1.4: an override is only kept while it differs from the defaults;
     /// setting bindings back to the default deletes the override.
     public mutating func setBindings(_ bindings: [KeyBinding], for id: CommandID) {
-        if bindings.isEmpty, definitionsByID[id]?.defaults.isEmpty ?? true {
-            overrides[id] = nil
-        } else if bindings == definitionsByID[id]?.defaults {
-            overrides[id] = nil
-        } else {
-            overrides[id] = bindings
-        }
+        overrides[id] = bindings == definitionsByID[id]?.defaults ?? [] ? nil : bindings
     }
 
     /// Drops one command's override (K-R2.3 "恢复").
@@ -643,15 +509,9 @@ public struct KeyBindingTable: Sendable {
 
     /// Locked system chords (K-R2.2): occupying commands cannot be rebound
     /// and no other command may record them.
-    public static let lockedKeyboardChords: Set<KeyChord> = [
-        KeyChord(modifiers: [.command], key: .character("q")),
-        KeyChord(modifiers: [.command], key: .character("w")),
-        KeyChord(modifiers: [.command], key: .character("c")),
-        KeyChord(modifiers: [.command], key: .character("v")),
-        KeyChord(modifiers: [.command], key: .character("a")),
-        KeyChord(modifiers: [.command], key: .character("x")),
-        KeyChord(modifiers: [.command], key: .character(",")),
-    ]
+    public static let lockedKeyboardChords = Set(["q", "w", "c", "v", "a", "x", ","].map {
+        KeyChord(modifiers: [.command], key: .character($0))
+    })
 
     public func isLocked(_ binding: KeyBinding) -> Bool {
         guard let chord = binding.chord, case .keyboard = binding else { return false }
@@ -665,12 +525,7 @@ public struct KeyBindingTable: Sendable {
         switch binding {
         case let .keyboard(chord):
             if Self.lockedKeyboardChords.contains(chord) { return .locked }
-            if !chord.modifiers.contains(.command)
-                && !chord.modifiers.contains(.control)
-                && !chord.modifiers.contains(.option)
-            {
-                return .needsModifier
-            }
+            if chord.modifiers.isDisjoint(with: [.command, .control, .option]) { return .needsModifier }
         case let .click(modifiers):
             if modifiers.isEmpty { return .needsModifier }
         case .fixed:
@@ -686,82 +541,45 @@ public struct KeyBindingTable: Sendable {
 
     /// Every command whose effective bindings contain `binding`, in scheme order.
     public func commands(boundTo binding: KeyBinding) -> [CommandID] {
-        scheme.commands.filter { command in
-            bindings(for: command.id).contains(binding)
-        }.map(\.id)
+        scheme.commands.map(\.id).filter { bindings(for: $0).contains(binding) }
     }
 
     /// Duplicated bindings across commands: keyboard chords among themselves
     /// and click gestures among themselves (K-R2.5). Fixed keys are per-panel
     /// and never conflict.
     public func conflicts() -> [(KeyBinding, [CommandID])] {
-        var keyboard: [KeyChord: [CommandID]] = [:]
-        var clicks: [Set<KeyChord.Modifier>: [CommandID]] = [:]
+        var commands: [KeyBinding: [CommandID]] = [:]
         for command in scheme.commands {
             for binding in bindings(for: command.id) {
-                switch binding {
-                case let .keyboard(chord): keyboard[chord, default: []].append(command.id)
-                case let .click(modifiers): clicks[modifiers, default: []].append(command.id)
-                case .fixed: break
-                }
+                if case .fixed = binding { continue }
+                commands[binding, default: []].append(command.id)
             }
         }
-        func grouped<U: Hashable>(_ map: [U: [CommandID]], order: (U) -> String)
-            -> [(U, [CommandID])]
-        {
-            map.filter { $0.value.count > 1 }
-                .sorted { order($0.key) < order($1.key) }
-        }
-        return grouped(keyboard) { $0.canonicalString }.map { (KeyBinding.keyboard($0.0), $0.1) }
-            + grouped(clicks) { $0.map(\.rawValue).sorted().joined(separator: "+") }
-                .map { (KeyBinding.click($0.0), $0.1) }
+        return commands.filter { $0.value.count > 1 }
+            .sorted { $0.key.stored < $1.key.stored }
+            .map { ($0.key, $0.value) }
     }
 
     private static func defaultDisplayString(_ binding: KeyBinding) -> String {
         switch binding {
-        case let .keyboard(chord), let .fixed(chord):
-            display(chord)
-        case let .click(modifiers):
-            displayModifiers(modifiers) + " + " + localized("keybinding.click.word")
+        case let .keyboard(chord), let .fixed(chord): chord.modifiers.symbols + displayKey(chord.key)
+        case let .click(modifiers): modifiers.symbols + " + " + localized("keybinding.click.word")
         }
-    }
-
-    private static func display(_ chord: KeyChord) -> String {
-        displayModifiers(chord.modifiers) + displayKey(chord.key)
-    }
-
-    private static func displayModifiers(_ modifiers: Set<KeyChord.Modifier>) -> String {
-        // macOS display order (K-R2.6): ⌃⌥⇧⌘.
-        [KeyChord.Modifier.control, .option, .shift, .command]
-            .filter { modifiers.contains($0) }
-            .map { modifier -> String in
-                switch modifier {
-                case .control: "⌃"
-                case .option: "⌥"
-                case .shift: "⇧"
-                case .command: "⌘"
-                }
-            }
-            .joined()
     }
 
     private static func displayKey(_ key: KeyChord.Key) -> String {
         switch key {
         case let .character(character):
-            character.count == 1 && character.first?.isLetter == true
-                ? character.uppercased() : character
-        case let .special(special):
-            switch special {
-            case .left: "←"
-            case .right: "→"
-            case .up: "↑"
-            case .down: "↓"
-            case .return: "⏎"
-            case .escape: "⎋"
-            case .space: "␣"
-            case .delete: "⌫"
-            case .tab: "⇥"
-            }
+            character.count == 1 && character.first?.isLetter == true ? character.uppercased() : character
+        case .special(.left): "←"
+        case .special(.right): "→"
+        case .special(.up): "↑"
+        case .special(.down): "↓"
+        case .special(.return): "⏎"
+        case .special(.escape): "⎋"
+        case .special(.space): "␣"
+        case .special(.delete): "⌫"
+        case .special(.tab): "⇥"
         }
     }
 }
@@ -779,64 +597,20 @@ public struct KeyBindingStore: Sendable {
         self.defaults = defaults
     }
 
-    private var userDefaults: UserDefaults { defaults() }
-
     public func load() -> [CommandID: [KeyBinding]] {
-        guard let raw = userDefaults.string(forKey: Self.overridesKey),
-              let data = raw.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode([String: [String]].self, from: data)
+        guard let raw = defaults().string(forKey: Self.overridesKey),
+              let decoded = try? JSONDecoder().decode([String: [String]].self, from: Data(raw.utf8))
         else { return [:] }
-        var result: [CommandID: [KeyBinding]] = [:]
-        for (rawID, rawBindings) in decoded {
-            let id = CommandID(rawValue: rawID)
-            guard KeyBindingScheme.default.commands.contains(where: { $0.id == id }) else {
-                continue
-            }
-            var bindings: [KeyBinding] = []
-            for rawBinding in rawBindings {
-                if let chord = KeyChord(canonicalString: rawBinding) {
-                    bindings.append(.keyboard(chord))
-                } else if let click = Self.parseClick(rawBinding) {
-                    bindings.append(.click(click))
-                }
-                // Unparseable strings are dropped; the rest survive.
-            }
-            result[id] = bindings
-        }
-        return result
+        let known = Set(KeyBindingScheme.default.commands.map(\.id))
+        return Dictionary(uniqueKeysWithValues: decoded.compactMap { name, bindings in
+            guard let id = CommandID(rawValue: name), known.contains(id) else { return nil }
+            return (id, bindings.compactMap(KeyBinding.init(stored:)))
+        })
     }
 
     public func save(_ overrides: [CommandID: [KeyBinding]]) {
-        let encoded: [String: [String]] = Dictionary(
-            uniqueKeysWithValues: overrides.map { id, bindings in
-                (
-                    id.rawValue,
-                    bindings.map { binding -> String in
-                        switch binding {
-                        case let .keyboard(chord), let .fixed(chord): chord.canonicalString
-                        case let .click(modifiers):
-                            modifiers.map(\.rawValue).sorted().joined(separator: "+") + "+click"
-                        }
-                    }
-                )
-            }
-        )
-        guard let data = try? JSONEncoder().encode(encoded),
-              let raw = String(data: data, encoding: .utf8)
-        else { return }
-        userDefaults.set(raw, forKey: Self.overridesKey)
-    }
-
-    private static func parseClick(_ raw: String) -> Set<KeyChord.Modifier>? {
-        guard raw.hasSuffix("+click") else { return nil }
-        let parts = raw.dropLast("+click".count)
-            .components(separatedBy: "+")
-            .filter { !$0.isEmpty }
-        var modifiers: Set<KeyChord.Modifier> = []
-        for part in parts {
-            guard let modifier = KeyChord.Modifier(rawValue: part) else { return nil }
-            modifiers.insert(modifier)
-        }
-        return modifiers
+        let stored = Dictionary(uniqueKeysWithValues: overrides.map { ($0.key.rawValue, $0.value.map(\.stored)) })
+        guard let data = try? JSONEncoder().encode(stored) else { return }
+        defaults().set(String(decoding: data, as: UTF8.self), forKey: Self.overridesKey)
     }
 }
