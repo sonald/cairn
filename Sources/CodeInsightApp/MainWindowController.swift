@@ -40,35 +40,38 @@ func appKeyBindingTable() -> KeyBindingTable {
 extension KeyBindingTable {
     /// Flags of the `reader.gesture.symbolDoc` click gesture (⌥ by default);
     /// nil while it has none.
-    var symbolDocClickFlags: NSEvent.ModifierFlags? {
-        if case let .click(modifiers)? = bindings(for: .readerGestureSymbolDoc).first {
-            return modifiers.eventFlags
-        }
-        return nil
-    }
+    var symbolDocClickFlags: NSEvent.ModifierFlags? { clickFlags(for: .readerGestureSymbolDoc) }
 
     /// Flags of the `reader.gesture.definition` click gesture (⌘ by default);
     /// nil while it has none.
-    var definitionClickFlags: NSEvent.ModifierFlags? {
-        if case let .click(modifiers)? = bindings(for: .readerGestureDefinition).first {
-            return modifiers.eventFlags
-        }
-        return nil
+    var definitionClickFlags: NSEvent.ModifierFlags? { clickFlags(for: .readerGestureDefinition) }
+
+    private func clickFlags(for id: CommandID) -> NSEvent.ModifierFlags? {
+        guard case let .click(modifiers)? = bindings(for: id).first else { return nil }
+        return modifiers.eventFlags
     }
+
+    /// The first keyboard chord of a command; nil while it has none.
+    func chord(for id: CommandID) -> KeyChord? {
+        guard case let .keyboard(chord)? = bindings(for: id).first else { return nil }
+        return chord
+    }
+}
+
+extension NSToolbarItem.Identifier {
+    fileprivate static let back = Self("Back")
+    fileprivate static let forward = Self("Forward")
+    fileprivate static let project = Self("Project")
+    fileprivate static let commit = Self("Commit")
+    fileprivate static let symbols = Self("Symbols")
+    fileprivate static let settings = Self("Settings")
+    fileprivate static let profile = Self("Profile")
 }
 
 @MainActor
 final class MainWindowController: NSWindowController, NSToolbarDelegate,
     NSToolbarItemValidation, NSWindowDelegate
 {
-    private static let backItemIdentifier = NSToolbarItem.Identifier("Back")
-    private static let forwardItemIdentifier = NSToolbarItem.Identifier("Forward")
-    private static let projectItemIdentifier = NSToolbarItem.Identifier("Project")
-    private static let commitItemIdentifier = NSToolbarItem.Identifier("Commit")
-    private static let symbolsItemIdentifier = NSToolbarItem.Identifier("Symbols")
-    private static let settingsItemIdentifier = NSToolbarItem.Identifier("Settings")
-    private static let profileItemIdentifier = NSToolbarItem.Identifier("Profile")
-
     let model: AppModel
     let sidebarController = SidebarViewController()
     private var archaeology: ArchaeologyController?
@@ -100,15 +103,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private var splitHidesZones = false
     /// Panels the user showed inside a Reading Set (evidence, menu).
     private var readingSetRevealed: Set<PanelID> = []
-    private let projectLabel = NSTextField(labelWithString: "Cairn")
+    private let projectLabel = NSTextField.label("Cairn", size: 13, weight: .semibold)
     private let commitButton = NSButton()
     private let symbolsButton = NSButton()
     private let settingsButton = NSButton()
     private let profileButton = NSButton()
-    private let indexLabel = NSTextField(labelWithString: "")
-    private let identifierStatusLabel = NSTextField(labelWithString: "")
+    private let indexLabel = NSTextField.label(size: 12, color: .secondaryLabelColor)
+    private let identifierStatusLabel = NSTextField.label(size: 12, color: .secondaryLabelColor)
     private let refreshIndexButton = NSButton()
-    private let exactLabel = NSTextField(labelWithString: localized("main.exact.off.safe"))
+    private let exactLabel = NSTextField.label(
+        localized("main.exact.off.safe"), size: 12, weight: .semibold, truncating: .byTruncatingMiddle)
     private let exactInfoButton = NSButton()
     private let exactStatusPopover = NSPopover()
     private let dependencySetupView = DependencySetupView()
@@ -116,7 +120,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private var dependencyNudges: Set<String> = []
     private var activationObserver: NSObjectProtocol?
     private var keyWindowObserver: NSObjectProtocol?
-    private let contextButton = NSButton(title: localized("main.context"), target: nil, action: nil)
+    private let contextButton = NSButton()
     let trailView = ReadingTrailView()
     private let statusBar = NSView()
     private let statusSeparator = NSView()
@@ -124,7 +128,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private let exactStones = CertaintyStonesView(
         certainty: .possible, theme: ReaderTheme(settings: ReaderSettings()), size: 13
     )
-    private let truncatedLabel = NSTextField(labelWithString: localized("main.results.truncated"))
+    private let truncatedLabel = NSTextField.label(
+        localized("main.results.truncated"), size: 12, weight: .semibold, color: .systemOrange)
     private let highlightChips = HighlightChipsView()
     // A unique identifier per controller keeps AppKit's toolbar-family
     // synchronization from mutating sibling toolbars (closed windows from
@@ -135,9 +140,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     )
     private let recentProjectsStore: RecentProjectsStore
     private let recordsRecentProjects: Bool
-    /// True for offscreen windows built by self-tests; their teardown skips
-    /// scheduling asynchronous cleanup into the shared test run loop.
-    private let isOffscreenTestWindow: Bool
     private let onChooseProject: () -> Void
     /// Opens a dropped project directory through the app's open routing.
     private let onOpenProject: (URL, MainWindowController) -> Void
@@ -244,7 +246,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         currentReaderSettings = settings
         self.recentProjectsStore = recentProjectsStore
         self.recordsRecentProjects = recordsRecentProjects
-        self.isOffscreenTestWindow = offscreen
         self.layoutDefaults = layoutDefaults ?? (offscreen ? nil : .standard)
         self.onChooseProject = onChooseProject
         self.onOpenProject = onOpenProject
@@ -259,41 +260,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             capturedSource: { [weak model] path in
                 guard let model else { return nil }
                 if exactLocationIsInDependency(path) {
-                    guard let data = try? Data(
-                        contentsOf: URL(fileURLWithPath: path),
-                        options: .mappedIfSafe
-                    ) else { return nil }
+                    guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
+                    else { return nil }
                     let bytes = Array(data)
-                    return (
-                        ContentID.sha256(of: bytes),
-                        bytes,
-                        ReadingSetExcerpt.SourceKind.dependencyCaptured,
-                        nil
-                    )
+                    return (ContentID.sha256(of: bytes), bytes, .dependencyCaptured, nil)
                 }
-                guard let source = model.capturedProjectSource(at: path)
-                else { return nil }
+                guard let source = model.capturedProjectSource(at: path) else { return nil }
                 return (
-                    source.contentID,
-                    source.bytes,
-                    model.currentRevision == nil
-                        ? ReadingSetExcerpt.SourceKind.worktreeCaptured
-                        : .projectCommit,
-                    model.currentRevision
+                    source.contentID, source.bytes,
+                    model.currentRevision == nil ? .worktreeCaptured : .projectCommit, model.currentRevision
                 )
             },
             languageMode: { [weak model] path in
                 guard let model, let root = model.projectRoot else { return nil }
-                let file = exactLocationIsInDependency(path)
-                    ? URL(fileURLWithPath: path)
-                    : root.appendingPathComponent(path)
-                return model.languageMode(for: file)
+                return model.languageMode(for: sourceFile(at: path, in: root))
             }
         )
         let primaryReaderItem = NSSplitViewItem(viewController: readerController)
-        secondaryReaderItem = NSSplitViewItem(
-            viewController: secondaryReaderController
-        )
+        secondaryReaderItem = NSSplitViewItem(viewController: secondaryReaderController)
         readerGroupItem = NSSplitViewItem(viewController: readerSplitController)
         let zones = Dictionary(uniqueKeysWithValues: PanelZone.allCases.map { ($0, PanelZoneView(zone: $0)) })
         zoneViews = zones
@@ -310,15 +294,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
         // Set before the controllers load their views: these report the end
         // of a divider drag so the layout records only what the user dragged.
-        outerSplitController.splitView = DividerTrackingSplitView()
-        centerSplitController.splitView = DividerTrackingSplitView()
-        readerSplitController.splitView = DividerTrackingSplitView()
-        outerSplitController.splitView.isVertical = true
-        outerSplitController.splitView.dividerStyle = .thin
-        centerSplitController.splitView.isVertical = false
-        centerSplitController.splitView.dividerStyle = .thin
-        readerSplitController.splitView.isVertical = true
-        readerSplitController.splitView.dividerStyle = .thin
+        for split in [outerSplitController, centerSplitController, readerSplitController] {
+            split.splitView = DividerTrackingSplitView()
+            split.splitView.isVertical = split !== centerSplitController
+            split.splitView.dividerStyle = .thin
+        }
 
         // §3.1: compare columns keep at least 320pt each.
         primaryReaderItem.minimumThickness = 320
@@ -350,64 +330,37 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let contentViewController = NSViewController()
         contentViewController.view = contentView
         contentViewController.addChild(outerSplitController)
-        outerSplitController.view.translatesAutoresizingMaskIntoConstraints = false
 
-        statusBar.translatesAutoresizingMaskIntoConstraints = false
         statusBar.isHidden = true
-        let separator = statusSeparator
-        separator.translatesAutoresizingMaskIntoConstraints = false
-        separator.wantsLayer = true
-        separator.layer?.backgroundColor = NSColor.separatorColor.cgColor
-
-        identifierStatusLabel.font = .systemFont(ofSize: 12)
-        identifierStatusLabel.textColor = .secondaryLabelColor
+        statusSeparator.paint(.separatorColor)
         identifierStatusLabel.isHidden = true
-        identifierStatusLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        indexLabel.font = .systemFont(ofSize: 12)
-        indexLabel.textColor = .secondaryLabelColor
+        identifierStatusLabel.resists(compression: .required)
         indexLabel.setAccessibilityLabel(localized("main.index.status"))
-        indexLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        refreshIndexButton.bezelStyle = .rounded
-        refreshIndexButton.font = .systemFont(ofSize: 12)
-        refreshIndexButton.controlSize = .small
-        refreshIndexButton.title = localized("main.refresh.index")
-        refreshIndexButton.toolTip = localized("main.recapture.the.working.tree.as.a.new.index.generation")
+        indexLabel.resists(compression: .defaultLow)
+        refreshIndexButton.configure(
+            title: localized("main.refresh.index"), label: localized("main.refresh.index"),
+            help: localized("main.recapture.the.working.tree.as.a.new.index.generation"),
+            size: 12, bezel: .rounded, small: true
+        )
         refreshIndexButton.isHidden = true
-        refreshIndexButton.setAccessibilityLabel(localized("main.refresh.index"))
-        truncatedLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        truncatedLabel.textColor = .systemOrange
-        truncatedLabel.translatesAutoresizingMaskIntoConstraints = false
         truncatedLabel.drawsBackground = true
         truncatedLabel.backgroundColor = .systemOrange.withAlphaComponent(0.12)
         truncatedLabel.alignment = .center
         truncatedLabel.wantsLayer = true
         truncatedLabel.layer?.cornerRadius = 4
         truncatedLabel.setAccessibilityLabel(localized("main.query.completeness"))
-        NSLayoutConstraint.activate([
-            truncatedLabel.widthAnchor.constraint(
-                equalToConstant: truncatedLabel.intrinsicContentSize.width + 12
-            ),
-            truncatedLabel.heightAnchor.constraint(equalToConstant: 18),
-        ])
-        exactLabel.font = .systemFont(ofSize: 12, weight: .semibold)
-        exactLabel.lineBreakMode = .byTruncatingMiddle
-        exactLabel.setContentCompressionResistancePriority(
-            .defaultLow,
-            for: .horizontal
-        )
+        truncatedLabel.fix(width: truncatedLabel.intrinsicContentSize.width + 12, height: 18)
+        exactLabel.resists(compression: .defaultLow)
         exactLabel.setAccessibilityLabel(localized("main.exact.provider.status"))
-        exactInfoButton.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: localized("main.analysis.status.details"))
-        exactInfoButton.isBordered = false
-        exactInfoButton.action = #selector(showExactStatusDetails(_:))
-        exactInfoButton.toolTip = localized("main.analysis.status.and.available.features")
-        exactInfoButton.setAccessibilityLabel(localized("main.analysis.status.details"))
-        contextButton.isBordered = false
-        contextButton.font = .systemFont(ofSize: 11)
-        contextButton.image = NSImage(systemSymbolName: "rectangle.bottomthird.inset.filled", accessibilityDescription: nil)
-        contextButton.imagePosition = .imageLeading
-        contextButton.action = #selector(toggleContext(_:))
-        contextButton.toolTip = localized("main.show.or.hide.the.definition.context")
-        contextButton.setAccessibilityLabel(localized("main.show.definition.context"))
+        exactInfoButton.configure(
+            symbol: "info.circle", label: localized("main.analysis.status.details"),
+            help: localized("main.analysis.status.and.available.features"), bordered: false
+        )
+        contextButton.configure(
+            title: localized("main.context"), symbol: "rectangle.bottomthird.inset.filled",
+            label: localized("main.show.definition.context"),
+            help: localized("main.show.or.hide.the.definition.context"), size: 11, bordered: false
+        )
 
         let statusStack = NSStackView()
         statusStack.setViews(
@@ -416,58 +369,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         )
         statusStack.setViews([truncatedLabel], in: .center)
         statusStack.setViews([exactStones, exactLabel, exactInfoButton], in: .trailing)
-        statusStack.translatesAutoresizingMaskIntoConstraints = false
         statusStack.orientation = .horizontal
         statusStack.alignment = .centerY
         statusStack.spacing = 12
         let contentStack = NSStackView(
-            views: [trailView, outerSplitController.view, statusBar]
+            .vertical, [trailView, outerSplitController.view, statusBar], spacing: 0, alignment: .width
         )
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.orientation = .vertical
-        contentStack.alignment = .width
         contentStack.distribution = .fill
-        contentStack.spacing = 0
-        contentView.addSubview(contentStack)
-        statusBar.addSubview(separator)
-        statusBar.addSubview(statusStack)
-        NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(
-                equalTo: contentView.leadingAnchor
-            ),
-            contentStack.trailingAnchor.constraint(
-                equalTo: contentView.trailingAnchor
-            ),
-            contentStack.topAnchor.constraint(
-                equalTo: contentView.topAnchor
-            ),
-            contentStack.bottomAnchor.constraint(
-                equalTo: contentView.bottomAnchor
-            ),
-            outerSplitController.view.widthAnchor.constraint(
-                equalTo: contentStack.widthAnchor
-            ),
-            trailView.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            trailView.heightAnchor.constraint(equalToConstant: 26),
-            statusBar.widthAnchor.constraint(equalTo: contentStack.widthAnchor),
-            statusBar.heightAnchor.constraint(equalToConstant: 24),
-            separator.leadingAnchor.constraint(equalTo: statusBar.leadingAnchor),
-            separator.trailingAnchor.constraint(equalTo: statusBar.trailingAnchor),
-            separator.topAnchor.constraint(equalTo: statusBar.topAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            statusStack.leadingAnchor.constraint(
-                equalTo: statusBar.leadingAnchor,
-                constant: 12
-            ),
-            statusStack.trailingAnchor.constraint(
-                equalTo: statusBar.trailingAnchor,
-                constant: -12
-            ),
-            statusStack.centerYAnchor.constraint(
-                equalTo: statusBar.centerYAnchor,
-                constant: 0.5
-            ),
-        ])
+        contentView.fill(with: contentStack)
+        statusBar.place(statusSeparator, top: 0, sides: 0, height: 1)
+        statusBar.place(statusStack, sides: 12, centerY: 0.5)
+        contentStack.stretch([outerSplitController.view, trailView, statusBar])
+        trailView.fix(height: 26)
+        statusBar.fix(height: 24)
 
         let frame = NSRect(x: offscreen ? -10_000 : 0, y: 0, width: 1280, height: 820)
         let window = NSWindow(
@@ -485,11 +399,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         super.init(window: window)
         panelLayout = PanelLayout.decode(self.layoutDefaults?.data(forKey: Self.panelLayoutKey))
         configurePanels(host: contentViewController)
-        exactInfoButton.target = self
-        contextButton.target = self
+        exactInfoButton.act(on: self, #selector(showExactStatusDetails(_:)))
+        contextButton.act(on: self, #selector(toggleContext(_:)))
+        refreshIndexButton.act(on: self, #selector(refreshProjectIndex(_:)))
         window.delegate = self
-        refreshIndexButton.target = self
-        refreshIndexButton.action = #selector(refreshProjectIndex(_:))
         model.exactCoordinator.onProfileOutdated = { [weak self] in
             guard let self, self.canRefreshIndex else { return }
             self.refreshIndex()
@@ -507,24 +420,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             window.toolbar = toolbar
         }
         if !offscreen {
-            if let frameAutosaveName {
-                window.setFrameAutosaveName(frameAutosaveName)
-            } else {
-                window.center()
-                window.setFrameAutosaveName("CodeInsightMainWindow")
-            }
+            if frameAutosaveName == nil { window.center() }
+            window.setFrameAutosaveName(frameAutosaveName ?? "CodeInsightMainWindow")
         }
         sidebarController.onOpenFile = { [weak self] url in
             self?.navigate(to: url, browsing: Self.isListBrowsing(NSApp.currentEvent) ? .files : nil)
         }
         sidebarController.onChooseProject = onChooseProject
-        sidebarController.onOpenFileInSecondary = { [weak self] url in
-            self?.openInSecondaryReader(url)
-        }
+        sidebarController.onOpenFileInSecondary = { [weak self] url in self?.openInSecondaryReader(url) }
         sidebarController.canCompareVersions = { [weak self] in self?.isBrowseOnly == false }
-        sidebarController.onOpenFileInNewTab = { [weak self] url in
-            self?.openInNewTab(url)
-        }
+        sidebarController.onOpenFileInNewTab = { [weak self] url in self?.openInNewTab(url) }
         sidebarController.onOpenOutline = { [weak self] offset in
             guard let self else { return }
             if focusedPane == .reference, let pane = model.referencePane, isReferenceActive {
@@ -548,28 +453,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             setPanelVisible(.files, true)
             sidebarController.revealPath(url)
         }
-        for reader in [readerController, secondaryReaderController] {
-            reader.onTokenClick = { [weak self, weak reader] offset, commandClick in
-                guard let self, let reader else { return }
-                handleReaderClick(offset: offset, commandClick: commandClick, from: reader)
-            }
-            reader.onTypeDefinitionClick = { [weak self, weak reader] offset in
-                guard let self, let reader else { return }
-                handleReaderTypeDefinition(offset: offset, from: reader)
-            }
-            reader.canTraceHistory = { [weak self, weak reader] in
-                guard let self, let reader else { return false }
-                return canTraceHistory(in: reader)
-            }
-            reader.onTraceHistory = { [weak self, weak reader] line, scope in
-                guard let self, let reader else { return }
-                traceHistory(in: reader, line: line, scope: scope)
-            }
-            reader.onShowRelation = { [weak self, weak reader] offset, direction in
-                guard let self, let reader else { return }
-                handleReaderRelation(offset: offset, direction: direction, from: reader)
-            }
-        }
+        for reader in [readerController, secondaryReaderController] { wire(reader) }
         secondaryReaderController.onOutlineChange = { [weak self] facets in
             guard let self else { return }
             referenceOutline = facets
@@ -583,13 +467,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             sidebarController.highlightOutline(at: offset)
             model.scheduleSessionCheckpoint(panelPreset: panelPreset)
             handleReaderCaretReport(offset: offset, from: secondaryReaderController)
-        }
-        for reader in [readerController, secondaryReaderController] {
-            reader.onCaretFollow = { [weak self, weak reader] offset in
-                guard let self, let reader else { return }
-                noteFocus(reader === secondaryReaderController && isReferenceActive ? .reference : .primary)
-                handleReaderCaret(offset: offset, from: reader)
-            }
         }
         readerController.onSkeletonCaret = { [weak self] symbol, line, click in
             guard let self else { return }
@@ -607,45 +484,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         readerController.overviewScoring = OverviewScoring(allows: { [weak self] url in
             self?.allowsOverviewScoring(url) ?? false
         })
-        for reader in [readerController, secondaryReaderController] {
-            reader.onHover = { [weak self] request in self?.handleHover(request) }
-            reader.onHoverRequest = { [weak self] request in
-                self?.showSymbolDocumentation(for: request)
-            }
-            reader.onHoverDismiss = { [weak self] in self?.model.symbolHover.dismiss() }
-            reader.onHoverEscape = { [weak self] in self?.escapeSymbolDocumentation() ?? false }
-            reader.onOpenInDash = { [weak self] identifier, offset, document in
-                guard let self else { return }
-                DashIntegration.open(query: dashQuery(identifier: identifier, in: document, byteOffset: offset))
-            }
-            reader.onShowInDocsPanel = { [weak self] identifier, offset, document in
-                self?.showInDocsPanel(identifier: identifier, in: document, byteOffset: offset)
-            }
-            reader.onAskAI = { [weak self, weak reader] in
-                guard let self, let reader else { return }
-                askAI(in: reader)
-            }
-            reader.onCopyPathLine = { [weak model] file, line in
-                guard let model else { return }
-                let value = Self.pathLineText(
-                    for: file,
-                    under: model.fileTree?.root,
-                    line: line
-                )
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                pasteboard.writeObjects([value as NSString])
-            }
-            reader.onRevealInFinder = { file in
-                NSWorkspace.shared.activateFileViewerSelecting([file])
-            }
-        }
-        symbolDocCard.onPointerEntered = { [weak self] in
-            self?.model.symbolHover.pointerEnteredCard()
-        }
-        symbolDocCard.onPointerExited = { [weak self] in
-            self?.model.symbolHover.pointerExitedCard()
-        }
+        symbolDocCard.onPointerEntered = { [weak model] in model?.symbolHover.pointerEnteredCard() }
+        symbolDocCard.onPointerExited = { [weak model] in model?.symbolHover.pointerExitedCard() }
         symbolDocCard.onEscape = { [weak self] in self?.model.symbolHover.dismiss() }
         secondaryReaderController.onDocumentChange = { [weak self] _, _ in
             if self?.archaeology?.reader === self?.secondaryReaderController { self?.archaeology?.dismiss() }
@@ -692,11 +532,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 guard items.indices.contains(index + delta) else { NSSound.beep(); return }
                 items.swapAt(index, index + delta)
             } else {
-                let alert = NSAlert()
-                alert.messageText = localized("readingSet.confirmRemove")
-                alert.informativeText = items[index].symbol
-                alert.addButton(withTitle: localized("main.cancel"))
-                alert.addButton(withTitle: localized("main.delete"))
+                let alert = NSAlert(
+                    localized("readingSet.confirmRemove"), detail: items[index].symbol,
+                    buttons: localized("main.cancel"), localized("main.delete"))
                 guard alert.runModal() == .alertSecondButtonReturn else { return }
                 items.remove(at: index)
             }
@@ -749,24 +587,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             }
             sidebarController.highlightOutline(at: offset)
         }
-        readerController.onLiveScroll = { [weak self] in
-            self?.outlineFollowArbitration.didLiveScroll()
-        }
-        readerController.onIdentifierPreparationChanged = { [weak self] in
-            self?.renderIdentifierStatus()
-            self?.renderHighlightChips()
-        }
-        secondaryReaderController.onIdentifierPreparationChanged = { [weak self] in
-            self?.renderIdentifierStatus()
-            self?.renderHighlightChips()
-        }
-        for reader in [readerController, secondaryReaderController] {
-            reader.onToggleHighlightName = { [weak self] name in self?.toggleHighlight(name: name) }
-            reader.onAssignHighlightColor = { [weak self] name, slot in
-                self?.model.highlightedNames.assign(name, slot: slot)
-                self?.highlightsDidChange()
-            }
-        }
+        readerController.onLiveScroll = { [weak self] in self?.outlineFollowArbitration.didLiveScroll() }
         highlightChips.onReveal = { [weak self] name, backwards in
             guard let self, !focusedReader.revealOccurrence(ofName: name, backwards: backwards) else { return }
             showTransientStatus(localizedFormat("main.highlight.notInFile", name))
@@ -778,9 +599,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         highlightChips.onClearAll = { [weak self] in self?.clearHighlights() }
         // Timed like navigation failures: a notice raised while render()
         // navigates must outlive that pass's own status-bar refresh.
-        readerController.onNotice = { [weak self] message in
-            self?.showTransientStatus(message)
-        }
+        readerController.onNotice = { [weak self] message in self?.showTransientStatus(message) }
         readerController.onSelectionChange = { [weak self] offset in
             guard let self else { return }
             sidebarController.highlightOutline(at: offset)
@@ -806,23 +625,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             model.tabStrip.updateActiveReadingSetScroll(offset)
             model.scheduleSessionCheckpoint(panelPreset: panelPreset)
         }
-        secondaryReaderController.onChooseCompareVersion = { [weak self] in
-            self?.showCompareCommitPicker()
-        }
+        secondaryReaderController.onChooseCompareVersion = { [weak self] in self?.showCompareCommitPicker() }
         secondaryReaderController.onCloseComparison = { [weak self] in
             guard let self else { return }
             if secondaryReaderController.isReferenceMode { closeReference() } else { closeComparison() }
         }
-        secondaryReaderController.onPreviousDiffHunk = { [weak self] in
-            self?.previousDiffHunk(nil)
-        }
-        secondaryReaderController.onNextDiffHunk = { [weak self] in
-            self?.nextDiffHunk(nil)
-        }
+        secondaryReaderController.onPreviousDiffHunk = { [weak self] in self?.previousDiffHunk(nil) }
+        secondaryReaderController.onNextDiffHunk = { [weak self] in self?.nextDiffHunk(nil) }
         secondaryReaderController.comparison = model.compare
-        secondaryReaderController.onFunctionChange = { [weak self] change in
-            self?.openFunctionChange(change)
-        }
+        secondaryReaderController.onFunctionChange = { [weak self] change in self?.openFunctionChange(change) }
         contextController.onTrackingChange = { [weak self] in
             // Using the pane's own control is explicit use: the pane must
             // not vanish under the click when the new mode has nothing yet.
@@ -832,57 +643,32 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         contextController.onOpenEnclosing = { [weak self] path, byteOffset in
             self?.open(path: path, byteOffset: byteOffset)
         }
-        contextController.onEnclosingSlice = { [weak self] scope in
-            self?.enclosingSlice(for: scope)
-        }
+        contextController.onEnclosingSlice = { [weak self] scope in self?.enclosingSlice(for: scope) }
         contextController.onOpen = { [weak self] candidate in
-            guard let self else { return }
             // Q5.4: with the reference pane focused, Context opens there.
-            if focusedPane == .reference, isReferenceActive, let root = model.fileTree?.root,
-               !exactLocationIsInDependency(candidate.path) {
-                openReference(root.appendingPathComponent(candidate.path), byteOffset: candidate.targetByteOffset)
-                return
-            }
-            open(candidate)
+            guard let self else { return }
+            open(candidate, inReference: focusedPane == .reference && isReferenceActive)
         }
-        relationController.onOpen = { [weak self] node in
-            self?.open(node)
-        }
+        relationController.onOpen = { [weak self] node in self?.open(node) }
         relationController.onOpenReadingSet = { [weak self] title, excerpts, skipped in
             self?.openFrozenSet(title, excerpts, skipped)
         }
-        readerController.onViewReadingSetEvidence = { [weak self, weak model] index in
-            guard let self,
-                  case .readingSet(_, let excerpts) = model?.tabStrip.activeTab?.content,
-                  excerpts.indices.contains(index)
-            else { return }
+        readerController.onViewReadingSetEvidence = { [weak self] index in
+            guard let self, let excerpt = readingSetExcerpt(at: index) else { return }
             setPanelVisible(.relations, true)
-            relationController.showFrozenInspector(excerpts[index].inspector)
+            relationController.showFrozenInspector(excerpt.inspector)
         }
-        readerController.onOpenReadingSetExcerpt = { [weak self, weak model] index in
-            guard let self, let model,
-                  case .readingSet(_, let excerpts) = model.tabStrip.activeTab?.content,
-                  excerpts.indices.contains(index)
-            else { return }
-            captureActiveTabState()
-            let mayEvictTab = model.tabStrip.isFull
-            if mayEvictTab { model.cancelPendingSessionCheckpoint() }
-            model.openReadingSetExcerpt(excerpts[index])
-            pendingTabRestore = model.tabStrip.activeTab
-            render()
-            if mayEvictTab {
-                checkpointSessionSynchronously(allowsPendingTopology: true)
+        readerController.onOpenReadingSetExcerpt = { [weak self] index in
+            guard let self, let excerpt = readingSetExcerpt(at: index) else { return }
+            changeTabs(savingNow: model.tabStrip.isFull) {
+                model.openReadingSetExcerpt(excerpt)
+                return true
             }
         }
-        readerController.onExpandReadingSetExcerpt = { [weak self, weak model] index in
-            guard let self, let model,
-                  case .readingSet(_, let excerpts) = model.tabStrip.activeTab?.content,
-                  excerpts.indices.contains(index),
-                  let bytes = model.readingSetSources(for: [excerpts[index]]).first ?? nil,
-                  let expanded = expandedReadingSetExcerpt(
-                      excerpts[index],
-                      bytes: bytes
-                  )
+        readerController.onExpandReadingSetExcerpt = { [weak self] index in
+            guard let self, let excerpt = readingSetExcerpt(at: index),
+                  let bytes = model.readingSetSources(for: [excerpt]).first ?? nil,
+                  let expanded = expandedReadingSetExcerpt(excerpt, bytes: bytes)
             else { return }
             captureActiveTabState()
             model.tabStrip.updateActiveReadingSetExcerpt(at: index, to: expanded)
@@ -892,26 +678,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             self?.renderStatusBar()
             self?.renderTrail()
         }
-        trailView.onRestore = { [weak model] id in
-            model?.restoreTrailNode(id)
-        }
-        trailView.onOpenReadingSet = { [weak self, weak model] id in
-            guard let self, let model else { return }
+        trailView.onRestore = { [weak model] id in model?.restoreTrailNode(id) }
+        trailView.onOpenReadingSet = { [weak self] id in
+            guard let self else { return }
             let frozen = model.trailReadingSet(to: id)
             openFrozenSet(frozen.title, frozen.excerpts, frozen.skippedReasons)
         }
-        profileButton.translatesAutoresizingMaskIntoConstraints = false
         // Bounded instead of fixed so a long analysis-profile title cannot
         // demand pane width; the title truncates and the full text lives in
         // the menu representation.
         profileButton.cell?.truncatesLastVisibleLine = true
         profileButton.cell?.wraps = false
-        NSLayoutConstraint.activate([
-            profileButton.widthAnchor.constraint(
-                lessThanOrEqualToConstant: 180
-            ),
-            profileButton.heightAnchor.constraint(equalToConstant: 28),
-        ])
+        profileButton.fix(height: 28)
+        profileButton.widthAnchor.constraint(lessThanOrEqualToConstant: 180).isActive = true
         applyReaderSettings(settings)
         readerController.configureTabs(
             model.tabStrip,
@@ -943,6 +722,55 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.nudgeMissingDependencies() }
+        }
+    }
+
+    /// What either reader reports, handled the same way for both. A reader
+    /// owns these closures and is alive whenever one runs.
+    private func wire(_ reader: ReaderViewController) {
+        reader.onTokenClick = { [weak self, unowned reader] offset, commandClick in
+            self?.handleReaderClick(offset: offset, commandClick: commandClick, from: reader)
+        }
+        reader.onTypeDefinitionClick = { [weak self, unowned reader] offset in
+            self?.handleReaderTypeDefinition(offset: offset, from: reader)
+        }
+        reader.canTraceHistory = { [weak self, unowned reader] in self?.canTraceHistory(in: reader) ?? false }
+        reader.onTraceHistory = { [weak self, unowned reader] line, scope in
+            self?.traceHistory(in: reader, line: line, scope: scope)
+        }
+        reader.onShowRelation = { [weak self, unowned reader] offset, direction in
+            self?.handleReaderRelation(offset: offset, direction: direction, from: reader)
+        }
+        reader.onCaretFollow = { [weak self, unowned reader] offset in
+            guard let self else { return }
+            noteFocus(reader === secondaryReaderController && isReferenceActive ? .reference : .primary)
+            handleReaderCaret(offset: offset, from: reader)
+        }
+        reader.onHover = { [weak self] request in self?.handleHover(request) }
+        reader.onHoverRequest = { [weak self] request in self?.showSymbolDocumentation(for: request) }
+        reader.onHoverDismiss = { [weak self] in self?.model.symbolHover.dismiss() }
+        reader.onHoverEscape = { [weak self] in self?.escapeSymbolDocumentation() ?? false }
+        reader.onOpenInDash = { [weak self] identifier, offset, document in
+            guard let self else { return }
+            DashIntegration.open(query: dashQuery(identifier: identifier, in: document, byteOffset: offset))
+        }
+        reader.onShowInDocsPanel = { [weak self] identifier, offset, document in
+            self?.showInDocsPanel(identifier: identifier, in: document, byteOffset: offset)
+        }
+        reader.onAskAI = { [weak self, unowned reader] in self?.askAI(in: reader) }
+        reader.onCopyPathLine = { [weak model] file, line in
+            guard let model else { return }
+            NSPasteboard.copy(Self.pathLineText(for: file, under: model.fileTree?.root, line: line))
+        }
+        reader.onRevealInFinder = { file in NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        reader.onIdentifierPreparationChanged = { [weak self] in
+            self?.renderIdentifierStatus()
+            self?.renderHighlightChips()
+        }
+        reader.onToggleHighlightName = { [weak self] name in self?.toggleHighlight(name: name) }
+        reader.onAssignHighlightColor = { [weak self] name, slot in
+            self?.model.highlightedNames.assign(name, slot: slot)
+            self?.highlightsDidChange()
         }
     }
 
@@ -1001,25 +829,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func restoreSession(_ snapshot: SessionCodec.Snapshot) {
         cancelSessionRestore()
-        let root = URL(
-            fileURLWithPath: snapshot.projectRoot,
-            isDirectory: true
-        ).standardizedFileURL
+        let root = URL(fileURLWithPath: snapshot.projectRoot, isDirectory: true).standardizedFileURL
         claimProject(root)
         lastOpenedProjectRoot = root
         pendingRecentProjectRoot = root
         // The session only remembers its last preset: panel visibility stays
         // with the global layout, so hand toggles survive restarts. Compare
         // still reopens its split as it did when the session was saved.
-        if let preset = PanelPresetModel(rawValue: snapshot.panelPreset) {
-            panelPreset = preset
-            if preset.opensReaderSplit {
-                _ = ensureRoomForSplit()
-                openSecondaryReader()
-            } else if !isReferenceActive {
-                closeSecondaryReader()
-            }
-        }
+        PanelPresetModel(rawValue: snapshot.panelPreset).map(openSplit)
         // R6.3: restore the lens tracking; the pin always starts released.
         if let tracking = ContextWindowModel.Tracking(rawValue: snapshot.contextTracking ?? "") {
             model.contextWindow.setTracking(tracking)
@@ -1093,12 +910,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// exposed for tests.
     func panelKind(of candidate: NSWindow?) -> String? {
         guard let candidate, candidate !== window else { return nil }
-        if let bookmarkPanel, bookmarkPanel.window === candidate {
-            return "bookmarks"
-        }
-        if let palettePanel, palettePanel.window === candidate { return "palette" }
-        if candidate.sheetParent === window { return "sheet" }
-        return nil
+        if bookmarkPanel?.window === candidate { return "bookmarks" }
+        if palettePanel?.window === candidate { return "palette" }
+        return candidate.sheetParent === window ? "sheet" : nil
     }
 
     func exportReading() {
@@ -1122,26 +936,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             let handle = try FileHandle(forReadingFrom: url)
             defer { try? handle.close() }
             let transfer = try ReadingTransfer.decode(handle.read(upToCount: ReadingTransfer.maxBytes + 1) ?? Data())
-            let alert = NSAlert()
-            alert.messageText = localized("app.menu.importReading")
             let preview = transfer.collections.prefix(10).map {
                 $0.title + ($0.note.isEmpty ? "" : " · " + String($0.note.prefix(100)))
             } + transfer.bookmarks.prefix(10).map { "\($0.path):\($0.line)" }
-            alert.informativeText = localizedFormat(
+            let summary = localizedFormat(
                 "transfer.preview", transfer.project, RemoteOrigin.displayName(for: root),
                 Int64(transfer.bookmarks.count), Int64(transfer.collections.count)
             ) + "\n\n" + preview.map { String($0.prefix(160)) }.joined(separator: "\n")
-            alert.addButton(withTitle: localized("transfer.merge"))
-            alert.addButton(withTitle: localized("main.cancel"))
+            let alert = NSAlert(
+                localized("app.menu.importReading"), detail: summary,
+                buttons: localized("transfer.merge"), localized("main.cancel"))
             guard alert.runModal() == .alertFirstButtonReturn, root == model.projectRoot else { return }
             captureActiveTabState()
             try model.mergeReading(transfer, into: root)
             render()
             try checkpointSessionSynchronouslyReportingFailure(allowsPendingTopology: true)
         } catch let error as CocoaError where error.code == .fileWriteOutOfSpace {
-            let alert = NSAlert()
-            alert.messageText = localized("transfer.capacity")
-            alert.runModal()
+            NSAlert(localized("transfer.capacity")).runModal()
         } catch { NSAlert(error: error).runModal() }
     }
 
@@ -1151,17 +962,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// global settings are untouched.
     func confirmClearReadingSession() {
         guard model.projectRoot != nil else { return }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = localized("main.clear.this.project.s.reading.session")
-        alert.informativeText = localized("main.clear.session.detail")
-        alert.addButton(withTitle: localized("main.clear.reading.session"))
-        alert.addButton(withTitle: localized("main.cancel"))
-        guard let window else { return }
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn,
-                  let self, !self.isClosing else { return }
-            self.clearReadingSession()
+        NSAlert(
+            localized("main.clear.this.project.s.reading.session"), detail: localized("main.clear.session.detail"),
+            buttons: localized("main.clear.reading.session"), localized("main.cancel")
+        ).ask(in: window) { [weak self] in
+            guard let self, !isClosing else { return }
+            clearReadingSession()
         }
     }
 
@@ -1211,32 +1017,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         )
     }
 
-    func selectCommit(_ revision: String) -> Bool {
-        if commitPickerPopover == nil {
-            commitPickerPopover = CommitPickerPopover(
-                appModel: model,
-                selectedRevision: { [weak model] in model?.currentRevision },
-                onChoose: { [weak self] commit in
-                    self?.cancelSessionRestore()
-                    if let commit {
-                        self?.model.switchToCommit(
-                            commit.fullSHA,
-                            leaving: self?.currentJumpRecord()
-                        )
-                    } else {
-                        self?.model.switchToWorktree(leaving: self?.currentJumpRecord())
-                    }
-                }
-            )
-            commitPickerPopover?.apply(settings: currentReaderSettings)
-        }
-        return commitPickerPopover?.chooseCommit(revision) == true
-    }
+    func selectCommit(_ revision: String) -> Bool { versionPicker().chooseCommit(revision) }
 
-    func selectCompareCommit(_ revision: String) -> Bool {
-        prepareCompareCommitPicker()
-        return compareCommitPickerPopover?.chooseCommit(revision) == true
-    }
+    func selectCompareCommit(_ revision: String) -> Bool { compareVersionPicker().chooseCommit(revision) }
 
     var displayedReaderFile: URL? { readerController.displayedFile }
     var selfTestPanelPreset: PanelPresetModel { panelPreset }
@@ -1312,9 +1095,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestOuterSplit: NSSplitView { outerSplitController.splitView }
     /// Reader group over the bottom zone, for simulating its divider drag.
     var selfTestCenterSplit: NSSplitView { centerSplitController.splitView }
-    var selfTestTrailBarVisible: Bool {
-        selfTestViewIsVisibleInWindow(trailView)
-    }
+    var selfTestTrailBarVisible: Bool { trailView.selfTestIsVisibleInWindow }
     var selfTestTrailBarAccessibility: (
         label: String,
         value: String,
@@ -1330,23 +1111,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             )
         )
     }
-    var selfTestTrailBarFrameInContentView: NSRect {
-        guard let contentView = window?.contentView else { return .zero }
-        return trailView.convert(trailView.bounds, to: contentView)
-    }
-    var selfTestContentSplitFrameInContentView: NSRect {
-        guard let contentView = window?.contentView else { return .zero }
-        return outerSplitController.view.convert(
-            outerSplitController.view.bounds,
-            to: contentView
-        )
-    }
-    var selfTestStatusBarFrameInContentView: NSRect {
-        guard let contentView = window?.contentView else { return .zero }
-        return statusBar.convert(statusBar.bounds, to: contentView)
+    var selfTestTrailBarFrameInContentView: NSRect { frameInContentView(of: trailView) }
+    var selfTestContentSplitFrameInContentView: NSRect { frameInContentView(of: outerSplitController.view) }
+    var selfTestStatusBarFrameInContentView: NSRect { frameInContentView(of: statusBar) }
+    private func frameInContentView(of view: NSView) -> NSRect {
+        window?.contentView.map { view.convert(view.bounds, to: $0) } ?? .zero
     }
     var selfTestStatusBarVisible: Bool {
-        guard selfTestViewIsVisibleInWindow(statusBar) else { return false }
+        guard statusBar.selfTestIsVisibleInWindow else { return false }
         let statusFrame = statusBar.convert(statusBar.bounds, to: nil)
         let contentFrame = outerSplitController.view.convert(
             outerSplitController.view.bounds,
@@ -1357,35 +1129,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
     var selfTestIndexStatusText: String { indexLabel.stringValue }
     var selfTestIndexStatusVisible: Bool {
-        selfTestStatusBarVisible
-            && indexLabel.isDescendant(of: statusBar)
-            && selfTestViewIsVisibleInWindow(indexLabel)
+        selfTestStatusBarVisible && indexLabel.isDescendant(of: statusBar) && indexLabel.selfTestIsVisibleInWindow
     }
     var selfTestExactStatusVisible: Bool {
-        selfTestStatusBarVisible
-            && exactLabel.isDescendant(of: statusBar)
-            && selfTestViewIsVisibleInWindow(exactLabel)
+        selfTestStatusBarVisible && exactLabel.isDescendant(of: statusBar) && exactLabel.selfTestIsVisibleInWindow
     }
     var selfTestGutterCounts: [DiffCore.MarkerKind: Int] {
-        let left = readerController.diffMarkerCounts
-        let right = secondaryReaderController.diffMarkerCounts
-        var counts = left
-        for (kind, count) in right { counts[kind, default: 0] += count }
-        return counts
+        readerController.diffMarkerCounts.merging(secondaryReaderController.diffMarkerCounts, uniquingKeysWith: +)
     }
     var selfTestGutterCoexistsWithLineNumbers: Bool {
-        let leftHasDiff = !readerController.diffMarkerCounts.isEmpty
-        let rightHasDiff = !secondaryReaderController.diffMarkerCounts.isEmpty
-        return (leftHasDiff || rightHasDiff)
-            && (!leftHasDiff || readerController.gutterShowsLineNumbersAndDiff)
-            && (!rightHasDiff
-                || secondaryReaderController.gutterShowsLineNumbersAndDiff)
+        let marked = [readerController, secondaryReaderController].filter { !$0.diffMarkerCounts.isEmpty }
+        return !marked.isEmpty && marked.allSatisfy(\.gutterShowsLineNumbersAndDiff)
     }
     var selfTestSecondaryReaderCollapsed: Bool { secondaryReaderItem.isCollapsed }
     var selfTestCommitButtonTitle: String { commitButton.title }
-    var selfTestCommitToolbarItemExistsAndVisible: Bool {
-        selfTestToolbarItemExistsAndVisible(identifier: Self.commitItemIdentifier)
-    }
+    var selfTestCommitToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.commit) }
     func selfTestShowCommitPicker(compare: Bool) {
         if compare {
             showCompareCommitPicker()
@@ -1406,20 +1164,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         (compare ? compareCommitPickerPopover : commitPickerPopover)?
             .selfTestGeometry
     }
-    var selfTestSymbolsToolbarItemExistsAndVisible: Bool {
-        selfTestToolbarItemExistsAndVisible(identifier: Self.symbolsItemIdentifier)
-    }
-    var selfTestSettingsToolbarItemExistsAndVisible: Bool {
-        selfTestToolbarItemExistsAndVisible(identifier: Self.settingsItemIdentifier)
-    }
-    var selfTestProfileToolbarItemExistsAndVisible: Bool {
-        selfTestToolbarItemExistsAndVisible(identifier: Self.profileItemIdentifier)
-    }
+    var selfTestSymbolsToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.symbols) }
+    var selfTestSettingsToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.settings) }
+    var selfTestProfileToolbarItemExistsAndVisible: Bool { selfTestShowsToolbarItem(.profile) }
     var selfTestProfileToolbarItemRegisteredAndHidden: Bool {
         guard let toolbar = window?.toolbar else { return false }
-        return toolbarAllowedItemIdentifiers(toolbar)
-            .contains(Self.profileItemIdentifier)
-            && !selfTestProfileToolbarItemExistsAndVisible
+        return toolbarAllowedItemIdentifiers(toolbar).contains(.profile) && !selfTestProfileToolbarItemExistsAndVisible
     }
     var selfTestProfileTitle: String { profileButton.title }
     var selfTestProfileButtonVisibleWithGeometry: Bool {
@@ -1439,18 +1189,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var selfTestProfileMenuTitles: [String] {
         makeProfileMenu().items.compactMap(\.title)
     }
-    func selfTestSwitchFeatureSelection(
-        _ featureSelection: FeatureSelection
-    ) -> Bool {
-        guard let item = makeProfileMenu().items.first(where: {
+    func selfTestSwitchFeatureSelection(_ featureSelection: FeatureSelection) -> Bool {
+        makeProfileMenu().items.first {
             $0.representedObject as? String == featureSelection.rawValue
-        }), let action = item.action
-        else { return false }
-        return NSApplication.shared.sendAction(
-            action,
-            to: item.target,
-            from: item
-        )
+        }?.selfTestSend() ?? false
     }
     func prepareTitledWindowForSelfTest() {
         guard let window else { return }
@@ -1463,32 +1205,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         toolbar.validateVisibleItems()
     }
     func selfTestNavigateNextDiffHunk() -> (before: Int?, after: Int?) {
-        guard let hunk = model.compare.diff?.hunks.first else { return (nil, nil) }
-        if let target = hunk.lines.first(where: {
-            $0.kind != .context && $0.rightLine != nil
-        })?.rightLine {
-            let lineCount = model.compare.diff?.rightLineCount ?? 0
-            let prime = target == 1 ? lineCount : 1
-            if prime > 0, prime != target {
-                _ = secondaryReaderController.revealDiffLine(prime)
-            }
-            let before = secondaryReaderController.selectedDiffLine
-            nextDiffHunk(nil)
-            return (before, secondaryReaderController.selectedDiffLine)
-        }
-        if let target = hunk.lines.first(where: {
-            $0.kind != .context && $0.leftLine != nil
-        })?.leftLine {
-            let lineCount = model.compare.diff?.leftLineCount ?? 0
-            let prime = target == 1 ? lineCount : 1
-            if prime > 0, prime != target {
-                _ = readerController.revealDiffLine(prime)
-            }
-            let before = readerController.selectedDiffLine
-            nextDiffHunk(nil)
-            return (before, readerController.selectedDiffLine)
-        }
-        return (nil, nil)
+        guard let diff = model.compare.diff, let hunk = diff.hunks.first,
+              let (reader, target) = changedLine(in: hunk) else { return (nil, nil) }
+        let lineCount = reader === readerController ? diff.leftLineCount : diff.rightLineCount
+        let prime = target == 1 ? lineCount : 1
+        if prime > 0, prime != target { _ = reader.revealDiffLine(prime) }
+        let before = reader.selectedDiffLine
+        nextDiffHunk(nil)
+        return (before, reader.selectedDiffLine)
     }
 
     /// Feeds a user caret move from the primary reader, as `onCaretFollow` does.
@@ -1507,25 +1231,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         handleReaderRelation(offset: offset, direction: direction)
     }
 
-    private func selfTestToolbarItemExistsAndVisible(
-        identifier: NSToolbarItem.Identifier
-    ) -> Bool {
-        return window?.toolbar?.visibleItems?.contains {
-            $0.itemIdentifier == identifier
-        } == true
-    }
-
-    private func selfTestViewIsVisibleInWindow(_ view: NSView) -> Bool {
-        guard let window = view.window,
-              let contentView = window.contentView,
-              !view.isHiddenOrHasHiddenAncestor,
-              view.bounds.width > 0,
-              view.bounds.height > 0
-        else { return false }
-        let frameInWindow = view.convert(view.bounds, to: nil)
-        let contentFrameInWindow = contentView.convert(contentView.bounds, to: nil)
-        let visibleFrame = frameInWindow.intersection(contentFrameInWindow)
-        return visibleFrame.width > 0 && visibleFrame.height > 0
+    private func selfTestShowsToolbarItem(_ identifier: NSToolbarItem.Identifier) -> Bool {
+        window?.toolbar?.visibleItems?.contains { $0.itemIdentifier == identifier } == true
     }
 
     // MARK: - Seek palette and project search
@@ -1541,18 +1248,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 appModel: model,
                 settings: currentReaderSettings
             ) { [weak self] file, offset, expectedContentID in
-                self?.navigate(
-                    to: file,
-                    byteOffset: offset,
-                    cause: .search,
-                    expectedContentID: expectedContentID
-                )
+                self?.navigate(to: file, byteOffset: offset, cause: .search, expectedContentID: expectedContentID)
             }
         }
-        palettePanel?.show(
-            prefill: prefill,
-            relativeTo: window
-        )
+        palettePanel?.show(prefill: prefill, relativeTo: window)
     }
 
     /// Builds the search panel and wraps every panel's view in its chrome.
@@ -1657,23 +1356,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     // MARK: - Tab commands
 
-    func openSelectedFileInNewTab() {
-        guard let file = sidebarController.selectedFile else { return }
-        openInNewTab(file)
-    }
-
-    func closeActiveTab() {
-        guard let index = model.tabStrip.activeIndex else { return }
-        closeTab(index)
-    }
-
-    func selectPreviousTab() {
-        selectRelativeTab(-1)
-    }
-
-    func selectNextTab() {
-        selectRelativeTab(1)
-    }
+    func openSelectedFileInNewTab() { sidebarController.selectedFile.map(openInNewTab) }
+    func closeActiveTab() { model.tabStrip.activeIndex.map(closeTab) }
+    func selectPreviousTab() { selectRelativeTab(-1) }
+    func selectNextTab() { selectRelativeTab(1) }
 
     // MARK: - Panels
 
@@ -1726,7 +1412,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         renderExactStatus()
         let anchor: NSView = sender as? NSButton ?? exactLabel
         let popover = exactStatusPopover
-        let controller = NSViewController()
+        let root = NSView()
         let detail = NSTextView(frame: NSRect(x: 0, y: 0, width: 328, height: 300))
         detail.string = exactLabel.stringValue + "\n\n"
             + (exactLabel.toolTip ?? localized("main.provider.information.is.not.available.yet"))
@@ -1741,7 +1427,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.documentView = detail
-        controller.view = NSView()
         let restart = NSButton(title: localized("main.restart.analysis"), target: self, action: #selector(restartExactAnalysis(_:)))
         restart.bezelStyle = .rounded
         restart.isEnabled = model.snapshotPhase == .fullReady
@@ -1755,24 +1440,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             divider.boxType = .separator
             views.insert(contentsOf: [dependencySetupView, divider], at: 0)
         }
-        let stack = NSStackView(views: views)
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        controller.view.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: controller.view.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: controller.view.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: controller.view.topAnchor, constant: 16),
-            stack.bottomAnchor.constraint(equalTo: controller.view.bottomAnchor, constant: -16),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor),
-            scroll.heightAnchor.constraint(equalToConstant: missingDependencies == nil ? 300 : 120),
-            controller.view.widthAnchor.constraint(equalToConstant: 360),
-        ])
-        for view in views.prefix(2) where missingDependencies != nil {
-            view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
+        let stack = NSStackView(.vertical, views, spacing: 12, alignment: .leading)
+        root.fill(with: stack, inset: 16)
+        root.widthAnchor.constraint(equalToConstant: 360).isActive = true
+        stack.stretch([scroll])
+        if missingDependencies != nil { stack.stretch(Array(views.prefix(2))) }
+        scroll.fix(height: missingDependencies == nil ? 300 : 120)
+        let controller = NSViewController()
+        controller.view = root
         popover.contentViewController = controller
         popover.behavior = .transient
         popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
@@ -1814,22 +1489,15 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         model.restartExactAnalysis()
     }
 
-    var canShowResolutionInspector: Bool {
-        relationController.canInspectSelection
-    }
+    var canShowResolutionInspector: Bool { relationController.canInspectSelection }
 
     func showResolutionInspector() {
         setPanelVisible(.relations, true)
         _ = relationController.showSelectedInspector()
     }
 
-    var canShowReadingTrail: Bool {
-        !model.readingTrail.nodes.isEmpty
-    }
-
-    func showReadingTrail() {
-        trailView.showPopover()
-    }
+    var canShowReadingTrail: Bool { !model.readingTrail.nodes.isEmpty }
+    func showReadingTrail() { trailView.showPopover() }
 
     /// Sees every key before the focused view does; nil takes the event.
     func handleEscape(_ event: NSEvent) -> NSEvent? {
@@ -1864,19 +1532,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// A preset is a display combination; Compare also opens the split.
     func applyPanelPreset(_ preset: PanelPresetModel) {
         guard !preset.opensReaderSplit || !isBrowseOnly else { return }
-        panelPreset = preset
         panelLayout.apply(preset)
         contextOpenedExplicitly = false
+        openSplit(for: preset)
+        applyPanelLayout(saving: true)
+        if model.referencePane != nil { renderSecondaryReader() }
+        model.scheduleSessionCheckpoint(panelPreset: panelPreset)
+    }
+
+    /// Compare shows the split; every other preset leaves only a reference pane there.
+    private func openSplit(for preset: PanelPresetModel) {
+        panelPreset = preset
         if preset.opensReaderSplit {
             _ = ensureRoomForSplit()
             openSecondaryReader()
         } else if !isReferenceActive {
             closeSecondaryReader()
         }
-        applyPanelLayout()
-        savePanelLayout()
-        if model.referencePane != nil { renderSecondaryReader() }
-        model.scheduleSessionCheckpoint(panelPreset: panelPreset)
     }
 
     /// Which surface the window currently presents. Derived from project
@@ -1927,31 +1599,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 return true
             } catch {
                 guard let window else { return true }
-                let alert = NSAlert()
-                alert.alertStyle = .warning
-                alert.messageText = localized("main.reading.session.not.saved")
-                alert.informativeText =
-                    localizedFormat("main.session.save.failure", projectURL.map(RemoteOrigin.displayName(for:)) ?? localized("main.this.project"), Self.sessionSaveFailureSummary(error))
-                alert.addButton(withTitle: localized("main.retry.save"))
-                alert.addButton(withTitle: localized("main.close.without.saving"))
-                alert.addButton(withTitle: localized("main.cancel"))
+                let project = projectURL.map(RemoteOrigin.displayName(for:)) ?? localized("main.this.project")
+                let alert = NSAlert(
+                    localized("main.reading.session.not.saved"),
+                    detail: localizedFormat(
+                        "main.session.save.failure", project, String(String(describing: error).prefix(200))),
+                    buttons: localized("main.retry.save"), localized("main.close.without.saving"),
+                    localized("main.cancel"))
                 switch alert.runModal() {
-                case .alertFirstButtonReturn:
-                    continue
-                case .alertSecondButtonReturn:
-                    return true
-                default:
-                    return false
+                case .alertFirstButtonReturn: continue
+                case .alertSecondButtonReturn: return true
+                default: return false
                 }
             }
         }
-    }
-
-    nonisolated private static func sessionSaveFailureSummary(
-        _ error: any Error
-    ) -> String {
-        let text = String(describing: error)
-        return String(text.prefix(200))
     }
 
     /// Approved-close stage: mark closing (routing stops here), flush what
@@ -2110,19 +1771,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         if readingSetLayoutActive {
             if visible { readingSetRevealed.insert(id) } else { readingSetRevealed.remove(id) }
-            applyPanelLayout()
         } else {
             panelLayout.setVisible(id, visible)
-            applyPanelLayout()
-            savePanelLayout()
         }
+        applyPanelLayout(saving: !readingSetLayoutActive)
     }
 
     /// Appends the panel to another zone (title-bar menu).
     func movePanel(_ id: PanelID, to zone: PanelZone) {
         panelLayout.move(id, to: zone, at: panelLayout.panels(in: zone).count)
-        applyPanelLayout()
-        savePanelLayout()
+        applyPanelLayout(saving: true)
     }
 
     private func shownPanels(in zone: PanelZone) -> [PanelID] {
@@ -2135,8 +1793,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func shiftPanel(_ id: PanelID, by delta: Int) {
         panelLayout.shift(id, by: delta, among: shownPanels(in: panelLayout.zone(of: id).zone))
-        applyPanelLayout()
-        savePanelLayout()
+        applyPanelLayout(saving: true)
     }
 
     /// A drop before the `index`-th panel on screen (or at the end).
@@ -2146,8 +1803,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard anchor != id else { return }
         let all = panelLayout.panels(in: zone)
         panelLayout.move(id, to: zone, at: anchor.flatMap { all.firstIndex(of: $0) } ?? all.count)
-        applyPanelLayout()
-        savePanelLayout()
+        applyPanelLayout(saving: true)
     }
 
     /// Opens empty zones as 72pt drop targets; panels are not rebuilt.
@@ -2189,7 +1845,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// Puts the effective panels on screen. Zones are rebuilt only when
     /// their panel list changed, so heights do not reflow mid-drag; widths
     /// and heights are placed only for zones that appeared or changed.
-    private func applyPanelLayout(forceGeometry: Bool = false) {
+    /// `saving` also writes a layout the user just changed.
+    private func applyPanelLayout(forceGeometry: Bool = false, saving: Bool = false) {
+        defer { if saving { savePanelLayout() } }
         // The note under the reader leaves and returns with the panel. The
         // journey itself keeps its place and its way back to the origin.
         if !isPanelShown(.guide) { guideController.hideReaderNote() }
@@ -2308,8 +1966,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         panelLayout = .standard
         contextOpenedExplicitly = false
         readingSetRevealed = []
-        applyPanelLayout(forceGeometry: true)
-        savePanelLayout()
+        applyPanelLayout(forceGeometry: true, saving: true)
     }
 
     /// The layout is app-wide but each window holds its own copy, so only an
@@ -2333,8 +1990,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         window?.appearance = cairnAppearance(for: theme.variant)
         window?.backgroundColor = theme.chromeColor
         window?.titlebarAppearsTransparent = true
-        statusBar.wantsLayer = true
-        statusBar.layer?.backgroundColor = theme.chromeColor.cgColor
+        statusBar.paint(theme.chromeColor)
         applyStatusTheme(theme)
         renderHighlightChips(theme: theme)
         renderCommitButton()
@@ -2358,9 +2014,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         compareCommitPickerPopover?.apply(settings: settings)
     }
 
-    var readingHeightLevel: ReadingHeightLevel {
-        readerController.readingHeightLevel
-    }
+    var readingHeightLevel: ReadingHeightLevel { readerController.readingHeightLevel }
 
     @discardableResult
     func setReadingHeightLevel(_ level: ReadingHeightLevel) -> Bool {
@@ -2417,9 +2071,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         !readerController.isShowingSkeleton && model.bookmarkEligibility() == .eligible
     }
 
-    var bookmarkCommandAccessibilityHelp: String? {
-        model.bookmarkEligibility().accessibilityHelp
-    }
+    var bookmarkCommandAccessibilityHelp: String? { model.bookmarkEligibility().accessibilityHelp }
 
     var bookmarksPanelIsVisible: Bool { bookmarkPanel?.window?.isVisible == true }
     var selfTestBookmarkPanel: BookmarkPanel? { bookmarkPanel }
@@ -2429,9 +2081,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             bookmarkPanel = BookmarkPanel(
                 appModel: model,
                 onOpen: { [weak self] record in self?.openBookmark(record) },
-                onLineOpen: { [weak self] record, line in
-                    self?.openDriftedBookmarkLine(record, line: line)
-                }
+                onLineOpen: { [weak self] record, line in self?.openDriftedBookmarkLine(record, line: line) }
             )
             bookmarkPanel?.apply(settings: currentReaderSettings)
         }
@@ -2454,22 +2104,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     @discardableResult
-    func toggleFocusCurrentScope() -> Bool {
-        readerController.toggleFocusCurrentScope()
-    }
-
-    var canFocusCurrentScope: Bool {
-        readerController.canFocusCurrentScope
-    }
+    func toggleFocusCurrentScope() -> Bool { readerController.toggleFocusCurrentScope() }
+    var canFocusCurrentScope: Bool { readerController.canFocusCurrentScope }
 
     @discardableResult
-    func toggleFoldAtSelection() -> Bool {
-        focusedPaneReader.toggleFoldAtSelection()
-    }
-
-    var canToggleFoldAtSelection: Bool {
-        focusedPaneReader.canToggleFoldAtSelection
-    }
+    func toggleFoldAtSelection() -> Bool { focusedPaneReader.toggleFoldAtSelection() }
+    var canToggleFoldAtSelection: Bool { focusedPaneReader.canToggleFoldAtSelection }
 
     var selfTestUpperPaneWidths: (sidebar: CGFloat, reader: CGFloat) {
         (selfTestZoneWidths[.left] ?? 0, readerGroupItem.viewController.view.frame.width)
@@ -2487,11 +2127,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// I/O, no Exact, safe during menu tracking.
     var canShowRelationsFromReaderSurface: Bool {
         let reader = focusedPaneReader
-        guard let file = paneFile(for: reader),
-              projectPath(for: file) != nil,
-              reader.currentSelectionByteOffset != nil
-        else { return false }
-        return true
+        return paneFile(for: reader).flatMap(projectPath(for:)) != nil && reader.currentSelectionByteOffset != nil
     }
 
     func showRelations(direction: RelationTreeModel.Direction) {
@@ -2500,38 +2136,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         // relation root path as the context menu. The pinned Context
         // preview is not a silent fallback target.
         let reader = focusedPaneReader
-        guard let offset = reader.currentSelectionByteOffset else {
-            return
-        }
+        guard let offset = reader.currentSelectionByteOffset else { return }
         handleReaderRelation(offset: offset, direction: direction, from: reader)
     }
 
     // MARK: - Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [
-            Self.backItemIdentifier,
-            Self.forwardItemIdentifier,
-            Self.projectItemIdentifier,
-            Self.commitItemIdentifier,
-            .flexibleSpace,
-            Self.symbolsItemIdentifier,
-            .flexibleSpace,
-            Self.settingsItemIdentifier,
-        ]
+        [.back, .forward, .project, .commit, .flexibleSpace, .symbols, .flexibleSpace, .settings]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [
-            Self.backItemIdentifier,
-            Self.forwardItemIdentifier,
-            Self.projectItemIdentifier,
-            Self.commitItemIdentifier,
-            Self.symbolsItemIdentifier,
-            Self.settingsItemIdentifier,
-            Self.profileItemIdentifier,
-            .flexibleSpace,
-        ]
+        [.back, .forward, .project, .commit, .symbols, .settings, .profile, .flexibleSpace]
     }
 
     func toolbar(
@@ -2541,145 +2157,92 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     ) -> NSToolbarItem? {
         let item = NSToolbarItem(itemIdentifier: itemIdentifier)
         switch itemIdentifier {
-        case Self.backItemIdentifier:
-            item.label = localized("main.back")
-            item.image = NSImage(
-                systemSymbolName: "chevron.backward",
-                accessibilityDescription: localized("main.back")
-            )
-            item.target = self
-            item.action = #selector(goBack(_:))
-            item.isNavigational = true
-            item.visibilityPriority = .high
-        case Self.forwardItemIdentifier:
-            item.label = localized("main.forward")
-            item.image = NSImage(
-                systemSymbolName: "chevron.forward",
-                accessibilityDescription: localized("main.forward")
-            )
-            item.target = self
-            item.action = #selector(goForward(_:))
-            item.isNavigational = true
-            item.visibilityPriority = .high
-        case Self.projectItemIdentifier:
-            item.label = localized("main.project")
-            item.view = projectLabel
-            item.visibilityPriority = .low
-            projectLabel.font = .systemFont(ofSize: 13, weight: .semibold)
+        case .back:
+            setUp(item, localized("main.back"), symbol: "chevron.backward", action: #selector(goBack(_:)))
+        case .forward:
+            setUp(item, localized("main.forward"), symbol: "chevron.forward", action: #selector(goForward(_:)))
+        case .project:
             projectLabel.cell?.lineBreakMode = .byTruncatingTail
             projectLabel.frame.size = NSSize(width: 120, height: 22)
-            item.menuFormRepresentation = NSMenuItem(
-                title: projectLabel.stringValue,
-                action: nil,
-                keyEquivalent: ""
-            )
-        case Self.commitItemIdentifier:
-            item.label = localized("main.version")
-            item.view = commitButton
-            item.visibilityPriority = .low
-            commitButton.target = self
-            commitButton.action = #selector(showCommitPicker(_:))
-            commitButton.bezelStyle = .rounded
-            commitButton.font = .systemFont(ofSize: 12, weight: .semibold)
+            setUp(item, localized("main.project"), view: projectLabel, menu: NSMenuItem(projectLabel.stringValue))
+        case .commit:
+            commitButton.configure(
+                label: localized("main.current.version"), size: 12, weight: .semibold, bezel: .rounded,
+                target: self, action: #selector(showCommitPicker(_:)))
             commitButton.cell?.lineBreakMode = .byTruncatingTail
             commitButton.frame.size = NSSize(width: 260, height: 28)
-            commitButton.setAccessibilityLabel(localized("main.current.version"))
+            setUp(item, localized("main.version"), view: commitButton, menu: NSMenuItem(
+                commitButton.title, #selector(showCommitPickerFromMenu(_:)), target: self))
+        case .symbols:
+            symbolsButton.configure(
+                title: localized("main.seek.p"), symbol: "magnifyingglass", label: localized("main.open.seek"),
+                size: 12, bezel: .rounded, target: self, action: #selector(showSeekFromToolbar(_:)))
+            symbolsButton.frame.size = NSSize(width: 120, height: 28)
             let menuItem = NSMenuItem(
-                title: commitButton.title,
-                action: #selector(showCommitPickerFromMenu(_:)),
-                keyEquivalent: ""
-            )
-            menuItem.target = self
-            item.menuFormRepresentation = menuItem
-        case Self.symbolsItemIdentifier:
-            item.label = localized("main.seek")
-            item.view = symbolsButton
+                localized("main.seek"), #selector(showSeekFromToolbar(_:)), target: self)
+            seekMenuFormItem = menuItem
             // §3.2: Seek stays visible at 900pt with long project names;
             // project/version/profile chrome overflows first.
-            item.visibilityPriority = .high
-            symbolsButton.title = localized("main.seek.p")
-            symbolsButton.image = NSImage(
-                systemSymbolName: "magnifyingglass",
-                accessibilityDescription: localized("main.seek")
-            )
-            symbolsButton.imagePosition = .imageLeading
-            symbolsButton.bezelStyle = .rounded
-            symbolsButton.font = .systemFont(ofSize: 12)
-            symbolsButton.target = self
-            symbolsButton.action = #selector(showSeekFromToolbar(_:))
-            symbolsButton.frame.size = NSSize(width: 120, height: 28)
-            symbolsButton.setAccessibilityLabel(localized("main.open.seek"))
-            let menuItem = NSMenuItem(
-                title: localized("main.seek"),
-                action: #selector(showSeekFromToolbar(_:)),
-                keyEquivalent: ""
-            )
-            // ⌘P comes from the shared key binding table (K0a); it is the
-            // same command as Quick Open, not a second definition.
-            if case let .keyboard(chord)? = keyBindings.bindings(for: .fileQuickOpen).first {
-                menuItem.applyKeyChord(chord)
-            }
-            menuItem.target = self
-            seekMenuFormItem = menuItem
-            item.menuFormRepresentation = menuItem
-        case Self.settingsItemIdentifier:
-            item.label = localized("main.settings")
-            item.view = settingsButton
-            item.visibilityPriority = .low
-            settingsButton.title = ""
-            settingsButton.image = NSImage(
-                systemSymbolName: "gearshape",
-                accessibilityDescription: localized("main.settings")
-            )
-            settingsButton.bezelStyle = .texturedRounded
-            settingsButton.target = self
-            settingsButton.action = #selector(showSettingsFromToolbar(_:))
+            setUp(item, localized("main.seek"), view: symbolsButton, priority: .high, menu: menuItem)
+        case .settings:
+            settingsButton.configure(
+                title: "", symbol: "gearshape", label: localized("main.settings"), bezel: .texturedRounded,
+                target: self, action: #selector(showSettingsFromToolbar(_:)))
             settingsButton.frame.size = NSSize(width: 32, height: 28)
-            settingsButton.setAccessibilityLabel(localized("main.settings"))
             let menuItem = NSMenuItem(
-                title: localized("main.settings.menu"),
-                action: #selector(showSettingsFromToolbar(_:)),
-                keyEquivalent: ""
-            )
-            // ⌘, comes from the shared key binding table (K0a); same command
-            // as the Settings menu item.
-            if case let .keyboard(chord)? = keyBindings.bindings(for: .appSettings).first {
-                menuItem.applyKeyChord(chord)
-            }
-            menuItem.target = self
+                localized("main.settings.menu"), #selector(showSettingsFromToolbar(_:)), target: self)
             settingsMenuFormItem = menuItem
-            item.menuFormRepresentation = menuItem
-        case Self.profileItemIdentifier:
-            item.label = localized("main.profile")
-            item.view = profileButton
-            item.visibilityPriority = .standard
-            profileButton.bezelStyle = .rounded
-            profileButton.font = .systemFont(ofSize: 12, weight: .semibold)
+            setUp(item, localized("main.settings"), view: settingsButton, menu: menuItem)
+        case .profile:
+            profileButton.configure(
+                label: localized("main.analysis.profile"), size: 12, weight: .semibold, bezel: .rounded,
+                target: self, action: #selector(showProfileMenu(_:)))
             profileButton.cell?.lineBreakMode = .byTruncatingTail
             // Bounded so a long analysis-profile title cannot demand pane
             // width; the full title lives in the menu representation.
             profileButton.cell?.truncatesLastVisibleLine = true
             profileButton.cell?.wraps = false
-            profileButton.target = self
-            profileButton.action = #selector(showProfileMenu(_:))
-            profileButton.setAccessibilityLabel(localized("main.analysis.profile"))
-            item.menuFormRepresentation = profileMenuItem()
+            setUp(item, localized("main.profile"), view: profileButton, priority: .standard, menu: profileMenuItem())
         default:
             return nil
         }
+        // Seek and Settings show the chords of their main-menu commands (K0a).
+        applyKeyBindings()
         return item
+    }
+
+    /// Back and Forward: a navigational symbol that stays visible.
+    private func setUp(_ item: NSToolbarItem, _ label: String, symbol: String, action: Selector) {
+        item.label = label
+        item.image = NSImage(symbol: symbol, label)
+        item.target = self
+        item.action = action
+        item.isNavigational = true
+        item.visibilityPriority = .high
+    }
+
+    /// An item that shows `view`, and `menu` once it moves into the overflow menu.
+    private func setUp(
+        _ item: NSToolbarItem, _ label: String, view: NSView,
+        priority: NSToolbarItem.VisibilityPriority = .low, menu: NSMenuItem
+    ) {
+        item.label = label
+        item.view = view
+        item.visibilityPriority = priority
+        item.menuFormRepresentation = menu
+    }
+
+    private func toolbarItem(_ identifier: NSToolbarItem.Identifier) -> NSToolbarItem? {
+        window?.toolbar?.items.first { $0.itemIdentifier == identifier }
     }
 
     // MARK: - Toolbar item validation
 
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         switch item.action {
-        case #selector(goBack(_:)):
-            canGoBack
-        case #selector(goForward(_:)):
-            canGoForward
-        default:
-            true
+        case #selector(goBack(_:)): canGoBack
+        case #selector(goForward(_:)): canGoForward
+        default: true
         }
     }
 
@@ -2830,34 +2393,22 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
            let note = model.tabStrip.activeTab?.collectionNote {
             readerContent = .readingSet(title: title + " · " + note, excerpts: excerpts)
         }
-        let nextReadingSetLayout = if case .some(.readingSet) = readerContent {
-            true
-        } else {
-            false
-        }
+        let nextReadingSetLayout = if case .some(.readingSet) = readerContent { true } else { false }
         if nextReadingSetLayout != readingSetLayoutActive {
             // A Reading Set hides every panel on top of the stored layout.
             readingSetLayoutActive = nextReadingSetLayout
             readingSetRevealed = []
         }
         applyPanelLayout()
-        let readingSetAvailability: [(open: Bool, expand: Bool)]? = if case .readingSet(
-            _, let excerpts
-        ) = readerContent {
-            zip(excerpts, model.readingSetSources(for: excerpts)).map { excerpt, source in
-                let expanded = source.flatMap {
-                    expandedReadingSetExcerpt(excerpt, bytes: $0)
-                }
+        var readingSetAvailability: [(open: Bool, expand: Bool)]?
+        if case .readingSet(_, let excerpts) = readerContent {
+            readingSetAvailability = zip(excerpts, model.readingSetSources(for: excerpts)).map { excerpt, source in
+                let expanded = source.flatMap { expandedReadingSetExcerpt(excerpt, bytes: $0) }
                 return (
                     source != nil && excerpt.sourceKind != .dependencyCaptured,
-                    expanded.map {
-                        $0.byteRange != excerpt.byteRange
-                            || $0.sourceText != excerpt.sourceText
-                    } ?? false
+                    expanded.map { $0.byteRange != excerpt.byteRange || $0.sourceText != excerpt.sourceText } ?? false
                 )
             }
-        } else {
-            nil
         }
         let readerFile = readerContent?.fileURL
         readerController.projectRoot = model.projectRoot
@@ -2872,30 +2423,21 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             source: selectedSource,
             languageMode: selectedLanguageMode,
             readingSetAvailability: readingSetAvailability,
-            readingSetSkippedReasons:
-                model.tabStrip.activeTab?.readingSetSkippedReasons ?? []
+            readingSetSkippedReasons: model.tabStrip.activeTab?.readingSetSkippedReasons ?? []
         )
-        if let readerFile,
-           let document = model.tabStrip.activeDocument
-        {
-            readerController.setBookmarkMarkers(
-                model.bookmarkMarkers(for: readerFile, document: document)
-            )
+        if let readerFile, let document = model.tabStrip.activeDocument {
+            readerController.setBookmarkMarkers(model.bookmarkMarkers(for: readerFile, document: document))
         } else {
             readerController.setBookmarkMarkers([:])
         }
-        if readerFile == nil, model.tabStrip.activeTab != nil {
-            readerController.restoreReadingSetScrollOffset(
-                model.tabStrip.activeTab?.readingSetScrollOffset
-            )
+        if readerFile == nil, let tab = model.tabStrip.activeTab {
+            readerController.restoreReadingSetScrollOffset(tab.readingSetScrollOffset)
         }
         readerController.refreshTabs()
         renderSecondaryReader()
         readerController.setDiffMarkers(model.compare.diff?.leftMarkers ?? [:])
         updateChangeAges(file: readerFile, document: model.tabStrip.activeDocument)
-        secondaryReaderController.setDiffMarkers(
-            model.compare.diff?.rightMarkers ?? [:]
-        )
+        secondaryReaderController.setDiffMarkers(model.compare.diff?.rightMarkers ?? [:])
         secondaryReaderController.configureCompareControls(
             versionTitle: compareVersionTitle,
             functionChanges: model.compare.functionChanges,
@@ -2923,34 +2465,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             let canRestoreRefresh = pendingRefreshContentID == nil
                 || (model.activeNavigationRequest?.cause == .historyReplay
                     && pendingRefreshContentID == model.tabStrip.activeDocument?.contentID)
-            if canRestoreRefresh, let restore = pendingTabRestore,
-               let restoreFile = restore.fileURL,
-               restoreFile.standardizedFileURL
-                    == readerFile?.standardizedFileURL
-            {
+            let restore = canRestoreRefresh ? pendingTabRestore : nil
+            pendingTabRestore = nil
+            if let restore, let restoreFile = restore.fileURL,
+               restoreFile.standardizedFileURL == readerFile?.standardizedFileURL {
                 readerController.restoreReadingPosition(
-                    scrollByteOffset: restore.scrollByteOffset,
-                    selectionByteOffset: restore.selectionByteOffset
-                )
-                pendingTabRestore = nil
-            } else {
-                pendingTabRestore = nil
-                if let file = model.selectedFile,
-                   let offset = model.selectedByteOffset
-                {
-                    if let request = model.activeNavigationRequest {
-                        outlineFollowArbitration.apply(request)
-                    }
-                    // The journey checks the loaded document before moving the caret.
-                    if journeyLanding != model.navigationGeneration || journeyRequest == nil {
-                        readerController.navigate(
-                            to: file,
-                            byteOffset: offset,
-                            snapshotID: model.currentSnapshotID,
-                            source: selectedSource,
-                            languageMode: selectedLanguageMode
-                        )
-                    }
+                    scrollByteOffset: restore.scrollByteOffset, selectionByteOffset: restore.selectionByteOffset)
+            } else if let file = model.selectedFile, let offset = model.selectedByteOffset {
+                if let request = model.activeNavigationRequest { outlineFollowArbitration.apply(request) }
+                // The journey checks the loaded document before moving the caret.
+                if journeyLanding != model.navigationGeneration || journeyRequest == nil {
+                    readerController.navigate(
+                        to: file, byteOffset: offset, snapshotID: model.currentSnapshotID,
+                        source: selectedSource, languageMode: selectedLanguageMode)
                 }
             }
             displayedNavigationGeneration = model.navigationGeneration
@@ -2963,9 +2490,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             projectLabel.textColor = .secondaryLabelColor
         }
         updateWindowTitle()
-        window?.toolbar?.items.first {
-            $0.itemIdentifier == Self.projectItemIdentifier
-        }?.menuFormRepresentation?.title = projectLabel.stringValue
+        toolbarItem(.project)?.menuFormRepresentation?.title = projectLabel.stringValue
         renderEmptyState()
         renderCommitButton()
         renderExactStatus()
@@ -2987,34 +2512,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard let profile = model.activeAnalysisProfileDisplay,
               let trustMode = model.exactCoordinator.trustMode
         else { return nil }
-        let trust = switch trustMode {
-        case .safe: localized("main.safe")
-        case .trusted: localized("main.trusted")
-        }
-        let base = "\(Self.displayName(for: profile.language))"
-            + " · \(profile.projectUnitName)"
-        guard profile.language == .rust else {
-            return base + " · \(trust)"
-        }
-        return base
-            + " · \(Self.displayName(for: profile.featureSelection))"
-            + " · \(trust)"
+        var parts = [profile.language.displayName, profile.projectUnitName]
+        if profile.language == .rust { parts.append(Self.displayName(for: profile.featureSelection)) }
+        return (parts + [Self.displayName(for: trustMode)]).joined(separator: " · ")
     }
 
-    private static func displayName(for language: LanguageID) -> String {
-        switch language {
-        case .rust: "Rust"
-        case .python: "Python"
-        case .typescript: "TypeScript"
-        case .javascript: "JavaScript"
-        case .go: "Go"
-        case .swift: "Swift"
-        }
+    private static func displayName(for trustMode: TrustMode) -> String {
+        localized(trustMode == .trusted ? "main.trusted" : "main.safe")
     }
 
-    private static func displayName(
-        for featureSelection: FeatureSelection
-    ) -> String {
+    private static func displayName(for featureSelection: FeatureSelection) -> String {
         switch featureSelection {
         case .defaultFeatures: localized("main.features.default.short")
         case .allFeatures: localized("main.features.all.short")
@@ -3023,31 +2530,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func renderProfileItem(in toolbar: NSToolbar) {
+        func index(of identifier: NSToolbarItem.Identifier) -> Int? {
+            toolbar.items.firstIndex { $0.itemIdentifier == identifier }
+        }
         guard let profileTitle else {
-            if let index = toolbar.items.firstIndex(where: {
-                $0.itemIdentifier == Self.profileItemIdentifier
-            }) {
-                toolbar.removeItem(at: index)
-            }
+            index(of: .profile).map(toolbar.removeItem)
             return
         }
         profileButton.title = profileTitle
         renderTrustSeal()
-        if toolbar.items.allSatisfy({
-            $0.itemIdentifier != Self.profileItemIdentifier
-        }) {
-            let settingsIndex = toolbar.items.firstIndex {
-                $0.itemIdentifier == Self.settingsItemIdentifier
-            } ?? toolbar.items.count
-            toolbar.insertItem(
-                withItemIdentifier: Self.profileItemIdentifier,
-                at: settingsIndex
-            )
+        if index(of: .profile) == nil {
+            toolbar.insertItem(withItemIdentifier: .profile, at: index(of: .settings) ?? toolbar.items.count)
         }
-        guard let item = toolbar.items.first(where: {
-            $0.itemIdentifier == Self.profileItemIdentifier
-        }) else { return }
-        item.menuFormRepresentation = profileMenuItem()
+        toolbarItem(.profile)?.menuFormRepresentation = profileMenuItem()
     }
 
     /// The trust seal: a shield before the profile title, moss when Safe and
@@ -3059,11 +2554,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         let theme = ReaderTheme(settings: currentReaderSettings)
         let trusted = trustMode == .trusted
-        let description = trusted ? localized("main.trusted") : localized("main.safe")
         let symbol = NSImage(
-            systemSymbolName: trusted ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
-            accessibilityDescription: description
-        )
+            symbol: trusted ? "exclamationmark.shield.fill" : "checkmark.shield.fill",
+            Self.displayName(for: trustMode))
         profileButton.image = symbol?.withSymbolConfiguration(
             NSImage.SymbolConfiguration(paletteColors: [trusted ? theme.warningColor : theme.verifiedColor])
         )
@@ -3071,11 +2564,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func profileMenuItem() -> NSMenuItem {
-        let item = NSMenuItem(
-            title: profileButton.title,
-            action: nil,
-            keyEquivalent: ""
-        )
+        let item = NSMenuItem(profileButton.title)
         item.submenu = makeProfileMenu()
         return item
     }
@@ -3085,42 +2574,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard let profile = model.activeAnalysisProfileDisplay,
               let trustMode = model.exactCoordinator.trustMode
         else { return menu }
-        let trust = switch trustMode {
-        case .safe: localized("main.safe")
-        case .trusted: localized("main.trusted")
-        }
+        let trust = Self.displayName(for: trustMode)
         let edition = profile.edition.map { localizedFormat("main.edition", String(describing: $0)) }
             ?? localized("main.edition.unknown")
-        let currentTitle: String
-        if profile.language == .rust {
-            currentTitle = localizedFormat("main.current.rust.unit", profile.projectUnitName, Self.displayName(for: profile.featureSelection), edition, trust)
-        } else {
-            currentTitle = localizedFormat("main.current.unit", profile.projectUnitName, trust)
-        }
-        let current = NSMenuItem(
-            title: currentTitle,
-            action: nil,
-            keyEquivalent: ""
-        )
-        current.isEnabled = false
-        menu.addItem(current)
+        let isRust = profile.language == .rust
+        menu.addItem(NSMenuItem(
+            isRust
+                ? localizedFormat(
+                    "main.current.rust.unit", profile.projectUnitName,
+                    Self.displayName(for: profile.featureSelection), edition, trust)
+                : localizedFormat("main.current.unit", profile.projectUnitName, trust),
+            enabled: false))
         // The only place that shows what the open detected.
         menu.addItem(.separator())
         for unit in model.detectedLanguageUnits {
-            let row = NSMenuItem(
-                title: localizedFormat(
-                    "main.profile.detected",
-                    Self.displayName(for: unit.language),
-                    unit.sourceFiles,
-                    unit.unitRoot
-                ),
-                action: nil,
-                keyEquivalent: ""
-            )
-            row.isEnabled = false
-            menu.addItem(row)
+            menu.addItem(NSMenuItem(
+                localizedFormat(
+                    "main.profile.detected", unit.language.displayName, unit.sourceFiles, unit.unitRoot),
+                enabled: false))
         }
-        if profile.language == .rust {
+        if isRust {
             menu.addItem(.separator())
             for featureSelection in model.availableFeatureSelections {
                 let title = switch featureSelection {
@@ -3128,37 +2601,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 case .allFeatures: localized("main.all.features")
                 case .noDefaultFeatures: localized("main.no.default.features")
                 }
-                let feature = NSMenuItem(
-                    title: title,
-                    action: #selector(switchFeatureSelectionFromMenu(_:)),
-                    keyEquivalent: ""
-                )
-                feature.target = self
-                feature.representedObject = featureSelection.rawValue
-                feature.state = featureSelection == profile.featureSelection
-                    ? .on
-                    : .off
-                feature.isEnabled = model.snapshotPhase == .fullReady
-                menu.addItem(feature)
+                menu.addItem(NSMenuItem(
+                    title, #selector(switchFeatureSelectionFromMenu(_:)), target: self,
+                    value: featureSelection.rawValue, on: featureSelection == profile.featureSelection,
+                    enabled: model.snapshotPhase == .fullReady))
             }
         }
         menu.addItem(.separator())
-        let trustItem = NSMenuItem(
-            title: localized("main.trust.this.repository"),
-            action: NSSelectorFromString("trustThisRepository:"),
-            keyEquivalent: ""
-        )
-        trustItem.target = NSApplication.shared.delegate
-        menu.addItem(trustItem)
-        if profile.language == .rust {
+        menu.addItem(NSMenuItem(
+            localized("main.trust.this.repository"), NSSelectorFromString("trustThisRepository:"),
+            target: NSApplication.shared.delegate))
+        if isRust {
             menu.addItem(.separator())
-            let explanation = NSMenuItem(
-                title: localized("main.switch.features.here.the.current.unit.is.detected"),
-                action: nil,
-                keyEquivalent: ""
-            )
-            explanation.isEnabled = false
-            menu.addItem(explanation)
+            menu.addItem(NSMenuItem(
+                localized("main.switch.features.here.the.current.unit.is.detected"), enabled: false))
         }
         return menu
     }
@@ -3181,16 +2637,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             return
         }
         let name = identity.lastPathComponent
-        let sharesName = titleSiblings.contains { other in
-            other != identity && other.lastPathComponent == name
-        }
-        if sharesName {
-            let parent = identity.deletingLastPathComponent()
-                .lastPathComponent
-            window.title = "\(name) (\(parent)) — Cairn"
-        } else {
-            window.title = "\(name) — Cairn"
-        }
+        let sharesName = titleSiblings.contains { $0 != identity && $0.lastPathComponent == name }
+        let parent = sharesName ? " (\(identity.deletingLastPathComponent().lastPathComponent))" : ""
+        window.title = "\(name)\(parent) — Cairn"
     }
 
     private func renderEmptyState() {
@@ -3201,40 +2650,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             pendingRecentProjectRoot = nil
         }
 
-        let retry = { [weak self] in
-            _ = self?.retryLastOpenedProject()
-        }
-        let openThroughApp = { [weak self] (root: URL) in
-            guard let self else { return }
-            self.onOpenProject(root, self)
-        }
         switch model.projectState {
-        case .empty:
-            readerController.showEmptyState(
-                recentPaths: recentProjectsStore.paths,
-                recentStatus: recentProjectStatus(),
-                failed: false,
-                onChooseProject: onChooseProject,
-                onOpenRecent: openThroughApp,
-                onOpenDropped: openThroughApp,
-                onRetry: retry
-            )
-        case .failed:
-            readerController.showEmptyState(
-                recentPaths: recentProjectsStore.paths,
-                recentStatus: recentProjectStatus(),
-                failed: true,
-                failureReason: model.projectFailureReason,
-                onChooseProject: onChooseProject,
-                onOpenRecent: openThroughApp,
-                onOpenDropped: openThroughApp,
-                onRetry: retry
-            )
+        case .empty: showEmptyState(failed: false)
+        case .failed: showEmptyState(failed: true)
         case .indexing:
             readerController.removeEmptyState(placeholder: localized("main.indexing.project"))
         case .ready, .browsing:
             readerController.removeEmptyState(placeholder: localized("main.select.a.file.to.read.p.to.open"))
         }
+    }
+
+    private func showEmptyState(failed: Bool) {
+        let openThroughApp = { [weak self] (root: URL) in
+            guard let self else { return }
+            onOpenProject(root, self)
+        }
+        readerController.showEmptyState(
+            recentPaths: recentProjectsStore.paths,
+            recentStatus: recentProjectStatus(),
+            failed: failed,
+            failureReason: failed ? model.projectFailureReason : nil,
+            onChooseProject: onChooseProject,
+            onOpenRecent: openThroughApp,
+            onOpenDropped: openThroughApp,
+            onRetry: { [weak self] in self?.retryLastOpenedProject() }
+        )
     }
 
     private func compareCommit(_ revision: String) -> (sha: String, commit: CommitInfo?) {
@@ -3256,12 +2696,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private func renderExactStatus() {
         let coordinator = model.exactCoordinator
         let environment = coordinator.analysisEnvironment
-        let activeTrust = environment?.trustMode ?? coordinator.trustMode
-        let trust: String? = switch activeTrust {
-        case .safe: localized("main.safe")
-        case .trusted: localized("main.trusted")
-        case nil: nil
-        }
+        let trust = (environment?.trustMode ?? coordinator.trustMode).map(Self.displayName(for:))
         let trustSuffix = trust.map { " · \($0)" } ?? ""
         let theme = ReaderTheme(settings: currentReaderSettings)
         let status: String
@@ -3271,45 +2706,30 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let statusDetail: String?
         switch coordinator.readiness {
         case .ready:
-            if model.dependencyFetch == .running {
-                status = localized("main.exact.deps.fetching")
-                color = theme.chromeSecondaryColor
-                reach = .exact
-            } else if environment?.limitations.contains(.dependenciesUnavailableOffline) == true {
-                status = localizedFormat("main.exact.deps.unavailable.offline", trustSuffix)
-                color = theme.warningColor
-                reach = .exact
-            } else if environment?.limitations.isEmpty == false {
-                status = localizedFormat("main.exact.ready.limited", trustSuffix)
-                color = theme.inferredColor
-                reach = .exact
-            } else if environment != nil {
-                status = localizedFormat("main.exact.ready", trustSuffix)
-                color = theme.verifiedColor
-                reach = .exact
-            } else {
-                status = localizedFormat("main.exact.ready.environment.unknown", trustSuffix)
-                color = theme.inferredColor
-                reach = .exact
-            }
+            reach = .exact
             statusDetail = nil
+            (status, color) = if model.dependencyFetch == .running {
+                (localized("main.exact.deps.fetching"), theme.chromeSecondaryColor)
+            } else if environment?.limitations.contains(.dependenciesUnavailableOffline) == true {
+                (localizedFormat("main.exact.deps.unavailable.offline", trustSuffix), theme.warningColor)
+            } else if environment?.limitations.isEmpty == false {
+                (localizedFormat("main.exact.ready.limited", trustSuffix), theme.inferredColor)
+            } else if environment != nil {
+                (localizedFormat("main.exact.ready", trustSuffix), theme.verifiedColor)
+            } else {
+                (localizedFormat("main.exact.ready.environment.unknown", trustSuffix), theme.inferredColor)
+            }
         case .preparing:
             status = localizedFormat("main.exact.preparing", trustSuffix)
             color = theme.chromeSecondaryColor
             reach = .strong
             statusDetail = nil
-        case .unavailable(let reason):
-            status = reason.localizedCaseInsensitiveContains("sandbox")
-                ? localized("main.exact.unavailable.sandbox")
-                : localized("main.exact.unavailable")
-            color = theme.unresolvedColor
-            reach = .strong
-            statusDetail = reason
-        case .off(let reason):
-            status = reason.localizedCaseInsensitiveContains("sandbox")
-                ? localized("main.exact.unavailable.sandbox")
-                : localized("main.exact.off.safe")
-            color = theme.warningColor
+        case .unavailable(let reason), .off(let reason):
+            let isOff = if case .off = coordinator.readiness { true } else { false }
+            status = localized(
+                reason.localizedCaseInsensitiveContains("sandbox") ? "main.exact.unavailable.sandbox"
+                    : isOff ? "main.exact.off.safe" : "main.exact.unavailable")
+            color = isOff ? theme.warningColor : theme.unresolvedColor
             reach = .strong
             statusDetail = reason
         }
@@ -3320,7 +2740,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let limitationMeaning = limitations.map {
             $0.isEmpty ? localized("main.none.known") : $0
         } ?? localized("main.not.available.yet")
-        let detail: String?
+        var detail = statusDetail
         if let attribution = coordinator.attribution {
             var lines = [
                 localizedFormat("main.provider", attribution.provider),
@@ -3336,8 +2756,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             }
             if let statusDetail { lines.append(statusDetail) }
             detail = lines.joined(separator: "\n")
-        } else {
-            detail = statusDetail
         }
         exactLabel.stringValue = status
         exactLabel.textColor = color
@@ -3387,15 +2805,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         identifierStatusLabel.setAccessibilityLabel(identifierStatusLabel.stringValue)
     }
 
-    private func renderStatusBar() {
-        let hasProject = switch model.projectState {
+    /// A project is open or being indexed.
+    private var showsProject: Bool {
+        switch model.projectState {
         case .indexing, .ready, .browsing: true
         case .empty, .failed: false
         }
-        statusBar.isHidden = !hasProject
-        let coverageStatus = model.coverage.statusText(
-            for: model.snapshotPhase ?? .firstPaint
-        )
+    }
+
+    private func renderStatusBar() {
+        statusBar.isHidden = !showsProject
+        let coverageStatus = model.coverage.statusText(for: model.snapshotPhase ?? .firstPaint)
         let indexStatus = [
             transientStatusNotice,
             model.isRestoringSession ? localized("main.restoring.reading.session") : nil,
@@ -3429,10 +2849,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     var canRefreshIndex: Bool {
-        guard model.projectState.isOpen, model.projectRoot != nil else {
-            return false
-        }
-        return !model.isRefreshingIndex
+        model.projectState.isOpen && model.projectRoot != nil && !model.isRefreshingIndex
     }
 
     @objc func refreshProjectIndex(_ sender: Any?) {
@@ -3442,11 +2859,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     func refreshIndex() {
         captureActiveTabState()
+        keepPlaceThroughRefresh()
+        model.refreshIndex(leaving: currentJumpRecord(preferSelection: true))
+        render()
+    }
+
+    /// The refreshed file goes back to the same place while its text is the same.
+    private func keepPlaceThroughRefresh() {
         pendingTabRestore = model.tabStrip.activeTab
         pendingRefreshContentID = pendingTabRestore?.anchorContentID
         if pendingRefreshContentID == nil { pendingTabRestore = nil }
-        model.refreshIndex(leaving: currentJumpRecord(preferSelection: true))
-        render()
     }
 
     private var exclusionRulesSheet: ExclusionRulesSheet?
@@ -3466,9 +2888,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private func applyExclusionRules(_ lines: [String]) {
         captureActiveTabState()
         do {
-            pendingTabRestore = model.tabStrip.activeTab
-            pendingRefreshContentID = pendingTabRestore?.anchorContentID
-            if pendingRefreshContentID == nil { pendingTabRestore = nil }
+            keepPlaceThroughRefresh()
             try model.updatePathRules(lines: lines, leaving: currentJumpRecord(preferSelection: true))
         } catch {
             pendingTabRestore = nil
@@ -3495,9 +2915,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         refreshTrustedRepositoryPaths()
         let paths = recentProjectsStore.paths
         let trusted = paths.filter {
-            trustedRepositoryPaths.contains(
-                URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path
-            )
+            trustedRepositoryPaths.contains(URL(fileURLWithPath: $0).resolvingSymlinksInPath().standardizedFileURL.path)
         }
         let lastRead = paths.compactMap { path in
             model.lastSessionDate(forProjectRoot: path).map { (path, $0) }
@@ -3516,16 +2934,19 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             trustedRepositoryTask = nil
             guard paths != trustedRepositoryPaths else { return }
             trustedRepositoryPaths = paths
-            switch model.projectState {
-            case .empty, .failed: renderEmptyState()
-            case .indexing, .ready, .browsing: break
-            }
+            if !showsProject { renderEmptyState() }
         }
     }
 
     private func renderCommitButton() {
         let theme = ReaderTheme(settings: currentReaderSettings)
         readerController.setHistoricalSnapshot(model.currentRevision != nil)
+        commitButton.isEnabled = model.fileTree != nil
+        defer {
+            let menuItem = toolbarItem(.commit)?.menuFormRepresentation
+            menuItem?.title = commitButton.title
+            menuItem?.isEnabled = commitButton.isEnabled
+        }
         let excludedByRules = model.selectedFile.flatMap { projectPath(for: $0) }.map { path in
             if case .excludedByRule = model.pathRules.verdict(
                 for: path, isDirectory: false, appliesDefaults: model.currentRevision == nil
@@ -3541,31 +2962,16 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             commitButton.bezelColor = nil
             commitButton.contentTintColor = .controlTextColor
             commitButton.toolTip = commitButton.title
-            commitButton.isEnabled = model.fileTree != nil
-            updateCommitMenuTitle()
             return
         }
 
         let commit = model.commitPicker.currentCommit
-        let sha = commit?.shortSHA ?? String(revision.prefix(7))
         let summary = commit.map { Self.truncated($0.summary, limit: 34) } ?? ""
-        commitButton.title = summary.isEmpty
-            ? "⎇ \(sha)"
-            : "⎇ \(sha) \(summary)"
+        commitButton.title = "⎇ \(commit?.shortSHA ?? String(revision.prefix(7)))"
+            + (summary.isEmpty ? "" : " \(summary)")
         commitButton.bezelColor = theme.histColor
         commitButton.contentTintColor = theme.backgroundColor
-        commitButton.toolTip = commit.map { "\($0.fullSHA) — \($0.summary)" }
-            ?? revision
-        commitButton.isEnabled = model.fileTree != nil
-        updateCommitMenuTitle()
-    }
-
-    private func updateCommitMenuTitle() {
-        let menuItem = window?.toolbar?.items.first {
-            $0.itemIdentifier == Self.commitItemIdentifier
-        }?.menuFormRepresentation
-        menuItem?.title = commitButton.title
-        menuItem?.isEnabled = commitButton.isEnabled
+        commitButton.toolTip = commit.map { "\($0.fullSHA) — \($0.summary)" } ?? revision
     }
 
     private static func truncated(_ value: String, limit: Int) -> String {
@@ -3579,25 +2985,27 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         // Symbols remains visible when Version moves into the overflow menu.
         let anchor = (sender as? NSView) ?? symbolsButton
         guard anchor.window != nil else { return }
-        if commitPickerPopover == nil {
-            commitPickerPopover = CommitPickerPopover(
-                appModel: model,
-                selectedRevision: { [weak model] in model?.currentRevision },
-                onChoose: { [weak self] commit in
-                    self?.cancelSessionRestore()
-                    if let commit {
-                        self?.model.switchToCommit(
-                            commit.fullSHA,
-                            leaving: self?.currentJumpRecord()
-                        )
-                    } else {
-                        self?.model.switchToWorktree(leaving: self?.currentJumpRecord())
-                    }
+        versionPicker().show(relativeTo: anchor)
+    }
+
+    private func versionPicker() -> CommitPickerPopover {
+        if let commitPickerPopover { return commitPickerPopover }
+        let picker = CommitPickerPopover(
+            appModel: model,
+            selectedRevision: { [weak model] in model?.currentRevision },
+            onChoose: { [weak self] commit in
+                guard let self else { return }
+                cancelSessionRestore()
+                if let commit {
+                    model.switchToCommit(commit.fullSHA, leaving: currentJumpRecord())
+                } else {
+                    model.switchToWorktree(leaving: currentJumpRecord())
                 }
-            )
-            commitPickerPopover?.apply(settings: currentReaderSettings)
-        }
-        commitPickerPopover?.show(relativeTo: anchor)
+            }
+        )
+        picker.apply(settings: currentReaderSettings)
+        commitPickerPopover = picker
+        return picker
     }
 
     @objc private func showCommitPickerFromMenu(_ sender: Any?) {
@@ -3605,21 +3013,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         DispatchQueue.main.async { [weak self] in self?.showCommitPicker(nil) }
     }
 
-    @objc private func showSeekFromToolbar(_ sender: Any?) {
-        showPalette()
-    }
-
-    @objc private func showSettingsFromToolbar(_ sender: Any?) {
-        onShowSettings()
-    }
+    @objc private func showSeekFromToolbar(_ sender: Any?) { showPalette() }
+    @objc private func showSettingsFromToolbar(_ sender: Any?) { onShowSettings() }
 
     @objc private func showProfileMenu(_ sender: Any?) {
         guard profileTitle != nil else { return }
-        makeProfileMenu().popUp(
-            positioning: nil,
-            at: .zero,
-            in: profileButton
-        )
+        makeProfileMenu().popUp(positioning: nil, at: .zero, in: profileButton)
     }
 
     @objc private func switchFeatureSelectionFromMenu(_ sender: NSMenuItem) {
@@ -3631,15 +3030,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func showCompareCommitPicker() {
-        prepareCompareCommitPicker()
-        compareCommitPickerPopover?.show(
-            relativeTo: secondaryReaderController.compareVersionAnchor
-        )
+        compareVersionPicker().show(relativeTo: secondaryReaderController.compareVersionAnchor)
     }
 
-    private func prepareCompareCommitPicker() {
-        guard compareCommitPickerPopover == nil else { return }
-        compareCommitPickerPopover = CommitPickerPopover(
+    private func compareVersionPicker() -> CommitPickerPopover {
+        if let compareCommitPickerPopover { return compareCommitPickerPopover }
+        let picker = CommitPickerPopover(
             appModel: model,
             allowsWorktree: false,
             selectedRevision: { [weak model] in model?.compare.rightRevision },
@@ -3648,31 +3044,22 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 model?.selectCompareCommit(commit.fullSHA)
             }
         )
-        compareCommitPickerPopover?.apply(settings: currentReaderSettings)
+        picker.apply(settings: currentReaderSettings)
+        compareCommitPickerPopover = picker
+        return picker
     }
 
-    @objc func selectPreviousContextCandidate(_ sender: Any?) {
-        model.contextWindow.selectPrevious()
-    }
-
-    @objc func selectNextContextCandidate(_ sender: Any?) {
-        model.contextWindow.selectNext()
-    }
+    @objc func selectPreviousContextCandidate(_ sender: Any?) { model.contextWindow.selectPrevious() }
+    @objc func selectNextContextCandidate(_ sender: Any?) { model.contextWindow.selectNext() }
 
     @objc func goBack(_ sender: Any?) {
-        if historyTargetsReference {
-            stepReferenceHistory(backwards: true)
-            return
-        }
+        if historyTargetsReference { return stepReferenceHistory(backwards: true) }
         // A reading set has no source position to come forward to, but still goes back.
         model.goBack(from: currentJumpRecord())
     }
 
     @objc func goForward(_ sender: Any?) {
-        if historyTargetsReference {
-            stepReferenceHistory(backwards: false)
-            return
-        }
+        if historyTargetsReference { return stepReferenceHistory(backwards: false) }
         model.goForward()
     }
 
@@ -3697,41 +3084,29 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func confirmBookmarkDeletion(id: UUID) {
-        let alert = NSAlert()
-        alert.messageText = localized("main.delete.bookmark")
-        alert.informativeText = localized("main.its.note.will.be.removed")
-        alert.addButton(withTitle: localized("main.delete"))
-        alert.addButton(withTitle: localized("main.cancel"))
-        guard let window else { return }
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard response == .alertFirstButtonReturn,
-                  let self, !self.isClosing else { return }
-            _ = self.model.bookmarkModel.delete(id: id)
-            self.render()
+        NSAlert(
+            localized("main.delete.bookmark"), detail: localized("main.its.note.will.be.removed"),
+            buttons: localized("main.delete"), localized("main.cancel")
+        ).ask(in: window) { [weak self] in
+            guard let self, !isClosing else { return }
+            _ = model.bookmarkModel.delete(id: id)
+            render()
         }
     }
 
-    @objc func previousDiffHunk(_ sender: Any?) {
-        guard let hunk = model.compare.selectPreviousHunk() else { return }
-        reveal(hunk)
-    }
-
-    @objc func nextDiffHunk(_ sender: Any?) {
-        guard let hunk = model.compare.selectNextHunk() else { return }
-        reveal(hunk)
-    }
+    @objc func previousDiffHunk(_ sender: Any?) { model.compare.selectPreviousHunk().map(reveal) }
+    @objc func nextDiffHunk(_ sender: Any?) { model.compare.selectNextHunk().map(reveal) }
 
     private func reveal(_ hunk: DiffCore.Hunk) {
         archaeology?.dismiss()
-        if let line = hunk.lines.first(where: {
-            $0.kind != .context && $0.rightLine != nil
-        })?.rightLine {
-            _ = secondaryReaderController.revealDiffLine(line)
-        } else if let line = hunk.lines.first(where: {
-            $0.kind != .context && $0.leftLine != nil
-        })?.leftLine {
-            _ = readerController.revealDiffLine(line)
-        }
+        if let (reader, line) = changedLine(in: hunk) { _ = reader.revealDiffLine(line) }
+    }
+
+    /// The hunk's first changed line: on the right side when it has one there, else on the left.
+    private func changedLine(in hunk: DiffCore.Hunk) -> (ReaderViewController, Int)? {
+        let changed = hunk.lines.filter { $0.kind != .context }
+        return changed.lazy.compactMap(\.rightLine).first.map { (secondaryReaderController, $0) }
+            ?? changed.lazy.compactMap(\.leftLine).first.map { (readerController, $0) }
     }
 
     private func openFunctionChange(_ change: DiffCore.FunctionChange) {
@@ -3828,26 +3203,20 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// never-sized panel gets, so the panel keeps that share when other
     /// panels come and go; widths are not touched.
     func revealDocsPanel() {
-        let neverSized = (panelLayout.heights[.docs] ?? 0) <= 0
-        setPanelVisible(.docs, true)
-        let zoneView = zoneViews[panelLayout.zone(of: .docs).zone]!
-        guard neverSized, !panelOverrideActive, !isDraggingPanel,
-              zoneView.panels.contains(where: { $0.id == .docs })
-        else { return }
-        window?.contentView?.layoutSubtreeIfNeeded()
-        panelLayout.recordHeights(zoneView.measuredHeights, for: zoneView.panels.map(\.id))
-        savePanelLayout()
+        reveal(.docs)
     }
 
-    /// Shows the AI panel like the docs panel (a never-sized panel keeps the
-    /// share it first gets) and puts the caret in its question field.
+    /// Shows the AI panel like the docs panel and puts the caret in its question field.
     func revealAIPanel() {
-        let neverSized = (panelLayout.heights[.ai] ?? 0) <= 0
-        setPanelVisible(.ai, true)
-        aiController.focusInput()
-        let zoneView = zoneViews[panelLayout.zone(of: .ai).zone]!
-        guard neverSized, !panelOverrideActive, !isDraggingPanel,
-              zoneView.panels.contains(where: { $0.id == .ai })
+        reveal(.ai) { aiController.focusInput() }
+    }
+
+    private func reveal(_ id: PanelID, then focus: () -> Void = {}) {
+        let neverSized = (panelLayout.heights[id] ?? 0) <= 0
+        setPanelVisible(id, true)
+        focus()
+        let zoneView = zoneViews[panelLayout.zone(of: id).zone]!
+        guard neverSized, !panelOverrideActive, !isDraggingPanel, zoneView.panels.contains(where: { $0.id == id })
         else { return }
         window?.contentView?.layoutSubtreeIfNeeded()
         panelLayout.recordHeights(zoneView.measuredHeights, for: zoneView.panels.map(\.id))
@@ -3858,44 +3227,33 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     var canShowInDocsPanel: Bool { focusedReader.hoverRequestAtSelection() != nil }
 
     func openFrozenSet(_ title: String, _ excerpts: [ReadingSetExcerpt], _ skippedReasons: [String]) {
-        captureActiveTabState()
-        let evictsTab = model.tabStrip.isFull
-        if evictsTab { model.cancelPendingSessionCheckpoint() }
-        let opened = model.openReadingSet(
-            title: title,
-            excerpts: excerpts,
-            skippedReasons: skippedReasons
-        )
-        if opened {
-            pendingTabRestore = model.tabStrip.activeTab
-            render()
-            if isBrowseOnly { showTransientStatus(localized("readingSet.browseOnly")) }
+        let opened = changeTabs(savingNow: model.tabStrip.isFull) {
+            model.openReadingSet(title: title, excerpts: excerpts, skippedReasons: skippedReasons)
         }
-        if evictsTab {
-            checkpointSessionSynchronously(allowsPendingTopology: true)
+        if !opened {
+            showReadingSetLimit()
+        } else if isBrowseOnly {
+            showTransientStatus(localized("readingSet.browseOnly"))
         }
-        if !opened { showReadingSetLimit() }
     }
 
     private func showReadingSetLimit() {
         guard let window else { return }
-        let alert = NSAlert()
-        alert.messageText = localizedFormat("readingSet.limit", Int64(model.tabStrip.maximumReadingSetCount))
-        alert.informativeText = localized("readingSet.limitHint")
-        alert.beginSheetModal(for: window, completionHandler: nil)
+        NSAlert(
+            localizedFormat("readingSet.limit", Int64(model.tabStrip.maximumReadingSetCount)),
+            detail: localized("readingSet.limitHint")
+        ).beginSheetModal(for: window)
     }
 
     private func collect(_ excerpt: ReadingSetExcerpt?) {
         guard let excerpt else {
-            let alert = NSAlert()
-            alert.messageText = localized("readingSet.tooLarge")
-            alert.runModal()
+            NSAlert(localized("readingSet.tooLarge")).runModal()
             return
         }
-        let alert = NSAlert()
-        alert.messageText = localized("readingSet.add")
-        alert.informativeText = localized("readingSet.choose")
-            + (isBrowseOnly ? "\n\n" + localized("readingSet.browseOnly") : "")
+        let alert = NSAlert(
+            localized("readingSet.add"),
+            detail: localized("readingSet.choose") + (isBrowseOnly ? "\n\n" + localized("readingSet.browseOnly") : ""),
+            buttons: localized("readingSet.add"), localized("main.cancel"))
         let picker = NSComboBox(frame: NSRect(x: 0, y: 0, width: 300, height: 26))
         var destinations: [Int] = []
         for (index, tab) in model.tabStrip.tabs.enumerated() {
@@ -3907,27 +3265,18 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         picker.placeholderString = localized("readingSet.new")
         alert.accessoryView = picker
         alert.window.initialFirstResponder = picker
-        alert.addButton(withTitle: localized("readingSet.add"))
-        alert.addButton(withTitle: localized("main.cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let title = picker.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, title.utf8.count <= 4096 else { NSSound.beep(); return }
-        captureActiveTabState()
-        model.cancelPendingSessionCheckpoint()
-        var opened = true
-        if let index = destinations.first(where: { model.tabStrip.tabs[$0].content.title == title }),
-           case .readingSet(_, var items) = model.tabStrip.tabs[index].content {
+        let opened = changeTabs(savingNow: true) {
+            guard let index = destinations.first(where: { model.tabStrip.tabs[$0].content.title == title }),
+                  case .readingSet(_, var items) = model.tabStrip.tabs[index].content
+            else { return model.openReadingSet(title: title, excerpts: [excerpt]) }
             items.append(excerpt)
             model.activateTab(index)
             model.tabStrip.setActiveReadingSetExcerpts(items)
-        } else {
-            opened = model.openReadingSet(title: title, excerpts: [excerpt])
+            return true
         }
-        if opened {
-            pendingTabRestore = model.tabStrip.activeTab
-            render()
-        }
-        checkpointSessionSynchronously(allowsPendingTopology: true)
         if !opened { showReadingSetLimit() }
     }
 
@@ -3957,8 +3306,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// The file a question typed in the AI panel is asked beside; nil for one
     /// outside the project.
     private func aiReaderContext() -> AIConversationModel.ReaderContext? {
-        let reader = focusedPane == .reference && isReferenceActive ? secondaryReaderController : readerController
-        guard let position = reader.readingPosition, let path = projectPath(for: position.file) else { return nil }
+        guard let position = markedReader.readingPosition, let path = projectPath(for: position.file)
+        else { return nil }
         return AIConversationModel.ReaderContext(
             path: path, visible: position.visible, caret: position.caret, revision: model.currentRevision,
             snapshot: model.currentSnapshotID, compared: model.compare.rightRevision)
@@ -3996,14 +3345,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// Languages with a hover docs layer (hover docs plans Q16, P1);
     /// JavaScript and others open no card.
     private func hoverToken(for request: ReaderHoverRequest) -> SymbolHoverModel.Token? {
-        switch request.document.languageMode.language {
-        case .rust, .python, .typescript, .go:
-            break
-        case .javascript, .swift:
-            return nil
-        }
-        guard let path = projectPath(for: request.file)
-        else { return nil }
+        guard ![.javascript, .swift].contains(request.document.languageMode.language),
+              let path = projectPath(for: request.file) else { return nil }
         let token = SymbolHoverModel.Token(
             file: path,
             contentID: request.document.contentID,
@@ -4015,6 +3358,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         }
         symbolHoverAnchors[token] = request.target.screenRect
         return token
+    }
+
+    /// The reader last worked in. The reference pane can go inactive (compare,
+    /// focus preset) while still marked focused; the primary one counts then.
+    private var markedReader: ReaderViewController {
+        focusedPane == .reference && isReferenceActive ? secondaryReaderController : readerController
     }
 
     private func handleHover(_ request: ReaderHoverRequest?) {
@@ -4108,15 +3457,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// K-R3.6: after an override commit, re-apply the toolbar menu-form
     /// keycaps. (The main menu is rebuilt by the application delegate.)
     func applyKeyBindings() {
-        if let item = seekMenuFormItem,
-           case let .keyboard(chord)? = keyBindings.bindings(for: .fileQuickOpen).first
-        {
-            item.applyKeyChord(chord)
-        }
-        if let item = settingsMenuFormItem,
-           case let .keyboard(chord)? = keyBindings.bindings(for: .appSettings).first
-        {
-            item.applyKeyChord(chord)
+        for (item, id) in [(seekMenuFormItem, .fileQuickOpen), (settingsMenuFormItem, .appSettings)]
+            as [(NSMenuItem?, CommandID)] {
+            if let item, let chord = keyBindings.chord(for: id) { item.applyKeyChord(chord) }
         }
     }
 
@@ -4137,25 +3480,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     /// R5.2: slices the reader's displayed document to the scope's display
     /// lines (doc comment start through the first body line).
-    private func enclosingSlice(
-        for scope: ContextWindowModel.EnclosingScope
-    ) -> ReaderDocument? {
+    private func enclosingSlice(for scope: ContextWindowModel.EnclosingScope) -> ReaderDocument? {
         // The lens follows either pane; slice the one that shows the scope's file.
         guard let document = [readerController, secondaryReaderController].first(where: {
             paneFile(for: $0).flatMap(projectPath(for:)) == scope.path
         })?.caretDocument else { return nil }
         let table = document.lineTable
-        guard let firstLine = table.lineColumn(
-            at: scope.displayRange.lowerBound
-        )?.line,
-            let lastLine = table.lineColumn(
-                at: min(scope.displayRange.upperBound, UInt32(document.bytes.count))
-            )?.line,
-            let lower = table.byteOffset(line: firstLine, column: 1),
-            let upper = table.byteOffset(
-                line: min(lastLine + 1, UInt32(table.lineStarts.count)),
-                column: 1
-            )
+        let end = min(scope.displayRange.upperBound, UInt32(document.bytes.count))
+        guard let first = table.lineColumn(at: scope.displayRange.lowerBound)?.line,
+              let last = table.lineColumn(at: end)?.line,
+              let lower = table.byteOffset(line: first, column: 1),
+              let upper = table.byteOffset(line: min(last + 1, UInt32(table.lineStarts.count)), column: 1)
         else { return nil }
         let slice = Array(document.bytes[Int(lower)..<Int(upper)])
         let plain = ReaderDocument(bytes: slice)
@@ -4203,20 +3538,14 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         else { return }
         caretFollowTask?.cancel()
         let tracking = model.contextWindow.tracking
-        let delay: Duration = tracking == .enclosing
-            ? .milliseconds(32) : .milliseconds(150)
+        let delay: Duration = .milliseconds(tracking == .enclosing ? 32 : 150)
         caretFollowTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            guard !Task.isCancelled, let self else { return }
-            guard self.model.contextWindow.tracking == tracking else { return }
+            guard !Task.isCancelled, let self, model.contextWindow.tracking == tracking else { return }
             if tracking == .enclosing {
-                self.model.contextWindow.caretMoved(
-                    file: path, offset: offset, document: document
-                )
+                model.contextWindow.caretMoved(file: path, offset: offset, document: document)
             } else {
-                self.model.contextWindow.tokenClicked(
-                    file: path, offset: offset, trigger: .caret
-                )
+                model.contextWindow.tokenClicked(file: path, offset: offset, trigger: .caret)
             }
         }
     }
@@ -4227,10 +3556,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// to the user's own clicks and moves (R4) and only remembers the
     /// position for a later switch.
     private func handleReaderCaretReport(offset: UInt32, from reader: ReaderViewController) {
-        // The reference pane can go inactive (compare, focus preset) while
-        // still marked focused; the primary reader is the focused one then.
-        let onReference = focusedPane == .reference && isReferenceActive
-        guard reader === (onReference ? secondaryReaderController : readerController),
+        guard reader === markedReader,
               let file = paneFile(for: reader),
               // A file still loading reports nothing usable for the new path.
               reader.displayedFile?.standardizedFileURL == file.standardizedFileURL
@@ -4246,34 +3572,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     /// the binding under the position; failures surface as a brief status.
     private func handleReaderTypeDefinition(offset: UInt32, from reader: ReaderViewController) {
         let inReference = reader === secondaryReaderController && isReferenceActive
-        guard let file = paneFile(for: reader),
-              let path = projectPath(for: file)
-        else { return }
+        guard let path = paneFile(for: reader).flatMap(projectPath(for:)) else { return }
         Task { [weak self] in
             guard let self else { return }
-            let result = await self.model.contextWindow.typeDefinitionTarget(
-                file: path,
-                offset: offset
-            )
-            await MainActor.run {
-                switch result {
-                case let .target(candidate):
-                    if inReference, let root = self.model.fileTree?.root,
-                       !exactLocationIsInDependency(candidate.path) {
-                        self.openReference(
-                            root.appendingPathComponent(candidate.path),
-                            byteOffset: candidate.targetByteOffset
-                        )
-                    } else {
-                        self.open(
-                            path: candidate.path,
-                            byteOffset: candidate.targetByteOffset,
-                            cause: .typeDefinition
-                        )
-                    }
-                case let .failed(reason):
-                    self.showTransientStatus(reason)
-                }
+            switch await model.contextWindow.typeDefinitionTarget(file: path, offset: offset) {
+            case let .target(candidate): open(candidate, inReference: inReference, cause: .typeDefinition)
+            case let .failed(reason): showTransientStatus(reason)
             }
         }
     }
@@ -4445,9 +3749,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         if isReferenceActive, let pane = model.referencePane {
             renderReference(pane)
         } else {
-            let compareFile = model.selectedFile.flatMap {
-                projectPath(for: $0) == nil ? nil : $0
-            }
+            let compareFile = model.selectedFile.flatMap { projectPath(for: $0) == nil ? nil : $0 }
             secondaryReaderController.setReferenceMode(false)
             secondaryReaderController.display(
                 model.compare.rightSnapshotID == nil ? nil : compareFile,
@@ -4465,10 +3767,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         // In Compare the same reader may have shown this file at the other commit.
         let continues = secondaryReaderController.isReferenceMode
             && secondaryReaderController.displayedFile?.standardizedFileURL == pane.file.standardizedFileURL
-        secondaryReaderController.setReferenceMode(
-            true,
-            title: projectPath(for: pane.file) ?? pane.file.lastPathComponent
-        )
+        secondaryReaderController.setReferenceMode(true, title: projectPath(for: pane.file) ?? pane.file.lastPathComponent)
         secondaryReaderController.setDiffMarkers([:])
         if !continues {
             window?.contentView?.layoutSubtreeIfNeeded()
@@ -4542,15 +3841,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func renderOutlineForFocus() {
-        if focusedPane == .reference, let pane = model.referencePane {
-            sidebarController.setOutline(referenceOutline.map(OutlineNode.init(facet:)), file: pane.file)
-            sidebarController.highlightOutline(at: pane.byteOffset)
-        } else {
-            sidebarController.setOutline(primaryOutline.map(OutlineNode.init(facet:)), file: model.selectedFile)
-            if let offset = readerController.currentReadingPosition()?.byteOffset {
-                sidebarController.highlightOutline(at: offset)
-            }
-        }
+        let pane = focusedPane == .reference ? model.referencePane : nil
+        let outline = pane == nil ? primaryOutline : referenceOutline
+        sidebarController.setOutline(outline.map(OutlineNode.init(facet:)), file: pane?.file ?? model.selectedFile)
+        let offset = pane?.byteOffset ?? readerController.currentReadingPosition()?.byteOffset
+        if let offset { sidebarController.highlightOutline(at: offset) }
     }
 
     func jumpToTypeDefinitionAtCaret() {
@@ -4575,10 +3870,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         transientStatusTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
-            await MainActor.run {
-                self?.transientStatusNotice = nil
-                self?.renderStatusBar()
-            }
+            self?.transientStatusNotice = nil
+            self?.renderStatusBar()
         }
     }
 
@@ -4586,23 +3879,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         let inReference = reader === secondaryReaderController && isReferenceActive
         guard reader === readerController || inReference else { return }
         noteFocus(inReference ? .reference : .primary)
-        guard let file = paneFile(for: reader),
-              let path = projectPath(for: file)
-        else { return }
+        guard let path = paneFile(for: reader).flatMap(projectPath(for:)) else { return }
         if commandClick {
             Task { [weak self] in
-                guard let self,
-                      let candidate = await self.model.contextWindow.explicitJump(
-                        file: path,
-                        offset: offset
-                      )
+                guard let candidate = await self?.model.contextWindow.explicitJump(file: path, offset: offset)
                 else { return }
-                if inReference, let root = model.fileTree?.root,
-                   !exactLocationIsInDependency(candidate.path) {
-                    openReference(root.appendingPathComponent(candidate.path), byteOffset: candidate.targetByteOffset)
-                } else {
-                    self.open(candidate)
-                }
+                self?.open(candidate, inReference: inReference)
             }
         } else {
             // A plain click reports no caret-follow event, so it is the
@@ -4638,35 +3920,37 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
            let bindingIndex = UInt32(exactly: binding.bindingIndex)
         {
             showRelations(
-                target: .localBinding(
-                    pathID: file.pathID,
-                    bindingIndex: bindingIndex
-                ),
-                direction: direction,
-                document: document
-            )
+                target: .localBinding(pathID: file.pathID, bindingIndex: bindingIndex),
+                direction: direction, document: document)
             return
         }
+        showResolvedRelations(path: path, offset: offset, direction: direction)
+    }
+
+    /// The relations of whatever symbol the offset resolves to.
+    private func showResolvedRelations(path: String, offset: UInt32, direction: RelationTreeModel.Direction) {
         Task { [weak self] in
-            guard let self,
-                  let candidate = await model.contextWindow.resolvedCandidate(
-                      file: path,
-                      offset: offset
-                  ),
-                  let symbol = candidate.symbol
+            guard let symbol = await self?.model.contextWindow.resolvedCandidate(file: path, offset: offset)?.symbol
             else { return }
-            showRelations(target: .engine(symbol), direction: direction)
+            self?.showRelations(target: .engine(symbol), direction: direction)
         }
     }
 
-    private func open(_ candidate: ContextWindowModel.Candidate) {
-        open(path: candidate.path, byteOffset: candidate.targetByteOffset)
+    /// Opens a definition; a project file goes to the reference pane when
+    /// the request came from there.
+    private func open(
+        _ candidate: ContextWindowModel.Candidate, inReference: Bool, cause: NavigationCause = .relation
+    ) {
+        if inReference, let root = model.fileTree?.root, !exactLocationIsInDependency(candidate.path) {
+            openReference(root.appendingPathComponent(candidate.path), byteOffset: candidate.targetByteOffset)
+        } else {
+            open(path: candidate.path, byteOffset: candidate.targetByteOffset, cause: cause)
+        }
     }
 
     private func open(_ node: RelationTreeModel.Node) {
         guard let target = node.target else { return }
-        let frozenInspectorDisplay = relationController
-            .frozenInspectorDisplay(for: node)
+        let frozenInspectorDisplay = relationController.frozenInspectorDisplay(for: node)
         open(
             path: target.path,
             byteOffset: target.byteOffset,
@@ -4687,18 +3971,13 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         cause: NavigationCause = .relation
     ) {
         guard let root = model.fileTree?.root else { return }
-        let file = exactLocationIsInDependency(path)
-            ? URL(fileURLWithPath: path)
-            : root.appendingPathComponent(path)
         navigate(
-            to: file,
+            to: sourceFile(at: path, in: root),
             byteOffset: byteOffset,
             cause: cause,
             explanation: explanation,
             symbolAnchor: symbolAnchor,
-            expectedContentID: exactLocationIsInDependency(path)
-                ? nil
-                : model.indexedContentID(forPath: path)
+            expectedContentID: model.indexedContentID(forPath: path)
         )
     }
 
@@ -4923,19 +4202,29 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     // MARK: - Tab strip state
 
-    private func openInNewTab(_ file: URL) {
+    /// Changes the tabs and shows the tab now active. `savingNow` writes the
+    /// session in the same step instead of waiting for the next checkpoint:
+    /// the change drops a tab, or only the session keeps what it adds.
+    @discardableResult
+    private func changeTabs(savingNow: Bool = false, _ change: () -> Bool) -> Bool {
         captureActiveTabState()
+        if savingNow { model.cancelPendingSessionCheckpoint() }
+        let changed = change()
+        if changed {
+            pendingTabRestore = model.tabStrip.activeTab
+            render()
+        }
+        if savingNow { checkpointSessionSynchronously(allowsPendingTopology: true) }
+        return changed
+    }
+
+    private func openInNewTab(_ file: URL) {
         let opensNewTab = !model.tabStrip.tabs.contains {
             $0.fileURL?.standardizedFileURL == file.standardizedFileURL
         }
-        let evictsTab = opensNewTab
-            && model.tabStrip.isFull
-        if evictsTab { model.cancelPendingSessionCheckpoint() }
-        model.openInNewTab(file)
-        pendingTabRestore = model.tabStrip.activeTab
-        render()
-        if evictsTab {
-            checkpointSessionSynchronously(allowsPendingTopology: true)
+        changeTabs(savingNow: opensNewTab && model.tabStrip.isFull) {
+            model.openInNewTab(file)
+            return true
         }
     }
 
@@ -4943,10 +4232,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guard model.tabStrip.activeIndex != index,
               model.tabStrip.tabs.indices.contains(index)
         else { return }
-        captureActiveTabState()
-        model.activateTab(index)
-        pendingTabRestore = model.tabStrip.activeTab
-        render()
+        changeTabs {
+            model.activateTab(index)
+            return true
+        }
     }
 
     private func closeTab(_ index: Int) {
@@ -4961,10 +4250,17 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
 
     private func selectRelativeTab(_ delta: Int) {
         guard model.tabStrip.tabs.count > 1 else { return }
-        captureActiveTabState()
-        model.selectRelativeTab(delta)
-        pendingTabRestore = model.tabStrip.activeTab
-        render()
+        changeTabs {
+            model.selectRelativeTab(delta)
+            return true
+        }
+    }
+
+    /// The excerpt of the Reading Set on screen.
+    private func readingSetExcerpt(at index: Int) -> ReadingSetExcerpt? {
+        guard case .readingSet(_, let excerpts) = model.tabStrip.activeTab?.content,
+              excerpts.indices.contains(index) else { return nil }
+        return excerpts[index]
     }
 
     private func captureActiveTabState() {
@@ -4982,51 +4278,29 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
                 ?? model.selectedByteOffset
         )
         guard scrollPosition != nil || selectionPosition != nil else { return }
-        let scrollAnchor = scrollPosition.map {
+        func anchor(_ position: ReaderViewController.ReadingPosition) -> SessionCodec.Anchor {
             SessionCodec.Anchor(
-                byteOffset: $0.byteOffset,
-                line: $0.line,
-                column: $0.column,
-                symbolAnchor: $0.symbolAnchor
-            )
-        }
-        let selectionAnchor = selectionPosition.map {
-            SessionCodec.Anchor(
-                byteOffset: $0.byteOffset,
-                line: $0.line,
-                column: $0.column,
-                symbolAnchor: $0.symbolAnchor
-            )
+                byteOffset: position.byteOffset, line: position.line, column: position.column,
+                symbolAnchor: position.symbolAnchor)
         }
         model.tabStrip.updateActiveSessionAnchors(
             contentID: scrollPosition?.contentID ?? selectionPosition?.contentID,
-            scrollAnchor: scrollAnchor,
-            selectionAnchor: selectionAnchor
+            scrollAnchor: scrollPosition.map(anchor),
+            selectionAnchor: selectionPosition.map(anchor)
         )
     }
 
     // MARK: - Session checkpoints
 
-    func checkpointSessionSynchronously(
-        allowsPendingTopology: Bool = false
-    ) {
-        captureActiveTabState()
-        try? model.writeSessionCheckpoint(
-            panelPreset: panelPreset,
-            allowsPendingTopology: allowsPendingTopology
-        )
+    func checkpointSessionSynchronously(allowsPendingTopology: Bool = false) {
+        try? checkpointSessionSynchronouslyReportingFailure(allowsPendingTopology: allowsPendingTopology)
     }
 
     /// Same checkpoint, but reports the save failure so the close approval
     /// stage can offer retry/cancel/continue (§7.1).
-    func checkpointSessionSynchronouslyReportingFailure(
-        allowsPendingTopology: Bool = false
-    ) throws {
+    func checkpointSessionSynchronouslyReportingFailure(allowsPendingTopology: Bool = false) throws {
         captureActiveTabState()
-        try model.writeSessionCheckpoint(
-            panelPreset: panelPreset,
-            allowsPendingTopology: allowsPendingTopology
-        )
+        try model.writeSessionCheckpoint(panelPreset: panelPreset, allowsPendingTopology: allowsPendingTopology)
     }
 
     func scheduleSessionCheckpointForApplicationLifecycle() {
@@ -5037,61 +4311,31 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     // MARK: - Jump records and path helpers
 
     private func currentJumpRecord(preferSelection: Bool = false) -> JumpRecord? {
-        switch model.projectState {
-        case .empty, .failed:
-            return nil
-        case .indexing, .ready, .browsing:
-            break
-        }
-        guard let selectedFile = model.selectedFile else { return nil }
-        let path = projectPath(for: selectedFile)
-            ?? (exactLocationIsInDependency(selectedFile.path)
-                ? selectedFile.path
-                : nil)
-        guard let path else { return nil }
-        let position = preferSelection
+        // A file outside the project is a dependency, kept by its own path.
+        guard showsProject, let selectedFile = model.selectedFile else { return nil }
+        let path = projectPath(for: selectedFile) ?? selectedFile.path
+        var position = preferSelection
             ? readerController.readingPosition(at: readerController.currentSelectionByteOffset ?? model.selectedByteOffset)
             : readerController.currentReadingPosition(fallbackByteOffset: model.selectedByteOffset)
-        guard let position, position.file.standardizedFileURL == selectedFile.standardizedFileURL
-        else {
-            return JumpRecord(
-                path: path,
-                contentID: nil,
-                byteOffset: model.selectedByteOffset ?? 0,
-                line: 0,
-                column: 0,
-                symbolAnchor: nil,
-                snapshotID: model.currentSnapshotID,
-                revision: model.currentRevision
-            )
-        }
+        if position?.file.standardizedFileURL != selectedFile.standardizedFileURL { position = nil }
         return JumpRecord(
             path: path,
-            contentID: position.contentID,
-            byteOffset: position.byteOffset,
-            line: position.line,
-            column: position.column,
-            symbolAnchor: position.symbolAnchor,
+            contentID: position?.contentID,
+            byteOffset: position?.byteOffset ?? model.selectedByteOffset ?? 0,
+            line: position?.line ?? 0,
+            column: position?.column ?? 0,
+            symbolAnchor: position?.symbolAnchor,
             snapshotID: model.currentSnapshotID,
             revision: model.currentRevision
         )
     }
 
-    nonisolated static func pathLineText(
-        for file: URL,
-        under projectRoot: URL?,
-        line: UInt32
-    ) -> String {
-        let path = projectRoot.flatMap {
-            projectRelativePath(for: file, under: $0)
-        } ?? file.path
+    nonisolated static func pathLineText(for file: URL, under projectRoot: URL?, line: UInt32) -> String {
+        let path = projectRoot.flatMap { projectRelativePath(for: file, under: $0) } ?? file.path
         return "\(path):\(line)"
     }
 
-    nonisolated private static func projectRelativePath(
-        for file: URL,
-        under root: URL
-    ) -> String? {
+    nonisolated private static func projectRelativePath(for file: URL, under root: URL) -> String? {
         guard file.pathComponents.starts(with: root.pathComponents)
         else { return nil }
         return file.pathComponents.dropFirst(root.pathComponents.count)
@@ -5137,9 +4381,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         return true
     }
 
-    private func readerSource(
-        for file: URL?
-    ) -> DocumentLoader.ContentSource? {
+    private func readerSource(for file: URL?) -> DocumentLoader.ContentSource? {
         // A borrowed dependency (workspace `node_modules`, venv) lies under
         // the project root but is no snapshot file: read it from disk, or
         // for a remote project on its host.
@@ -5196,13 +4438,7 @@ extension MainWindowController: ProjectSymbolsPanelHost {
 
     func showProjectSymbolRelations(path: String, offset: UInt32, direction: RelationTreeModel.Direction) {
         setPanelVisible(.relations, true)
-        Task { [weak self] in
-            guard let self,
-                  let candidate = await model.contextWindow.resolvedCandidate(file: path, offset: offset),
-                  let symbol = candidate.symbol
-            else { return }
-            showRelations(target: .engine(symbol), direction: direction)
-        }
+        showResolvedRelations(path: path, offset: offset, direction: direction)
     }
 
     func toggleProjectSymbolHighlight(name: String) { toggleHighlight(name: name) }

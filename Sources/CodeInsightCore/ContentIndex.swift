@@ -7,6 +7,18 @@ public enum LanguageID: UInt8, Codable, Sendable {
     case javascript = 3
     case go = 4
     case swift = 5
+
+    /// Lowercased, it is also part of every analysis profile's identity.
+    public var displayName: String {
+        switch self {
+        case .rust: "Rust"
+        case .python: "Python"
+        case .typescript: "TypeScript"
+        case .javascript: "JavaScript"
+        case .go: "Go"
+        case .swift: "Swift"
+        }
+    }
 }
 
 public struct LanguageMode: Codable, Hashable, Sendable {

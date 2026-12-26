@@ -595,7 +595,7 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         switch content {
         case let .group(group): Self.title(of: group)
         case let .unit(unit):
-            model.listing(unit).map { "\(Self.languageName($0.language)) · \($0.unitRoot)" } ?? ""
+            model.listing(unit).map { "\($0.language.displayName) · \($0.unitRoot)" } ?? ""
         case let .crate(path): path
         case let .module(name): name
         case .unmounted: localized("panel.symbols.unmounted")
@@ -647,17 +647,6 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         }
     }
 
-    private static func languageName(_ language: LanguageID) -> String {
-        switch language {
-        case .rust: "Rust"
-        case .python: "Python"
-        case .typescript: "TypeScript"
-        case .javascript: "JavaScript"
-        case .go: "Go"
-        case .swift: "Swift"
-        }
-    }
-
     // MARK: Rendering
 
     private func observe() {
@@ -690,7 +679,7 @@ final class ProjectSymbolsPanel: NSViewController, NSOutlineViewDataSource, NSOu
         }
         let summary = model.summary
         placeholder.isHidden = model.status == .ready && model.visibleChildren(of: model.rootNode).count > 0
-        let languages = summary.languages.map(Self.languageName).joined(separator: localized("panel.symbols.listSeparator"))
+        let languages = summary.languages.map(\.displayName).joined(separator: localized("panel.symbols.listSeparator"))
         footer.stringValue = model.status == .ready
             ? (summary.filtered
                 ? localizedFormat("panel.symbols.footer.filtered", Int64(summary.shown), Int64(summary.total), Int64(summary.files), languages)

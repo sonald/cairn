@@ -709,7 +709,6 @@ public final class AppModel {
         }
     }
 
-
     /// Clears the current project's saved reading session: removes its
     /// per-project snapshot, closes every tab, resets in-memory navigation
     /// state, and commits an empty snapshot so a later exit cannot write
@@ -2764,10 +2763,7 @@ public final class AppModel {
                 skippedReasons.append(localized("model.app.languageUnavailable", language: "en"))
                 continue
             }
-            let file = exactLocationIsInDependency(jump.path)
-                ? URL(fileURLWithPath: jump.path)
-                : root.appendingPathComponent(jump.path)
-            guard let languageMode = languageMode(for: file) else {
+            guard let languageMode = languageMode(for: sourceFile(at: jump.path, in: root)) else {
                 skippedReasons.append(localized("model.app.languageUnsupported", language: "en"))
                 continue
             }
@@ -3758,9 +3754,7 @@ public final class AppModel {
         guard let root = fileTree?.root else { return }
         let jump = record.jump
         let dependency = exactLocationIsInDependency(jump.path)
-        let file = dependency
-            ? URL(fileURLWithPath: jump.path).standardizedFileURL
-            : root.appendingPathComponent(jump.path).standardizedFileURL
+        let file = sourceFile(at: jump.path, in: root).standardizedFileURL
         guard dependency || file.pathComponents.starts(with: root.pathComponents)
         else { return }
         let languageMode = languageMode(for: file)
@@ -3923,4 +3917,3 @@ public final class AppModel {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 }
-

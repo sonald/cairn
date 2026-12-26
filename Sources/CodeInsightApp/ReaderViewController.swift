@@ -3553,14 +3553,11 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         }
     }
 
-    func currentReadingPosition(fallbackByteOffset: UInt32? = nil) -> (
-        file: URL,
-        contentID: ContentID,
-        byteOffset: UInt32,
-        line: UInt32,
-        column: UInt32,
-        symbolAnchor: String?
-    )? {
+    typealias ReadingPosition = (
+        file: URL, contentID: ContentID, byteOffset: UInt32, line: UInt32, column: UInt32, symbolAnchor: String?
+    )
+
+    func currentReadingPosition(fallbackByteOffset: UInt32? = nil) -> ReadingPosition? {
         guard displayedFile != nil,
               let document = displayedDocument
         else { return nil }
@@ -3574,14 +3571,7 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         return readingPosition(at: byteOffset)
     }
 
-    func readingPosition(at byteOffset: UInt32?) -> (
-        file: URL,
-        contentID: ContentID,
-        byteOffset: UInt32,
-        line: UInt32,
-        column: UInt32,
-        symbolAnchor: String?
-    )? {
+    func readingPosition(at byteOffset: UInt32?) -> ReadingPosition? {
         guard let byteOffset,
               let file = displayedFile,
               let document = displayedDocument,

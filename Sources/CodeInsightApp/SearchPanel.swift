@@ -210,7 +210,6 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         )
     }
 
-
     private func configureView() {
         view = NSView()
         view.wantsLayer = true
@@ -637,16 +636,7 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
         } else {
             statusLabel.stringValue = localizedFormat("panel.search.summary", localizedFormat("panel.search.matches", Int64(panelModel.totalMatches)), localizedFormat("panel.search.files", Int64(panelModel.fileCount)))
         }
-        let languages = panelModel.searchedLanguages.map { language in
-            switch language {
-            case .rust: "Rust"
-            case .python: "Python"
-            case .typescript: "TypeScript"
-            case .javascript: "JavaScript"
-            case .go: "Go"
-            case .swift: "Swift"
-            }
-        }.joined(separator: ", ")
+        let languages = panelModel.searchedLanguages.map(\.displayName).joined(separator: ", ")
         var scope = [panelModel.query.isEmpty ? localized("panel.search.placeholder") : languages.isEmpty
             ? localizedFormat("panel.search.scope", Int64(panelModel.searchedFileCount))
             : localizedFormat("panel.query.coverage", Int64(panelModel.searchedFileCount), languages)]
@@ -842,7 +832,6 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
                            range: NSRange(location: 0, length: value.length))
         return value
     }
-
 
     private func openSelection(focusReader: Bool) {
         guard let request = panelModel.openSelection(), let match = panelModel.selectedMatch,

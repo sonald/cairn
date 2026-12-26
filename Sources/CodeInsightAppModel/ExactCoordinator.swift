@@ -19,6 +19,11 @@ public func exactLocationIsInDependency(_ file: String) -> Bool {
     file.hasPrefix("/")
 }
 
+/// The file an analysis path names: a dependency's own, or one under `root`.
+public func sourceFile(at path: String, in root: URL) -> URL {
+    exactLocationIsInDependency(path) ? URL(fileURLWithPath: path) : root.appendingPathComponent(path)
+}
+
 /// A dependency file's language: what a project source would be, plus
 /// `.d.ts` (TypeScript) and `.pyi` (Python), which most packages ship in
 /// place of sources. Project language detection and source counts never

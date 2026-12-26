@@ -46,15 +46,7 @@ public enum TextFormat: Equatable, Hashable, Sendable {
         case .diff: "Diff"
         case .markup: "XML"
         case .code(let language): language.displayName
-        case .syntaxTree(let mode):
-            switch mode.language {
-            case .rust: "Rust"
-            case .python: "Python"
-            case .typescript: "TypeScript"
-            case .javascript: "JavaScript"
-            case .go: "Go"
-            case .swift: "Swift"
-            }
+        case .syntaxTree(let mode): mode.language.displayName
         case .jinja: "Jinja"
         }
     }
