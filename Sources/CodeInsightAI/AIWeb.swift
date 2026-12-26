@@ -103,17 +103,11 @@ public final class AIWeb: @unchecked Sendable {
 
     /// The tools as the helper sends them to the model.
     static var specs: [[String: Any]] {
-        func spec(_ name: String, _ description: String, _ parameter: String, _ type: String, _ meaning: String) -> [String: Any] {
-            ["name": name, "description": description, "schema": [
-                "type": "object", "properties": [parameter: ["type": type, "description": meaning]],
-                "required": [parameter], "additionalProperties": false,
-            ] as [String: Any]]
-        }
-        return [
-            spec("web_search", "Search the public web. Returns up to \(maxResults) numbered results with title, address and excerpt. The user sees the exact words first and may decline. At most \(maxSearches) searches per question.",
-                 "query", "string", "Search words, up to \(AIWebQuery.maxLength) characters on one line."),
-            spec("web_open", "Read a page as text: a numbered result of web_search, or an address the user wrote. Up to \(AITools.maxReadLines) lines; read continues it by its source number. At most \(maxOpens) pages per question.",
-                 "result", "integer", "The number of the result."),
+        [
+            AITools.spec("web_search", "Search the public web. Returns up to \(maxResults) numbered results with title, address and excerpt. The user sees the exact words first and may decline. At most \(maxSearches) searches per question.",
+                         ["query": AITools.text("Search words, up to \(AIWebQuery.maxLength) characters on one line.")]),
+            AITools.spec("web_open", "Read a page as text: a numbered result of web_search, or an address the user wrote. Up to \(AITools.maxReadLines) lines; read continues it by its source number. At most \(maxOpens) pages per question.",
+                         ["result": AITools.integer("The number of the result.")]),
         ]
     }
 

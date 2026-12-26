@@ -30,10 +30,8 @@ func counterexampleReads(for route: Journey, in snapshot: AISnapshot) async thro
         guard attempts < 6, reads < 6, remaining > 0 else { break }
         attempts += 1
         guard let expected = route.contentIDs[step.path] else { throw AIToolError("stale") }
-        let bytes = try source.verifiedBytes(of: step.path, expected: expected)
-        let table = LineTable(bytes: bytes)
-        let count = AITools.lineCount(bytes, table)
-        guard step.startLine > 0, step.startLine <= step.endLine, step.endLine <= count else {
+        let text = NumberedText(try source.verifiedBytes(of: step.path, expected: expected))
+        guard step.startLine > 0, step.startLine <= step.endLine, step.endLine <= text.count else {
             throw AIToolError("stale")
         }
         let index = source.indexed(step.path)?.index
@@ -43,14 +41,14 @@ func counterexampleReads(for route: Journey, in snapshot: AISnapshot) async thro
                 break
             default: return nil
             }
-            guard let start = table.lineColumn(at: symbol.range.lowerBound),
-                  let end = table.lineColumn(at: max(1, symbol.range.upperBound) - 1),
+            guard let start = text.table.lineColumn(at: symbol.range.lowerBound),
+                  let end = text.table.lineColumn(at: max(1, symbol.range.upperBound) - 1),
                   start.line <= step.startLine, step.endLine <= end.line else { return nil }
             return Int(start.line)...Int(end.line)
         }.min(by: { $0.count < $1.count }) : nil
         let cited = route.steps.filter { $0.path == step.path }.map { $0.startLine...$0.endLine }
             + results.flatMap(\.evidence).filter { $0.path == step.path }.map { $0.startLine...$0.endLine }
-        let ranges = nearbyBranches(step: step, scope: scope, bytes: bytes, table: table, count: count, cited: cited)
+        let ranges = nearbyBranches(step: step, scope: scope, text: text, cited: cited)
         for range in ranges where reads < 6 {
             reads += 1
             try Task.checkCancellation()
@@ -69,12 +67,9 @@ func counterexampleReads(for route: Journey, in snapshot: AISnapshot) async thro
 }
 
 private func nearbyBranches(
-    step: Journey.Step, scope: ClosedRange<Int>?, bytes: [UInt8], table: LineTable,
-    count: Int, cited: [ClosedRange<Int>]
+    step: Journey.Step, scope: ClosedRange<Int>?, text: NumberedText, cited: [ClosedRange<Int>]
 ) -> [ClosedRange<Int>] {
-    func line(_ n: Int) -> String {
-        AITools.text(ofLine: n, bytes, table)
-    }
+    func line(_ n: Int) -> String { text[n].cut(to: AITools.maxLineLength) }
     func indent(_ code: String) -> Int { code.prefix(while: \.isWhitespace).count }
     let declaration = #/\b(?:func|def|fn|function|class|struct|enum|impl)\s+/#
     let branch = #/\b(?:else|elif|except|catch|throw|raise|return|guard|if|match|case|default|finally|break|continue)\b|=>/#
@@ -91,7 +86,7 @@ private func nearbyBranches(
             if !text.allSatisfy(\.isWhitespace), indent(text) <= base { return [] }
         }
     }
-    let last = min(scope?.upperBound ?? count, step.endLine + 14)
+    let last = min(scope?.upperBound ?? text.count, step.endLine + 14)
     guard first < last else { return [] }
     var ranges: [ClosedRange<Int>] = []
     for direction in [1, -1] {

@@ -109,21 +109,11 @@ public struct AISnapshot: Sendable {
     @MainActor
     public init?(model: AppModel, documentation: (any DocumentationSource)? = nil) {
         guard let tree = model.fileTree else { return nil }
-        let root = tree.root.standardizedFileURL
-        func flatten(_ nodes: [FileTreeNode]) -> [URL] {
-            nodes.flatMap { $0.isDirectory ? flatten($0.children) : [$0.url] }
-        }
-        let prefix = root.pathComponents
-        let files = flatten(tree.children).compactMap { url -> String? in
-            let parts = url.standardizedFileURL.pathComponents
-            guard parts.starts(with: prefix), parts.count > prefix.count else { return nil }
-            return parts.dropFirst(prefix.count).joined(separator: "/")
-        }
         self.init(
-            root: root,
+            root: tree.root,
             revision: model.currentRevision,
             id: model.currentSnapshotID,
-            files: files,
+            files: tree.files.compactMap { $0.path(under: tree.root) },
             source: model.documentSource,
             sessions: model.querySessions,
             exact: model.exactCoordinator,
@@ -140,6 +130,10 @@ public struct AISnapshot: Sendable {
     public func url(of path: String) -> URL { root.appendingPathComponent(path) }
 
     func contains(_ path: String) -> Bool { fileSet.contains(path) }
+
+    func isDirectory(_ path: String) -> Bool {
+        !contains(path) && (path.isEmpty || files.contains { $0.hasPrefix(path + "/") })
+    }
 
     /// Environment files, private keys and credential stores, by file name.
     /// They never reach a model on its own request. Code the reader selects
@@ -161,15 +155,8 @@ public struct AISnapshot: Sendable {
     /// Whether a past version of `path` stays from the model as well: a name
     /// that may hold secrets, or a path the reader's rules exclude.
     func withholds(_ path: String) -> Bool {
-        if Self.mayHoldSecrets(path) { return true }
-        guard !pathRules.isEmpty else { return false }
-        // A file under an excluded directory stays out, as in the snapshot.
-        var directory = ""
-        for component in path.split(separator: "/").dropLast() {
-            directory += directory.isEmpty ? String(component) : "/" + component
-            if pathRules.verdict(for: directory, isDirectory: true, appliesDefaults: false).isExcluded { return true }
-        }
-        return pathRules.verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded
+        var known: [String: Bool] = [:]
+        return Self.mayHoldSecrets(path) || !pathRules.isEmpty && pathRules.exclusion(of: path, known: &known) != nil
     }
 
     /// For an answer that nothing is at `path`: the folder on the way there
@@ -199,10 +186,11 @@ public struct AISnapshot: Sendable {
 
     /// Where `line` (1-based) starts in the snapshot's copy of `path`.
     public func byteOffset(of path: String, line: Int) -> UInt32? {
-        guard let bytes = try? bytes(of: path) else { return nil }
-        let starts = LineTable(bytes: bytes).lineStarts
-        return starts.isEmpty ? nil : starts[min(max(line, 1), starts.count) - 1]
+        guard let starts = try? text(of: path).table.lineStarts else { return nil }
+        return starts[min(max(line, 1), starts.count) - 1]
     }
+
+    func text(of path: String) throws -> NumberedText { NumberedText(try bytes(of: path)) }
 
     /// The file's bytes as the snapshot has them: indexed source first, then
     /// the snapshot's own reader (a commit's blobs), then the working tree.
@@ -227,8 +215,7 @@ public struct AISnapshot: Sendable {
     }
 
     private func checkLocation(_ path: String) throws {
-        let resolved = url(of: path).resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        guard resolved.starts(with: root.resolvingSymlinksInPath().standardizedFileURL.pathComponents) else {
+        guard url(of: path).resolvingSymlinksInPath().path(under: root.resolvingSymlinksInPath()) != nil else {
             throw AIToolError("not a file in this snapshot: \(path)")
         }
     }
@@ -297,6 +284,44 @@ public struct AISnapshot: Sendable {
     }
 }
 
+/// A file's text by line, as the tools number it: from 1, and without one more after a last newline.
+struct NumberedText: Sendable {
+    let bytes: [UInt8]
+    let table: LineTable
+    let count: Int
+
+    init(_ bytes: [UInt8]) {
+        self.bytes = bytes
+        table = LineTable(bytes: bytes)
+        count = bytes.isEmpty ? 0 : table.lineStarts.count - (bytes.last == 0x0A ? 1 : 0)
+    }
+
+    var isBinary: Bool { bytes.prefix(8_192).contains(0) }
+
+    func start(of line: Int) -> UInt32 { table.lineStarts[line - 1] }
+
+    /// Past its newline.
+    func end(of line: Int) -> UInt32 { line < table.lineStarts.count ? table.lineStarts[line] : UInt32(bytes.count) }
+
+    /// The line without its newline; empty where there is none.
+    subscript(line: Int) -> String {
+        guard table.lineStarts.indices.contains(line - 1) else { return "" }
+        return String(decoding: bytes[Int(start(of: line))..<Int(end(of: line))], as: UTF8.self).withoutNewline
+    }
+
+    func trimmed(_ line: Int) -> String { self[line].cut(to: AITools.maxLineLength).trimmingCharacters(in: .whitespaces) }
+}
+
+extension String {
+    func cut(to length: Int) -> String { count > length ? prefix(length) + "…" : self }
+
+    var withoutNewline: String {
+        var text = self
+        while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
+        return text
+    }
+}
+
 struct AIToolError: Error, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
@@ -338,7 +363,7 @@ public struct AIToolStep: Sendable, Equatable {
     /// The path, query or name the step was about.
     public let subject: String
     /// Lines read, results found or functions called; nil when the step failed or is running.
-    public let count: Int?
+    public internal(set) var count: Int? = nil
     public var script: Script? = nil
 
     /// Whether it looked at past versions, which have other files and lines than the snapshot.
@@ -412,64 +437,49 @@ enum AITools {
     ]
     static let relations = ["callers", "callees", "references", "implementations"]
 
-    /// The tools as the helper sends them to the model.
+    /// A tool as the helper sends it to the model. `parameters` says which of its own it needs.
+    static func spec(
+        _ name: String, _ description: String, _ properties: [String: [String: Any]], required: [String]? = nil
+    ) -> [String: Any] {
+        var schema: [String: Any] = ["type": "object", "properties": properties, "additionalProperties": false]
+        let required = required ?? parameters[name]?.required ?? []
+        if !required.isEmpty { schema["required"] = required }
+        return ["name": name, "description": description, "schema": schema]
+    }
+
+    static func text(_ meaning: String) -> [String: Any] { ["type": "string", "description": meaning] }
+    static func integer(_ meaning: String) -> [String: Any] { ["type": "integer", "description": meaning] }
+
     static var specs: [[String: Any]] {
-        func object(_ properties: [String: Any], required: [String]) -> [String: Any] {
-            ["type": "object", "properties": properties, "required": required, "additionalProperties": false]
-        }
-        func described(_ type: String, _ text: String) -> [String: Any] { ["type": type, "description": text] }
-        return [
-            [
-                "name": "read",
-                "description": "Read a file of the snapshot as numbered lines, \(readWindow) from start_line by default (set end_line for up to \(maxReadLines)), headed by the total line count and the symbol the first line is in. Given a directory (\"\" for the project root), lists its subdirectories with file counts and its files with line counts. Given a glob (**/*Panel*.swift), lists the files it matches.",
-                "schema": object([
-                    "path": described("string", "Project-relative file or directory, or a glob."),
-                    "start_line": described("integer", "First line, from 1."),
-                    "end_line": described("integer", "Last line."),
-                ], required: ["path"]),
-            ],
-            [
-                "name": "search",
-                "description": "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count, the first match per file and the directories of the files left out, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.",
-                "schema": object([
-                    "query": described("string", "Text to find, or a regular expression with regex."),
-                    "regex": described("boolean", "Treat query as a regular expression; ^ and $ match at line ends."),
-                    "path": described("string", "Only files under this directory, or matching this glob (e.g. src/**/*.rs)."),
-                ], required: ["query"]),
-            ],
-            [
-                "name": "symbol",
-                "description": "Look up a function, method, type or constant: its definition, signature and one relation, \(relations.joined(separator: ", ")) (default callers). With a name alone it finds the definitions by name; if several share it, call again with the path and line of the one you mean. path and line may also point at a use of the name, which finds what that use refers to. Answers come from the language server where it covers the file ([exact]), else from Cairn's index ([index]).",
-                "schema": object([
-                    "name": described("string", "The symbol's name."),
-                    "path": described("string", "File of the definition or of a use."),
-                    "line": described("integer", "Line of the name in that file."),
-                    "relation": ["type": "string", "enum": relations],
-                ], required: ["name"]),
-            ],
-            [
-                "name": "history",
-                "description": "Why lines are as they are: blames start_line–end_line of a file (the whole file by default) and groups the lines by the commit that last changed them, newest first, with each commit's date and full message, and for the newest \(historyDiffs) the change it made to those lines (against its first parent). Lines changed since the last commit are counted as uncommitted.",
-                "schema": object([
-                    "path": described("string", "Project-relative file."),
-                    "start_line": described("integer", "First line, from 1."),
-                    "end_line": described("integer", "Last line."),
-                ], required: ["path"]),
-            ],
+        [
+            spec("read", "Read a file of the snapshot as numbered lines, \(readWindow) from start_line by default (set end_line for up to \(maxReadLines)), headed by the total line count and the symbol the first line is in. Given a directory (\"\" for the project root), lists its subdirectories with file counts and its files with line counts. Given a glob (**/*Panel*.swift), lists the files it matches.", [
+                "path": text("Project-relative file or directory, or a glob."),
+                "start_line": integer("First line, from 1."),
+                "end_line": integer("Last line."),
+            ]),
+            spec("search", "Search the project's files for text; case-insensitive unless the query has an uppercase letter. Up to \(maxSearchHits) matches come back grouped by file, each with its line and, in analyzed source, its enclosing symbol; more come back as a count, the first match per file and the directories of the files left out, to narrow. Documentation and configuration files are searched too, after the source; a result that could cover only analyzed source says so.", [
+                "query": text("Text to find, or a regular expression with regex."),
+                "regex": ["type": "boolean", "description": "Treat query as a regular expression; ^ and $ match at line ends."],
+                "path": text("Only files under this directory, or matching this glob (e.g. src/**/*.rs)."),
+            ]),
+            spec("symbol", "Look up a function, method, type or constant: its definition, signature and one relation, \(relations.joined(separator: ", ")) (default callers). With a name alone it finds the definitions by name; if several share it, call again with the path and line of the one you mean. path and line may also point at a use of the name, which finds what that use refers to. Answers come from the language server where it covers the file ([exact]), else from Cairn's index ([index]).", [
+                "name": text("The symbol's name."),
+                "path": text("File of the definition or of a use."),
+                "line": integer("Line of the name in that file."),
+                "relation": ["type": "string", "enum": relations],
+            ]),
+            spec("history", "Why lines are as they are: blames start_line–end_line of a file (the whole file by default) and groups the lines by the commit that last changed them, newest first, with each commit's date and full message, and for the newest \(historyDiffs) the change it made to those lines (against its first parent). Lines changed since the last commit are counted as uncommitted.", [
+                "path": text("Project-relative file."),
+                "start_line": integer("First line, from 1."),
+                "end_line": integer("Last line."),
+            ]),
         ]
     }
 
     /// Offered to questions only.
     static var outlineSpec: [String: Any] {
-        [
-            "name": "outline",
-            "description": "What a source file declares, in order: each declaration's first and last line, kind and name, indented under the one it is in; up to \(maxOutline). Only for files in the languages Cairn analyzes.",
-            "schema": [
-                "type": "object",
-                "properties": ["path": ["type": "string", "description": "Project-relative file."]],
-                "required": ["path"], "additionalProperties": false,
-            ] as [String: Any],
-        ]
+        spec("outline", "What a source file declares, in order: each declaration's first and last line, kind and name, indented under the one it is in; up to \(maxOutline). Only for files in the languages Cairn analyzes.",
+             ["path": text("Project-relative file.")])
     }
 
     // MARK: Calls
@@ -484,6 +494,11 @@ enum AITools {
             default: nil
             }
         }
+
+        /// Empty where it was not given.
+        func text(_ key: String) -> String { string(key) ?? "" }
+
+        var path: String { normalized(text("path")) }
 
         func int(_ key: String) -> Int? {
             switch values[key] {
@@ -505,16 +520,14 @@ enum AITools {
 
     /// The arguments, or what is wrong with them: a misspelt parameter fails
     /// loudly instead of being ignored.
-    static func arguments(of call: AIToolCall) -> Result<Arguments, AIToolError> {
+    static func arguments(of call: AIToolCall) throws(AIToolError) -> Arguments {
         guard let shape = parameters[call.name] else {
             let names = specs.compactMap { $0["name"] as? String }
-            return .failure(AIToolError("unknown tool \(call.name); the tools are \(names.joined(separator: ", "))"))
+            throw AIToolError("unknown tool \(call.name); the tools are \(names.joined(separator: ", "))")
         }
         let parsed: Any? = call.arguments.isEmpty ? [String: Any]() : try? JSONSerialization.jsonObject(with: call.arguments)
-        guard let values = parsed as? [String: Any] else {
-            return .failure(AIToolError("the arguments are not a JSON object"))
-        }
-        return Result { () throws(AIToolError) in try checked(values, for: call.name, shape) }
+        guard let values = parsed as? [String: Any] else { throw AIToolError("the arguments are not a JSON object") }
+        return try checked(values, for: call.name, shape)
     }
 
     static func checked(
@@ -532,49 +545,44 @@ enum AITools {
 
     /// The step a call is about to take, shown while it runs.
     static func step(for call: AIToolCall, in snapshot: AISnapshot) -> AIToolStep {
-        let values = (try? arguments(of: call).get())?.values ?? [:]
-        let arguments = Arguments(values: values)
+        let arguments = (try? arguments(of: call)) ?? Arguments(values: [:])
+        let path = arguments.path
         switch call.name {
         case "read":
-            let path = normalized(arguments.string("path") ?? "")
-            if let source = try? source(path, in: snapshot) { return AIToolStep(kind: .read, subject: source.label, count: nil) }
-            return AIToolStep(kind: snapshot.contains(path) ? .read : .list, subject: path, count: nil)
+            if let source = try? source(path, in: snapshot) { return AIToolStep(kind: .read, subject: source.label) }
+            return AIToolStep(kind: snapshot.contains(path) ? .read : .list, subject: path)
         case "outline":
-            return AIToolStep(kind: .outline, subject: normalized(arguments.string("path") ?? ""), count: nil)
+            return AIToolStep(kind: .outline, subject: path)
         case "search":
-            return AIToolStep(kind: .search, subject: arguments.string("query") ?? "", count: nil)
+            return AIToolStep(kind: .search, subject: arguments.text("query"))
         case "symbol":
-            let kind = AIToolStep.Kind(rawValue: arguments.string("relation") ?? "callers") ?? .callers
-            return AIToolStep(kind: kind, subject: arguments.string("name") ?? "", count: nil)
+            return AIToolStep(kind: .init(rawValue: arguments.string("relation") ?? "callers") ?? .callers, subject: arguments.text("name"))
         case "history":
-            let path = normalized(arguments.string("path") ?? "")
-            let range = arguments.int("start_line").map { start in ":\(start)" + (arguments.int("end_line").map { "–\($0)" } ?? "") } ?? ""
-            return AIToolStep(kind: .history, subject: path + range, count: nil)
+            let range = arguments.int("start_line").map { start in ":\(start)" + (arguments.int("end_line").map { "–\($0)" } ?? "") }
+            return AIToolStep(kind: .history, subject: path + (range ?? ""))
         case "changes":
             let versions = [arguments.string("base"), arguments.string("commit")].compactMap { $0 }.joined(separator: "..")
-            let subject = [versions, arguments.string("query") ?? "", normalized(arguments.string("path") ?? "")]
-                .filter { !$0.isEmpty }.joined(separator: " ")
-            return AIToolStep(kind: .changes, subject: subject, count: nil)
+            return AIToolStep(kind: .changes, subject: [versions, arguments.text("query"), path].filter { !$0.isEmpty }.joined(separator: " "))
         case "docs":
-            var subject = arguments.string("query") ?? ""
+            var subject = arguments.text("query")
             #if os(macOS)
             if let result = arguments.int("result") { subject = snapshot.docs?.name(of: result) ?? "#\(result)" }
             #endif
-            return AIToolStep(kind: .docs, subject: subject, count: nil)
+            return AIToolStep(kind: .docs, subject: subject)
         case "web_search":
-            return AIToolStep(kind: .webSearch, subject: (arguments.string("query") ?? "").trimmingCharacters(in: .whitespacesAndNewlines), count: nil)
+            return AIToolStep(kind: .webSearch, subject: arguments.text("query").trimmingCharacters(in: .whitespacesAndNewlines))
         case "web_open":
             var subject = arguments.string("result").map { "#\($0)" } ?? ""
             #if os(macOS)
             if let address = arguments.int("result").flatMap({ snapshot.web?.address(of: $0) }) { subject = address }
             #endif
-            return AIToolStep(kind: .webOpen, subject: subject, count: nil)
+            return AIToolStep(kind: .webOpen, subject: subject)
         case "python":
-            let code = arguments.string("code") ?? ""
+            let code = arguments.text("code")
             let first = code.split(whereSeparator: \.isNewline).lazy.map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }
-            return AIToolStep(kind: .script, subject: first ?? "", count: nil, script: .init(code: code))
+            return AIToolStep(kind: .script, subject: first ?? "", script: .init(code: code))
         default:
-            return AIToolStep(kind: .unknown, subject: call.name, count: nil)
+            return AIToolStep(kind: .unknown, subject: call.name)
         }
     }
 
@@ -582,52 +590,56 @@ enum AITools {
     static func run(
         _ call: AIToolCall, step: Int, in snapshot: AISnapshot
     ) async -> (output: String, step: AIToolStep, evidence: [AIEvidence]) {
-        let planned = self.step(for: call, in: snapshot)
-        func failed(_ error: Any) -> (String, AIToolStep, [AIEvidence]) {
-            ("error: \(error)", planned, [])
-        }
-        let arguments: Arguments
-        switch self.arguments(of: call) {
-        case .success(let parsed): arguments = parsed
-        case .failure(let error): return failed(error)
-        }
+        var shown = self.step(for: call, in: snapshot)
         do {
+            let arguments = try arguments(of: call)
+            let (path, start, end) = (arguments.text("path"), arguments.int("start_line"), arguments.int("end_line"))
             let result: Outcome = switch call.name {
-            case "read":
-                try read(arguments.string("path") ?? "", from: arguments.int("start_line"),
-                         to: arguments.int("end_line"), step: step, in: snapshot)
+            case "read": try read(path, from: start, to: end, step: step, in: snapshot)
             case "search":
-                try await search(arguments.string("query") ?? "", isRegex: arguments.bool("regex"),
-                                 path: arguments.string("path"), in: snapshot)
-            case "outline":
-                try outline(arguments.string("path") ?? "", in: snapshot)
+                try await search(arguments.text("query"), isRegex: arguments.bool("regex"), path: arguments.string("path"), in: snapshot)
+            case "outline": try outline(path, in: snapshot)
             case "symbol":
-                try await symbol(arguments.string("name") ?? "", path: arguments.string("path"),
-                                 line: arguments.int("line"), relation: arguments.string("relation"),
-                                 step: step, in: snapshot)
-            case "changes":
-                try await changes(arguments, in: snapshot)
-            case "docs":
-                try await docs(arguments, step: step, in: snapshot)
-            case "web_search", "web_open":
-                try await web(call.name, arguments, step: step, in: snapshot)
-            case "python":
-                try await python(arguments.string("code") ?? "", in: snapshot)
-            default:
-                try await history(arguments.string("path") ?? "", from: arguments.int("start_line"),
-                                  to: arguments.int("end_line"), step: step, in: snapshot)
+                try await symbol(arguments.text("name"), path: arguments.string("path"), line: arguments.int("line"),
+                                 relation: arguments.string("relation"), step: step, in: snapshot)
+            case "history": try await history(path, from: start, to: end, step: step, in: snapshot)
+            default: try await onMac(call.name, arguments, step: step, in: snapshot)
             }
-            let kind = result.kind ?? planned.kind
+            let kind = result.kind ?? shown.kind
             #if os(macOS)
             // Documentation and pages are public; the rest may not leave in a search.
             if let web = snapshot.web, ![.docs, .webSearch, .webOpen].contains(kind),
                result.evidence.first?.source.flatMap({ snapshot.sources?[$0] })?.isPublic != true { web.hasRead(result.output) }
             #endif
-            let count = result.script?.failed == true ? nil : result.count
-            return (result.output, AIToolStep(kind: kind, subject: planned.subject, count: count, script: result.script), result.evidence)
+            shown = AIToolStep(kind: kind, subject: shown.subject, count: result.script?.failed == true ? nil : result.count,
+                               script: result.script)
+            return (result.output, shown, result.evidence)
         } catch {
-            return failed(error)
+            return ("error: \(error)", shown, [])
         }
+    }
+
+    /// The tools only a Mac offers, and only where there is what they need.
+    private static func onMac(_ name: String, _ arguments: Arguments, step: Int, in snapshot: AISnapshot) async throws -> Outcome {
+        #if os(macOS)
+        switch name {
+        case "changes": return try await AIChanges.run(arguments, in: snapshot)
+        case "docs":
+            if let docs = snapshot.docs {
+                return try await docs.run(query: arguments.string("query"), result: arguments.int("result"), step: step, in: snapshot)
+            }
+        case "web_search": if let web = snapshot.web { return try await web.search(arguments.text("query")) }
+        case "web_open": if let web = snapshot.web { return try await web.open(arguments.int("result"), step: step, in: snapshot) }
+        default: if let script = snapshot.script { return try await script.run(arguments.text("code"), in: snapshot) }
+        }
+        #endif
+        let reason = switch name {
+        case "changes": "changes are not available here; use history"
+        case "docs": "there is no documentation to look things up in here"
+        case "python": "scripts cannot run here"
+        default: "web search is not available here"
+        }
+        throw AIToolError(reason)
     }
 
     struct Outcome {
@@ -663,38 +675,9 @@ enum AITools {
             + (similar.isEmpty ? "; read(\"\") lists the project" : "; files with that name: " + similar.joined(separator: ", ")))
     }
 
-    static func changes(_ arguments: Arguments, in snapshot: AISnapshot) async throws -> Outcome {
-        #if os(macOS)
-        return try await AIChanges.run(arguments, in: snapshot)
-        #else
-        throw AIToolError("changes are not available here; use history")
-        #endif
-    }
-
-    static func docs(_ arguments: Arguments, step: Int, in snapshot: AISnapshot) async throws -> Outcome {
-        #if os(macOS)
-        if let docs = snapshot.docs {
-            return try await docs.run(query: arguments.string("query"), result: arguments.int("result"), step: step, in: snapshot)
-        }
-        #endif
-        throw AIToolError("there is no documentation to look things up in here")
-    }
-
-    static func web(_ name: String, _ arguments: Arguments, step: Int, in snapshot: AISnapshot) async throws -> Outcome {
-        #if os(macOS)
-        if let web = snapshot.web {
-            return name == "web_search" ? try await web.search(arguments.string("query") ?? "")
-                : try await web.open(arguments.int("result"), step: step, in: snapshot)
-        }
-        #endif
-        throw AIToolError("web search is not available here")
-    }
-
-    static func python(_ code: String, in snapshot: AISnapshot) async throws -> Outcome {
-        #if os(macOS)
-        if let script = snapshot.script { return try await script.run(code, in: snapshot) }
-        #endif
-        throw AIToolError("scripts cannot run here")
+    /// `lines` up to `limit`, then one that says something of how many are left out.
+    static func listed(_ lines: [String], limit: Int, _ rest: (Int) -> String) -> [String] {
+        lines.count > limit ? lines.prefix(limit) + [rest(lines.count - limit)] : lines
     }
 
     // MARK: read
@@ -710,58 +693,54 @@ enum AITools {
         return source
     }
 
+    /// The project file or third-party source `path` names, which must be text.
+    static func open(_ path: String, in snapshot: AISnapshot) throws -> (name: String, source: AISource?, text: NumberedText) {
+        let source = try source(path, in: snapshot)
+        let name = try source.map { "@\($0.number)" } ?? file(path, in: snapshot)
+        let text = NumberedText(try source.flatMap { try snapshot.sources?.bytes(of: $0) } ?? snapshot.bytes(of: name))
+        if text.isBinary { throw AIToolError("\(name) is a binary file") }
+        return (name, source, text)
+    }
+
     static func read(_ raw: String, from start: Int?, to end: Int?, step: Int, in snapshot: AISnapshot) throws -> Outcome {
         let path = normalized(raw)
-        if !snapshot.contains(path), path.isEmpty || snapshot.files.contains(where: { $0.hasPrefix(path + "/") }) {
-            return list(path, in: snapshot)
-        }
+        if snapshot.isDirectory(path) { return list(path, in: snapshot) }
         if !snapshot.contains(path), path.contains(where: { "*?".contains($0) }) { return matching(path, in: snapshot) }
-        let source = try source(path, in: snapshot)
-        let file = try source.map { "@\($0.number)" } ?? Self.file(path, in: snapshot)
-        let bytes = try source.flatMap { try snapshot.sources?.bytes(of: $0) } ?? snapshot.bytes(of: file)
-        if bytes.prefix(8_192).contains(0) { throw AIToolError("\(file) is a binary file") }
-        let table = LineTable(bytes: bytes)
-        let lineCount = lineCount(bytes, table)
-        guard lineCount > 0 else { return Outcome(output: "\(file) is empty", count: 0, kind: .read) }
-        let first = min(max(start ?? source?.line ?? 1, 1), lineCount)
-        var last = min(end.map { max($0, first) } ?? (first + readWindow - 1), first + maxReadLines - 1, lineCount)
+        let (file, source, text) = try open(path, in: snapshot)
+        guard text.count > 0 else { return Outcome(output: "\(file) is empty", count: 0, kind: .read) }
+        let first = min(max(start ?? source?.line ?? 1, 1), text.count)
+        var last = min(end.map { max($0, first) } ?? (first + readWindow - 1), first + maxReadLines - 1, text.count)
         // Journey evidence covers whole lines. Bound the tool response by
         // returning fewer lines, never by eliding the middle of a citation.
         if snapshot.isJourney {
-            let lower = table.lineStarts[first - 1]
-            while last >= first {
-                let upper = last < table.lineStarts.count ? table.lineStarts[last] : UInt32(bytes.count)
-                if upper - lower <= 32_768 { break }
-                last -= 1
-            }
+            while last >= first, text.end(of: last) - text.start(of: first) > 32_768 { last -= 1 }
             guard last >= first else { throw AIToolError("Line \(first) is too large to cite. Choose another range.") }
         }
-        let lines = (first...last).map { text(ofLine: $0, bytes, table, shorten: !snapshot.isJourney) }
-        var header = "\(file) · lines \(first)–\(last) of \(lineCount)"
+        let lines = (first...last).map { snapshot.isJourney ? text[$0] : text[$0].cut(to: maxLineLength) }
+        var header = "\(file) · lines \(first)–\(last) of \(text.count)"
         if let source { header += source.docset == nil ? " · third-party: \(source.label)" : " · documentation: \(source.title)" }
-        if let within = enclosing(file, offset: table.lineStarts[first - 1], in: snapshot) { header += " · in \(within)" }
+        if let within = enclosing(file, offset: text.start(of: first), in: snapshot) { header += " · in \(within)" }
         let numbered = lines.enumerated().map { "\(first + $0.offset)\t\($0.element)" }.joined(separator: "\n")
         var output = header + "\n" + numbered
         #if os(macOS)
         if let source, let retrieved = source.retrieved {
             output = try AIWeb.json([
                 "source": "web page", "number": file, "title": source.label, "url": source.path, "retrieved": retrieved,
-                "lines": "\(first)-\(last) of \(lineCount)", "text": numbered,
+                "lines": "\(first)-\(last) of \(text.count)", "text": numbered,
             ])
         }
         #endif
-        if first > 1 || last < lineCount {
-            output += "\n(\(first - 1) lines above, \(lineCount - last) below"
-            output += last < lineCount ? "; read(\"\(file)\", start_line: \(last + 1)) continues)" : ")"
+        if first > 1 || last < text.count {
+            output += "\n(\(first - 1) lines above, \(text.count - last) below"
+            output += last < text.count ? "; read(\"\(file)\", start_line: \(last + 1)) continues)" : ")"
         }
         var evidence = AIEvidence(
             id: "\(step):\(file):\(first)", path: source.map { $0.isPublic ? $0.title : $0.label } ?? file,
-            startLine: first, endLine: last,
-            byteOffset: table.lineStarts[first - 1],
+            startLine: first, endLine: last, byteOffset: text.start(of: first),
             excerpt: lines.prefix(excerptLines).joined(separator: "\n"), step: step, source: source?.number)
         if snapshot.isJourney {
-            evidence.readContentID = .sha256(of: bytes)
-            evidence.lineEnds = (first...last).map { $0 < table.lineStarts.count ? table.lineStarts[$0] : UInt32(bytes.count) }
+            evidence.readContentID = .sha256(of: text.bytes)
+            evidence.lineEnds = (first...last).map(text.end)
         }
         return Outcome(output: output, count: last - first + 1, evidence: [evidence], kind: .read)
     }
@@ -772,53 +751,25 @@ enum AITools {
         guard !found.isEmpty else {
             return Outcome(output: "no file of the \(snapshot.files.count) in this snapshot matches \(glob)", count: 0, kind: .list)
         }
-        var lines = ["\(found.count) files match \(glob)"] + found.prefix(maxListed).map { "  " + $0 }
-        if found.count > maxListed { lines.append("… \(found.count - maxListed) more; narrow the glob") }
-        return Outcome(output: lines.joined(separator: "\n"), count: found.count, kind: .list)
+        let lines = listed(found.map { "  " + $0 }, limit: maxListed) { "… \($0) more; narrow the glob" }
+        return Outcome(output: (["\(found.count) files match \(glob)"] + lines).joined(separator: "\n"), count: found.count, kind: .list)
     }
 
     static func list(_ directory: String, in snapshot: AISnapshot) -> Outcome {
         let prefix = directory.isEmpty ? "" : directory + "/"
-        var directories: [String: Int] = [:]
-        var files: [String] = []
-        var total = 0
-        for file in snapshot.files where file.hasPrefix(prefix) {
-            total += 1
-            let rest = file.dropFirst(prefix.count)
-            if let slash = rest.firstIndex(of: "/") { directories[String(rest[..<slash]), default: 0] += 1 } else { files.append(file) }
+        let inside = snapshot.files.lazy.filter { $0.hasPrefix(prefix) }.map { $0.dropFirst(prefix.count) }
+        let directories = Dictionary(grouping: inside.filter { $0.contains("/") }) { $0.prefix { $0 != "/" } }.mapValues(\.count)
+        let files = inside.filter { !$0.contains("/") }.map(String.init)
+        let total = directories.values.reduce(files.count, +)
+        var lines = directories.sorted { $0.key < $1.key }.prefix(maxListed).map { "  \($0.key)/  \($0.value) files" }
+        lines += files.prefix(max(0, maxListed - directories.count)).map { name in
+            let text = try? snapshot.text(of: prefix + name)
+            return "  \(name)" + (text.map { $0.isBinary ? "  binary" : "  \($0.count) lines" } ?? "")
         }
-        let name = directory.isEmpty ? "the project root" : prefix
-        var lines = ["\(name): \(directories.count) directories, \(files.count) files (\(total) files in all)"]
-        for (child, count) in directories.sorted(by: { $0.key < $1.key }).prefix(maxListed) {
-            lines.append("  \(child)/  \(count) files")
-        }
-        for file in files.prefix(max(0, maxListed - directories.count)) {
-            let name = String(file.dropFirst(prefix.count))
-            if let bytes = try? snapshot.bytes(of: file) {
-                lines.append(bytes.prefix(8_192).contains(0) ? "  \(name)  binary" : "  \(name)  \(lineCount(bytes, LineTable(bytes: bytes))) lines")
-            } else {
-                lines.append("  \(name)")
-            }
-        }
-        let shown = lines.count - 1
-        if directories.count + files.count > shown { lines.append("… \(directories.count + files.count - shown) more entries") }
-        return Outcome(output: lines.joined(separator: "\n"), count: total, kind: .list)
-    }
-
-    static func lineCount(_ bytes: [UInt8], _ table: LineTable) -> Int {
-        var count = table.lineStarts.count
-        if count > 1, table.lineStarts.last == UInt32(bytes.count) { count -= 1 }
-        return bytes.isEmpty ? 0 : count
-    }
-
-    static func text(ofLine line: Int, _ bytes: [UInt8], _ table: LineTable, shorten: Bool = true) -> String {
-        guard table.lineStarts.indices.contains(line - 1) else { return "" }
-        let lower = Int(table.lineStarts[line - 1])
-        let upper = line < table.lineStarts.count ? Int(table.lineStarts[line]) : bytes.count
-        var text = String(decoding: bytes[lower..<upper], as: UTF8.self)
-        while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
-        if shorten && text.count > maxLineLength { text = String(text.prefix(maxLineLength)) + "…" }
-        return text
+        let left = directories.count + files.count - lines.count
+        if left > 0 { lines.append("… \(left) more entries") }
+        let heading = "\(directory.isEmpty ? "the project root" : prefix): \(directories.count) directories, \(files.count) files (\(total) files in all)"
+        return Outcome(output: ([heading] + lines).joined(separator: "\n"), count: total, kind: .list)
     }
 
     /// The innermost declaration around `offset`, with its parents, e.g.
@@ -829,10 +780,10 @@ enum AITools {
     }
 
     static func innermost(at offset: UInt32, in index: ContentIndex) -> Int? {
-        index.symbols.indices.filter {
+        func length(_ at: Int) -> UInt32 { index.symbols[at].range.upperBound - index.symbols[at].range.lowerBound }
+        return index.symbols.indices.filter {
             index.symbols[$0].range.lowerBound <= offset && offset < index.symbols[$0].range.upperBound
-        }.min { index.symbols[$0].range.upperBound - index.symbols[$0].range.lowerBound
-            < index.symbols[$1].range.upperBound - index.symbols[$1].range.lowerBound }
+        }.min { length($0) < length($1) }
     }
 
     static func describe(_ facetIndex: Int, in index: ContentIndex, session: EngineSession, withLines: Bool) -> String {
@@ -843,12 +794,8 @@ enum AITools {
             chain.insert("\(kindName(facet.kind)) \(session.names.resolve(facet.nameID))", at: 0)
             current = facet.parentFacetIndex.map(Int.init)
         }
-        let facet = index.symbols[facetIndex]
-        guard withLines,
-              let first = index.lineTable.lineColumn(at: facet.range.lowerBound)?.line,
-              let last = index.lineTable.lineColumn(at: max(facet.range.upperBound, 1) - 1)?.line
-        else { return chain.joined(separator: " › ") }
-        return chain.joined(separator: " › ") + " (lines \(first)–\(last))"
+        let lines = lines(of: index.symbols[facetIndex], in: index)
+        return chain.joined(separator: " › ") + (withLines ? " (lines \(lines.lowerBound)–\(lines.upperBound))" : "")
     }
 
     // MARK: outline
@@ -881,16 +828,12 @@ enum AITools {
     static func outline(_ raw: String, in snapshot: AISnapshot) throws -> Outcome {
         let (path, items) = try declarations(in: raw, snapshot)
         var depths: [Int] = []
-        var lines = ["\(path) · \(items.count) declarations"]
-        for item in items {
-            let depth = item.parent.flatMap { $0 < depths.count ? depths[$0] + 1 : nil } ?? 0
-            depths.append(depth)
-            guard lines.count <= maxOutline else { continue }
-            lines.append(String(repeating: "  ", count: depth + 1)
-                + "\(item.lines.lowerBound)–\(item.lines.upperBound)\t\(item.kind) \(item.name)")
+        let lines = items.map { item in
+            depths.append(item.parent.flatMap { $0 < depths.count ? depths[$0] + 1 : nil } ?? 0)
+            return String(repeating: "  ", count: depths.last! + 1) + "\(item.lines.lowerBound)–\(item.lines.upperBound)\t\(item.kind) \(item.name)"
         }
-        if items.count > maxOutline { lines.append("… \(items.count - maxOutline) more, further down the file") }
-        return Outcome(output: lines.joined(separator: "\n"), count: items.count)
+        let shown = listed(lines, limit: maxOutline) { "… \($0) more, further down the file" }
+        return Outcome(output: (["\(path) · \(items.count) declarations"] + shown).joined(separator: "\n"), count: items.count)
     }
 
     /// `rustFn` → `fn`, `typescriptInterface` → `interface`.
@@ -983,8 +926,7 @@ enum AITools {
                     for match in matches {
                         let isFirst = found.firsts[path].map { match.line < $0.line } ?? true
                         guard isFirst || found.hits.count <= limit else { continue }
-                        var text = match.lineText.trimmingCharacters(in: .whitespaces)
-                        if text.count > maxLineLength { text = String(text.prefix(maxLineLength)) + "…" }
+                        let text = match.lineText.trimmingCharacters(in: .whitespaces).cut(to: maxLineLength)
                         let hit: Matches.Hit = (path, match.line, match.symbolName, text)
                         if isFirst { found.firsts[path] = hit }
                         if found.hits.count <= limit { found.hits.append(hit) }
@@ -997,50 +939,40 @@ enum AITools {
 
     static func search(_ query: String, isRegex: Bool, path filter: String?, in snapshot: AISnapshot) async throws -> Outcome {
         let found = try await matches(query, isRegex: isRegex, path: filter, limit: maxSearchHits, in: snapshot)
-        let (perFile, firsts, hits, total) = (found.perFile, found.firsts, found.hits, found.total)
         let scope = found.filter.map { " under \($0)" } ?? ""
-        if total == 0, let filter = found.filter, !snapshot.files.contains(where: { pathMatches($0, filter) }) {
+        if found.total == 0, let filter = found.filter, !snapshot.files.contains(where: { pathMatches($0, filter) }) {
             return Outcome(output: "nothing was searched: no file is under \(filter) in this snapshot\(snapshot.leftOutNote(filter))", count: 0)
         }
         let lowerBound = (found.truncated ? " (the search stopped early; counts are lower bounds)" : "")
             + (found.skipped.isEmpty ? "" : " (\(skippedNote(found.skipped)))")
-        if total == 0, snapshot.projectText != nil {
-            return Outcome(output: "no matches for \"\(query)\" in \(found.searched) project files\(scope)\(lowerBound)", count: 0)
-        }
-        guard total > 0 else {
-            return Outcome(output: "no matches for \"\(query)\"\(scope) in the \(found.searched) analyzed source files"
-                + "\(lowerBound). Non-source files (Markdown, JSON, config) are not searched; read them.", count: 0)
+        guard found.total > 0 else {
+            return Outcome(output: "no matches for \"\(query)\"" + (snapshot.projectText != nil
+                ? " in \(found.searched) project files\(scope)\(lowerBound)"
+                : "\(scope) in the \(found.searched) analyzed source files\(lowerBound). "
+                    + "Non-source files (Markdown, JSON, config) are not searched; read them."), count: 0)
         }
         /// Analyzed source goes before the rest, such as lock files.
-        func precedes(_ one: String, _ other: String) -> Bool? {
-            let isSource = found.analyzed.contains(one)
-            return isSource == found.analyzed.contains(other) ? nil : isSource
+        func rank(_ path: String) -> Int { found.analyzed.contains(path) ? 0 : 1 }
+        func shown(_ hit: Matches.Hit, _ text: String) -> String {
+            "\(hit.line)\t" + (hit.symbol.map { "[\($0)] " } ?? "") + text
         }
-        var lines = ["\(total) matches in \(perFile.count) files for \"\(query)\"\(scope)\(lowerBound)"]
-        if total <= maxSearchHits {
-            let grouped = Dictionary(grouping: hits, by: \.path)
-            for path in grouped.keys.sorted(by: { precedes($0, $1) ?? ($0 < $1) }) {
-                lines.append("\(path) (\(perFile[path] ?? 0))")
-                for hit in grouped[path]!.sorted(by: { $0.line < $1.line }) {
-                    lines.append("  \(hit.line)\t" + (hit.symbol.map { "[\($0)] " } ?? "") + hit.text)
-                }
+        var lines = ["\(found.total) matches in \(found.perFile.count) files for \"\(query)\"\(scope)\(lowerBound)"]
+        if found.total <= maxSearchHits {
+            let hits = Dictionary(grouping: found.hits, by: \.path)
+            for path in hits.keys.sorted(by: { (rank($0), $0) < (rank($1), $1) }) {
+                lines.append("\(path) (\(found.perFile[path] ?? 0))")
+                lines += hits[path]!.sorted { $0.line < $1.line }.map { "  " + shown($0, $0.text) }
             }
             lines.append("help: read(path, start_line) shows a match in context; symbol(name) gives a definition and its callers")
         } else {
             lines[0] += " — too many to list. Matches per file, most first, each with its first match:"
-            let files = perFile.sorted {
-                precedes($0.key, $1.key) ?? ($0.value != $1.value ? $0.value > $1.value : $0.key < $1.key)
-            }
-            for (path, count) in files.prefix(maxRelations) {
-                let first = firsts[path].map { "  · \($0.line)\t" + ($0.symbol.map { "[\($0)] " } ?? "") + String($0.text.prefix(120)) } ?? ""
-                lines.append("  \(path)  \(count)" + first)
-            }
-            if files.count > maxRelations {
-                lines.append("  … \(files.count - maxRelations) more files: " + directories(of: files.dropFirst(maxRelations).map(\.key)))
-            }
+            let files = found.perFile.sorted { (rank($0.key), -$0.value, $0.key) < (rank($1.key), -$1.value, $1.key) }
+            lines += listed(files.map { path, count in
+                "  \(path)  \(count)" + (found.firsts[path].map { "  · " + shown($0, String($0.text.prefix(120))) } ?? "")
+            }, limit: maxRelations) { "  … \($0) more files: " + directories(of: files.dropFirst(maxRelations).map(\.key)) }
             lines.append("help: narrow it with a more specific query, regex: true, or path: \"some/dir\"")
         }
-        return Outcome(output: lines.joined(separator: "\n"), count: total)
+        return Outcome(output: lines.joined(separator: "\n"), count: found.total)
     }
 
     /// How many of `paths` each directory has, as deep as fits. A list cut to the files with the most
@@ -1053,8 +985,8 @@ enum AITools {
             guard depth == 1 || deeper.count <= maxDirectories else { break }
             counts = deeper
         }
-        let shown = counts.sorted { $0.key < $1.key }.prefix(maxDirectories).map { "\($0.key)/ \($0.value)" }
-        return shown.joined(separator: ", ") + (counts.count > shown.count ? ", … \(counts.count - shown.count) more directories" : "")
+        let all = counts.sorted { $0.key < $1.key }.map { "\($0.key)/ \($0.value)" }
+        return listed(all, limit: maxDirectories) { "… \($0) more directories" }.joined(separator: ", ")
     }
 
     /// A directory prefix, or a glob when the filter has glob characters.
@@ -1081,14 +1013,64 @@ enum AITools {
 
     // MARK: Exact analysis
 
-    #if os(macOS)
-    typealias AIRelation = ExactCoordinator.Relation
+    /// A function that calls or is called, or a use or an implementation, as a language server gave it.
+    struct ExactRelation: Sendable {
+        var name: String?
+        let location: ExactLocation
+        var callSites: [ExactLocation] = []
+    }
 
-    /// Why exact analysis cannot answer for `path` in this conversation's
-    /// snapshot, or what it covers when it can.
+    enum ExactRelations: Sendable { case found([ExactRelation]), notApplicable, unsupported }
+
+    /// Why exact analysis cannot answer for a path in this conversation's snapshot, or what answers when it can.
     enum ExactScope {
-        case covered(ExactCoordinator, ExactCoordinator.Coverage)
+        case covered(ExactUnit)
         case unused(String)
+    }
+
+    #if os(macOS)
+    /// The window's exact analysis, as `symbol` asks it; the iOS app has its own, for a remote host. nil is no answer.
+    struct ExactUnit: Sendable {
+        let exact: ExactCoordinator
+        let coverage: ExactCoordinator.Coverage
+        var provider: String { coverage.provider }
+
+        func heading() async -> String {
+            let limits = (await exact.analysisEnvironment?.limitations ?? []).map(\.displayName).sorted()
+            return "[exact · \(provider)" + (coverage.unitPrefix.isEmpty ? "" : " · unit \(coverage.unitName)")
+                + (limits.isEmpty ? "" : " · " + limits.joined(separator: ", ") + "; answers that go through dependencies may be missing") + "]"
+        }
+
+        func definition(file: String, offset: UInt32) async -> [ExactLocation]? {
+            guard case .completed(let entries) = await exact.definition(file: file, byteOffset: offset, generation: coverage.generation)
+            else { return nil }
+            return entries.map(\.location)
+        }
+
+        func hover(file: String, offset: UInt32, batch: ExactRequestBatch) async -> String? {
+            guard case .completed(let text, _) = await exact.hover(
+                file: file, byteOffset: offset, generation: coverage.generation, batch: batch) else { return nil }
+            return text
+        }
+
+        func relations(file: String, offset: UInt32, relation: String, batch: ExactRequestBatch) async -> ExactRelations? {
+            let direction: RelationTreeModel.Direction = switch relation {
+            case "callees": .calls
+            case "references": .references
+            case "implementations": .implementations
+            default: .callers
+            }
+            return switch await exact.relations(file: file, byteOffset: offset, item: nil, direction: direction,
+                                                generation: coverage.generation, batch: batch) {
+            case .relations(let found, _, _):
+                .found(found.map { ExactRelation(name: $0.name, location: $0.location, callSites: $0.callSites) })
+            case .notApplicable: .notApplicable
+            case .unsupported: .unsupported
+            case nil: nil
+            }
+        }
+
+        func dependencyReader() async -> DependencyReader? { await exact.dependencyReader(for: coverage) }
     }
 
     @MainActor
@@ -1111,13 +1093,14 @@ enum AITools {
         if let path, !coverage.unitPrefix.isEmpty, !path.hasPrefix(coverage.unitPrefix + "/") {
             return .unused("exact analysis covers analysis unit \(coverage.unitName) (\(coverage.unitPrefix)/) only, which this file is outside")
         }
-        return .covered(exact, coverage)
+        return .covered(ExactUnit(exact: exact, coverage: coverage))
     }
 
     @MainActor
     static func exactSummary(_ exact: ExactCoordinator?, snapshot: AISnapshot) -> String {
         switch exactScope(for: nil, in: snapshot) {
-        case .covered(_, let coverage):
+        case .covered(let exact):
+            let coverage = exact.coverage
             let unit = coverage.unitPrefix.isEmpty ? "the whole project" : "unit \(coverage.unitName) (\(coverage.unitPrefix)/)"
             return "ready with \(coverage.provider), covering \(unit); elsewhere symbol answers from the index"
         case .unused(let reason):
@@ -1125,6 +1108,13 @@ enum AITools {
         }
     }
     #endif
+
+    /// Git's answer, or an error saying `late` instead of one.
+    static func git<T: Sendable>(orLate late: String, _ work: @escaping @Sendable () throws -> T) async throws -> T {
+        let ran = await withTimeout(historyTimeout) { () -> Result<T, Error>? in Result { try work() } }
+        guard case .some(.some(let result)) = ran else { throw AIToolError(late) }
+        return try result.get()
+    }
 
     /// `work`, or nil after `seconds`. The work is not awaited past that:
     /// a language server or a blame cannot be interrupted midway.
@@ -1181,12 +1171,26 @@ enum AITools {
         let facetIndex: Int
         let index: ContentIndex
 
+        /// nil when `target` is not a declaration the session has.
+        init?(_ target: SymbolOccurrenceID, _ session: EngineSession, _ context: QueryContext) {
+            self.init(target.pathID, Int(target.localIndex), session, context)
+            if target.localKind != .declarationFacet { return nil }
+        }
+
+        init?(_ pathID: PathID, _ facetIndex: Int, _ session: EngineSession, _ context: QueryContext) {
+            guard let index = session.contentForCLI(at: pathID), index.symbols.indices.contains(facetIndex) else { return nil }
+            (self.session, self.context, self.path) = (session, context, session.paths.resolve(pathID))
+            (self.pathID, self.facetIndex, self.index) = (pathID, facetIndex, index)
+        }
+
         var facet: DeclarationFacet { index.symbols[facetIndex] }
         var line: Int { index.lineTable.lineColumn(at: facet.nameRange.lowerBound).map { Int($0.line) } ?? 1 }
         var occurrence: SymbolOccurrenceID {
             SymbolOccurrenceID(snapshotID: session.snapshotID, pathID: pathID, localKind: .declarationFacet,
                                localIndex: UInt32(facetIndex))
         }
+
+        func described(withLines: Bool) -> String { describe(facetIndex, in: index, session: session, withLines: withLines) }
     }
 
     /// What `symbol` found, whole, before it is cut and laid out.
@@ -1208,109 +1212,92 @@ enum AITools {
         /// Who the answer says calls it, or what is called.
         var name: String?
         var certainty = "exact"
+        /// What the answer says of it, before its code.
+        var label = ""
         /// For callees: the lines that call it.
         var calledOn: [Int] = []
     }
 
+    /// The lines that go to the model, how many places there are, and all of them; nil when not looked up.
+    typealias Related = (lines: [String], count: Int, places: [RelatedPlace]?)
+
     static func symbol(
         _ rawName: String, path rawPath: String?, line: Int?, relation rawRelation: String?, step: Int, in snapshot: AISnapshot
     ) async throws -> Outcome {
-        let name = bareName(rawName)
+        let name = bareName(rawName), relation = rawRelation ?? "callers"
         guard !name.isEmpty else { throw AIToolError("empty name") }
-        let relation = rawRelation ?? "callers"
         guard relations.contains(relation) else {
             throw AIToolError("unknown relation \"\(relation)\"; it is one of \(relations.joined(separator: ", "))")
         }
-        let kind = AIToolStep.Kind(rawValue: relation)
         if line != nil, rawPath == nil { throw AIToolError("line needs path") }
         guard !snapshot.querySessions.isEmpty else {
             throw AIToolError("no source files are analyzed (yet); use search or read")
         }
         let path = try rawPath.map { try file($0, in: snapshot) }
+        let kind = AIToolStep.Kind(rawValue: relation)
         var notes: [String] = []
+
+        /// More than one may be meant, and neither the index nor Cairn can tell which.
+        func ambiguous(_ candidates: [Definition], _ heading: String) -> Outcome {
+            let lines = listed(candidates.map { "  \($0.path):\($0.line)  \($0.described(withLines: false))" }, limit: maxCandidates) {
+                "  … \($0) more"
+            }
+            return Outcome(
+                output: ([heading + "; call again with the path and line of the one you mean:"] + lines).joined(separator: "\n"),
+                count: candidates.count, kind: kind,
+                symbol: SymbolFacts(definitions: candidates, notes: notes
+                    + ["\(relation) not looked up: \(candidates.count) definitions are named \"\(name)\""]))
+        }
+
         // Where the language server is asked: the definition's name, or the
         // use the model pointed at.
         var query: (path: String, offset: UInt32)?
         var definition: Definition?
         var candidates: [Definition] = []
-
         if let path, let line {
-            let bytes = try snapshot.bytes(of: path)
-            let located = try locate(name, near: line, in: bytes)
+            let located = try locate(name, near: line, in: snapshot.text(of: path))
             if located.line != line { notes.append("\"\(name)\" is on line \(located.line), not \(line)") }
             query = (path, located.offset)
             definition = definitionAt(path, offset: located.offset, name: name, in: snapshot)
         } else {
             candidates = definitions(named: name, in: snapshot).filter { path == nil || $0.path == path }
             if candidates.count == 1 { definition = candidates[0] }
-            if let only = definition { query = (only.path, only.facet.nameRange.lowerBound) }
+            query = definition.map { ($0.path, $0.facet.nameRange.lowerBound) }
         }
 
         let scope = await exactScope(for: query?.path, in: snapshot)
-        var external: String?
-        var externalSource: AISource?
-        if definition == nil, let query, case .covered(let exact, let coverage) = scope {
+        var external: (place: String, source: AISource?)?
+        if definition == nil, let query, case .covered(let exact) = scope {
             // A use: ask the server what it refers to.
-            let result = await withTimeout(exactTimeout) {
-                #if os(iOS)
-                exact.definition(file: query.path, offset: query.offset)
-                #else
-                await exact.definition(file: query.path, byteOffset: query.offset, generation: coverage.generation)
-                #endif
-            }
-            if case .some(.some(.completed(let entries))) = result, entries.isEmpty {
-                notes.append("the language server found no definition for this use")
-            }
-            if case .some(.some(.completed(let entries))) = result, let target = entries.first?.location {
+            let targets = await withTimeout(exactTimeout) { await exact.definition(file: query.path, offset: query.offset) } ?? nil
+            if targets?.isEmpty == true { notes.append("the language server found no definition for this use") }
+            if let target = targets?.first {
                 if exactLocationIsInDependency(target.file) {
-                    let label = outsidePath(target.file)
-                    var access = "not readable"
-                    #if os(macOS)
-                    if let sources = snapshot.sources, let reader = await exact.dependencyReader(for: coverage) {
-                        do {
-                            let source = try sources.add(target.file, line: target.line, label: label, reader: reader)
-                            externalSource = source
-                            access = "source @\(source.number)"
-                        } catch {
-                            access += ": \(error)"
-                        }
-                    }
-                    #endif
-                    external = "\(label):\(target.line) (outside the project, \(access))"
+                    external = await outside(target, from: exact, in: snapshot)
                 } else if snapshot.contains(target.file) {
                     definition = definitionAt(target.file, offset: UInt32(target.byteOffset), name: nil, in: snapshot)
-                    if definition == nil { external = "\(target.file):\(target.line)" }
+                    if definition == nil { external = ("\(target.file):\(target.line)", nil) }
                 }
             }
         }
         if definition == nil, external == nil, let query, let indexed = snapshot.indexed(query.path) {
             // The index's own resolution of the use.
             let resolved = (try? indexed.session.resolve(file: indexed.pathID, offset: query.offset, context: indexed.context)) ?? []
-            let found = resolved.compactMap { candidate -> (Definition, Certainty)? in
-                let target = candidate.target
-                guard target.localKind == .declarationFacet, let index = indexed.session.contentForCLI(at: target.pathID),
-                      !AISnapshot.mayHoldSecrets(indexed.session.paths.resolve(target.pathID))
-                else { return nil }
-                return (Definition(session: indexed.session, context: indexed.context,
-                                   path: indexed.session.paths.resolve(target.pathID), pathID: target.pathID,
-                                   facetIndex: Int(target.localIndex), index: index), candidate.certainty)
-            }
+            let found = resolved.compactMap { candidate in
+                Definition(candidate.target, indexed.session, indexed.context).map { ($0, candidate.certainty) }
+            }.filter { !AISnapshot.mayHoldSecrets($0.0.path) }
             if found.count > 1 {
                 // A method matched by name only: the index cannot tell which, so neither do we.
-                return ambiguous(name, candidates: found.map(\.0), notes: notes, relation: relation, kind: kind,
-                                 heading: "\"\(name)\" at \(query.path):\(line ?? 0) could be any of \(found.count) definitions (the index matched it by name\(notes.isEmpty ? "" : "; " + notes.joined(separator: "; "))); call again with the path and line of the one you mean:")
+                return ambiguous(found.map(\.0), "\"\(name)\" at \(query.path):\(line ?? 0) could be any of \(found.count) definitions "
+                    + "(the index matched it by name\(notes.isEmpty ? "" : "; " + notes.joined(separator: "; ")))")
             }
-            if let (only, certainty) = found.first {
-                definition = only
-                if certainty != .exact { notes.append("the index matched it by name (\(certainty))") }
-            }
+            definition = found.first?.0
+            if let certainty = found.first?.1, certainty != .exact { notes.append("the index matched it by name (\(certainty))") }
         }
 
         // Nothing to look up: say why, and what to try.
-        if definition == nil, external == nil {
-            if candidates.count > 1 {
-                return ambiguous(name, candidates: candidates, notes: notes, relation: relation, kind: kind)
-            }
+        guard definition != nil || external != nil else {
+            if candidates.count > 1 { return ambiguous(candidates, "\(candidates.count) definitions are named \"\(name)\"") }
             if let query {
                 return Outcome(output: "no definition found for \"\(name)\" at \(query.path):\(line ?? 0)"
                     + notesText(notes, scope) + ". If it comes from a library, that library's source cannot be read here, "
@@ -1325,47 +1312,31 @@ enum AITools {
 
         let target = definition.map { ($0.path, $0.facet.nameRange.lowerBound) } ?? query!
         var lines: [String] = []
-        var evidence: [AIEvidence] = []
         var signature: String?
-        if case .covered(let exact, let coverage) = scope {
-            #if os(iOS)
-            let limits = coverage.environment.limitations.map(\.displayName).sorted()
-            lines.append("[exact · " + ([coverage.provider] + limits).joined(separator: " · ") + "]")
+        if case .covered(let exact) = scope {
+            lines.append(await exact.heading())
             let batch = ExactRequestBatch()
-            let hover = await withTimeout(exactTimeout) {
-                exact.hover(file: target.0, offset: target.1, batch: batch)
-            }
+            let hover = await withTimeout(exactTimeout) { await exact.hover(file: target.0, offset: target.1, batch: batch) }
             if hover == nil { batch.cancel() }
-            if case .some(.some(let markdown)) = hover { signature = signatureText(markdown, external: external != nil) }
-            #else
-            let limits = (await exact.analysisEnvironment?.limitations ?? []).map(\.displayName).sorted()
-            lines.append("[exact · \(coverage.provider)\(coverage.unitPrefix.isEmpty ? "" : " · unit \(coverage.unitName)")"
-                + (limits.isEmpty ? "" : " · " + limits.joined(separator: ", ") + "; answers that go through dependencies may be missing") + "]")
-            let batch = ExactRequestBatch()
-            let hover = await withTimeout(exactTimeout) {
-                await exact.hover(file: target.0, byteOffset: target.1, generation: coverage.generation, batch: batch)
-            }
-            if hover == nil { batch.cancel() }
-            if case .some(.some(.completed(.some(let markdown), _))) = hover { signature = signatureText(markdown, external: external != nil) }
-            #endif
+            signature = (hover ?? nil).flatMap { signatureText($0, external: external != nil) }
         } else {
             lines.append("[index]" + notesText([], scope))
         }
-        if signature == nil, let definition {
-            signature = text(ofLine: definition.line, (try? snapshot.bytes(of: definition.path)) ?? [], definition.index.lineTable)
-                .trimmingCharacters(in: .whitespaces)
-        }
-        if let signature { lines.append(signature) }
+        var evidence: [AIEvidence] = []
         if let definition {
-            let place = "\(definition.path):\(definition.line)"
-            lines.append("defined at \(place) · \(describe(definition.facetIndex, in: definition.index, session: definition.session, withLines: true))")
-            if let offset = snapshot.byteOffset(of: definition.path, line: definition.line) {
-                evidence.append(AIEvidence(id: "\(step):\(place)", path: definition.path, startLine: definition.line,
-                                           endLine: definition.line, byteOffset: offset, excerpt: signature ?? place, step: step))
+            let line = definition.line, place = "\(definition.path):\(line)"
+            let text = try? snapshot.text(of: definition.path)
+            signature = signature ?? text?.trimmed(line)
+            if let signature { lines.append(signature) }
+            lines.append("defined at \(place) · \(definition.described(withLines: true))")
+            if let text {
+                evidence.append(AIEvidence(id: "\(step):\(place)", path: definition.path, startLine: line, endLine: line,
+                                           byteOffset: text.start(of: line), excerpt: signature ?? place, step: step))
             }
         } else if let external {
-            lines.append("defined at \(external)")
-            if let source = externalSource {
+            if let signature { lines.append(signature) }
+            lines.append("defined at \(external.place)")
+            if let source = external.source {
                 evidence.append(AIEvidence(id: "\(step):@\(source.number)", path: source.label, startLine: source.line,
                                            endLine: source.line, byteOffset: 0, excerpt: signature ?? source.label,
                                            step: step, source: source.number))
@@ -1373,65 +1344,57 @@ enum AITools {
         }
         if !notes.isEmpty { lines.append("note: " + notes.joined(separator: "; ")) }
 
-        var count = 0
-        var related: [String]?
-        var facts = SymbolFacts(definitions: definition.map { [$0] } ?? [], external: external.map { ($0, externalSource) }, notes: notes)
-        if case .unused(let reason) = scope { facts.notes.append(reason) }
-        if case .covered(let exact, let coverage) = scope {
-            #if os(iOS)
+        var related: Related?
+        if case .covered(let exact) = scope {
             let batch = ExactRequestBatch()
-            let result = await withTimeout(exactTimeout) {
-                exact.relations(file: target.0, offset: target.1, relation: relation, batch: batch)
+            let answer = await withTimeout(exactTimeout) {
+                await exact.relations(file: target.0, offset: target.1, relation: relation, batch: batch)
             }
-            if case .some(.some(let found)) = result {
-                (related, count, facts.related) = exactRelations(found, relation: relation, in: snapshot)
-                facts.isExact = true
-            } else {
-                batch.cancel()
-                lines.append("note: \(coverage.provider) gave no usable answer for \(relation); from the index:")
-            }
-            #else
-            let direction: RelationTreeModel.Direction = switch relation {
-            case "callees": .calls
-            case "references": .references
-            case "implementations": .implementations
-            default: .callers
-            }
-            let batch = ExactRequestBatch()
-            let result = await withTimeout(exactTimeout) {
-                await exact.relations(file: target.0, byteOffset: target.1, item: nil, direction: direction,
-                                      generation: coverage.generation, batch: batch)
-            }
-            switch result {
-            case .some(.some(.relations(let found, _, _))):
-                (related, count, facts.related) = exactRelations(found, relation: relation, in: snapshot)
-                facts.isExact = true
-            case .some(.some(.notApplicable)):
-                related = ["\(relation): not applicable to this symbol"]
-                facts.isExact = true
-            case .some(.some(.unsupported)):
-                lines.append("note: \(coverage.provider) gave no usable answer for \(relation); from the index:")
-            case .some(.none):
-                lines.append("note: exact analysis did not answer; from the index:")
+            var problem = ""
+            switch answer {
+            case .some(.some(.found(let found))): related = exactRelations(found, relation: relation, in: snapshot)
+            case .some(.some(.notApplicable)): related = (["\(relation): not applicable to this symbol"], 0, nil)
+            case .some(.some(.unsupported)): problem = "\(exact.provider) gave no usable answer for \(relation)"
+            case .some(.none): problem = "exact analysis did not answer"
             case .none:
                 batch.cancel()
-                lines.append("note: exact analysis did not answer within \(Int(exactTimeout)) s; from the index:")
+                problem = "exact analysis did not answer within \(Int(exactTimeout)) s"
             }
-            #endif
+            if related == nil { lines.append("note: \(problem); from the index:") }
         }
-        if related == nil {
-            (related, count, facts.related) = indexRelations(name, definition: definition, relation: relation, in: snapshot)
-        }
-        lines += related ?? []
+        let isExact = related != nil
+        let found = related ?? indexRelations(name, definition: definition, relation: relation, in: snapshot)
+        lines += found.lines
+        if case .unused(let reason) = scope { notes.append(reason) }
         // The heading says what was counted, and how surely.
-        if let heading = related?.first { facts.notes.append(heading) }
+        notes += found.lines.prefix(1)
         if let definition {
             lines.append("help: read(\"\(definition.path)\", start_line: \(definition.line)) shows it; other relations: "
                 + relations.filter { $0 != relation }.joined(separator: ", "))
-        } else if let source = externalSource {
+        } else if let source = external?.source {
             lines.append("help: read(\"@\(source.number)\") shows it from line \(source.line)")
         }
-        return Outcome(output: lines.joined(separator: "\n"), count: count, evidence: evidence, kind: kind, symbol: facts)
+        return Outcome(
+            output: lines.joined(separator: "\n"), count: found.count, evidence: evidence, kind: kind,
+            symbol: SymbolFacts(definitions: definition.map { [$0] } ?? [], external: external, related: found.places,
+                                isExact: isExact, notes: notes))
+    }
+
+    /// A definition outside the project, numbered for `read` where its source can be read.
+    private static func outside(
+        _ target: ExactLocation, from exact: ExactUnit, in snapshot: AISnapshot
+    ) async -> (place: String, source: AISource?) {
+        let label = outsidePath(target.file)
+        var access = "not readable", source: AISource?
+        if let sources = snapshot.sources, let reader = await exact.dependencyReader() {
+            do {
+                source = try sources.add(target.file, line: target.line, label: label, reader: reader)
+                access = "source @\(source!.number)"
+            } catch {
+                access += ": \(error)"
+            }
+        }
+        return ("\(label):\(target.line) (outside the project, \(access))", source)
     }
 
     /// `Parser::parse`, `self.parse` and `parse()` all name `parse`.
@@ -1446,15 +1409,12 @@ enum AITools {
 
     /// The name as a whole word on `line`, else on the nearest line within
     /// five; the model's line numbers are often a little off.
-    static func locate(_ name: String, near line: Int, in bytes: [UInt8]) throws -> (line: Int, offset: UInt32) {
-        let table = LineTable(bytes: bytes)
-        let count = lineCount(bytes, table)
-        guard count > 0 else { throw AIToolError("the file is empty") }
-        let needle = Array(name.utf8)
+    static func locate(_ name: String, near line: Int, in text: NumberedText) throws -> (line: Int, offset: UInt32) {
+        guard text.count > 0 else { throw AIToolError("the file is empty") }
+        let needle = Array(name.utf8), bytes = text.bytes
         func find(on line: Int) -> UInt32? {
-            guard line >= 1, line <= count else { return nil }
-            let lower = Int(table.lineStarts[line - 1])
-            let upper = line < table.lineStarts.count ? Int(table.lineStarts[line]) : bytes.count
+            guard line >= 1, line <= text.count else { return nil }
+            let lower = Int(text.start(of: line)), upper = Int(text.end(of: line))
             var at = lower
             while at + needle.count <= upper {
                 if bytes[at..<(at + needle.count)].elementsEqual(needle),
@@ -1467,14 +1427,14 @@ enum AITools {
             return nil
         }
         // Tool arguments can contain any Int. Only nearby lines can match.
-        if (-4...count + 5).contains(line) {
+        if (-4...text.count + 5).contains(line) {
             for distance in 0...5 {
                 for candidate in distance == 0 ? [line] : [line - distance, line + distance] {
                     if let offset = find(on: candidate) { return (candidate, offset) }
                 }
             }
         }
-        throw AIToolError("no \"\(name)\" on or near line \(line) (the file has \(count) lines); read it to find the line")
+        throw AIToolError("no \"\(name)\" on or near line \(line) (the file has \(text.count) lines); read it to find the line")
     }
 
     static func definitionAt(_ path: String, offset: UInt32, name: String?, in snapshot: AISnapshot) -> Definition? {
@@ -1484,19 +1444,18 @@ enum AITools {
                       && (name == nil || session.names.resolve($0.nameID) == name)
               })
         else { return nil }
-        return Definition(session: session, context: context, path: path, pathID: pathID, facetIndex: at, index: index)
+        return Definition(pathID, at, session, context)
     }
 
     static func definitions(named name: String, in snapshot: AISnapshot) -> [Definition] {
         snapshot.querySessions.flatMap { session, context in
             ((try? session.definitions(of: name, context: context)) ?? []).compactMap { occurrence, _, pathID in
-                let path = session.paths.resolve(pathID)
-                // The index also covers sources withheld by name, such as `.env.py`.
-                guard !AISnapshot.mayHoldSecrets(path), let index = session.contentForCLI(at: pathID) else { return nil }
-                return Definition(session: session, context: context, path: path, pathID: pathID,
-                                  facetIndex: Int(occurrence.localIndex), index: index)
+                Definition(pathID, Int(occurrence.localIndex), session, context)
             }
-        }.sorted { ($0.path, $0.line) < ($1.path, $1.line) }
+        }
+        // The index also covers sources withheld by name, such as `.env.py`.
+        .filter { !AISnapshot.mayHoldSecrets($0.path) }
+        .sorted { ($0.path, $0.line) < ($1.path, $1.line) }
     }
 
     static func fuzzy(_ name: String, in snapshot: AISnapshot) -> [String] {
@@ -1506,18 +1465,6 @@ enum AITools {
                 "  \(session.names.resolve($0.nameID))  \(kindName($0.facet.kind))  \($0.path):\($0.line)"
             }
         }.prefix(maxCandidates).map { $0 }
-    }
-
-    static func ambiguous(
-        _ name: String, candidates: [Definition], notes: [String], relation: String, kind: AIToolStep.Kind?, heading: String? = nil
-    ) -> Outcome {
-        var lines = [heading ?? "\(candidates.count) definitions are named \"\(name)\"; call again with the path and line of the one you mean:"]
-        for candidate in candidates.prefix(maxCandidates) {
-            lines.append("  \(candidate.path):\(candidate.line)  \(describe(candidate.facetIndex, in: candidate.index, session: candidate.session, withLines: false))")
-        }
-        if candidates.count > maxCandidates { lines.append("  … \(candidates.count - maxCandidates) more") }
-        return Outcome(output: lines.joined(separator: "\n"), count: candidates.count, kind: kind,
-                       symbol: SymbolFacts(definitions: candidates, notes: notes + ["\(relation) not looked up: \(candidates.count) definitions are named \"\(name)\""]))
     }
 
     /// The hover without Markdown fences: a few lines for the project's own
@@ -1538,151 +1485,117 @@ enum AITools {
         return all.isEmpty ? "" : " (" + all.joined(separator: "; ") + ")"
     }
 
-    /// One line per site, grouped by file: `  45  in main · let x = parse(…)`.
-    static func grouped(_ sites: [(path: String, line: Int, label: String)], heading: String, in snapshot: AISnapshot) -> [String] {
-        var lines = [heading]
-        let files = Dictionary(grouping: sites, by: \.path)
-        var shown = 0
-        for path in files.keys.sorted() {
-            guard shown < maxRelations else { break }
-            lines.append(path)
-            let bytes = snapshot.contains(path) ? (try? snapshot.bytes(of: path)) : nil
-            let table = bytes.map { LineTable(bytes: $0) }
-            for site in files[path]!.sorted(by: { $0.line < $1.line }) where shown < maxRelations {
-                let code = bytes.map { text(ofLine: site.line, $0, table!).trimmingCharacters(in: .whitespaces) } ?? ""
-                lines.append("  \(site.line)\t" + [site.label, code].filter { !$0.isEmpty }.joined(separator: " · "))
-                shown += 1
+    /// One line per place, grouped by file: `  45  in main · let x = parse(…)`.
+    static func grouped(
+        _ places: [RelatedPlace], _ relation: String, none: String, in snapshot: AISnapshot, heading: (_ files: Int) -> String
+    ) -> Related {
+        guard !places.isEmpty else { return (["\(relation): \(none)"], 0, []) }
+        var lines = ["\(relation): " + heading(Set(places.map(\.path)).count)]
+        var current: (path: String, text: NumberedText?)?
+        for place in places.sorted(by: { ($0.path!, $0.line!) < ($1.path!, $1.line!) }).prefix(maxRelations) {
+            let path = place.path!
+            if current?.path != path {
+                lines.append(path)
+                current = (path, snapshot.contains(path) ? try? snapshot.text(of: path) : nil)
             }
+            let code = current?.text?.trimmed(place.line!) ?? ""
+            lines.append("  \(place.line!)\t" + [place.label, code].filter { !$0.isEmpty }.joined(separator: " · "))
         }
-        if sites.count > shown { lines.append("… \(sites.count - shown) more") }
-        return lines
+        if places.count > maxRelations { lines.append("… \(places.count - maxRelations) more") }
+        return (lines, places.count, places)
     }
 
-    static func exactRelations(
-        _ found: [AIRelation], relation: String, in snapshot: AISnapshot
-    ) -> ([String], Int, [RelatedPlace]) {
-        func place(_ location: ExactLocation) -> String {
-            exactLocationIsInDependency(location.file) ? outsidePath(location.file) : location.file
+    private static func called(_ places: [RelatedPlace], _ heading: String, _ line: (RelatedPlace) -> String) -> Related {
+        ([heading] + listed(places.map(line), limit: maxRelations) { "… \($0) more" }, places.count, places)
+    }
+
+    static func exactRelations(_ found: [ExactRelation], relation: String, in snapshot: AISnapshot) -> Related {
+        func place(_ at: ExactLocation, _ name: String? = nil, label: String = "", calledOn: [Int] = []) -> RelatedPlace {
+            RelatedPlace(path: exactLocationIsInDependency(at.file) ? outsidePath(at.file) : at.file, line: at.line,
+                         offset: UInt32(at.byteOffset), name: name, label: label, calledOn: calledOn)
         }
-        var sites: [(path: String, line: Int, label: String)] = []
-        var places: [RelatedPlace] = []
+        let none = "none found (by the language server)"
         switch relation {
         case "callers":
-            for caller in found {
-                let label = caller.name.map { "in \($0)" } ?? ""
-                for site in caller.callSites.isEmpty ? [caller.location] : caller.callSites {
-                    sites.append((place(site), site.line, label))
-                    places.append(RelatedPlace(path: place(site), line: site.line, offset: UInt32(site.byteOffset), name: caller.name))
+            let places = found.flatMap { caller in
+                (caller.callSites.isEmpty ? [caller.location] : caller.callSites).map {
+                    place($0, caller.name, label: caller.name.map { "in \($0)" } ?? "")
                 }
             }
             let functions = Set(found.map { "\($0.location.file):\($0.location.line)" }).count
-            let files = Set(sites.map(\.path)).count
-            guard !sites.isEmpty else { return (["callers: none found (by the language server)"], 0, []) }
-            return (grouped(sites, heading: "callers: \(sites.count) call sites in \(functions) functions across \(files) files", in: snapshot), sites.count, places)
+            return grouped(places, relation, none: none, in: snapshot) {
+                "\(places.count) call sites in \(functions) functions across \($0) files"
+            }
         case "callees":
             guard !found.isEmpty else { return (["callees: it calls nothing the language server resolves"], 0, []) }
-            var lines = ["callees: \(found.count) functions"]
-            for callee in found.prefix(maxRelations) {
-                let first = callee.callSites.first.map { " · first called on line \($0.line)" } ?? ""
-                lines.append("  \(callee.name ?? "?")  defined at \(place(callee.location)):\(callee.location.line)\(first)")
+            return called(found.map { place($0.location, $0.name, calledOn: $0.callSites.map(\.line)) }, "callees: \(found.count) functions") {
+                "  \($0.name ?? "?")  defined at \($0.path!):\($0.line!)" + ($0.calledOn.first.map { " · first called on line \($0)" } ?? "")
             }
-            if found.count > maxRelations { lines.append("… \(found.count - maxRelations) more") }
-            return (lines, found.count, found.map {
-                RelatedPlace(path: place($0.location), line: $0.location.line, offset: UInt32($0.location.byteOffset),
-                             name: $0.name, calledOn: $0.callSites.map(\.line))
-            })
         default:
-            for item in found {
-                let location = item.location
-                let label = snapshot.contains(location.file)
-                    ? enclosing(location.file, offset: UInt32(location.byteOffset), in: snapshot).map { "in \($0)" } ?? ""
-                    : "outside the project"
-                sites.append((place(location), location.line, label))
-                places.append(RelatedPlace(path: place(location), line: location.line, offset: UInt32(location.byteOffset)))
+            let places = found.map { item in
+                let at = item.location
+                return place(at, label: !snapshot.contains(at.file) ? "outside the project"
+                    : enclosing(at.file, offset: UInt32(at.byteOffset), in: snapshot).map { "in \($0)" } ?? "")
             }
-            guard !sites.isEmpty else { return (["\(relation): none found (by the language server)"], 0, []) }
-            return (grouped(sites, heading: "\(relation): \(sites.count) in \(Set(sites.map(\.path)).count) files", in: snapshot), sites.count, places)
+            return grouped(places, relation, none: none, in: snapshot) { "\(places.count) in \($0) files" }
         }
     }
 
-    static func indexRelations(
-        _ name: String, definition: Definition?, relation: String, in snapshot: AISnapshot
-    ) -> ([String], Int, [RelatedPlace]?) {
-        var places: [RelatedPlace] = []
+    static func indexRelations(_ name: String, definition: Definition?, relation: String, in snapshot: AISnapshot) -> Related {
         switch relation {
         case "callers":
-            var sites: [(path: String, line: Int, label: String)] = []
-            for (session, context) in snapshot.querySessions {
-                let callers: [CallerResult]
-                if let definition {
-                    guard definition.session === session else { continue }
-                    callers = (try? session.callers(of: definition.occurrence, context: context)) ?? []
-                } else {
-                    callers = (try? session.callers(of: name, context: context)) ?? []
-                }
-                for caller in callers {
-                    let site = caller.callSite
-                    guard let index = session.contentForCLI(at: site.pathID),
-                          index.calls.indices.contains(Int(site.localIndex)),
+            let places = snapshot.querySessions.flatMap { session, context -> [RelatedPlace] in
+                if let definition, definition.session !== session { return [] }
+                let callers = try? definition.map { try session.callers(of: $0.occurrence, context: context) }
+                    ?? session.callers(of: name, context: context)
+                return (callers ?? []).compactMap { caller in
+                    let site = caller.callSite, within = caller.associatedFacet.map { session.names.resolve($0.nameID) }
+                    guard let index = session.contentForCLI(at: site.pathID), index.calls.indices.contains(Int(site.localIndex)),
                           case let offset = index.calls[Int(site.localIndex)].range.lowerBound,
                           let line = index.lineTable.lineColumn(at: offset)?.line
-                    else { continue }
-                    let within = caller.associatedFacet.map { "in \(session.names.resolve($0.nameID))" }
-                    let certainty = caller.certainty == .exact ? nil : "\(caller.certainty)"
-                    sites.append((session.paths.resolve(site.pathID), Int(line),
-                                  [within, certainty.map { "[\($0)]" }].compactMap { $0 }.joined(separator: " ")))
-                    places.append(RelatedPlace(path: session.paths.resolve(site.pathID), line: Int(line), offset: offset,
-                                               name: caller.associatedFacet.map { session.names.resolve($0.nameID) },
-                                               certainty: "\(caller.certainty)"))
+                    else { return nil }
+                    let certainty = caller.certainty == .exact ? nil : "[\(caller.certainty)]"
+                    return RelatedPlace(
+                        path: session.paths.resolve(site.pathID), line: Int(line), offset: offset, name: within,
+                        certainty: "\(caller.certainty)",
+                        label: [within.map { "in \($0)" }, certainty].compactMap { $0 }.joined(separator: " "))
                 }
             }
-            guard !sites.isEmpty else { return (["callers: none found by name in the index"], 0, []) }
             let scope = definition == nil ? "all analysis units" : "the definition's analysis unit"
-            let heading = "callers: \(sites.count) call sites across \(Set(sites.map(\.path)).count) files in \(scope) (index: matched by name and resolved where it can; [possible] and [probable] may be other symbols)"
-            return (grouped(sites, heading: heading, in: snapshot), sites.count, places)
+            return grouped(places, relation, none: "none found by name in the index", in: snapshot) {
+                "\(places.count) call sites across \($0) files in \(scope) (index: matched by name and resolved where it can; [possible] and [probable] may be other symbols)"
+            }
         case "callees":
             guard let definition,
-                  let result = try? definition.session.outgoingCalls(from: definition.occurrence, context: definition.context)
+                  let calls = try? definition.session.outgoingCalls(from: definition.occurrence, context: definition.context).calls
             else { return (["callees: the index has no calls for this symbol"], 0, nil) }
-            guard !result.calls.isEmpty else { return (["callees: it calls nothing"], 0, []) }
-            var lines = ["callees: \(result.calls.count) calls (index)"]
-            for (offset, call) in result.calls.enumerated() {
+            guard !calls.isEmpty else { return (["callees: it calls nothing"], 0, []) }
+            let places = calls.map { call -> RelatedPlace in
                 let line = definition.index.lineTable.lineColumn(at: call.call.nameRange.lowerBound)?.line ?? 0
-                var target = "unresolved"
                 var place = RelatedPlace(name: call.calleeName, certainty: "unresolved", calledOn: [Int(line)])
-                if let candidate = call.candidates.first, candidate.target.localKind == .declarationFacet,
-                   let index = definition.session.contentForCLI(at: candidate.target.pathID),
-                   index.symbols.indices.contains(Int(candidate.target.localIndex)),
-                   case let name = index.symbols[Int(candidate.target.localIndex)].nameRange.lowerBound,
-                   let at = index.lineTable.lineColumn(at: name)?.line {
-                    let path = definition.session.paths.resolve(candidate.target.pathID)
-                    target = "\(path):\(at)"
-                    if candidate.certainty != .exact { target += " [\(candidate.certainty)]" }
-                    (place.path, place.line, place.offset, place.certainty) = (path, Int(at), name, "\(candidate.certainty)")
+                if let candidate = call.candidates.first,
+                   let target = Definition(candidate.target, definition.session, definition.context) {
+                    (place.path, place.line, place.offset) = (target.path, target.line, target.facet.nameRange.lowerBound)
+                    place.certainty = "\(candidate.certainty)"
                 }
-                places.append(place)
-                if offset < maxRelations { lines.append("  \(line)\t\(call.calleeName) → \(target)") }
+                return place
             }
-            if result.calls.count > maxRelations { lines.append("… \(result.calls.count - maxRelations) more") }
-            return (lines, result.calls.count, places)
+            return called(places, "callees: \(calls.count) calls (index)") { place in
+                let target = place.path.map { "\($0):\(place.line!)" + (place.certainty == "exact" ? "" : " [\(place.certainty)]") }
+                return "  \(place.calledOn[0])\t\(place.name!) → \(target ?? "unresolved")"
+            }
         case "implementations":
-            var sites: [(path: String, line: Int, label: String)] = []
-            for (session, context) in snapshot.querySessions {
-                for found in (try? session.implementations(ofTrait: name, context: context)) ?? [] {
-                    let target = found.implementation
-                    guard let index = session.contentForCLI(at: target.pathID),
-                          index.symbols.indices.contains(Int(target.localIndex)),
-                          case let offset = index.symbols[Int(target.localIndex)].range.lowerBound,
-                          let line = index.lineTable.lineColumn(at: offset)?.line
-                    else { continue }
-                    sites.append((session.paths.resolve(target.pathID), Int(line), "for \(found.typeName)"))
-                    places.append(RelatedPlace(path: session.paths.resolve(target.pathID), line: Int(line), offset: offset))
+            let places = snapshot.querySessions.flatMap { session, context in
+                ((try? session.implementations(ofTrait: name, context: context)) ?? []).compactMap { found -> RelatedPlace? in
+                    guard let target = Definition(found.implementation.pathID, Int(found.implementation.localIndex), session, context),
+                          let line = target.index.lineTable.lineColumn(at: target.facet.range.lowerBound)?.line
+                    else { return nil }
+                    return RelatedPlace(path: target.path, line: Int(line), offset: target.facet.range.lowerBound,
+                                        label: "for \(found.typeName)")
                 }
             }
-            guard !sites.isEmpty else {
-                return (["implementations: none in the index (it knows only Rust trait impls; other languages need exact analysis)"], 0, [])
-            }
-            return (grouped(sites, heading: "implementations: \(sites.count) (index)", in: snapshot), sites.count, places)
+            return grouped(places, relation, none: "none in the index (it knows only Rust trait impls; other languages need exact analysis)",
+                           in: snapshot) { _ in "\(places.count) (index)" }
         default:
             return (["references: only exact analysis finds references; search(\"\\\\b\(name)\\\\b\", regex: true) finds the text instead"], 0, nil)
         }
@@ -1693,41 +1606,34 @@ enum AITools {
     /// Lines `first`–`last` of a file by the commit that last changed them, newest first.
     struct Blame {
         let path: String
-        let bytes: [UInt8]
-        let table: LineTable
+        let text: NumberedText
         var first = 1, last = 0
         var commits: [(commit: CommitInfo, lines: [Int])] = []
         var uncommitted: [Int] = []
 
         /// What the lines a commit still owns say, for finding the hunks that added them.
         func identifying(_ lines: [Int]) -> Set<String> {
-            Set(lines.map { text(ofLine: $0, bytes, table).trimmingCharacters(in: .whitespaces) }.filter(identifiesHunk))
+            Set(lines.map(text.trimmed).filter(identifiesHunk))
         }
     }
 
     static func blame(_ raw: String, from start: Int?, to end: Int?, in snapshot: AISnapshot) async throws -> Blame {
         let path = try file(raw, in: snapshot)
         guard snapshot.hasGit else { throw AIToolError("this project is not a Git repository, so it has no history") }
-        let bytes = try snapshot.bytes(of: path)
-        let table = LineTable(bytes: bytes)
-        let lineCount = lineCount(bytes, table)
-        var found = Blame(path: path, bytes: bytes, table: table)
-        guard lineCount > 0 else { return found }
-        let first = min(max(start ?? 1, 1), lineCount)
-        let last = min(max(end ?? lineCount, first), lineCount)
-        let root = snapshot.root
-        let revision = snapshot.revision
-        let blamed = await withTimeout(historyTimeout) { () -> Result<[BlameHunk], Error>? in
-            await Task.detached(priority: .userInitiated) {
-                Result { try GitBlame.blame(repositoryURL: root, path: path, revision: revision,
-                                            workingTreeBytes: revision == nil ? bytes : nil) }
-            }.value
-        }
+        let text = try snapshot.text(of: path)
+        var found = Blame(path: path, text: text)
+        guard text.count > 0 else { return found }
+        let first = min(max(start ?? 1, 1), text.count)
+        let last = min(max(end ?? text.count, first), text.count)
+        let root = snapshot.root, revision = snapshot.revision
         let hunks: [BlameHunk]
-        switch blamed {
-        case .some(.some(.success(let found))): hunks = found
-        case .some(.some(.failure(let error))): throw AIToolError("no history for \(path): \(error)")
-        default: throw AIToolError("the blame of \(path) did not finish within \(Int(historyTimeout)) s; ask about fewer lines")
+        do {
+            hunks = try await git(orLate: "the blame of \(path) did not finish within \(Int(historyTimeout)) s; ask about fewer lines") {
+                try GitBlame.blame(repositoryURL: root, path: path, revision: revision,
+                                   workingTreeBytes: revision == nil ? text.bytes : nil)
+            }
+        } catch {
+            throw error as? AIToolError ?? AIToolError("no history for \(path): \(error)")
         }
 
         // Lines of the range by commit; nil is uncommitted.
@@ -1755,8 +1661,7 @@ enum AITools {
             + (uncommitted.isEmpty ? "" : ", \(uncommitted.count) uncommitted lines (\(ranges(uncommitted)))")]
         for (offset, entry) in commits.prefix(historyCommits).enumerated() {
             let commit = entry.commit
-            lines.append("")
-            lines.append("\(commit.shortSHA) \(day(commit.date)) · \(entry.lines.count) lines (\(ranges(entry.lines)))")
+            lines += ["", "\(commit.shortSHA) \(day(commit.date)) · \(entry.lines.count) lines (\(ranges(entry.lines)))"]
             guard let change = try? GitBlame.change(repositoryURL: snapshot.root, sha: commit.fullSHA, path: path) else {
                 lines.append("  " + commit.summary)
                 continue
@@ -1768,16 +1673,14 @@ enum AITools {
         }
         if commits.count > historyCommits {
             let rest = commits.dropFirst(historyCommits)
-            lines.append("")
-            lines.append("… \(rest.count) older commits own \(rest.reduce(0) { $0 + $1.lines.count }) lines; ask about fewer lines to see them")
+            lines += ["", "… \(rest.count) older commits own \(rest.reduce(0) { $0 + $1.lines.count }) lines; ask about fewer lines to see them"]
         }
         lines.append("help: symbol(name, path, line) explains what the code does now")
-        var evidence: [AIEvidence] = []
-        evidence.append(AIEvidence(
+        let evidence = AIEvidence(
             id: "\(step):\(path):\(first):history", path: path, startLine: first, endLine: last,
-            byteOffset: found.table.lineStarts[first - 1],
-            excerpt: commits.first.map { "\($0.commit.shortSHA) \($0.commit.summary)" } ?? "uncommitted", step: step))
-        return Outcome(output: lines.joined(separator: "\n"), count: commits.count, evidence: evidence)
+            byteOffset: found.text.start(of: first),
+            excerpt: commits.first.map { "\($0.commit.shortSHA) \($0.commit.summary)" } ?? "uncommitted", step: step)
+        return Outcome(output: lines.joined(separator: "\n"), count: commits.count, evidence: [evidence])
     }
 
     static func day(_ date: Date) -> String {
@@ -1818,9 +1721,7 @@ enum AITools {
 
     /// `messageBody`, indented and cut.
     static func messageLines(_ message: String) -> [String] {
-        let body = messageBody(message)
-        let lines = body.prefix(maxMessageLines).map { "  " + $0 }
-        return body.count > maxMessageLines ? lines + ["  … (\(body.count - maxMessageLines) more message lines)"] : lines
+        listed(messageBody(message).map { "  " + $0 }, limit: maxMessageLines) { "  … (\($0) more message lines)" }
     }
 
     /// The change a commit made to the lines it still owns: the diff hunks that
@@ -1831,9 +1732,8 @@ enum AITools {
         let diff = DiffCore().compare(left: before, right: after)
         func text(_ bytes: [UInt8], _ range: Range<Int>?) -> String {
             guard let range else { return "" }
-            var text = String(decoding: bytes[range], as: UTF8.self)
-            while text.hasSuffix("\n") || text.hasSuffix("\r") { text.removeLast() }
-            return limit != nil && text.count > maxLineLength ? String(text.prefix(maxLineLength)) + "…" : text
+            let text = String(decoding: bytes[range], as: UTF8.self).withoutNewline
+            return limit == nil ? text : text.cut(to: maxLineLength)
         }
         let relevant = diff.hunks.filter { hunk in
             hunk.lines.contains { $0.kind == .added && current.contains(text(after, $0.rightByteRange).trimmingCharacters(in: .whitespaces)) }

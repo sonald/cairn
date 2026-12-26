@@ -79,7 +79,7 @@ public final class AISources: @unchecked Sendable {
             }) { return known.source }
             let source = AISource(
                 number: entries.count + 1, label: label, path: path, line: line,
-                lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)),
+                lineCount: NumberedText(bytes).count,
                 contentHash: hash, isLocal: reader.isLocal)
             entries.append((source, .file(reader)))
             return source
@@ -110,7 +110,7 @@ public final class AISources: @unchecked Sendable {
             }
             var source = AISource(
                 number: entries.count + 1, label: label, path: page.absoluteString, line: 1,
-                lineCount: AITools.lineCount(bytes, LineTable(bytes: bytes)), contentHash: hash, isLocal: false)
+                lineCount: NumberedText(bytes).count, contentHash: hash, isLocal: false)
             set(&source)
             entries.append((source, .text(bytes)))
             return source

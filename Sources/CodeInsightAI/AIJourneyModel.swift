@@ -36,7 +36,7 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
         guard revision == snapshot.revision else { return false }
         for (path, expected) in contentIDs {
             guard !Task.isCancelled, let bytes = try? snapshot.verifiedBytes(of: path, expected: expected) else { return false }
-            let count = AITools.lineCount(bytes, LineTable(bytes: bytes))
+            let count = NumberedText(bytes).count
             if steps.contains(where: { $0.path == path && $0.endLine > count }) { return false }
         }
         return true

@@ -17,21 +17,12 @@ enum AIChanges {
 
     /// The tool as the helper sends it to the model.
     static var spec: [String: Any] {
-        func text(_ description: String) -> [String: Any] { ["type": "string", "description": description] }
-        return [
-            "name": "changes",
-            "description": "What changed, and when. Without commit or base: the newest commits, up to \(maxCommits), only those that changed path or whose message contains query where given; deleted files are found too. With commit: its message and the files it changed, with the diff of a small change or of the files under path; \"\(uncommitted)\" stands for the changes not committed yet. With base as well: everything that differs from base to commit; without commit, to the snapshot. Use history instead for why particular lines are as they are.",
-            "schema": [
-                "type": "object",
-                "properties": [
-                    "commit": text("A commit, tag or branch, or \"\(uncommitted)\"."),
-                    "base": text("The older version to compare with; by default the commit's parent."),
-                    "path": text("Only this project-relative file or directory."),
-                    "query": text("Text in the commit messages to list, case-insensitive."),
-                ],
-                "additionalProperties": false,
-            ] as [String: Any],
-        ]
+        AITools.spec("changes", "What changed, and when. Without commit or base: the newest commits, up to \(maxCommits), only those that changed path or whose message contains query where given; deleted files are found too. With commit: its message and the files it changed, with the diff of a small change or of the files under path; \"\(uncommitted)\" stands for the changes not committed yet. With base as well: everything that differs from base to commit; without commit, to the snapshot. Use history instead for why particular lines are as they are.", [
+            "commit": AITools.text("A commit, tag or branch, or \"\(uncommitted)\"."),
+            "base": AITools.text("The older version to compare with; by default the commit's parent."),
+            "path": AITools.text("Only this project-relative file or directory."),
+            "query": AITools.text("Text in the commit messages to list, case-insensitive."),
+        ])
     }
 
     static func run(_ arguments: AITools.Arguments, in snapshot: AISnapshot) async throws -> AITools.Outcome {
@@ -60,19 +51,12 @@ enum AIChanges {
         if commit == uncommitted, snapshot.revision != nil {
             throw AIToolError("this snapshot is a commit; it has no uncommitted changes")
         }
-        let ran = await AITools.withTimeout(AITools.historyTimeout) { () -> Result<T, Error>? in
-            await Task.detached(priority: .userInitiated) {
-                Result {
-                    commit == nil && base == nil
-                        ? try log(path, query, snapshot) : try compare(base, commit, path, snapshot)
-                }
-            }.value
-        }
-        switch ran {
-        case .some(.some(.success(let outcome))): return outcome
-        case .some(.some(.failure(let error))):
+        do {
+            return try await AITools.git(
+                orLate: "Git did not finish within \(Int(AITools.historyTimeout)) s; ask about fewer commits or a path"
+            ) { commit == nil && base == nil ? try log(path, query, snapshot) : try compare(base, commit, path, snapshot) }
+        } catch {
             throw error as? AIToolError ?? AIToolError((error as? GitError)?.errorDescription ?? "\(error)")
-        default: throw AIToolError("Git did not finish within \(Int(AITools.historyTimeout)) s; ask about fewer commits or a path")
         }
     }
 
@@ -185,9 +169,9 @@ enum AIChanges {
         } else {
             lines.append("\(found.fileCount) files differ")
         }
-        for file in files.prefix(maxFiles) {
+        lines += files.prefix(maxFiles).map { file in
             let name = file.oldPath.map { "\($0) → \(file.path)" } ?? file.path
-            lines.append("  \(file.status.rawValue)  \(name)  " + (file.isBinary ? "binary" : "+\(file.added) -\(file.removed)"))
+            return "  \(file.status.rawValue)  \(name)  " + (file.isBinary ? "binary" : "+\(file.added) -\(file.removed)")
         }
         let left = (path == nil ? found.fileCount - withheld : files.count) - min(files.count, maxFiles)
         if left > 0 { lines.append("  … \(left) more files; give a path to see those under it") }
@@ -204,10 +188,7 @@ enum AIChanges {
             lines.append("\(file.path)")
             for hunk in file.hunks {
                 lines.append("  @@")
-                for line in hunk {
-                    let text = line.text.count > AITools.maxLineLength ? String(line.text.prefix(AITools.maxLineLength)) + "…" : line.text
-                    lines.append("  \(line.number.map(String.init) ?? "")\t\(line.sign)\(text)")
-                }
+                lines += hunk.map { "  \($0.number.map(String.init) ?? "")\t\($0.sign)\($0.text.cut(to: AITools.maxLineLength))" }
             }
         }
         if written.reduce(0, { $0 + $1.hunks.reduce(0) { $0 + $1.count } }) >= maxLines {

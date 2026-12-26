@@ -28,9 +28,7 @@ struct AIScript: Sendable {
 
     /// A lookup returns all it found or fails, and what it leaves out is said here.
     var spec: [String: Any] {
-        [
-            "name": "python",
-            "description": """
+        AITools.spec("python", """
             Run a Python script over the snapshot; what it prints comes back, up to \(maxOutput) characters. \
             It can call these functions, which take what the tools of the same names take and return data. \
             They return everything they found or raise ValueError saying why not:
@@ -58,13 +56,7 @@ struct AIScript: Sendable {
             files, programs, network or other packages, and no yield or del. Every script starts from nothing. It may \
             compute for \(maxCompute) s, run for \(maxSeconds) s in all, use \(maxMemory >> 20) MB and make \
             \(maxCalls) calls. An error comes back as a traceback after what was printed until then.
-            """,
-            "schema": [
-                "type": "object",
-                "properties": ["code": ["type": "string", "description": "The script. Only what it prints is returned."]],
-                "required": ["code"], "additionalProperties": false,
-            ] as [String: Any],
-        ]
+            """, ["code": AITools.text("The script. Only what it prints is returned.")])
     }
 
     private static let functions: [String: (all: [String], required: [String])] = [
@@ -152,9 +144,7 @@ struct AIScript: Sendable {
     /// `search("trimAbove", path="Sources")`, for the trace.
     private static func written(_ name: String, _ args: [Any], _ kwargs: [String: Any]) -> String {
         func text(_ value: Any) -> String {
-            guard let data = try? json(value) else { return "…" }
-            let text = String(decoding: data, as: UTF8.self)
-            return text.count > 80 ? String(text.prefix(80)) + "…" : text
+            (try? json(value)).map { String(decoding: $0, as: UTF8.self).cut(to: 80) } ?? "…"
         }
         return "\(name)(" + (args.map(text) + kwargs.sorted { $0.key < $1.key }.map { "\($0.key)=\(text($0.value))" })
             .joined(separator: ", ") + ")"
@@ -183,13 +173,13 @@ struct AIScript: Sendable {
         case "read":
             return try json(read(arguments, in: snapshot))
         case "outline":
-            let items = try AITools.declarations(in: arguments.string("path") ?? "", snapshot).items
+            let items = try AITools.declarations(in: arguments.text("path"), snapshot).items
             return try json(items.map { item in
                 ["name": item.name, "kind": item.kind, "line": item.lines.lowerBound, "end_line": item.lines.upperBound,
                  "container": item.parent.map { items[$0].name } ?? NSNull()] as [String: Any]
             })
         case "search":
-            let found = try await AITools.matches(arguments.string("query") ?? "", isRegex: arguments.bool("regex"),
+            let found = try await AITools.matches(arguments.text("query"), isRegex: arguments.bool("regex"),
                                                   path: arguments.string("path"), limit: maxMatches, in: snapshot)
             guard !found.truncated, found.total <= maxMatches else {
                 throw AIToolError("\(found.total)\(found.truncated ? " or more" : "") matches in \(found.perFile.count) files, "
@@ -202,7 +192,7 @@ struct AIScript: Sendable {
             })
         case "symbol":
             let found = try await AITools.symbol(
-                arguments.string("name") ?? "", path: arguments.string("path"), line: arguments.int("line"),
+                arguments.text("name"), path: arguments.string("path"), line: arguments.int("line"),
                 relation: arguments.string("relation"), step: 0, in: snapshot)
             guard let facts = found.symbol else { throw AIToolError(found.output) }
             if !facts.isExact { said.usesIndex = true }
@@ -215,39 +205,22 @@ struct AIScript: Sendable {
     }
 
     private static func read(_ arguments: AITools.Arguments, in snapshot: AISnapshot) throws -> String {
-        let raw = AITools.normalized(arguments.string("path") ?? "")
-        let source = try AITools.source(raw, in: snapshot)
-        if source == nil, !snapshot.contains(raw), raw.isEmpty || snapshot.files.contains(where: { $0.hasPrefix(raw + "/") }) {
-            throw AIToolError("\"\(raw)\" is a directory; files(\"\(raw)\") lists what is in it")
-        }
-        let path = try source.map { "@\($0.number)" } ?? AITools.file(raw, in: snapshot)
-        let bytes = try source.flatMap { try snapshot.sources?.bytes(of: $0) } ?? snapshot.bytes(of: path)
-        if bytes.prefix(8_192).contains(0) { throw AIToolError("\(path) is a binary file") }
+        let raw = arguments.path
+        if snapshot.isDirectory(raw) { throw AIToolError("\"\(raw)\" is a directory; files(\"\(raw)\") lists what is in it") }
+        let (path, _, text) = try AITools.open(raw, in: snapshot)
         let start = arguments.int("start_line"), end = arguments.int("end_line"), isNumbered = arguments.bool("numbered")
-        guard start != nil || end != nil || isNumbered else { return String(decoding: bytes, as: UTF8.self) }
-        let table = LineTable(bytes: bytes)
-        let count = AITools.lineCount(bytes, table)
-        let first = max(start ?? 1, 1), last = min(end ?? count, count)
-        guard first <= last else { throw AIToolError("\(path) has \(count) lines; there are none from \(first) to \(end ?? count)") }
-        return (first...last).map { line in
-            (isNumbered ? "\(line)\t" : "") + AITools.text(ofLine: line, bytes, table, shorten: false)
-        }.joined(separator: "\n")
+        guard start != nil || end != nil || isNumbered else { return String(decoding: text.bytes, as: UTF8.self) }
+        let first = max(start ?? 1, 1), last = min(end ?? text.count, text.count)
+        guard first <= last else { throw AIToolError("\(path) has \(text.count) lines; there are none from \(first) to \(end ?? text.count)") }
+        return (first...last).map { (isNumbered ? "\($0)\t" : "") + text[$0] }.joined(separator: "\n")
     }
 
     private static func symbol(_ facts: AITools.SymbolFacts, in snapshot: AISnapshot) throws -> [String: Any] {
-        var files: [String: (index: ContentIndex, session: EngineSession, bytes: [UInt8])?] = [:]
-        func file(_ path: String) -> (index: ContentIndex, session: EngineSession, bytes: [UInt8])? {
-            if let known = files[path] { return known }
-            let found = snapshot.contains(path) ? snapshot.indexed(path).flatMap { found in
-                (try? snapshot.bytes(of: path)).map { (found.index, found.session, $0) }
-            } : nil
-            files[path] = .some(found)
-            return found
-        }
+        var texts: [String: NumberedText?] = [:]
         func text(_ lines: ClosedRange<Int>, of path: String) -> Any {
-            guard snapshot.contains(path), let bytes = file(path)?.bytes ?? (try? snapshot.bytes(of: path)) else { return NSNull() }
-            let table = file(path)?.index.lineTable ?? LineTable(bytes: bytes)
-            return lines.map { AITools.text(ofLine: $0, bytes, table, shorten: false) }.joined(separator: "\n")
+            let text = texts[path] ?? (snapshot.contains(path) ? try? snapshot.text(of: path) : nil)
+            texts[path] = .some(text)
+            return text.map { text in lines.map { text[$0] }.joined(separator: "\n") } ?? NSNull()
         }
         func item(_ facet: DeclarationFacet, of path: String, _ index: ContentIndex, _ session: EngineSession) -> [String: Any] {
             let lines = AITools.lines(of: facet, in: index)
@@ -269,7 +242,8 @@ struct AIScript: Sendable {
                 "end_line": place.line ?? NSNull(), "text": NSNull(), "certainty": place.certainty,
             ]
             if let path = place.path, let line = place.line {
-                if let (index, session, _) = file(path), let facet = AITools.innermost(at: place.offset, in: index) {
+                if snapshot.contains(path), let (session, _, _, index) = snapshot.indexed(path),
+                   let facet = AITools.innermost(at: place.offset, in: index) {
                     entry.merge(item(index.symbols[facet], of: path, index, session)) { $1 }
                 } else {
                     entry["text"] = text(line...line, of: path)
@@ -294,30 +268,25 @@ struct AIScript: Sendable {
     }
 
     private static func history(_ arguments: AITools.Arguments, in snapshot: AISnapshot) async throws -> Data {
-        let blame = try await AITools.blame(arguments.string("path") ?? "", from: arguments.int("start_line"),
+        let blame = try await AITools.blame(arguments.text("path"), from: arguments.int("start_line"),
                                             to: arguments.int("end_line"), in: snapshot)
-        let ran = await AITools.withTimeout(AITools.historyTimeout) { () -> Result<Data, Error>? in
-            Result {
-                var entries: [[String: Any]] = blame.uncommitted.isEmpty ? [] : [
-                    ["commit": NSNull(), "date": NSNull(), "message": "not committed yet", "lines": blame.uncommitted, "diff": NSNull()],
-                ]
-                for (commit, lines) in blame.commits {
-                    try Task.checkCancellation()
-                    let change = try GitBlame.change(repositoryURL: snapshot.root, sha: commit.fullSHA, path: blame.path)
-                    entries.append([
-                        "commit": commit.shortSHA, "date": AITools.day(commit.date),
-                        "message": AITools.messageBody(change.message).joined(separator: "\n"), "lines": lines,
-                        "diff": AITools.diffLines(of: change, path: blame.path, current: blame.identifying(lines), limit: nil)
-                            .joined(separator: "\n"),
-                    ])
-                }
-                return try json(entries)
+        return try await AITools.git(orLate: "the \(blame.commits.count) commits of these lines were not read within "
+            + "\(Int(AITools.historyTimeout)) s; ask about fewer lines") {
+            var entries: [[String: Any]] = blame.uncommitted.isEmpty ? [] : [
+                ["commit": NSNull(), "date": NSNull(), "message": "not committed yet", "lines": blame.uncommitted, "diff": NSNull()],
+            ]
+            for (commit, lines) in blame.commits {
+                try Task.checkCancellation()
+                let change = try GitBlame.change(repositoryURL: snapshot.root, sha: commit.fullSHA, path: blame.path)
+                entries.append([
+                    "commit": commit.shortSHA, "date": AITools.day(commit.date),
+                    "message": AITools.messageBody(change.message).joined(separator: "\n"), "lines": lines,
+                    "diff": AITools.diffLines(of: change, path: blame.path, current: blame.identifying(lines), limit: nil)
+                        .joined(separator: "\n"),
+                ])
             }
+            return try json(entries)
         }
-        guard case .some(.some(let result)) = ran else {
-            throw AIToolError("the \(blame.commits.count) commits of these lines were not read within \(Int(AITools.historyTimeout)) s; ask about fewer lines")
-        }
-        return try result.get()
     }
 }
 

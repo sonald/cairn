@@ -30,18 +30,10 @@ public final class AIDocs: @unchecked Sendable {
 
     /// The tool as the helper sends it to the model.
     static var spec: [String: Any] {
-        [
-            "name": "docs",
-            "description": "Look an API up in the documentation installed on this Mac: standard libraries, and the packages the user has documentation for. Give a name as the language writes it, qualified where you can (Mutex::lock, os.getenv, threading.Thread.start). When exactly one entry has that name its text comes back, up to \(AITools.maxReadLines) lines; otherwise up to \(maxListed) numbered entries do, and result opens one of them.",
-            "schema": [
-                "type": "object",
-                "properties": [
-                    "query": ["type": "string", "description": "The name to look up."],
-                    "result": ["type": "integer", "description": "The number of a listed entry to open, instead of a query."],
-                ],
-                "additionalProperties": false,
-            ] as [String: Any],
-        ]
+        AITools.spec("docs", "Look an API up in the documentation installed on this Mac: standard libraries, and the packages the user has documentation for. Give a name as the language writes it, qualified where you can (Mutex::lock, os.getenv, threading.Thread.start). When exactly one entry has that name its text comes back, up to \(AITools.maxReadLines) lines; otherwise up to \(maxListed) numbered entries do, and result opens one of them.", [
+            "query": AITools.text("The name to look up."),
+            "result": AITools.integer("The number of a listed entry to open, instead of a query."),
+        ])
     }
 
     /// For the system prompt of the features that offer the tool.
