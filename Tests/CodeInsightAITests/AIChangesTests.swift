@@ -233,6 +233,24 @@ struct AIChangesTests {
         for index in 1...3 { #expect(found.contains("f\(index).txt  20  · 2\tneedle \(index).1\n"), "\(found)") }
     }
 
+    /// The files with the most matches come first; the one that answers may have a single one.
+    @Test func aBroadSearchSaysWhereTheFilesItLeavesOutAre() async throws {
+        let made = try Repository()
+        for index in 10..<40 { try made.write("packages/state/src/f\(index).txt", "needle\nneedle\n") }
+        try made.write("packages/tree/src/index.txt", "needle\n")
+        try made.write("top.txt", "needle\n")
+        let worktree = try WorktreeSnapshot(repositoryURL: made.root)
+        let snapshot = AISnapshot(root: made.root, revision: nil, id: nil, files: worktree.listFiles().map(\.path),
+                                  source: nil, sessions: [], text: worktree)
+        let found = try await AITools.search("needle", isRegex: false, path: nil, in: snapshot).output
+        #expect(found.contains("62 matches in 32 files") && found.contains("… 2 more files: ./ 1, packages/tree/src/ 1\n"), "\(found)")
+
+        // As deep as fits: many directories are named by the ones they are in.
+        let many = (1...50).map { "client/part\($0 % 2)/d\($0)/f.ts" }
+        #expect(AITools.directories(of: many) == "client/part0/ 25, client/part1/ 25")
+        #expect(AITools.directories(of: (10..<60).map { "d\($0)/f.ts" }).hasSuffix("d49/ 1, … 10 more directories"))
+    }
+
     /// The search panel's syntax, where a space means "and" and a colon names a filter, is not the model's.
     @Test func aRegularExpressionIsOneAndMatchesAtEveryLine() async throws {
         let made = try Repository()
