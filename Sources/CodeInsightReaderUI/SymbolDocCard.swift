@@ -25,9 +25,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     /// The card's rendered text (signature band + Markdown body), for
     /// acceptance tests that check the real AppKit content.
-    public var textContent: String {
-        textView.string
-    }
+    public var textContent: String { textView.string }
 
     /// The laid-out visual lines of the card's text, for tests that check
     /// where AppKit wraps.
@@ -50,10 +48,8 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     /// Every link URL in the rendered body.
     public var links: [URL] {
         var urls: [URL] = []
-        textView.textStorage?.enumerateAttribute(
-            .link,
-            in: NSRange(location: 0, length: textView.textStorage?.length ?? 0)
-        ) { value, _, _ in
+        guard let text = textView.textStorage else { return urls }
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
             if let url = value as? URL { urls.append(url) }
         }
         return urls
@@ -234,11 +230,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
             let style = NSMutableParagraphStyle()
             style.textBlocks = [paddingBlock(top: 9, bottom: 0)]
             style.lineBreakMode = .byCharWrapping
-            output.append(NSAttributedString(string: location + "\n", attributes: [
-                .font: ReaderFontResolver.shared.resolve(theme: theme, size: 11).font,
-                .foregroundColor: theme.chromeTertiaryColor,
-                .paragraphStyle: style,
-            ]))
+            output.append(
+                location + "\n", ReaderFontResolver.shared.resolve(theme: theme, size: 11).font,
+                theme.chromeTertiaryColor, style
+            )
         }
         if let signature = doc.signature {
             let band = paddingBlock(top: 8, bottom: 9)
@@ -274,52 +269,30 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         if !externalLinks.isEmpty {
             let style = NSMutableParagraphStyle()
             style.textBlocks = [paddingBlock(top: 8, bottom: 0)]
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: theme.accentColor,
-                .paragraphStyle: style,
-            ]
+            let font = NSFont.systemFont(ofSize: 11)
             for (index, link) in externalLinks.enumerated() {
-                if index > 0 { output.append(NSAttributedString(string: "    ", attributes: attributes)) }
-                var linked = attributes
-                linked[.link] = link.url
-                output.append(NSAttributedString(string: link.title, attributes: linked))
+                if index > 0 { output.append("    ", font, theme.accentColor, style) }
+                let start = output.length
+                output.append(link.title, font, theme.accentColor, style)
+                output.addAttribute(.link, value: link.url, range: NSRange(location: start, length: output.length - start))
             }
-            output.append(NSAttributedString(string: "\n", attributes: attributes))
+            output.append("\n", font, theme.accentColor, style)
         }
-        let body: NSAttributedString?
+        let body = NSMutableAttributedString()
         if !doc.markdown.isEmpty {
-            body = MarkdownPreviewRenderer(
-                theme: theme,
-                baseURL: nil,
-                bodyPointSize: bodyPointSize,
-                compactHeadings: true
-            ).render(doc.markdown)
+            MarkdownPreviewRenderer(theme: theme, baseURL: nil, bodyPointSize: bodyPointSize, compactHeadings: true)
+                .render(doc.markdown).map(body.append)
         } else if doc.signature != nil {
-            body = NSAttributedString(string: localized("reader.hover.noDocs"), attributes: [
-                .font: NSFontManager.shared.convert(
-                    .systemFont(ofSize: bodyPointSize),
-                    toHaveTrait: .italicFontMask
-                ),
-                .foregroundColor: theme.chromeTertiaryColor,
-            ])
-        } else {
-            body = nil
+            let font = NSFontManager.shared.convert(.systemFont(ofSize: bodyPointSize), toHaveTrait: .italicFontMask)
+            body.append(localized("reader.hover.noDocs"), font, theme.chromeTertiaryColor)
         }
-        if let body, body.length > 0 {
-            let wrapped = NSMutableAttributedString(attributedString: body)
-            let outer = paddingBlock(top: 10, bottom: 12)
-            wrapped.enumerateAttribute(
-                .paragraphStyle,
-                in: NSRange(location: 0, length: wrapped.length)
-            ) { value, range, _ in
-                let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
-                    ?? NSMutableParagraphStyle()
-                style.textBlocks = [outer] + style.textBlocks
-                wrapped.addAttribute(.paragraphStyle, value: style, range: range)
-            }
-            output.append(wrapped)
+        let outer = paddingBlock(top: 10, bottom: 12)
+        body.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: body.length)) { value, range, _ in
+            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? .init()
+            style.textBlocks = [outer] + style.textBlocks
+            body.addAttribute(.paragraphStyle, value: style, range: range)
         }
+        output.append(body)
         while output.string.hasSuffix("\n") {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
@@ -352,34 +325,28 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
                 .foregroundColor: theme.color(for: .number),
                 .baselineOffset: 1.5,
             ]))
-            text.append(NSAttributedString(string: note, attributes: [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: theme.chromeSecondaryColor,
-            ]))
+            text.append(note, .systemFont(ofSize: 11), theme.chromeSecondaryColor)
         }
+        setFooter(text)
+    }
+
+    private func setFooter(_ text: NSAttributedString) {
         footer.attributedStringValue = text
-        footer.isHidden = notes.isEmpty
-        footerDivider.isHidden = notes.isEmpty
+        footer.isHidden = text.length == 0
+        footerDivider.isHidden = footer.isHidden
     }
 
     private func showLinkInFooter(_ url: URL?) {
         guard let theme else { return }
-        guard let url, url.scheme != symbolLinkScheme, url.scheme != docsPanelLinkScheme else {
+        if let url, url.scheme != symbolLinkScheme, url.scheme != docsPanelLinkScheme {
+            let text = NSMutableAttributedString()
+            text.append("↗ ", .systemFont(ofSize: 10), theme.accentColor)
+            let font = ReaderFontResolver.shared.resolve(theme: theme, size: 10.5).font
+            text.append(url.absoluteString, font, theme.chromeTertiaryColor)
+            setFooter(text)
+        } else {
             applyFooter(notes)
-            relayout()
-            return
         }
-        let text = NSMutableAttributedString(string: "↗ ", attributes: [
-            .font: NSFont.systemFont(ofSize: 10),
-            .foregroundColor: theme.accentColor,
-        ])
-        text.append(NSAttributedString(string: url.absoluteString, attributes: [
-            .font: ReaderFontResolver.shared.resolve(theme: theme, size: 10.5).font,
-            .foregroundColor: theme.chromeTertiaryColor,
-        ]))
-        footer.attributedStringValue = text
-        footer.isHidden = false
-        footerDivider.isHidden = false
         relayout()
     }
 

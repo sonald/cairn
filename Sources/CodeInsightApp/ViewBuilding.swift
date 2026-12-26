@@ -205,14 +205,6 @@ final class KeyboardOutlineView: NSOutlineView {
     }
 }
 
-extension NSMutableAttributedString {
-    func append(_ text: String, _ font: NSFont, _ color: NSColor, _ paragraph: NSParagraphStyle? = nil) {
-        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
-        attributes[.paragraphStyle] = paragraph
-        append(NSAttributedString(string: text, attributes: attributes))
-    }
-}
-
 extension NSImage {
     convenience init?(symbol: String, _ description: String? = nil) {
         self.init(systemSymbolName: symbol, accessibilityDescription: description)

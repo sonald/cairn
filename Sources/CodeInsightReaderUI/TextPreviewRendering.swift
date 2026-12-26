@@ -410,6 +410,14 @@ extension NSTextBlock {
     }
 }
 
+package extension NSMutableAttributedString {
+    func append(_ text: String, _ font: NSFont, _ color: NSColor, _ paragraph: NSParagraphStyle? = nil) {
+        var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        attributes[.paragraphStyle] = paragraph
+        append(NSAttributedString(string: text, attributes: attributes))
+    }
+}
+
 extension NSView {
     /// Follows the pointer over whatever part of the view shows, replacing `area`.
     func track(_ area: inout NSTrackingArea?, _ options: NSTrackingArea.Options) {
