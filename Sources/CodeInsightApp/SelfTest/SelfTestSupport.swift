@@ -189,6 +189,7 @@ enum SelfTestBudgets {
     // Current F0 control measured 48.7 MiB process-wide delta. 56 keeps
     // the old ~13% headroom and the historical 64 MiB injection is rejected.
     static let largeReferenceDeltaFootprintMB = 56.0
+    static let regularFirstVisibleMS = 100.0
     static let hugeFirstVisibleMS = 2_500.0
     static let hugeStyledFragments = 500
     static let projectTreeVisibleMS = 1_000.0
