@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Checks recorded AI runs against specs/tla/AIRunProtocol.tla (see specs/tla/AIRunTrace.tla).
+"""Checks what the tests recorded of real runs against the models in specs/tla.
 
-usage: python3 scripts/check-ai-traces.py <tla2tools.jar> <trace dir>
+usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 
-The Swift tests write one <test>.jsonl per helper (AITrace in Tests/CodeInsightAITests). Every
-conversation in it must be a behaviour of the model. To show that the check can fail, each
-one is also changed in ways the code never behaves, and TLC must refuse every one.
+The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla) or lsp-traces
+(LSPTraceTests.swift, LSPPipeTrace.tla). Every recorded run must be a behaviour of the model. To
+show that the check can fail, each one is also changed in ways the code never behaves, and TLC
+must refuse every one.
 """
 import json
 import re
@@ -57,7 +58,7 @@ def question(messages):
     return ""
 
 
-def traces_in(path):
+def ai_traces(path):
     """The events of each conversation in one recording, or all of them if one run had them."""
     found, asked, others = {}, {}, set()
     one_run = False
@@ -93,7 +94,7 @@ def traces_in(path):
     return list(found.values())
 
 
-def tampered(trace):
+def tampered_ai(trace):
     """(what, trace): changes after which no behaviour of the model fits."""
     for n, event in enumerate(trace):
         before, after = trace[:n], trace[n + 1:]
@@ -107,7 +108,45 @@ def tampered(trace):
             yield "two user turns in a row", before + [event | {"kinds": event["kinds"] + ["User", "User"]}] + after
 
 
+def ai_data(traces, recordings):
+    """AskMayFail: the runs in which the test let an ask fail."""
+    failing = {path.stem for path in recordings if '"ask failed"' in path.read_text()}
+    return {"AskMayFail": [name in failing for name in traces]}, {}
+
+
+def lsp_traces(path):
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    return [[event for event in events if event["ev"] != "ready"]]
+
+
+def tampered_lsp(trace):
+    ended = {event["id"]: event["how"] for event in trace if event["ev"] == "ret"}
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        if event["ev"] == "read":
+            yield "a message read twice", before + [event, event] + after
+        if event["ev"] == "ret" and event["how"] == "ok" and event["id"].startswith("r"):
+            answer = {"ev": "write", "id": event["id"]}
+            yield "a result nobody sent", [e for e in before if e != answer] + [event] + after
+        if event["ev"] == "ret" and event["how"] != "cancelled" and "cancel" not in {e["ev"] for e in before}:
+            if not any(e["ev"] == "close" for e in before):
+                yield "a cancel nobody asked for", before + [event | {"how": "cancelled"}] + after
+        if event["ev"] == "write" and event["id"].startswith("r") and ended.get(event["id"]) == "ok":
+            read = {"ev": "read", "id": event["id"]}
+            yield "an answer to an unread request", [e for e in before if e != read] + [event] + after
+
+
+def lsp_data(traces, recordings):
+    """The constants of LSPPipe.tla: every name that occurs."""
+    names = {event["id"] for path in recordings for trace in lsp_traces(path) for event in trace if "id" in event}
+    kinds = {"Reqs": "r", "Tells": "t", "Asks": "a", "Notes": "n"}
+    return {}, {key: "{" + ", ".join(f'"{n}"' for n in sorted(names) if n[0] == letter and n != "close") + "}"
+                for key, letter in kinds.items()}
+
+
 def tla(value):
+    if isinstance(value, bool):
+        return str(value).upper()
     if isinstance(value, dict):
         return "[" + ", ".join(f"{key} |-> {tla(item)}" for key, item in value.items()) + "]"
     if isinstance(value, list):
@@ -115,43 +154,52 @@ def tla(value):
     return json.dumps(value)
 
 
-def reached(jar, traces, ask_may_fail):
+def reached(jar, model, trace_spec, traces, definitions, constants):
     """How many events of each trace the model can follow."""
     with tempfile.TemporaryDirectory() as work:
-        for name in ("AIRunProtocol.tla", "AIRunTrace.tla", "AIRunTrace.cfg"):
+        for name in (f"{model}.tla", f"{trace_spec}.tla", f"{trace_spec}.cfg"):
             shutil.copy(SPECS / name, work)
+        with open(Path(work, f"{trace_spec}.cfg"), "a") as config:
+            config.writelines(f"CONSTANT {name} = {value}\n" for name, value in constants.items())
         body = ",\n".join(map(tla, traces))
-        may_fail = ", ".join("TRUE" if fails else "FALSE" for fails in ask_may_fail)
-        Path(work, "AIRunTraceData.tla").write_text(
-            f"---- MODULE AIRunTraceData ----\n\nAskMayFail == <<{may_fail}>>\nTraces == <<\n{body}\n>>\n====\n")
+        defined = "".join(f"{name} == {tla(value)}\n" for name, value in definitions.items())
+        Path(work, f"{trace_spec}Data.tla").write_text(
+            f"---- MODULE {trace_spec}Data ----\n{defined}Traces == <<\n{body}\n>>\n====\n")
         run = subprocess.run(
             ["java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}", "-cp", str(Path(jar).resolve()), "tlc2.TLC",
-             "-workers", "1", "-deadlock", "AIRunTrace"],
+             "-workers", "1", "-deadlock", trace_spec],
             cwd=work, capture_output=True, text=True, timeout=600)
     if run.returncode != 0:
-        sys.exit(f"{run.stdout}{run.stderr}\nFAIL: TLC stopped with status {run.returncode}")
+        sys.exit(f"{run.stdout[-20000:]}{run.stderr}\nFAIL: TLC stopped with status {run.returncode}")
     furthest = [0] * len(traces)
     for t, i in re.findall(r'<<"reached", (\d+), (\d+)>>', run.stdout):
         furthest[int(t) - 1] = max(furthest[int(t) - 1], int(i) - 1)
     return furthest
 
 
+KINDS = {
+    "ai-traces": ("AIRunProtocol", "AIRunTrace", ai_traces, tampered_ai, ai_data),
+    "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
+}
+
+
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 3 or Path(sys.argv[2]).name not in KINDS:
         sys.exit(__doc__)
-    recordings = sorted(Path(sys.argv[2]).glob("*.jsonl"))
+    jar, directory = sys.argv[1], Path(sys.argv[2])
+    model, trace_spec, traces_in, tampered, data = KINDS[directory.name]
+    recordings = sorted(directory.glob("*.jsonl"))
     real = [(path.stem, trace) for path in recordings for trace in traces_in(path)]
-    failing = {path.stem for path in recordings if '"ask failed"' in path.read_text()}
     if not real:
-        sys.exit(f"FAIL: no recorded AI runs in {sys.argv[2]}")
+        sys.exit(f"FAIL: no recorded runs in {directory}")
     changed = [(name, what, trace) for name, original in real for what, trace in tampered(original)]
-    furthest = reached(sys.argv[1], [trace for _, trace in real] + [trace for _, _, trace in changed],
-                       [name in failing for name, *_ in real + changed])
+    furthest = reached(jar, model, trace_spec, [trace for _, trace in real] + [trace for _, _, trace in changed],
+                       *data([name for name, *_ in real + changed], recordings))
     failed = False
     for (name, trace), count in zip(real, furthest):
         if count < len(trace):
             failed = True
-            print(f"FAIL: {name}: AIRunProtocol.tla does not allow event {count + 1} of {len(trace)}", file=sys.stderr)
+            print(f"FAIL: {name}: {model}.tla does not allow event {count + 1} of {len(trace)}", file=sys.stderr)
             for n, event in enumerate(trace[:count + 1], 1):
                 print(f"  {'>' if n > count else ' '} {n} {json.dumps(event)}", file=sys.stderr)
     for (name, what, trace), count in zip(changed, furthest[len(real):]):
@@ -161,8 +209,9 @@ def main():
     if failed:
         sys.exit(1)
     events = sum(len(trace) for _, trace in real)
-    print(f"PASS: {len(real)} recorded AI runs ({events} events) are behaviours of AIRunProtocol.tla; "
+    print(f"PASS: {len(real)} recorded runs ({events} events) are behaviours of {model}.tla; "
           f"{len(changed)} changed ones are not")
 
 
-main()
+if __name__ == "__main__":
+    main()

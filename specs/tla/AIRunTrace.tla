@@ -6,7 +6,7 @@
  *   - each line Cairn sends to the helper, just before it goes out,
  *   - each line that ends a round, when it reaches Cairn, and
  *   - each request that reaches the model provider, with the kinds of its messages.
- * scripts/check-ai-traces.py turns them into AIRunTraceData.tla and runs TLC, which looks for a
+ * scripts/check-traces.py turns them into AIRunTraceData.tla and runs TLC, which looks for a
  * behaviour of the model with exactly these events. What was not recorded (what the helper did
  * with its history, when Cairn handled an event) TLC may fill in as it likes. If it finds no
  * such behaviour, the code did something the model does not allow: one of the two is wrong.

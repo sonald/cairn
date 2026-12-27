@@ -3,7 +3,7 @@ import Foundation
 import Testing
 
 /// Writes down what one test's helper and provider saw, in the order it happened. After the
-/// tests, scripts/check-ai-traces.py asks TLC whether the model in
+/// tests, scripts/check-traces.py asks TLC whether the model in
 /// specs/tla/AIRunProtocol.tla allows each recorded conversation.
 final class AITrace: @unchecked Sendable {
     /// scripts/ci.sh empties it before a run.

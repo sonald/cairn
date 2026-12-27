@@ -17,7 +17,10 @@
  *
  * Left out: a message that is written whole or not at all (at most PIPE_BUF
  * bytes) and that nothing waits for, which is `$/cancelRequest`, and the `exit`
- * notification after `shutdown`.
+ * notification after `shutdown`. Also left out: a server that closes stdout but keeps running,
+ * or sends a frame that cannot be decoded. Requests then end as if it had exited.
+ *
+ * LSPPipeTrace.tla checks recorded runs of the real client against this model.
  *
  * Toggle the five Fix* constants in the .cfg file:
  *   - All FALSE : a client without these protections
@@ -27,6 +30,7 @@ EXTENDS Naturals, Sequences
 
 CONSTANTS
     Reqs,                       \* Threads that each send one request
+    Tells,                      \* Threads that each send one notification, such as didOpen
     Asks,                       \* Requests the server may send to the client
     Notes,                      \* Notifications the server may send
     PipeCap,                    \* Chunks that fit into a pipe
@@ -39,7 +43,7 @@ CONSTANTS
 
 ASSUME PipeCap \in Nat \ {0} /\ FrameLen \in Nat \ {0}
 
-Senders == Reqs \cup {"reply", "close"}
+Senders == Reqs \cup Tells \cup {"reply", "close"}
 None == [kind |-> "none", id |-> "none"]
 
 VARIABLES
@@ -102,7 +106,7 @@ Writing == \E s \in Senders : pc[s] = "write"
 
 (* `closed` is set right before handlesReleased; the two are one step here. *)
 RequestBegin(s) ==
-    /\ s \in Reqs
+    /\ s \in Reqs \cup Tells
     /\ pc[s] = "idle"
     /\ ~released
     /\ pc' = [pc EXCEPT ![s] = "lock"]
@@ -148,7 +152,7 @@ AcquireWriter(s) ==
                    released, handlesClosed, alive, hung, server>>
 
 (* One write(): it takes what fits. The last chunk ends the frame and gives up
-   the lock; a request then waits for its response, a reply is finished. *)
+   the lock; a request then waits for its response, a reply or notification is finished. *)
 WriteChunk(s) ==
     /\ pc[s] = "write"
     /\ ~MustStop(s)
@@ -160,7 +164,8 @@ WriteChunk(s) ==
        THEN /\ sent' = [sent EXCEPT ![s] = @ + 1]
             /\ UNCHANGED <<pc, replyQueue>>
        ELSE /\ sent' = [sent EXCEPT ![s] = 0]
-            /\ pc' = [pc EXCEPT ![s] = IF s = "reply" THEN "idle" ELSE "wait"]
+            /\ pc' = [pc EXCEPT ![s] = IF s = "reply" THEN "idle"
+                                       ELSE IF s \in Tells THEN "done" ELSE "wait"]
             /\ replyQueue' = IF s = "reply" THEN Tail(replyQueue) ELSE replyQueue
     /\ UNCHANGED <<stdout, cancelled, responses, broken, closing, released, handlesClosed,
                    alive, hung, server>>
@@ -259,7 +264,7 @@ ServerRead ==
         /\ stdin' = Tail(stdin)
         /\ garbled' = (garbled \/ ~follows)
         /\ partial' = IF whole THEN NoFrame ELSE chunk
-        /\ todo' = IF whole /\ chunk.from /= "reply" THEN todo \cup {chunk.id} ELSE todo
+        /\ todo' = IF whole /\ chunk.from \notin Tells \cup {"reply"} THEN todo \cup {chunk.id} ELSE todo
         /\ waitingFor' = IF whole /\ chunk.from = "reply"
                          THEN waitingFor \ {chunk.id} ELSE waitingFor
     /\ UNCHANGED <<stdout, client, alive, hung, out, emitted>>
@@ -360,9 +365,9 @@ NoWriteToClosedHandle == ~(handlesClosed /\ Writing)
 ServerGetsReply ==
     \A id \in Asks : id \in waitingFor ~> (id \notin waitingFor \/ ~Runs)
 
-(* request() returns, whatever the server does. *)
+(* request() and notify() return, whatever the server does. *)
 RequestReturns ==
-    \A s \in Reqs : pc[s] = "lock" ~> pc[s] = "done"
+    \A s \in Reqs \cup Tells : pc[s] = "lock" ~> pc[s] = "done"
 
 (* close() returns with the process gone and the handles closed. *)
 CloseReturns == closing = "shutdown" ~> (closing = "done" /\ ~alive)

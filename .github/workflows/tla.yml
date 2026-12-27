@@ -28,7 +28,7 @@ permissions:
 jobs:
   tlc:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     env:
       TLA2TOOLS_JAR: ${{ github.workspace }}/.build/tla2tools.jar
       TMPDIR: ${{ github.workspace }}/.build
