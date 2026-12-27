@@ -40,9 +40,11 @@ extension NSView {
 
     var frameInWindow: NSRect { convert(bounds, to: nil) }
 
+    /// A layer keeps the color it is given: a dynamic one is resolved here, in the view's
+    /// appearance, and has to be painted again when that changes.
     func paint(_ color: NSColor?, cornerRadius: CGFloat? = nil) {
         wantsLayer = true
-        layer?.backgroundColor = color?.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.backgroundColor = color?.cgColor }
         if let cornerRadius { layer?.cornerRadius = cornerRadius }
     }
 
