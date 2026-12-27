@@ -300,4 +300,13 @@ NoResurrectionAfterCancel == ~reqSentAfterCancel
    observe or cancel a replacement client before `initialize()` completes. *)
 NoSwitchOnUninitializedClient == ~switchUsedUninited
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanCancelAQueuedRequest == reqPC = "waitOpLock" /\ cancelled /\ ~closedAt
+CanCloseDuringSwitch == switchPC = "waitOpLock" /\ sessState = "closed"
+CanSwitchDuringRestart == restartPC = "initializing" /\ switchPC = "waitOpLock"
+CanUseTheSecondClient == clientID = 2 /\ reqPC = "sent"
+
 =============================================================================

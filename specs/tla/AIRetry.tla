@@ -156,4 +156,12 @@ LiveRoundIsCancellable ==
 (* A service that is down for good does not keep the question running *)
 EveryRoundEnds == \A r \in Rounds : phase[r] = "ready" ~> phase[r] = "ended"
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanStopAWaitingRound == \E r \in Rounds : phase[r] = "waiting" /\ r \in aborted
+CanUseUpResends == \E r \in Rounds : resends[r] = MaxResends /\ phase[r] = "ended"
+CanFailAfterShowing == \E r \in Rounds : shown[r] /\ phase[r] = "ended" /\ r \notin aborted
+
 =============================================================================

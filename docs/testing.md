@@ -38,6 +38,8 @@ swift test --filter byteAndUTF16MappingPreservesScalarBoundariesAndRanges
 
 AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连接测试内回放 `Fixtures/*.sse` 的本机 HTTP 服务器（2026-11-18 从 `deepseek-v4-pro` 录制，思考模式开启，OpenAI 兼容与 Anthropic 各两轮：先并行调用两个工具，再作答）；覆盖的场景见 [CodeInsightAITests](../Tests/CodeInsightAITests/) 中的用例名。真实服务商不在测试里调用。
 
+这些测试还把每次 AI 运行写进 `.build/ai-traces`：Cairn 发给辅助进程的每一行、每轮结束时收到的那一行、服务商收到的每个请求里的消息种类，按发生的先后排列。[check-ai-traces.py](../scripts/check-ai-traces.py) 让 TLC 判断 [AIRunProtocol.tla](../specs/tla/AIRunProtocol.tla) 是否允许每一段；不允许，就是模型或代码有一个错了。脚本同时把每段改成代码不会有的样子（结果发错轮次、一轮结束两次等），TLC 必须全部拒绝。`aRunCanBeInterruptedAnywhere` 用固定种子的随机提问、取消和重置来录更多顺序；实际交错仍随机器时序变化，所以失败时先看输出里标出的那个事件，再看录下的文件。没有覆盖：辅助进程中途退出之后、找不到辅助进程，以及没有录到的顺序。
+
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 
 远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成把参数交给本机 zsh 的命令，对临时目录跑同一段远端脚本；`RemoteSnapshotTests`（`engine` 域）核对各脚本路径与本地 `WorktreeSnapshot` 一致，`RemoteProjectTests`（`app` 域）走打开到断线重连与会话恢复的完整旅程。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。

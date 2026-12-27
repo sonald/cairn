@@ -14,9 +14,12 @@ struct AIConversationTests {
     /// Starts a helper when there is none or the last one stopped, as the app does.
     final class Helpers {
         var current: AIHelper?
+        let trace: AITrace?
+        init(trace: AITrace? = nil) { self.trace = trace }
         func get() throws -> AIHelper? {
             if let current, current.isRunning { return current }
             current = try AIHelper(executable: AIConversationTests.helperURL)
+            trace?.observe(current)
             return current
         }
     }
@@ -37,7 +40,9 @@ struct AIConversationTests {
         try "alpha\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "beta\n".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
         let base = wire == .openAI ? "http://127.0.0.1:\(provider.port)/v1" : "http://127.0.0.1:\(provider.port)"
-        let helpers = Helpers()
+        let trace = try AITrace()
+        provider.trace = trace
+        let helpers = Helpers(trace: trace)
         let model = AIConversationModel(
             helper: { try helpers.get() },
             settings: { AIProviderSettings(wireProtocol: wire, baseURL: base, model: "deepseek-v4-pro") },
@@ -733,6 +738,9 @@ struct AIConversationTests {
         try "alpha\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         let snapshot = AISnapshot(root: root, revision: nil, id: nil, files: ["a.txt"], source: nil, sessions: [])
         let helper = try AIHelper(executable: Self.helperURL)
+        let trace = try AITrace()
+        trace.observe(helper)
+        provider.trace = trace
         let run = AIRun(
             helper: { helper },
             tools: AITools.specs,

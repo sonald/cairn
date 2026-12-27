@@ -363,4 +363,14 @@ PartialIndexIsTemporary ==
 (* A refresh ends; session checkpoints are suspended while it lasts. *)
 RefreshEnds == refreshing ~> ~refreshing
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanOvertakeATask == \E task \in tasks : task.gen < gen
+CanFailARefresh == state = "ready" /\ notice
+CanBrowse == state = "browsing"
+CanReadARemoteProject == remoteProject /\ state = "ready" /\ phase = "full"
+CanJumpDuringARefresh == refreshing /\ \E task \in tasks : task.kind \in {"replay", "bookmark"} /\ task.gen = gen
+
 =============================================================================

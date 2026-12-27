@@ -367,4 +367,13 @@ RequestReturns ==
 (* close() returns with the process gone and the handles closed. *)
 CloseReturns == closing = "shutdown" ~> (closing = "done" /\ ~alive)
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanFillBothPipes == Len(stdin) = PipeCap /\ Len(stdout) = PipeCap
+CanCancelInsideAFrame == \E s \in Reqs : s \in cancelled /\ pc[s] = "write" /\ sent[s] > 0
+CanReleaseWhileWriting == closing = "wait" /\ Writing
+CanOweAReply == waitingFor /= {} /\ todo /= {}
+
 =============================================================================

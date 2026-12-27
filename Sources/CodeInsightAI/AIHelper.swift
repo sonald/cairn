@@ -39,6 +39,9 @@ public final class AIHelper: @unchecked Sendable {
     private var handlers: [String: @Sendable (Int, AIHelperEvent) -> Void] = [:]
     private var buffer = Data()
     private var exited = false
+    /// For tests, set before the first line: sees each line as it leaves (`true`) or
+    /// arrives, in that order. Called with the lock held.
+    var trace: ((_ sent: Bool, _ line: Data) -> Void)?
 
     public init(executable: URL) throws {
         let stdin = Pipe()
@@ -103,6 +106,7 @@ public final class AIHelper: @unchecked Sendable {
         line.append(0x0A)
         let failed = lock.withLock { () -> Bool in
             guard !exited else { return true }
+            trace?(true, line)
             do { try input.write(contentsOf: line) } catch { return true }
             return false
         }
@@ -120,7 +124,9 @@ public final class AIHelper: @unchecked Sendable {
         lock.withLock {
             buffer.append(data)
             while let newline = buffer.firstIndex(of: 0x0A) {
-                lines.append(buffer[buffer.startIndex..<newline])
+                let line = buffer[buffer.startIndex..<newline]
+                trace?(false, line)
+                lines.append(line)
                 buffer.removeSubrange(buffer.startIndex...newline)
             }
         }
