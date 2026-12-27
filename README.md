@@ -1,4 +1,4 @@
-# CodeInsight / Cairn
+# Cairn
 
 <p align="center">
   <a href="https://github.com/sonald/cairn/actions/workflows/product-quality.yml"><img src="https://github.com/sonald/cairn/actions/workflows/product-quality.yml/badge.svg" alt="Product quality checks" /></a>
@@ -7,11 +7,37 @@
 
 <p align="center">English · <a href="README.zh-CN.md">简体中文</a> · <a href="https://cairn.sonald.me/">Cairn website</a></p>
 
-**Cairn** is a native, read-only macOS code reader for understanding unfamiliar projects. CodeInsight remains the Swift package and module name. Browse source, follow symbols and relations, and compare Git snapshots without editing files or changing your working tree or repository.
+**Cairn** is a native macOS app for reading code you didn't write. You follow symbols, callers and Git history; it never edits your source or checks anything out in your repository. (CodeInsight is the Swift package and module name.)
 
-The [native iPhone and iPad app](iOS/README.md) targets iOS 17 and later. See the mobile guide for build instructions, touch controls and differences from macOS.
+![Cairn 0.5.0 showing a Rust file with its outline and the three callers of the selected method, each marked Verified](site/assets/tour-reader.webp)
 
-- Rust, Python, TypeScript/TSX, and Go syntax indexing, symbol search, and composable project queries.
+## Why another code tool
+
+Editors are built for changing code. Cairn is for the hours before that, when you are working out how an unfamiliar project fits together. It borrows from Source Insight and adds three things:
+
+- **Results say how they were found.** A result inferred from the source is marked Inferred, and one confirmed by a language server is marked Verified. When a file has changed since indexing or a dependency is missing, Cairn shows that too.
+- **Any commit opens without a checkout.** Browse an old version, or compare it with your working tree, while your branch and uncommitted work stay as they are.
+- **You can pick up where you stopped.** The trail keeps the branches you explored, and a Reading Set freezes source and notes together. Both are there when you reopen the project.
+
+You can also ask a model you configure about the code. It is optional; nothing above needs it.
+
+## Download
+
+[Download the latest preview](https://github.com/sonald/cairn/releases) for macOS 14 or later on Apple silicon. Free, MIT licensed, no account.
+
+Preview builds are not notarized yet, so macOS blocks the first launch. Allow it under System Settings → Privacy & Security → Open Anyway, or [build it yourself](#build-and-run).
+
+## Is it for you?
+
+- **Languages:** Rust, Python, TypeScript/TSX and Go have an index plus optional language-server analysis. Swift has an index only. C/C++, Java and other languages open with syntax coloring but no navigation.
+- **Platforms:** there is no Windows, Linux or Intel Mac build. The [iPhone and iPad app](iOS/README.md) has to be built from source.
+- **Editing:** none, on purpose. Keep your editor open next to it.
+
+Something wrong or missing? [Open an issue](https://github.com/sonald/cairn/issues); a public repository that reproduces the problem helps most.
+
+## Features in detail
+
+- Rust, Python, TypeScript/TSX, Go, and Swift syntax indexing, symbol search, and composable project queries.
 - A Context window that follows symbols or the enclosing function, previews binding types, and can be pinned.
 - Optional rust-analyzer, Pyright, typescript-language-server, and gopls analysis, with explicit sources and limitations.
 - Read-only Git snapshots, comparisons, branching reading trails, frozen Reading Sets, bookmarks, and per-project session restoration.
@@ -24,7 +50,9 @@ The [native iPhone and iPad app](iOS/README.md) targets iOS 17 and later. See th
 
 Exact analysis of a past commit runs in a checkout directory Cairn owns (one per window, deleted when the window closes) and borrows the workspace's `node_modules` and virtual environment; language servers follow commit switches without restarting when nothing but the commit and configuration content changed. Clearing checkouts respects directories in use by another Cairn process. If a fully sent query times out while waiting for a reply, the next query can still use the same server.
 
-Safe mode is the default: no network access, and Rust build scripts and proc macros are disabled. Explicitly trusting a project can enable those analysis steps and permit writes to its `target` directory; it does not enable network access. Providers and dependencies must already be available locally. When dependencies are missing, clicking the Exact status shows the install command for the unit; for a Rust project with a `Cargo.lock`, Download Dependencies runs `cargo fetch --locked`, and for a Go module with a `go.sum` and no `vendor/` it runs `go mod download` against a copy of the manifests outside the repository. Both downloads require an explicit click. TypeScript and Python installs run package scripts, so Cairn copies the command and opens Terminal instead of running them.
+## Safety, network and privacy
+
+Safe mode is the default for analysis: language servers get no network access, and Rust build scripts and proc macros are disabled. Outside analysis, opening a Markdown preview downloads the http and https images it links to. Explicitly trusting a project can enable those analysis steps and permit writes to its `target` directory; it does not enable network access. Providers and dependencies must already be available locally. When dependencies are missing, clicking the Exact status shows the install command for the unit; for a Rust project with a `Cargo.lock`, Download Dependencies runs `cargo fetch --locked`, and for a Go module with a `go.sum` and no `vendor/` it runs `go mod download` against a copy of the manifests outside the repository. Both downloads require an explicit click. TypeScript and Python installs run package scripts, so Cairn copies the command and opens Terminal instead of running them.
 
 AI questions go to the address set in Settings → AI, with the API key kept in the Keychain; with the ChatGPT plan they go to api.openai.com, and the sign-in tokens are kept in the Keychain. Saving a provider in Settings authorizes questions, file guides and Code Journeys to send it code excerpts, commit messages, past and uncommitted changes, and the name and visible lines of the file you have open. If you switch providers and follow up in an existing conversation, the new provider receives the retained conversation history, including earlier tool results. The history tool omits author fields and strips email trailers from commit messages. Files whose names suggest secrets, such as `.env` and private keys, are never listed or read for the model; code you select yourself is still sent. Answers load no remote images or other resources. Web search is off by default; once you turn it on and save a Tavily key, questions can search the web. Each search shows its words first and goes to Tavily (api.tavily.com) only once you agree; Cairn visits the pages it opens directly, without cookies. With a scoring service chosen and its key saved in Settings → AI, opening a Rust, Python, TypeScript, JavaScript or Go file's Overview sends that file's code (comments, docstrings and blank lines removed) to that one service — TypeSafe Jev (api.typesafe.ai), OpenAI Decisions (api.openai.com) or Cloudflare Clef (api.cloudflare.com) — which chooses the functions and statements the skeleton keeps; only the scores are stored locally. Without a key, Overview uses local rules only and does not go online.
 
@@ -49,14 +77,14 @@ Packaging signs with this Mac's Apple Development certificate when there is one,
 
 ## Start reading
 
-1. Open a project; Cairn detects its Rust, Python, TypeScript, and Go sources (a project with none, such as a pure C repository, opens browse-only: file tree and colored previews, no analysis). `⌘P` finds files; prefix with `>` for commands, `@` for file symbols, `#` for project symbols, or `:` for a line. Click a name in the file outline to jump to it, including Python module-level constants and variables. `⌃⌘S` lists every declaration in the project by kind or module without typing a name.
+1. Open a project; Cairn detects its Rust, Python, TypeScript, Go, and Swift sources (a project with none, such as a pure C repository, opens browse-only: file tree and colored previews, no analysis). `⌘P` finds files; prefix with `>` for commands, `@` for file symbols, `#` for project symbols, or `:` for a line. Click a name in the file outline to jump to it, including Python module-level constants and variables. `⌃⌘S` lists every declaration in the project by kind or module without typing a name.
 2. Click a symbol to update Context. For a binding, Context can show its type; `⌘`-click still opens the binding declaration, while `⇧⌘`-click or `⌃⌘J` opens its type. When the index has no declaration, stops at the import of the clicked name, or does not know the identifier at all, `⌘`-click opens the language server's definition, including dependency files, once Exact analysis is ready. Clicking the receiver in `ps.get()` selects `ps`; clicking `get` selects the method.
 3. Follow Relations and inspect the evidence behind a result. Freeze a result or trail as a Reading Set to preserve source and explanations.
 4. Reopen the project to restore its reading session. A new project gets its own window; reopening an already-open project activates that window.
 
 These are default shortcuts; Settings → Keybindings shows effective bindings. A single file click opens a reusable preview tab; double-click or Keep Open retains it. Fonts, ligatures, and folding change presentation, while copying preserves the original source. Overview shows a Rust, Python, TypeScript, JavaScript or Go file as a skeleton in source order (functions on its main line with their key statements, the others as signatures) numbered with the source lines it came from; copying there gives the skeleton text.
 
-Source indexing currently classifies `.rs`, `.py`, `.ts`, `.tsx`, and `.go`; JavaScript/JSX reads in the source reader with Full, Structure and Overview but is not indexed and has no Exact; declaration-only or alternate extensions are not full source-analysis modes; dependency `.d.ts` and `.pyi` files open read-only with highlighting as jump targets but are never indexed. Syntax-colored previews fold by syntax, section, or indentation, and Markdown previews fold by heading; HTML and plain-text documents do not fold. Non-source previews do not offer relations, bookmarks, comparison, or search controls. Exact results depend on provider capabilities and the local environment; “Verified” is not a claim of complete runtime knowledge.
+Source indexing currently classifies `.rs`, `.py`, `.ts`, `.tsx`, `.go`, and `.swift` (Swift has no Exact); JavaScript/JSX reads in the source reader with Full, Structure and Overview but is not indexed and has no Exact; declaration-only or alternate extensions are not full source-analysis modes; dependency `.d.ts` and `.pyi` files open read-only with highlighting as jump targets but are never indexed. Syntax-colored previews fold by syntax, section, or indentation, and Markdown previews fold by heading; HTML and plain-text documents do not fold. Non-source previews do not offer relations, bookmarks, comparison, or search controls. Exact results depend on provider capabilities and the local environment; “Verified” is not a claim of complete runtime knowledge.
 
 Use `⇧⌘F` for the project search panel: `lock await same:fn`, `lock OR mutex`, `-path:tests/`, and `in:code` combine text, paths, and syntax regions. Query history restores with the project; `⌥⌘G` / `⇧⌥⌘G` browse results. See [query behavior and current validation limits](docs/product.md#搜索选项).
 

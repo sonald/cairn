@@ -1,4 +1,4 @@
-# CodeInsight / Cairn
+# Cairn
 
 <p align="center">
   <a href="https://github.com/sonald/cairn/actions/workflows/product-quality.yml"><img src="https://github.com/sonald/cairn/actions/workflows/product-quality.yml/badge.svg" alt="Product quality checks" /></a>
@@ -7,11 +7,37 @@
 
 <p align="center"><a href="README.md">English</a> · 简体中文 · <a href="https://cairn.sonald.me/">Cairn 官网</a></p>
 
-**Cairn** 是 macOS 原生只读代码阅读器，用来理解陌生项目。CodeInsight 保留为 Swift package 和模块名。可以阅读源码、追踪符号与关系、比较 Git 快照，不编辑文件，也不改动你的工作区与仓库。
+**Cairn** 是一款 macOS 原生应用，用来读别人写的代码。你可以追踪符号、调用者和 Git 历史，它不编辑你的源码，也不在你的仓库里检出任何东西。（CodeInsight 是 Swift package 和模块名。）
 
-原生 [iPhone 和 iPad 版](iOS/README.md) 支持 iOS 17 及以上版本。构建步骤、触控操作与 Mac 版功能差异见链接。
+![Cairn 0.5.0 打开一个 Rust 文件，左侧是大纲，右侧是所选方法的三个调用者，都标着 Verified](site/assets/tour-reader.webp)
 
-- Rust、Python、TypeScript/TSX、Go 语法索引、符号与可组合项目查询。
+## 为什么再做一个代码工具
+
+编辑器是为改代码设计的。Cairn 用在动手之前，也就是弄清一个陌生项目怎么运转的那几个小时。它借鉴了 Source Insight，另外做了三件事：
+
+- **结果会说明是怎么找到的。** 从源码推断的标为“推断”，经语言服务器确认的标为“已验证”。索引之后文件变了，或者缺少依赖，也会直接告诉你。
+- **不用检出就能打开任意 commit。** 浏览旧版本，或拿它和工作区对比，当前分支和没提交的改动都保持原样。
+- **下次能接着读。** 阅读轨迹保留你探索过的每条分支，阅读集把源码和笔记一起冻结，重新打开项目时都还在。
+
+你也可以用自己配置的模型针对代码提问。这是可选的，上面三件事都不依赖它。
+
+## 下载
+
+[下载最新预览版](https://github.com/sonald/cairn/releases)，需要 macOS 14 或以上、Apple 芯片。免费，MIT 许可，不用注册。
+
+预览版还没有经过 Apple 公证，首次打开会被 macOS 拦下。请到“系统设置 → 隐私与安全性”点“仍要打开”，或者[自己构建](#构建与运行)。
+
+## 适不适合你
+
+- **语言：** Rust、Python、TypeScript/TSX、Go 有索引，并可选用语言服务器分析。Swift 只有索引。C/C++、Java 等其他语言只有语法着色，不能跳转。
+- **平台：** 没有 Windows、Linux 和 Intel Mac 版本。[iPhone 和 iPad 版](iOS/README.md)需要自己从源码构建。
+- **编辑：** 有意不做。请和你的编辑器一起用。
+
+发现问题或缺了什么，欢迎[提 issue](https://github.com/sonald/cairn/issues)，附上能复现的公开仓库最有帮助。
+
+## 功能详情
+
+- Rust、Python、TypeScript/TSX、Go、Swift 语法索引、符号与可组合项目查询。
 - 跟随符号或所在函数的 Context 窗口，支持值绑定的类型预览与固定。
 - 可选 rust-analyzer、Pyright、typescript-language-server、gopls 分析，明确显示来源和限制。
 - 只读 Git 快照、比较、带分支的阅读轨迹、冻结阅读集、书签与项目会话恢复。
@@ -24,9 +50,11 @@
 
 历史 commit 的精确分析在 Cairn 自有的检出目录中进行（每个窗口一份，关窗即删），并借用工作区的 `node_modules` 与虚拟环境；切换 commit 时若只有 commit 与配置内容变化，语言服务器原地跟随而不重启。清空检出目录时会保留其他 Cairn 进程正在使用的目录。已发出的查询等候回复超时后，下一次查询仍可使用同一个语言服务器。
 
-默认 Safe 模式禁止网络，关闭 Rust 构建脚本与 proc macros。用户明确信任项目后可以开启这些分析步骤，并允许向项目 `target` 目录写入，网络仍关闭。语言服务和依赖需已存在于本机。缺少依赖时，点状态栏的精确分析会给出当前分析单元的安装命令；有 `Cargo.lock` 的 Rust 项目可点“下载依赖”运行 `cargo fetch --locked`；有 `go.sum`、没有 `vendor/` 的 Go 模块则对仓库外的清单副本运行 `go mod download`。这两种下载都由用户点击触发。TypeScript 与 Python 的安装会运行包脚本，Cairn 只复制命令并打开终端，不代为执行。
+## 安全、网络与隐私
 
-AI 提问发往“设置 → AI”中配置的地址，API 密钥存放在钥匙串；选 ChatGPT 套餐时发往 api.openai.com，登录令牌存放在钥匙串。在设置中保存服务商即表示同意：对打开的项目提问或生成导读时，代码片段、提交说明、历史改动和还没提交的改动，以及阅读区打开的文件名和可见行号，可能发往该服务商。切换服务商后在原对话中追问，新的服务商会收到仍保留的对话历史，包括先前的工具结果。历史工具省略作者字段，并去除提交说明中带邮箱的尾注。文件名表明可能含密钥的文件（如 `.env`、私钥）不会列给模型或供其读取；你自己选中的代码仍会发送。回答不加载远程图片或其他资源。联网搜索默认关闭；打开并保存 Tavily 密钥后，AI 提问可以搜索网页，每次搜索前显示搜索词，经你同意才发送到 Tavily（api.tavily.com），打开的网页由 Cairn 直接访问，不带 Cookie。在“设置 → AI”保存 Jev 密钥后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的 Overview 会把该文件的代码（已去掉注释、文档字符串和空行）发送到 TypeSafe 的 Jev 服务（api.typesafe.ai），由它判断骨架保留哪些函数和语句；本机只保存评分。没有密钥时 Overview 只用本地规则，不联网。
+分析默认使用 Safe 模式：语言服务器不能联网，Rust 构建脚本与 proc macros 关闭。分析之外，打开 Markdown 预览会下载其中链接的 http 和 https 图片。用户明确信任项目后可以开启这些分析步骤，并允许向项目 `target` 目录写入，网络仍关闭。语言服务和依赖需已存在于本机。缺少依赖时，点状态栏的精确分析会给出当前分析单元的安装命令；有 `Cargo.lock` 的 Rust 项目可点“下载依赖”运行 `cargo fetch --locked`；有 `go.sum`、没有 `vendor/` 的 Go 模块则对仓库外的清单副本运行 `go mod download`。这两种下载都由用户点击触发。TypeScript 与 Python 的安装会运行包脚本，Cairn 只复制命令并打开终端，不代为执行。
+
+AI 提问发往“设置 → AI”中配置的地址，API 密钥存放在钥匙串；选 ChatGPT 套餐时发往 api.openai.com，登录令牌存放在钥匙串。在设置中保存服务商即表示同意：对打开的项目提问或生成导读时，代码片段、提交说明、历史改动和还没提交的改动，以及阅读区打开的文件名和可见行号，可能发往该服务商。切换服务商后在原对话中追问，新的服务商会收到仍保留的对话历史，包括先前的工具结果。历史工具省略作者字段，并去除提交说明中带邮箱的尾注。文件名表明可能含密钥的文件（如 `.env`、私钥）不会列给模型或供其读取；你自己选中的代码仍会发送。回答不加载远程图片或其他资源。联网搜索默认关闭；打开并保存 Tavily 密钥后，AI 提问可以搜索网页，每次搜索前显示搜索词，经你同意才发送到 Tavily（api.tavily.com），打开的网页由 Cairn 直接访问，不带 Cookie。在“设置 → AI”选定评分服务并保存密钥后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的 Overview 会把该文件的代码（已去掉注释、文档字符串和空行）发送到所选的那一个服务：TypeSafe Jev（api.typesafe.ai）、OpenAI Decisions（api.openai.com）或 Cloudflare Clef（api.cloudflare.com），由它判断骨架保留哪些函数和语句；本机只保存评分。没有密钥时 Overview 只用本地规则，不联网。
 
 ## 构建与运行
 
@@ -49,14 +77,14 @@ bash scripts/make-app.sh
 
 ## 开始阅读
 
-1. 打开项目，Cairn 自动识别其中的 Rust、Python、TypeScript、Go 源码（一个都没有的项目，如纯 C 仓库，以只浏览方式打开：文件树和着色预览，不做分析）。`⌘P` 查找文件；前缀 `>`、`@`、`#`、`:` 分别查询命令、文件符号、项目符号和行号。单击文件大纲中的符号即可跳转，Python 的模块级常量和变量也可这样定位。`⌃⌘S` 不输入名字即可按种类或模块浏览整个项目的声明。
+1. 打开项目，Cairn 自动识别其中的 Rust、Python、TypeScript、Go、Swift 源码（一个都没有的项目，如纯 C 仓库，以只浏览方式打开：文件树和着色预览，不做分析）。`⌘P` 查找文件；前缀 `>`、`@`、`#`、`:` 分别查询命令、文件符号、项目符号和行号。单击文件大纲中的符号即可跳转，Python 的模块级常量和变量也可这样定位。`⌃⌘S` 不输入名字即可按种类或模块浏览整个项目的声明。
 2. 单击符号更新 Context。值绑定可以预览其类型；`⌘` 单击仍打开绑定声明，`⇧⌘` 单击或 `⌃⌘J` 打开类型。索引里没有声明、只解析到被点名字的导入、或根本不认识该标识符时，精确分析就绪后 `⌘` 单击打开语言服务器给出的定义，包括依赖文件。`ps.get()` 中点 `ps` 解析接收者，点 `get` 才解析方法。
 3. 从 Relations 继续阅读，并查看结果的来源与验证证据。冻结结果或轨迹为阅读集，保存源码与解释。
 4. 重新打开项目恢复阅读现场。新项目拥有自己的窗口；再次打开已打开的项目会激活其窗口。
 
 上述均为默认快捷键，设置 → 快捷键显示当前绑定。单击文件打开可复用的预览标签，双击或 Keep Open 将其保留。字体、连字和折叠只改变显示，复制仍保留原始源码。Overview 把 Rust、Python、TypeScript、JavaScript 和 Go 文件按源码顺序显示为骨架（主线上的函数保留关键语句，其余函数只列签名），行号是对应的源码行；在骨架上复制得到的是骨架文本。
 
-源码索引当前识别 `.rs`、`.py`、`.ts`、`.tsx`、`.go`，JS/JSX 在主阅读区有完整、结构、概览三档，但不进索引、没有 Exact；声明文件及其他变体扩展名不等于完整源码分析模式；依赖中的 `.d.ts`、`.pyi` 作为跳转目标只读打开并高亮，但不建索引。着色预览按语法、节或缩进折叠，Markdown 预览按标题折叠；HTML 和纯文本文档不折叠。非源码预览不提供关系、书签、比较和搜索控件。Exact 结果依赖 provider 能力与本地环境，“已验证”不代表掌握全部运行时行为。
+源码索引当前识别 `.rs`、`.py`、`.ts`、`.tsx`、`.go`、`.swift`（Swift 没有 Exact），JS/JSX 在主阅读区有完整、结构、概览三档，但不进索引、没有 Exact；声明文件及其他变体扩展名不等于完整源码分析模式；依赖中的 `.d.ts`、`.pyi` 作为跳转目标只读打开并高亮，但不建索引。着色预览按语法、节或缩进折叠，Markdown 预览按标题折叠；HTML 和纯文本文档不折叠。非源码预览不提供关系、书签、比较和搜索控件。Exact 结果依赖 provider 能力与本地环境，“已验证”不代表掌握全部运行时行为。
 
 `⇧⌘F` 打开项目搜索面板：`lock await same:fn`、`lock OR mutex`、`-path:tests/`、`in:code` 可组合文本、路径和语法区域。查询历史随项目恢复，`⌥⌘G` / `⇧⌥⌘G` 逐条浏览结果。详见[查询行为与当前验收限制](docs/product.md#搜索选项)。
 

@@ -119,7 +119,7 @@
             <article class="step" data-i="1">
               <p class="eyebrow">Overview</p>
               <h3>A file, distilled to its skeleton</h3>
-              <p>Overview shows a Rust or Python file in source order: main-line functions keep their key statements, the rest shrink to one-line signatures. Line numbers stay the source’s; click one to land there. With a Jev key, TypeSafe’s Jev helps pick what stays.</p>
+              <p>Overview shows a Rust, Python, TypeScript, JavaScript or Go file in source order: main-line functions keep their key statements, the rest shrink to one-line signatures. Line numbers stay the source’s; click one to land there. It works offline by default; you can also choose a scoring service to help pick what stays.</p>
               <img class="step-shot" src="./assets/tour-overview.webp" width="1600" height="1057" loading="lazy" alt="Overview of harness.rs: a skeleton of its functions numbered with their source lines.">
             </article>
             <article class="step" data-i="2">
@@ -159,7 +159,7 @@
   <section class="section wrap" id="evidence" aria-labelledby="evidence-title">
     <div class="section-head">
       <div><p class="eyebrow">01 · Follow</p><h2 id="evidence-title">Find callers and jump to definitions.</h2></div>
-      <p>Most tools jump to <em>a</em> definition and hope. Cairn tells you who resolved it, whether the file changed since indexing — and says so plainly when it can’t know. Try it on real Rust code — pick a symbol.</p>
+      <p>A jump is only as good as the way it was resolved. Cairn tells you what resolved it and whether the file changed since indexing, and says so when it can’t know. Pick a symbol to try it on real Rust code.</p>
     </div>
 
     <div class="reader">
@@ -247,8 +247,8 @@
       <ul>
         <li><s>save files</s><span>read-only reader</span></li>
         <li><s>run build scripts or proc macros</s><span>disabled in Safe Reading Mode</span></li>
-        <li><s>reach the network on its own</s><span>AI you configure, SSH folders you open, or dependencies you choose to download</span></li>
-        <li><s>let the AI edit or run anything</s><span>its tools only read</span></li>
+        <li><s>send your code anywhere by default</s><span>AI is off until you set it up; Markdown previews do load linked images</span></li>
+        <li><s>let the AI edit your code</s><span>its tools only read; small query scripts run in a sandbox</span></li>
         <li><s>git checkout in your repo</s><span>snapshots are virtual</span></li>
         <li><s>forget where you were</s><span>tabs, trail and Reading Sets restore</span></li>
       </ul>
