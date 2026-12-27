@@ -29,6 +29,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Select affected domains
+        id: domains
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -79,7 +80,24 @@ jobs:
           Path('.build').mkdir(exist_ok=True)
           Path('.build/check-domains.txt').write_text(selected + '\n')
           print('Selected:', selected)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'selected={selected}\n')
           PY
+      # Compiling the AI helper from nothing takes 1 to 6 minutes, and few changes touch it.
+      - name: Restore the built AI helper
+        id: helper
+        if: contains(steps.domains.outputs.selected, 'app')
+        uses: actions/cache@v4
+        with:
+          path: .build/cairn-ai/release
+          key: cairn-ai-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('scripts/check-toolchain.sh', 'scripts/build-ai-helper.sh', 'Helpers/cairn-ai/Cargo.lock') }}-${{ hashFiles('Helpers/cairn-ai/**') }}
+          restore-keys: |
+            cairn-ai-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('scripts/check-toolchain.sh', 'scripts/build-ai-helper.sh', 'Helpers/cairn-ai/Cargo.lock') }}-
+      # Cargo compares modification times, and checkout makes every source newer than the restored
+      # build. An exact hit means the sources are the ones that were built.
+      - name: Keep the restored AI helper fresh
+        if: steps.helper.outputs.cache-hit == 'true'
+        run: find Helpers/cairn-ai -type f -exec touch -t 200001010000 {} +
       - name: Install build tools
         run: |
           brew install libgit2 ripgrep
