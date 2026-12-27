@@ -135,7 +135,6 @@ final class ReadingSetView: NSView {
     func apply(settings: ReaderSettings) {
         guard !isStopped else { return }
         let revision = ReaderFontResolver.shared.fontEnvironmentRevision
-        guard self.settings != settings || fontEnvironmentRevision != revision else { return }
         let metricsChanged = ReaderTypographyKey(settings: self.settings) != ReaderTypographyKey(settings: settings)
             || self.settings.wrapLines != settings.wrapLines
             || fontEnvironmentRevision != revision
@@ -437,8 +436,7 @@ private final class ReadingSetExcerptView: NSView {
         let theme = ReaderTheme(settings: settings)
         if signature == nil || self.theme != theme { codeView.textColor = theme.foregroundColor }
         self.theme = theme
-        paint(theme.backgroundColor, cornerRadius: 10)
-        layer?.borderColor = theme.chromeDividerColor.cgColor
+        paint(theme.backgroundColor, cornerRadius: 10, border: theme.chromeDividerColor)
         symbolLabel.textColor = theme.foregroundColor
         pathLabel.textColor = theme.chromeSecondaryColor
         if metricsChanged {

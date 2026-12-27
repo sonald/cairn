@@ -388,9 +388,8 @@ final class SearchPanel: NSViewController, NSTextFieldDelegate, NSOutlineViewDat
                 .horizontal, (color.map { [swatch($0)] } ?? []) + [edit, close], spacing: 5,
                 insets: .init(top: 0, left: 6, bottom: 0, right: 2)
             )
-            chip.paint(theme.backgroundColor, cornerRadius: 6)
+            chip.paint(theme.backgroundColor, cornerRadius: 6, border: theme.chromeDividerColor)
             chip.layer?.borderWidth = 1
-            chip.layer?.borderColor = theme.chromeDividerColor.cgColor
             chips.addSubview(chip)
         }
         for (i, terms) in query.includes.enumerated() {

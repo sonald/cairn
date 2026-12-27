@@ -2636,7 +2636,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     }
 
     private func applyStatusTheme(_ theme: ReaderTheme) {
-        statusSeparator.layer?.backgroundColor = theme.chromeDividerColor.cgColor
+        statusSeparator.paint(theme.chromeDividerColor)
         indexLabel.textColor = theme.chromeSecondaryColor
         identifierStatusLabel.textColor = theme.chromeSecondaryColor
         truncatedLabel.textColor = theme.warningColor

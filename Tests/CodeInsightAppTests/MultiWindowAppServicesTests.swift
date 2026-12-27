@@ -348,11 +348,13 @@ func anAutoThemeRepaintsItsSurfacesWhenTheSystemSwitches() async throws {
             surfaces = [theme.backgroundColor, theme.chromeColor, theme.chromeHeaderColor, theme.chromeDividerColor].map(\.cgColor)
         }
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        return all(try #require(controller.window?.contentView))
-            .count(where: { $0.layer?.backgroundColor.map(surfaces.contains) == true })
+        // AppKit paints views of its own when it draws.
+        return all(try #require(controller.window?.contentView)).count { view in
+            !view.className.hasPrefix("_NS") && view.layer?.backgroundColor.map(surfaces.contains) == true
+        }
     }
     let surfaces = try painted(light)
-    #expect(surfaces > 5 && (try painted(dark)) == 0)
+    #expect(try surfaces > 5 && painted(dark) == 0)
     for appearance in [dark, light, dark] {
         app.appearance = appearance
         #expect(await appServicesEventually { (try? painted(appearance)) == surfaces })
