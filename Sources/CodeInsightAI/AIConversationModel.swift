@@ -126,7 +126,13 @@ public final class AIConversationModel {
         public internal(set) var snapshot: AISnapshot
         /// The model knows nothing of the turns before this one.
         public let startsConversation: Bool
-        public internal(set) var answer = ""
+        /// The question is in a model's words, which the user only clicked.
+        var isFromModel = false
+        /// The answer, and the questions the model offers after it.
+        var written = ""
+        public var answer: String { AINextQuestion.split(written).answer }
+        /// The questions to offer under the finished answer.
+        public internal(set) var next: [AINextQuestion] = []
         public internal(set) var steps: [AIToolStep] = []
         public internal(set) var evidence: [AIEvidence] = []
         /// The step running now, shown until it finishes.
@@ -171,7 +177,7 @@ public final class AIConversationModel {
     public private(set) var pendingSearch: AIWebRequest?
 
     /// The answer whose citations are being corrected; it stays if that fails.
-    @ObservationIgnored private var unchecked: (answer: String, outputTokens: Int)?
+    @ObservationIgnored private var unchecked: (written: String, outputTokens: Int)?
     /// The user's words and code of this question, which citations may repeat.
     @ObservationIgnored private var quoted = ""
     /// The comparison of the answers with the version showing, and that version.
@@ -184,6 +190,7 @@ public final class AIConversationModel {
     }
     /// Runs the model's scripts; nil without the helper.
     @ObservationIgnored var script: @MainActor () -> AIScript? = { AIHelper.locate().map { AIScript(executable: $0) } }
+    @ObservationIgnored var defaults = UserDefaults.standard
 
     public init(
         helper: @escaping @MainActor () throws -> AIHelper? = { try AIHelper.shared() },
@@ -199,6 +206,9 @@ public final class AIConversationModel {
 
     public var isRunning: Bool { turns.last?.state.isRunning ?? false }
 
+    /// Whether answers come with questions to ask next; on unless turned off.
+    public var offersQuestions: Bool { defaults.object(forKey: AINextQuestion.enabledKey) as? Bool ?? true }
+
     /// What stops a question about `project` now, if anything.
     public func blocker(project: URL?) -> Blocker? {
         access.blocker(project: snapshot?.root ?? project, helperConnected: run.connectedHelper != nil)
@@ -207,9 +217,10 @@ public final class AIConversationModel {
     /// Asks, on a new conversation about `snapshot` when there is none or
     /// `newConversation` says so. The turns before it stay to be read, but
     /// the model no longer knows them. The caller checks `blocker` first.
-    /// `reader`: what is on screen; a selection says it better.
+    /// `reader`: what is on screen; a selection says it better. `fromModel`: the user clicked
+    /// a question a model wrote.
     public func ask(_ question: String, about selection: Selection? = nil, newConversation: Bool = false,
-                    reader: ReaderContext? = nil,
+                    reader: ReaderContext? = nil, fromModel: Bool = false,
                     snapshot newSnapshot: @autoclosure () -> AISnapshot?) {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty else { return }
@@ -226,12 +237,12 @@ public final class AIConversationModel {
             }
         }
         turns.append(Turn(id: turns.count, question: question, selection: selection, reader: reader, snapshot: snapshot!,
-                          startsConversation: starts, startedAt: Date()))
+                          startsConversation: starts, isFromModel: fromModel, startedAt: Date()))
         unchecked = nil
         quoted = question + "\n" + (selection?.text ?? "")
         let context = selection?.prompt ?? reader?.prompt(in: snapshot!)
         let text = (context.map { $0 + "\n\n" + question } ?? question)
-            + (snapshot!.web?.begin(question).map { "\n\n" + $0 } ?? "")
+            + (snapshot!.web?.begin(question, fromModel: fromModel).map { "\n\n" + $0 } ?? "")
             + (Self.languageNote(for: question).map { "\n\n" + $0 } ?? "")
         if let selection { snapshot!.web?.hasRead(selection.text) }
         run.ask(text, in: snapshot!, system: systemPrompt(), config: access.helperConfig)
@@ -240,8 +251,18 @@ public final class AIConversationModel {
     /// Asks the question of `turn` again, in a new conversation about `snapshot`: with the code
     /// and the place it was asked about, said to be of the version they are from.
     public func askAgain(_ turn: Turn, snapshot: @autoclosure () -> AISnapshot?) {
-        ask(turn.question, about: turn.selection?.read(in: turn.snapshot), newConversation: true, reader: turn.reader, snapshot: snapshot())
+        ask(turn.question, about: turn.selection?.read(in: turn.snapshot), newConversation: true, reader: turn.reader,
+            fromModel: turn.isFromModel, snapshot: snapshot())
     }
+
+    /// Asks a question the last answer offers.
+    public func ask(_ next: AINextQuestion, snapshot: @autoclosure () -> AISnapshot?) {
+        guard turns.last?.next.contains(next) == true else { return }
+        count(AINextQuestion.clickedKey)
+        ask(next.question, fromModel: true, snapshot: snapshot())
+    }
+
+    private func count(_ key: String) { defaults.set(defaults.integer(forKey: key) + 1, forKey: key) }
 
     /// Looks in `snapshot`, the version showing now, for the code the answers about other versions
     /// cite; what differs is then in each turn. Does nothing for answers already compared with it.
@@ -319,12 +340,12 @@ public final class AIConversationModel {
         guard let last = turns.indices.last else { return }
         switch update {
         case .text(let delta):
-            if unchecked != nil, turns[last].state == .working, !delta.isEmpty { turns[last].answer = "" }
-            turns[last].answer += delta
+            if unchecked != nil, turns[last].state == .working, !delta.isEmpty { turns[last].written = "" }
+            turns[last].written += delta
             if !delta.isEmpty { turns[last].state = .answering }
         case .tools:
             // Text before tool calls is the model thinking aloud, not the answer.
-            turns[last].answer = unchecked?.answer ?? ""
+            turns[last].written = unchecked?.written ?? ""
             turns[last].state = .working
         case .stepStarted(let step):
             turns[last].runningStep = step
@@ -359,7 +380,7 @@ public final class AIConversationModel {
         guard !turn.answer.isEmpty, !turn.readsPast else { return false }
         let problems = AIAnswerCheck.problems(in: turn.answer, snapshot: turn.snapshot, quoted: quoted)
         guard !problems.isEmpty else { return false }
-        unchecked = (turn.answer, outputTokens)
+        unchecked = (turn.written, outputTokens)
         turns[index].state = .working
         run.ask(AIAnswerCheck.request(for: problems), in: turn.snapshot, system: systemPrompt(), continuing: true,
                 config: access.helperConfig)
@@ -370,7 +391,7 @@ public final class AIConversationModel {
     private func keepUnchecked() {
         guard let last = turns.indices.last, let kept = unchecked else { return }
         unchecked = nil
-        turns[last].answer = kept.answer
+        turns[last].written = kept.written
         turns[last].runningStep = nil
         finish(turn: last, outputTokens: kept.outputTokens)
     }
@@ -382,6 +403,10 @@ public final class AIConversationModel {
         // Kept now: the index goes when a conversation about another version starts, and a
         // working tree does not wait.
         if !turns[index].readsPast { turns[index].cited = AICitedCode(in: turns[index].answer, turns[index].snapshot) }
+        guard offersQuestions else { return }
+        turns[index].next = AINextQuestion.offered(in: turns[index].written, snapshot: turns[index].snapshot,
+                                                   asked: turns.map(\.question))
+        if !turns[index].next.isEmpty { count(AINextQuestion.shownKey) }
     }
 
     private func systemPrompt() -> String {
@@ -404,7 +429,8 @@ public final class AIConversationModel {
         - More than one place can fit a question that describes behavior instead of naming code. Before you \
         settle on one, search the whole project for a second behavior from the question; a name you guess \
         finds only what is called that.
-        - Answer in the language of the question, concisely, with short excerpts rather than whole files.
+        - Answer in the language of the question, concisely, with short excerpts rather than whole files.\
+        \(offersQuestions ? "\n\n" + AINextQuestion.rules : "")
 
         \(AISources.rules)\(snapshot?.docs == nil ? "" : "\n\n" + AIDocs.rules)\
         \(snapshot?.web == nil ? "" : "\n\n" + AIWeb.rules)

@@ -121,7 +121,7 @@ func aWebPageIsNamedByItsAddressAndASearchByItsWords() throws {
     AITurnView.linkCitations(in: text, snapshot: snapshot, color: .red)
     #expect(text.attribute(.toolTip, at: 4, effectiveRange: nil) as? String == "Notes, https://example.com/n?q=1 (1970-01-01)")
     var turn = AIConversationModel.Turn(id: 1, question: "q", selection: nil, snapshot: snapshot, startsConversation: true, startedAt: Date())
-    turn.answer = "See @1."
+    turn.written = "See @1."
     #expect(turn.answerWithSources.hasSuffix("- @1: \(page.reference)"))
 
     let view = AITurnView(theme: ReaderTheme(settings: ReaderSettings()))

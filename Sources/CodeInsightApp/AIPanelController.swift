@@ -211,13 +211,22 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
                     onCollect?(turn)
                 }
                 view.onLink = { [weak self] url in self?.openLink(url, turn: index) }
-                view.onAskAgain = { [weak self] in self?.askAgain(turn: index) }
+                view.onAskAgain = { [weak self] in
+                    guard let self, conversation.turns.indices.contains(index) else { return }
+                    askFromAnswer { self.conversation.askAgain(self.conversation.turns[index], snapshot: self.showing) }
+                }
+                view.onAskNext = { [weak self] next in
+                    guard let self else { return }
+                    askFromAnswer { self.conversation.ask(next, snapshot: self.showing) }
+                }
                 turnsStack.addArrangedSubview(view)
                 view.widthAnchor.constraint(equalTo: turnsStack.widthAnchor, constant: -24).isActive = true
                 turnViews.append(view)
             }
+            let isLast = index == turns.count - 1
             turnViews[index].show(turn, divided: index > 0 && turn.startsConversation,
-                                  pendingSearch: index == turns.count - 1 ? conversation.pendingSearch : nil)
+                                  pendingSearch: isLast ? conversation.pendingSearch : nil)
+            turnViews[index].show(next: isLast && conversation.offersQuestions ? turn.next : [])
             turnViews[index].show(turn.difference?.snapshot == shown ? turn.difference : nil,
                                   in: AITurnView.name(of: appModel.currentRevision), canAskAgain: turn.startsConversation)
         }
@@ -281,9 +290,9 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
     /// Asks `question` (or what is typed). One about a selection always
     /// starts a new conversation: it brings its own code, on the snapshot
-    /// showing now.
+    /// showing now. `fromModel`: a model wrote it, for the user to click.
     func ask(_ question: String? = nil, about selection: AIConversationModel.Selection? = nil,
-             newConversation: Bool = false) {
+             newConversation: Bool = false, fromModel: Bool = false) {
         let text = (question ?? input.string).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         guard conversation.blocker(project: appModel.projectRoot) == nil else {
@@ -293,22 +302,21 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         if question == nil { input.string = "" }
         input.didChangeText()
         conversation.ask(text, about: selection, newConversation: newConversation || selection != nil,
-                         reader: selection == nil ? readerContext?() : nil,
-                         snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
+                         reader: selection == nil ? readerContext?() : nil, fromModel: fromModel,
+                         snapshot: showing)
         update()
         scrollToBottom()
     }
 
-    /// Asks a question again about the version showing now.
-    private func askAgain(turn index: Int) {
-        guard conversation.turns.indices.contains(index) else { return }
-        if conversation.blocker(project: appModel.projectRoot) == nil {
-            conversation.askAgain(conversation.turns[index],
-                                  snapshot: AISnapshot(model: appModel, documentation: DashIntegration.installedSource))
-        }
+    /// For the buttons under an answer.
+    private func askFromAnswer(_ ask: () -> Void) {
+        if conversation.blocker(project: appModel.projectRoot) == nil { ask() }
         update()
         scrollToBottom()
     }
+
+    /// The version showing now.
+    private var showing: AISnapshot? { AISnapshot(model: appModel, documentation: DashIntegration.installedSource) }
 
     @objc private func send(_ sender: Any?) {
         if conversation.isRunning { conversation.cancel() } else { ask() }
@@ -395,12 +403,18 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
 
 @MainActor
 final class AITurnView: NSStackView, NSTextViewDelegate {
-    var theme: ReaderTheme { didSet { lastAnswer = nil } }
+    var theme: ReaderTheme {
+        didSet {
+            lastAnswer = nil
+            shownNext = nil
+        }
+    }
     var onOpen: ((String, Int) -> Void)?
     var onOpenEvidence: ((AIEvidence) -> Void)?
     var onLink: ((URL) -> Void)?
     var onCollect: ((AIConversationModel.Turn) -> Void)?
     var onAskAgain: (() -> Void)?
+    var onAskNext: ((AINextQuestion) -> Void)?
     private var completedTurn: AIConversationModel.Turn?
     private let collect = NSButton()
 
@@ -432,6 +446,9 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
     private let differenceBox = NSStackView()
     private let differenceText = NSTextField(wrappingLabelWithString: "")
     private let askAgain = NSButton()
+    /// The questions offered to ask next, under the last answer.
+    private let nextBox = NSStackView()
+    private var shownNext: [AINextQuestion]?
     private let status = NSTextField(wrappingLabelWithString: "")
     private var lastAnswer: String?
     private var shownSteps: [AIToolStep] = []
@@ -463,7 +480,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         searchTitle.stringValue = localizedFormat("ai.web.confirm", AIWeb.serviceName)
         searchWords.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         searchWords.isSelectable = true
-        for box in [searchBox, differenceBox] {
+        for box in [searchBox, differenceBox, nextBox] {
             box.orientation = .vertical
             box.alignment = .leading
             box.spacing = 6
@@ -485,6 +502,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         differenceBox.setViews([differenceText, askAgain], in: .top)
         differenceBox.stretch([differenceText])
         differenceBox.isHidden = true
+        nextBox.isHidden = true
         status.font = .systemFont(ofSize: 11)
         answer.isEditable = false
         answer.isSelectable = true
@@ -508,7 +526,7 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         // The separator has no width of its own; only .fill stretches it.
         divider.distribution = .fill
         divider.setViews([dividerLabel, line], in: .leading)
-        let parts = [divider, selection, question, activityRow, steps, searchBox, answer, differenceBox, status, collect] as [NSView]
+        let parts = [divider, selection, question, activityRow, steps, searchBox, answer, differenceBox, status, collect, nextBox] as [NSView]
         setViews(parts, in: .top)
         stretch(parts)
         setCustomSpacing(4, after: activityRow)
@@ -555,6 +573,21 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         differenceText.textColor = theme.chromeSecondaryColor
         askAgain.title = localizedFormat("ai.difference.askAgain", version)
         askAgain.isHidden = !canAskAgain
+    }
+
+    func show(next questions: [AINextQuestion]) {
+        guard questions != shownNext else { return }
+        shownNext = questions
+        nextBox.isHidden = questions.isEmpty
+        nextBox.removeAll()
+        guard !questions.isEmpty else { return }
+        nextBox.addArrangedSubview(NSTextField.label(localized("ai.next"), size: 11, color: theme.chromeSecondaryColor))
+        for question in questions {
+            let button = AINextButton(question, theme: theme)
+            button.onAsk = { [weak self] in self?.onAskNext?(question) }
+            nextBox.addArrangedSubview(button)
+            nextBox.stretch([button])
+        }
     }
 
     static func describe(_ difference: AICitedCode.Difference, in version: String) -> String? {
@@ -740,6 +773,52 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
         }
         return true
     }
+}
+
+/// A question to ask next, over the place it is about. Labels show them, since a button's own
+/// title does not wrap to its width.
+@MainActor
+private final class AINextButton: NSButton {
+    var onAsk: (() -> Void)?
+    private let tint: NSColor
+
+    init(_ next: AINextQuestion, theme: ReaderTheme) {
+        tint = theme.accentColor
+        super.init(frame: .zero)
+        configure(title: "", label: next.text, help: next.place, bordered: false, target: self, action: #selector(clicked))
+        let words = NSTextField.label(next.text, size: 12, color: theme.foregroundColor, wraps: true)
+        words.isSelectable = false
+        let place = NSTextField.label((next.place as NSString).lastPathComponent, size: 11, color: theme.chromeSecondaryColor,
+                                      truncating: .byTruncatingMiddle)
+        place.resists(compression: .defaultLow)
+        let labels = NSStackView(.vertical, [words, place], spacing: 2, alignment: .leading)
+        labels.stretch([words])
+        fill(with: labels, inset: 8)
+        for label in [words, place] { label.setAccessibilityElement(false) }
+        wantsLayer = true
+        layer?.borderWidth = 1
+        viewDidChangeEffectiveAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// As large as the labels need; the empty title says nothing about it.
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+
+    /// Layer colors are CGColors: resolve the dynamic theme color again.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            paint(tint.withAlphaComponent(0.1), cornerRadius: 7)
+            layer?.borderColor = tint.withAlphaComponent(0.6).cgColor
+        }
+    }
+
+    /// The labels are part of the button.
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+
+    @objc private func clicked() { onAsk?() }
 }
 
 /// One step of the reading. A step that read code names the lines and opens

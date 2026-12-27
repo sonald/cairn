@@ -50,6 +50,14 @@ public enum AIAnswerCheck {
         return problems.filter { seen.insert($0).inserted }
     }
 
+    /// Whether `text` is one citation of a snapshot file and nothing else, and its lines exist.
+    static func isPlace(_ text: String, in snapshot: AISnapshot) -> Bool {
+        let whole = NSRange(location: 0, length: (text as NSString).length)
+        guard let match = citation.firstMatch(in: text, range: whole), match.range == whole else { return false }
+        return snapshot.resolve(cited: (text as NSString).substring(with: match.range(at: 1))) != nil
+            && problems(in: text, snapshot: snapshot, quoted: "").isEmpty
+    }
+
     /// Sent once when there are problems; the answer that follows replaces
     /// the one with them.
     static func request(for problems: [String]) -> String {

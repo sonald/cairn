@@ -72,9 +72,10 @@ public final class AIWeb: @unchecked Sendable {
     }
 
     /// A new question: its own limits, and nothing allowed yet. Returns what
-    /// to tell the model about the addresses the user wrote in it.
-    func begin(_ question: String) -> String? {
-        let written = AIWebAddress.written(in: question)
+    /// to tell the model about the addresses the user wrote in it. There are none in
+    /// a question of the model's: it may carry one out of a file it read.
+    func begin(_ question: String, fromModel: Bool = false) -> String? {
+        let written = fromModel ? [] : AIWebAddress.written(in: question)
         return lock.withLock {
             searches = 0
             opens = 0

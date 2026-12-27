@@ -995,6 +995,7 @@
 "ai.difference.separator" = "; ";
 "ai.difference.more" = "%@ and %d more";
 "ai.difference.askAgain" = "Ask Again · %@";
+"ai.next" = "Ask next";
 
 /* Settings → AI */
 "settings.ai" = "AI";
@@ -1031,6 +1032,8 @@
 "settings.ai.check.noTools" = "The endpoint answered but did not call a tool. Asking about code needs tool calling.";
 "settings.ai.check.timeout" = "No answer within 45 seconds.";
 "settings.ai.privacy" = "When you ask a question or write a guide, the model reads the project's code, the source of the third-party packages it uses, and entries of the documentation installed in Dash, through Cairn's read-only tools. Those excerpts, along with commit messages, past and uncommitted changes, and the name and line numbers of the file open when you ask, are sent to the provider above. Saving a provider is your agreement to that; a model on localhost keeps the code on this Mac.";
+"settings.ai.next" = "Offer questions to ask next after an answer";
+"settings.ai.next.note" = "The model writes them with its answer; nothing is asked until you click one. Turning this back on takes effect with the next new conversation. Cairn keeps two counts, on this Mac only: answers that offered questions (%d) and answers where you clicked one (%d).";
 "settings.web.section" = "Web search";
 "settings.web.enabled" = "Let questions search and open web pages";
 "settings.web.key" = "%@ key";
