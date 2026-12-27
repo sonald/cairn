@@ -35,6 +35,9 @@ struct AISettingsView: View {
     @AppStorage(ScoringSettings.serviceKey) private var scoringService = SkeletonQuestions.Service.jev
     @AppStorage(ScoringSettings.cloudflareAccountKey) private var cloudflareAccount = ""
     @State private var scoringKey = KeyDraft(AIKeychain.scoring(ScoringSettings.service))
+    @AppStorage(AINextQuestion.enabledKey) private var offersQuestions = true
+    @AppStorage(AINextQuestion.shownKey) private var questionsShown = 0
+    @AppStorage(AINextQuestion.clickedKey) private var questionsClicked = 0
     @AppStorage(AIWeb.enabledKey) private var webEnabled = false
     @State private var webKey = KeyDraft(AIKeychain.web)
     @State private var signedIn = ChatGPTAccount.isSignedIn()
@@ -118,6 +121,10 @@ struct AISettingsView: View {
                 }
             }
             Section { note(localized("settings.ai.privacy")) }
+            Section {
+                Toggle(localized("settings.ai.next"), isOn: $offersQuestions)
+                note(localizedFormat("settings.ai.next.note", questionsShown, questionsClicked))
+            }
             Section(localized("settings.web.section")) {
                 Toggle(localized("settings.web.enabled"), isOn: $webEnabled)
                 keyRow(localizedFormat("settings.web.key", AIWeb.serviceName), $webKey)

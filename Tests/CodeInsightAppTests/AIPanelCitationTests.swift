@@ -102,3 +102,35 @@ func anAnswerWhoseCodeDiffersSaysSoAndOffersItsQuestionAgain() throws {
     view.show(nil, in: "5823243", canAskAgain: true)
     #expect(shown(NSTextField.self, \.stringValue).isEmpty)
 }
+
+/// The questions an answer offers are buttons that say all of it, over the place they are about.
+@MainActor
+@Test
+func offeredQuestionsAreButtonsThatWrapToThePanel() throws {
+    let view = AITurnView(theme: ReaderTheme(settings: ReaderSettings()))
+    let long = AINextQuestion(text: String(repeating: "Who else writes to this cache? ", count: 6), place: "Sources/App/Cache.swift:12")
+    let short = AINextQuestion(text: "Why?", place: "a.swift:3")
+    var asked: [AINextQuestion] = []
+    view.onAskNext = { asked.append($0) }
+    func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+    func button(_ next: AINextQuestion) -> NSButton? {
+        all(view).compactMap { $0 as? NSButton }.first { $0.accessibilityLabel() == next.text && !$0.isHiddenOrHasHiddenAncestor }
+    }
+    view.show(next: [long, short])
+    let host = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 900))
+    host.place(view, top: 0, sides: 0)
+    host.layoutSubtreeIfNeeded()
+    let first = try #require(button(long)), second = try #require(button(short))
+    #expect(first.frame.width == second.frame.width && first.frame.width > 300 && first.frame.height > second.frame.height + 30)
+    let labels = all(first).compactMap { $0 as? NSTextField }
+    #expect(labels.map(\.stringValue) == [long.text, "Cache.swift:12"] && first.toolTip == long.place)
+    #expect(labels.allSatisfy { first.bounds.contains($0.convert($0.bounds, to: first)) })
+    // A click on the words is one on the button.
+    let words = try #require(labels.first)
+    #expect(host.hitTest(words.convert(NSPoint(x: 5, y: 5), to: host)) === first)
+    first.performClick(nil)
+    #expect(asked == [long])
+
+    view.show(next: [])
+    #expect(button(long) == nil && button(short) == nil)
+}
