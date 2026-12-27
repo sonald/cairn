@@ -131,3 +131,24 @@ func persistedIdentifiersKeepTheirValues() {
         == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     #expect(id == ContentID.sha256(of: Data("abc".utf8)))
 }
+
+/// Packages built on CodeInsightCore can store these values, so their encoded
+/// form is part of the public interface.
+@Test
+func publicRecordsKeepTheirEncodedForm() throws {
+    func json(_ value: some Encodable) throws -> String {
+        String(decoding: try JSONEncoder().encode(value), as: UTF8.self)
+    }
+    #expect(try json(ScopeID(rawValue: 3)) == #"{"rawValue":3}"#)
+    #expect(try json(ExecutableRegionID(rawValue: 3)) == #"{"rawValue":3}"#)
+    #expect(try json(SymbolGroupID(rawValue: 3)) == #"{"rawValue":3}"#)
+
+    let region = ContentRegion(range: ByteRange(lowerBound: 2, upperBound: 5), kind: .string)
+    #expect(try json(region) == "[2,5,1]")
+    #expect(try JSONDecoder().decode(ContentRegion.self, from: Data("[2,5,1]".utf8)) == region)
+    for malformed in ["[2,2,1]", "[5,2,1]", "[2,5]", "[2,5,1,0]"] {
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ContentRegion.self, from: Data(malformed.utf8))
+        }
+    }
+}

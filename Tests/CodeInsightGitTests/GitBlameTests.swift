@@ -1,6 +1,7 @@
+// Not `@testable`: other modules must be able to build a `BlameHunk` too.
+import CodeInsightGit
 import Foundation
 import Testing
-@testable import CodeInsightGit
 
 @Test
 func workingTreeBlameAttributesCommittedLinesAndMarksEditsAndUntrackedFilesUncommitted() throws {

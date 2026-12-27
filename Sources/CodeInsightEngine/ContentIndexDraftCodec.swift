@@ -37,19 +37,21 @@ package enum ContentIndexDraftCodec {
         w.array(draft.names.values) { $0.bytes($1.utf8) }
         w.array(draft.strings.values) { $0.bytes($1.utf8) }
         w.array(index.scopes) { w, s in
-            w.id(s.id); w.opt(s.parent?.rawValue); w.raw(s.kind); w.range(s.range)
+            w.uint(s.id.rawValue); w.opt(s.parent?.rawValue); w.raw(s.kind); w.range(s.range)
         }
         w.array(index.bindings) { w, b in
-            w.id(b.scopeID); w.id(b.localNameID); w.raw(b.space); w.raw(b.kind); w.range(b.declarationRange)
+            w.uint(b.scopeID.rawValue); w.id(b.localNameID); w.raw(b.space); w.raw(b.kind)
+            w.range(b.declarationRange)
             w.optRaw(b.targetHint?.hintKind)
             if let hint = b.targetHint { w.id(hint.nameID) }
             w.typeRef(b.typeRef)
         }
         w.array(index.executableRegions) { w, r in
-            w.id(r.id); w.raw(r.kind); w.range(r.range); w.id(r.enclosingScopeID); w.opt(r.associatedFacetIndex)
+            w.uint(r.id.rawValue); w.raw(r.kind); w.range(r.range)
+            w.uint(r.enclosingScopeID.rawValue); w.opt(r.associatedFacetIndex)
         }
         w.array(index.symbols) { w, s in
-            w.id(s.symbolGroupID); w.raw(s.space); w.raw(s.kind)
+            w.uint(s.symbolGroupID.rawValue); w.raw(s.space); w.raw(s.kind)
             w.id(s.nameID); w.range(s.range); w.range(s.nameRange)
             w.opt(s.parentFacetIndex); w.optional(s.signatureFingerprint) { $0.contentID($1) }
             w.optional(s.bodyFingerprint) { $0.contentID($1) }; w.typeRef(s.typeRef); w.optRaw(s.visibility)
@@ -60,13 +62,14 @@ package enum ContentIndexDraftCodec {
         }
         w.array(index.supertypes) { w, r in w.uint(r.facetIndex); w.id(r.nameID); w.range(r.nameRange) }
         w.array(index.calls) { w, c in
-            w.id(c.regionID); w.id(c.nameID); w.range(c.range); w.range(c.nameRange); w.raw(c.syntacticKind)
+            w.uint(c.regionID.rawValue); w.id(c.nameID); w.range(c.range); w.range(c.nameRange)
+            w.raw(c.syntacticKind)
             w.optional(c.qualifierRange) { $0.range($1) }; w.optional(c.receiverRange) { $0.range($1) }
             w.opt(c.argumentCount.map(UInt32.init))
         }
         w.array(index.imports) { w, i in
             w.id(i.moduleSpecifier); w.opt(i.importedName?.rawValue); w.opt(i.localName?.rawValue)
-            w.raw(i.kind); w.raw(i.flags); w.id(i.scopeID); w.range(i.range)
+            w.raw(i.kind); w.raw(i.flags); w.uint(i.scopeID.rawValue); w.range(i.range)
         }
         w.array(index.exports) { w, e in w.id(e.exportedName); w.opt(e.sourceBindingIndex); w.range(e.range) }
         w.array(index.regions) { w, r in w.range(r.range); w.raw(r.kind) }
@@ -111,25 +114,30 @@ package enum ContentIndexDraftCodec {
             let names: Interner<NameID> = try r.interner(count: \.nameCount)
             let strings: Interner<StringID> = try r.interner(count: \.stringCount)
             let scopes = try r.array {
-                ScopeRecord(id: try $0.id(), parent: try $0.optID(), kind: try $0.enumValue(), range: try $0.range())
+                ScopeRecord(
+                    id: ScopeID(rawValue: try $0.uint()), parent: try $0.opt().map(ScopeID.init),
+                    kind: try $0.enumValue(), range: try $0.range()
+                )
             }
             let bindings = try r.array { r in
                 BindingRecord(
-                    scopeID: try r.id(), localNameID: try r.name(), space: try r.enumValue(),
-                    kind: try r.enumValue(), declarationRange: try r.range(),
+                    scopeID: ScopeID(rawValue: try r.uint()), localNameID: try r.name(),
+                    space: try r.enumValue(), kind: try r.enumValue(), declarationRange: try r.range(),
                     targetHint: try r.optEnum().map { UnresolvedSymbolRef(nameID: try r.name(), hintKind: $0) },
                     typeRef: try r.typeRef()
                 )
             }
             let executableRegions = try r.array {
                 ExecutableRegionRecord(
-                    id: try $0.id(), kind: try $0.enumValue(), range: try $0.range(),
-                    enclosingScopeID: try $0.id(), associatedFacetIndex: try $0.opt()
+                    id: ExecutableRegionID(rawValue: try $0.uint()), kind: try $0.enumValue(),
+                    range: try $0.range(), enclosingScopeID: ScopeID(rawValue: try $0.uint()),
+                    associatedFacetIndex: try $0.opt()
                 )
             }
             let symbols = try r.array { r in
                 DeclarationFacet(
-                    symbolGroupID: try r.id(), space: try r.enumValue(), kind: try r.enumValue(),
+                    symbolGroupID: SymbolGroupID(rawValue: try r.uint()),
+                    space: try r.enumValue(), kind: try r.enumValue(),
                     nameID: try r.name(), range: try r.range(), nameRange: try r.range(),
                     parentFacetIndex: try r.opt(),
                     signatureFingerprint: try r.optional { try $0.contentID() },
@@ -148,7 +156,8 @@ package enum ContentIndexDraftCodec {
             }
             let calls = try r.array { r in
                 UnresolvedCall(
-                    regionID: try r.id(), nameID: try r.name(), range: try r.range(), nameRange: try r.range(),
+                    regionID: ExecutableRegionID(rawValue: try r.uint()),
+                    nameID: try r.name(), range: try r.range(), nameRange: try r.range(),
                     syntacticKind: try r.enumValue(), qualifierRange: try r.optional { try $0.range() },
                     receiverRange: try r.optional { try $0.range() },
                     argumentCount: try r.opt().map {
@@ -160,7 +169,8 @@ package enum ContentIndexDraftCodec {
             let imports = try r.array {
                 ImportBinding(
                     moduleSpecifier: try $0.string(), importedName: try $0.optName(), localName: try $0.optName(),
-                    kind: try $0.enumValue(), flags: try $0.importFlags(), scopeID: try $0.id(), range: try $0.range()
+                    kind: try $0.enumValue(), flags: try $0.importFlags(),
+                    scopeID: ScopeID(rawValue: try $0.uint()), range: try $0.range()
                 )
             }
             let exports = try r.array {

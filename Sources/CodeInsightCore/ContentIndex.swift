@@ -199,7 +199,7 @@ public enum DeclarationVisibility: UInt8, Codable, Sendable {
     case `private`
 }
 
-public struct SymbolGroupID: Codable, RawRepresentable, Hashable, Sendable {
+public struct SymbolGroupID: Codable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {
@@ -303,6 +303,28 @@ public struct ContentRegion: Codable, Equatable, Sendable {
     public init(range: ByteRange, kind: ContentRegionKind) {
         self.range = range
         self.kind = kind
+    }
+
+    // A compact tuple avoids repeating field names for every literal and comment.
+    public init(from decoder: Decoder) throws {
+        var values = try decoder.unkeyedContainer()
+        let lower = try values.decode(UInt32.self)
+        let upper = try values.decode(UInt32.self)
+        guard lower < upper else {
+            throw DecodingError.dataCorruptedError(in: values, debugDescription: "Empty or reversed content region")
+        }
+        range = ByteRange(lowerBound: lower, upperBound: upper)
+        kind = try values.decode(ContentRegionKind.self)
+        guard values.isAtEnd else {
+            throw DecodingError.dataCorruptedError(in: values, debugDescription: "Extra content region fields")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.unkeyedContainer()
+        try values.encode(range.lowerBound)
+        try values.encode(range.upperBound)
+        try values.encode(kind)
     }
 }
 
