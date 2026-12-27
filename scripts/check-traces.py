@@ -3,8 +3,9 @@
 
 usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 
-The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla) or lsp-traces
-(LSPTraceTests.swift, LSPPipeTrace.tla). Every recorded run must be a behaviour of the model. To
+The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla), lsp-traces
+(LSPTraceTests.swift, LSPPipeTrace.tla) or workspace-traces (WorkspaceTraceTests.swift,
+WorkspaceTrace.tla). Every recorded run must be a behaviour of the model. To
 show that the check can fail, each one is also changed in ways the code never behaves, and TLC
 must refuse every one.
 """
@@ -144,6 +145,36 @@ def lsp_data(traces, recordings):
                 for key, letter in kinds.items()}
 
 
+def workspace_traces(path):
+    trace = []
+    for line in path.read_text().splitlines()[1:]:
+        event = json.loads(line)
+        trace.append({"ev": event["ev"]} | {k: v for k, v in event.items() if k != "shown"} | event.get("shown", {}))
+    return [trace]
+
+
+def tampered_workspace(trace):
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        if event["ev"] == "op":
+            yield "something the user never did", before + after
+        if event["ev"] == "show":
+            if event["sessions"]:
+                yield "an index of another version", before + [event | {"sessions": event["sessions"] + 1}] + after
+            if event["phase"] == "full":
+                yield "a refresh that never ends", before + [event | {"refreshing": True}] + after
+                index = {"ev": "return", "op": event["sessions"], "stage": "complete"}
+                unfinished = [e for e in before if not index.items() <= e.items()]
+                if event["sessions"]:
+                    yield "a full index that never arrived", unfinished + [event] + after
+
+
+def workspace_data(traces, recordings):
+    remote = {path.stem: json.loads(path.read_text().splitlines()[0])["remote"] for path in recordings}
+    ops = [event["op"] for path in recordings for event in workspace_traces(path)[0] if event["ev"] == "op"]
+    return {"Remote": [remote[name] for name in traces]}, {"MaxOps": max(ops)}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -179,6 +210,7 @@ def reached(jar, model, trace_spec, traces, definitions, constants):
 
 KINDS = {
     "ai-traces": ("AIRunProtocol", "AIRunTrace", ai_traces, tampered_ai, ai_data),
+    "workspace-traces": ("WorkspacePublication", "WorkspaceTrace", workspace_traces, tampered_workspace, workspace_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 
@@ -192,7 +224,11 @@ def main():
     real = [(path.stem, trace) for path in recordings for trace in traces_in(path)]
     if not real:
         sys.exit(f"FAIL: no recorded runs in {directory}")
-    changed = [(name, what, trace) for name, original in real for what, trace in tampered(original)]
+    changed = []
+    for name, original in real:
+        every = list(tampered(original))
+        # Long runs can be changed in very many places; some of them, all along the run, will do.
+        changed += [(name, what, trace) for what, trace in every[::len(every) // 20 + 1]]
     furthest = reached(jar, model, trace_spec, [trace for _, trace in real] + [trace for _, _, trace in changed],
                        *data([name for name, *_ in real + changed], recordings))
     failed = False

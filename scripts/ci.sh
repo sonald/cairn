@@ -205,7 +205,7 @@ if grep -qE 'CodeInsightAITests|\.\*' <<< "${filters[*]}"; then
     bash scripts/build-ai-helper.sh >/dev/null
 fi
 # What the tests record is for scripts/check-traces.py; an older run's code may differ.
-rm -rf .build/ai-traces .build/lsp-traces
+rm -rf .build/ai-traces .build/lsp-traces .build/workspace-traces
 # Discovery builds the current tests. Never count source annotations or keep a
 # frozen total: deleted tests and parameterized tests are toolchain concerns.
 swift test ${swift_options[@]+"${swift_options[@]}"} list > .build/ci-test-list.txt

@@ -12,8 +12,11 @@
  * step here is one stretch that the main actor runs without suspending.
  *
  * Left out: a second project root, the comparison pane, session restore (it
- * drives openProject and switchSnapshot) and the Exact sessions themselves,
- * which ExactCoordinator.tla models.
+ * drives openProject and switchSnapshot), opening a file inside one version (it
+ * drops a replay in flight, as a newer jump does) and the Exact sessions
+ * themselves, which ExactCoordinator.tla models.
+ *
+ * WorkspaceTrace.tla checks recorded runs of the real AppModel against this model.
  *
  * Toggle the five Fix* constants in the .cfg file:
  *   - All FALSE : the implementation without these protections

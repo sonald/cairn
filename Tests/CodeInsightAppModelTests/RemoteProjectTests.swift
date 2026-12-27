@@ -10,7 +10,7 @@ import Testing
 
 /// Placeholders of this test process live in a scratch folder, never in the
 /// user's Application Support.
-private let isolatedRemotesRoot: Void = {
+let isolatedRemotesRoot: Void = {
     let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("CodeInsightTestRemotes-\(UUID().uuidString)", isDirectory: true)
     setenv("CODEINSIGHT_REMOTES_ROOT", root.path, 1)
@@ -22,7 +22,7 @@ private let isolatedRemotesRoot: Void = {
 
 /// The ssh stand-in of the Engine tests: the remote command goes to a local
 /// login shell, so the same remote scripts run against a temporary folder.
-private let sshLikePrefix = ["/bin/sh", "-c", "exec /bin/zsh -c \"$*\"", "ssh"]
+let sshLikePrefix = ["/bin/sh", "-c", "exec /bin/zsh -c \"$*\"", "ssh"]
 
 private final class MadeTransports: @unchecked Sendable {
     private let lock = OSAllocatedUnfairLock<[SSHTransport]>(initialState: [])

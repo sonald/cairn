@@ -2,7 +2,7 @@ name: Affected checks
 
 on:
   pull_request:
-    paths: &paths ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', 'specs/tla/AIRunProtocol.tla', 'specs/tla/AIRunTrace.*', 'specs/tla/LSPPipe.tla', 'specs/tla/LSPPipeTrace.*', '.github/workflows/checks.yml']
+    paths: &paths ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', 'specs/tla/AIRunProtocol.tla', 'specs/tla/AIRunTrace.*', 'specs/tla/LSPPipe.tla', 'specs/tla/LSPPipeTrace.*', 'specs/tla/WorkspacePublication.tla', 'specs/tla/WorkspaceTrace.*', '.github/workflows/checks.yml']
   push:
     branches: [main]
     paths: *paths
@@ -69,7 +69,7 @@ jobs:
                   # These tests record the runs that the traces job checks against the models.
                   if 'LSPPipe' not in path:
                       domains.add('app')
-                  if 'AIRun' not in path:
+                  if 'AIRun' not in path and 'Workspace' not in path:
                       domains.add('exact')
               elif path.startswith('fixtures/'):
                   domains.update({'reader', 'engine', 'app'})
@@ -108,9 +108,10 @@ jobs:
             .build/ci-selected-tests.txt
             .build/ai-traces/
             .build/lsp-traces/
+            .build/workspace-traces/
 
-  # What the tests recorded of real runs has to be possible in specs/tla/AIRunProtocol.tla and
-  # LSPPipe.tla. The Mac has no Java, so TLC runs here.
+  # What the tests recorded of real runs has to be possible in AIRunProtocol.tla, LSPPipe.tla and
+  # WorkspacePublication.tla. The Mac has no Java, so TLC runs here.
   traces:
     needs: checks
     runs-on: ubuntu-latest
@@ -126,7 +127,7 @@ jobs:
           curl -fsSL --retry 3 -o .build/tla2tools.jar \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  .build/tla2tools.jar" | sha256sum -c
-          for pair in app:ai-traces exact:lsp-traces; do
+          for pair in app:ai-traces app:workspace-traces exact:lsp-traces; do
             if grep -qw "${pair%:*}" .build/check-domains.txt; then
               python3 scripts/check-traces.py .build/tla2tools.jar ".build/${pair#*:}"
             else
