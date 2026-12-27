@@ -1,4 +1,4 @@
-public struct ScopeID: Codable, RawRepresentable, Hashable, Sendable {
+public struct ScopeID: Codable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {
@@ -127,7 +127,7 @@ public enum TypeRef: Codable, Hashable, Sendable {
     }
 }
 
-public struct ExecutableRegionID: Codable, RawRepresentable, Hashable, Sendable {
+public struct ExecutableRegionID: Codable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {
