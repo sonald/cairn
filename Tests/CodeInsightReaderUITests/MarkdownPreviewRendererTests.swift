@@ -194,6 +194,16 @@ struct MarkdownPreviewRendererTests {
         }
     }
 
+    @Test func tableInsideAQuoteDraws() throws {
+        let renderer = MarkdownPreviewRenderer(theme: ReaderTheme(settings: ReaderSettings()), baseURL: nil)
+        let view = MarkdownPreviewTextView()
+        view.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        view.show(try #require(renderer.render("> | a | b |\n> |---|---|\n> | 1 | 2 |")))
+        // TextKit raises for a bad table only while drawing.
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+    }
+
     @Test func hiddenFoldedHeadingLendsNoChevronToTheNextHeading() throws {
         let renderer = MarkdownPreviewRenderer(theme: ReaderTheme(settings: ReaderSettings()), baseURL: nil)
         let output = try #require(renderer.render("""

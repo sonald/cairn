@@ -381,8 +381,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         var contentHeight: CGFloat = 0
         if let manager = textView.layoutManager, let container = textView.textContainer {
             manager.ensureLayout(for: container)
-            contentHeight = ceil(manager.usedRect(for: container).height)
+            // Not `height`: a leading table's used rect starts below the top.
+            contentHeight = ceil(manager.usedRect(for: container).maxY)
         }
+        textView.minSize.height = contentHeight
         // A notes-only card is just its footer.
         if textView.textStorage?.length == 0 {
             return NSSize(width: width, height: max(footerSize, 24))
@@ -425,7 +427,16 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         ) { _, range, _, _ in
             guard range.length > 0 else { return }
             let line = storage.attributedSubstring(from: range)
-            widest = max(widest, ceil(line.size().width))
+            var width = ceil(line.size().width)
+            let style = line.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+            if let cell = style?.textBlocks.last as? NSTextTableBlock {
+                // TextKit lays the columns out equally wide, so the widest cell sets them all.
+                for edge in [NSRectEdge.minX, .maxX] {
+                    width += cell.width(for: .padding, edge: edge) + cell.width(for: .border, edge: edge)
+                }
+                width *= CGFloat(cell.table.numberOfColumns) / CGFloat(cell.columnSpan)
+            }
+            widest = max(widest, width)
         }
         for note in notes {
             widest = max(widest, ceil((note as NSString).size(withAttributes: [
@@ -497,6 +508,10 @@ private final class CardTextView: NSTextView {
     var hoveredLink: ((URL?) -> Void)?
     private var lastLink: URL?
     private var linkArea: NSTrackingArea?
+
+    /// NSTextView moves the text up to the used rect's top, which leaves out
+    /// part of the card's padding above a leading table.
+    override var textContainerOrigin: NSPoint { .zero }
 
     override func cancelOperation(_ sender: Any?) {
         escape?()
