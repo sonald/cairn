@@ -42,6 +42,8 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 语言服务器的管道用同样的办法核对：[LSPTraceTests](../Tests/CodeInsightExactTests/LSPTraceTests.swift) 让三个线程同时发请求和通知，中途取消、关闭，对面是随机慢读、反问、卡住或退出的 [unruly_server.py](../Tests/CodeInsightExactTests/Fixtures/unruly_server.py)；调用的开始和结果、服务器读到和写出的每条消息记进 `.build/lsp-traces`，TLC 判断 [LSPPipe.tla](../specs/tla/LSPPipe.tla) 是否允许。只记外部看得见的事，所以这几样查不出，要靠模型本身和 `lspClient…` 用例：谁拿着写锁、写了一半的消息（能看到的只有服务器读到乱码或连接断开），以及该很快返回的调用等到了期限才返回。
 
+窗口显示哪个版本也这样核对：[WorkspaceTraceTests](../Tests/CodeInsightAppModelTests/WorkspaceTraceTests.swift) 随机打开、切换、刷新、关闭、后退到别的版本、打开别的版本里的书签，用真实的索引服务，但每次捕获和每段索引由测试决定何时返回、是否失败；四次里有一次是远端项目。每一步之后把 `AppModel` 的完整可见状态记进 `.build/workspace-traces`，TLC 判断 [WorkspacePublication.tla](../specs/tla/WorkspacePublication.tla) 是否允许。没有覆盖：换项目根目录、比较窗格、会话恢复。
+
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 
 远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成把参数交给本机 zsh 的命令，对临时目录跑同一段远端脚本；`RemoteSnapshotTests`（`engine` 域）核对各脚本路径与本地 `WorktreeSnapshot` 一致，`RemoteProjectTests`（`app` 域）走打开到断线重连与会话恢复的完整旅程。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
