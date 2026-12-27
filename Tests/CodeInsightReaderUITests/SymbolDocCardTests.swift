@@ -95,3 +95,69 @@ func symbolDocCardWrapsLongSignaturesBetweenTokens() throws {
     }
     card.hide()
 }
+
+// TextKit raises for a bad table only while drawing, so these draw the card.
+@MainActor
+@Test(arguments: [
+    "| a | b |\n|---|---|\n| 1 | 2 |",
+    "Before\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter",
+    "Before\n\n> | a | b |\n> |---|---|\n> | 1 | 2 |",
+    "<table><tr><th colspan=\"2\">a</th></tr><tr><td>1</td><td>2</td></tr></table>",
+])
+func symbolDocCardDrawsTables(markdown: String) throws {
+    try withDrawnCard(markdown: markdown) { textView, _ in
+        let layout = try #require(textView.layoutManager)
+        let container = try #require(textView.textContainer)
+        layout.ensureLayout(for: container)
+        var cells = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, glyphs, _ in
+            let index = layout.characterIndexForGlyph(at: glyphs.location)
+            let style = textView.textStorage?
+                .attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle
+            guard let cell = style?.textBlocks.last as? NSTextTableBlock else { return }
+            cells += 1
+            let origin = textView.textContainerOrigin
+            let bounds = layout.boundsRect(for: cell, glyphRange: glyphs).offsetBy(dx: origin.x, dy: origin.y)
+            #expect(bounds.minX >= SymbolDocCard.horizontalPadding - 1)
+            #expect(bounds.maxX <= textView.bounds.maxX - SymbolDocCard.horizontalPadding + 1)
+            #expect(bounds.minY >= 9)
+            #expect(bounds.maxY <= textView.bounds.maxY - 11)
+        }
+        #expect(cells > 0)
+    }
+}
+
+@MainActor
+@Test
+func symbolDocCardWidensForTableColumns() throws {
+    let cell = "The encoding used to decode the bytes"
+    try withDrawnCard(markdown: "| Name | Meaning |\n|---|---|\n| a | \(cell) |") { _, card in
+        #expect(card.renderedLines.contains { $0.contains(cell) }, "the cell wrapped: \(card.renderedLines)")
+    }
+}
+
+@MainActor
+private func withDrawnCard(markdown: String, _ body: (NSTextView, SymbolDocCard) throws -> Void) throws {
+    _ = NSApplication.shared
+    let card = SymbolDocCard()
+    let parent = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 900, height: 600),
+        styleMask: [.titled],
+        backing: .buffered,
+        defer: false
+    )
+    parent.contentView = NSView()
+    card.show(
+        SymbolDoc(markdown: markdown, source: .exact),
+        notes: [],
+        anchor: NSRect(x: 200, y: 300, width: 80, height: 16),
+        in: parent,
+        theme: ReaderTheme(settings: ReaderSettings())
+    )
+    defer { card.hide() }
+    let root = try #require(parent.childWindows?.first?.contentView)
+    let bitmap = try #require(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+    root.cacheDisplay(in: root.bounds, to: bitmap)
+    let scroll = try #require(root.subviews.lazy.compactMap { $0 as? NSScrollView }.first)
+    try body(#require(scroll.documentView as? NSTextView), card)
+}

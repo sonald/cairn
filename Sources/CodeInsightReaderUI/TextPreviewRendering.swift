@@ -993,7 +993,10 @@ package struct MarkdownPreviewRenderer {
         table.setValue(100, type: .percentageValueType, for: .width)
         table.numberOfColumns = columns
         table.layoutAlgorithm = layout
-        table.collapsesBorders = true
+        // Not `collapsesBorders`: with it, TextKit 1 sends `table` to every block
+        // around the cell and raises while drawing when one is a plain
+        // NSTextBlock (a quote bar, the hover card's padding). `makeCell` gives
+        // neighbors one shared line instead.
         table.hidesEmptyCells = false
         table.set(.margin, body * 0.9, .maxY)
         return table
@@ -1004,7 +1007,9 @@ package struct MarkdownPreviewRenderer {
     ) -> NSTextTableBlock {
         let cell = NSTextTableBlock(table: table, startingRow: row, rowSpan: rows,
                                     startingColumn: column, columnSpan: columns)
-        cell.set(.border, 1)
+        cell.set(.border, 1, .maxX, .maxY)
+        if row == 0 { cell.set(.border, 1, .minY) }
+        if column == 0 { cell.set(.border, 1, .minX) }
         cell.setBorderColor(theme.chromeDividerColor)
         cell.set(.padding, 6, .minY, .maxY)
         cell.set(.padding, 12, .minX, .maxX)
