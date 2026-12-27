@@ -61,6 +61,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     /// Source bytes of every window's index, within one byte budget.
     private let sharedSourceByteCache = SourceByteCache()
     nonisolated(unsafe) private var wrapKeyMonitor: Any?
+    private var appearanceObservation: NSKeyValueObservation?
     // Window collection and routing state (all MainActor, §4.1).
     private(set) var projectWindows: [MainWindowController] = []
     /// Project windows by when they were last active, the latest at the end.
@@ -113,6 +114,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
             center.addObserver(self,
                 selector: #selector(installedFontsChanged),
                 name: Notification.Name(kCTFontManagerRegisteredFontsChangedNotification as String), object: nil)
+        }
+        appearanceObservation = NSApplication.shared.observe(\.effectiveAppearance) { [weak self] _, _ in
+            // After the windows have taken it over.
+            Task { @MainActor [weak self] in self?.systemAppearanceChanged() }
+        }
+    }
+
+    /// An Auto theme follows the system, but the colors of layers do not on their own.
+    private func systemAppearanceChanged() {
+        guard ReaderTheme(settings: readerSettings).variant == nil else { return }
+        NSApplication.shared.effectiveAppearance.performAsCurrentDrawingAppearance {
+            for controller in projectWindows { controller.applyReaderSettings(readerSettings) }
         }
     }
 

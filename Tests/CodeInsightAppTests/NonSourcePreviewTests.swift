@@ -134,6 +134,31 @@ func nonSourcePreviewHTMLUsesLockedDownNavigationAndCSP() throws {
     #expect(controller.selfTestHTMLNavigationPolicy(for: .reload) == .cancel)
 }
 
+/// The page carries resolved colors: it loads again when they change, and for nothing else.
+@MainActor
+@Test
+func htmlPreviewLoadsAgainOnlyWhenItsColorsChange() throws {
+    _ = NSApplication.shared
+    let root = try nonSourcePreviewTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let html = try nonSourcePreviewFile(root: root, name: "page.html", bytes: Array("<p>page</p>".utf8))
+    let controller = ReaderViewController()
+    controller.view.appearance = NSAppearance(named: .aqua)
+    var settings = ReaderSettings()
+    controller.apply(settings: settings)
+    // Every load allows one navigation, and this uses it up.
+    let loaded = { controller.selfTestHTMLNavigationPolicy(for: .other) == .allow }
+
+    controller.display(html, languageMode: nil)
+    #expect(loaded())
+    settings.wrapLines.toggle()
+    controller.apply(settings: settings)
+    #expect(!loaded())
+    controller.view.appearance = NSAppearance(named: .darkAqua)
+    controller.apply(settings: settings)
+    #expect(loaded())
+}
+
 @MainActor
 @Test
 func markdownPreviewActivatesItsAttributedLinkThroughReaderCallback() throws {

@@ -152,7 +152,7 @@ final class AIPanelController: NSViewController, NSTextViewDelegate {
         input.textColor = theme.foregroundColor
         input.insertionPointColor = theme.foregroundColor
         input.backgroundColor = .clear
-        inputBox.layer?.borderColor = theme.chromeTertiaryColor.cgColor
+        inputBox.paint(nil, border: theme.chromeTertiaryColor)
         for view in turnViews { view.theme = theme }
     }
 
@@ -806,13 +806,9 @@ private final class AINextButton: NSButton {
     /// As large as the labels need; the empty title says nothing about it.
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
 
-    /// Layer colors are CGColors: resolve the dynamic theme color again.
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            paint(tint.withAlphaComponent(0.1), cornerRadius: 7)
-            layer?.borderColor = tint.withAlphaComponent(0.6).cgColor
-        }
+        paint(tint.withAlphaComponent(0.1), cornerRadius: 7, border: tint.withAlphaComponent(0.6))
     }
 
     /// The labels are part of the button.

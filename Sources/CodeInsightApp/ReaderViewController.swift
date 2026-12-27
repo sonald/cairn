@@ -463,6 +463,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         /// The bytes on screen, so a same-content redisplay keeps the preview.
         var contentID: ContentID?
         var html: (source: String, base: URL)?
+        /// The text and background colors the page was loaded with.
+        var htmlColors: [String] = []
         var htmlFinished = false
         var htmlLoadError: String?
         var allowsInitialNavigation = false
@@ -1267,10 +1269,8 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         (preview.view as? PDFView)?.backgroundColor = readerTheme.backgroundColor
         if let webView = preview.view as? WKWebView {
             webView.underPageBackgroundColor = readerTheme.backgroundColor
-            // The HTML markup only carries the theme's text and background
-            // colours; reloading for anything else would reset its scroll.
-            let colors = { (theme: ReaderTheme) in [theme.foregroundColor, theme.backgroundColor].map(self.cssColor) }
-            if colors(previousTheme) != colors(readerTheme) { loadPreviewHTML(in: webView) }
+            // Reloading for anything the page does not carry would reset its scroll.
+            if preview.htmlColors != htmlColors { loadPreviewHTML(in: webView) }
         }
         if !showsCompareControls {
             tabStripView.apply(settings: settings)
@@ -2314,12 +2314,12 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         preview.htmlFinished = false
         preview.htmlLoadError = nil
         preview.allowsInitialNavigation = true
+        preview.htmlColors = htmlColors
         webView.loadHTMLString(htmlPreviewMarkup(html.source), baseURL: html.base)
     }
 
     private func htmlPreviewMarkup(_ html: String) -> String {
-        let style = "<style>body { color: \(cssColor(readerTheme.foregroundColor)); "
-            + "background-color: \(cssColor(readerTheme.backgroundColor)); "
+        let style = "<style>body { color: \(preview.htmlColors[0]); background-color: \(preview.htmlColors[1]); "
             + "font-family: -apple-system, BlinkMacSystemFont, sans-serif; }</style>"
         let meta = "<meta http-equiv=\"Content-Security-Policy\" content=\""
             + Self.previewContentSecurityPolicy + "\">"
@@ -2328,6 +2328,15 @@ final class ReaderViewController: NSViewController, NSSearchFieldDelegate,
         else { return "<head>\(meta)\(style)</head>\(html)" }
         let insertion = html.index(after: headEnd)
         return String(html[..<insertion]) + meta + style + String(html[insertion...])
+    }
+
+    /// The text and background colors of the theme, as the markup carries them.
+    private var htmlColors: [String] {
+        var colors: [String] = []
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            colors = [readerTheme.foregroundColor, readerTheme.backgroundColor].map(cssColor)
+        }
+        return colors
     }
 
     private func cssColor(_ color: NSColor) -> String {

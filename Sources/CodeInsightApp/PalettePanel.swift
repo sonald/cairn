@@ -175,8 +175,7 @@ final class PalettePanel: NSWindowController, NSTextFieldDelegate,
         theme = ReaderTheme(settings: settings)
         window?.appearance = cairnAppearance(for: theme.variant)
         guard let content = window?.contentView else { return }
-        content.paint(theme.backgroundColor)
-        content.layer?.borderColor = theme.chromeDividerColor.cgColor
+        content.paint(theme.backgroundColor, border: theme.chromeDividerColor)
         for label in [footerLabel, hintLabel, emptyLabel, modeLabel] { label.textColor = theme.chromeTertiaryColor }
         tableView.backgroundColor = theme.backgroundColor
         previewScroll.backgroundColor = theme.chromeColor

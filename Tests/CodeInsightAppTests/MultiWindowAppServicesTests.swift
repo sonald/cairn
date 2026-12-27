@@ -4,6 +4,7 @@ import CodeInsightCore
 import CodeInsightExact
 import CodeInsightGit
 import CodeInsightReaderCore
+import CodeInsightReaderUI
 import Foundation
 import Testing
 
@@ -322,4 +323,41 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
     await Task.yield()
     #expect(await registry.trustedRepositories().isEmpty)
     #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("trust.json").path))
+}
+
+/// With the Auto theme the text of a window follows the system by itself; the surfaces under
+/// it, painted on layers, have to follow too, or it is light on light.
+@MainActor
+@Test
+func anAutoThemeRepaintsItsSurfacesWhenTheSystemSwitches() async throws {
+    let app = NSApplication.shared
+    let before = app.appearance
+    defer { app.appearance = before }
+    let light = try #require(NSAppearance(named: .aqua)), dark = try #require(NSAppearance(named: .darkAqua))
+    app.appearance = light
+    let delegate = AppDelegate(startedAt: .now)
+    try #require(delegate.readerSettings.theme == .auto)
+    let controller = MainWindowController(model: AppModel(), settings: delegate.readerSettings, offscreen: true)
+    delegate.registerProjectWindow(controller)
+    defer { controller.close() }
+    let theme = ReaderTheme(settings: delegate.readerSettings)
+    /// How many views are painted as a surface of the theme is in `appearance`.
+    func painted(_ appearance: NSAppearance) throws -> Int {
+        var surfaces: [CGColor] = []
+        appearance.performAsCurrentDrawingAppearance {
+            surfaces = [theme.backgroundColor, theme.chromeColor, theme.chromeHeaderColor, theme.chromeDividerColor].map(\.cgColor)
+        }
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        // AppKit paints views of its own when it draws.
+        return all(try #require(controller.window?.contentView)).count { view in
+            !view.className.hasPrefix("_NS") && view.layer?.backgroundColor.map(surfaces.contains) == true
+        }
+    }
+    let surfaces = try painted(light)
+    #expect(try surfaces > 5 && painted(dark) == 0)
+    for appearance in [dark, light, dark] {
+        app.appearance = appearance
+        #expect(await appServicesEventually { (try? painted(appearance)) == surfaces })
+        #expect(try painted(appearance === dark ? light : dark) == 0)
+    }
 }
