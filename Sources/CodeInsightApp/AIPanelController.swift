@@ -780,8 +780,10 @@ final class AITurnView: NSStackView, NSTextViewDelegate {
 @MainActor
 private final class AINextButton: NSButton {
     var onAsk: (() -> Void)?
+    private let tint: NSColor
 
     init(_ next: AINextQuestion, theme: ReaderTheme) {
+        tint = theme.accentColor
         super.init(frame: .zero)
         configure(title: "", label: next.text, help: next.place, bordered: false, target: self, action: #selector(clicked))
         let words = NSTextField.label(next.text, size: 12, color: theme.foregroundColor, wraps: true)
@@ -793,9 +795,9 @@ private final class AINextButton: NSButton {
         labels.stretch([words])
         fill(with: labels, inset: 8)
         for label in [words, place] { label.setAccessibilityElement(false) }
-        paint(theme.accentColor.withAlphaComponent(0.1), cornerRadius: 7)
+        wantsLayer = true
         layer?.borderWidth = 1
-        layer?.borderColor = theme.accentColor.withAlphaComponent(0.6).cgColor
+        viewDidChangeEffectiveAppearance()
     }
 
     @available(*, unavailable)
@@ -803,6 +805,15 @@ private final class AINextButton: NSButton {
 
     /// As large as the labels need; the empty title says nothing about it.
     override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+
+    /// Layer colors are CGColors: resolve the dynamic theme color again.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            paint(tint.withAlphaComponent(0.1), cornerRadius: 7)
+            layer?.borderColor = tint.withAlphaComponent(0.6).cgColor
+        }
+    }
 
     /// The labels are part of the button.
     override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
