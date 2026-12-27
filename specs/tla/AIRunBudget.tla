@@ -115,4 +115,12 @@ FailsOnlyAfterAllClosingRounds == state = "Failed" => closing = MaxClosing
 (* LIVE: every run ends, whatever the model does (given that each round ends) *)
 EveryRunEnds == <>(state /= "Running")
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanFail == state = "Failed"
+CanFinishWhileClosing == state = "Ended" /\ closing > 0
+CanCloseAfterReminder == state = "Running" /\ reminded /\ closing > 0
+
 =============================================================================

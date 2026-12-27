@@ -247,4 +247,12 @@ NoClaimDuringMaintenance == ~claimedInMaint
 StoreLiveMapAccurate ==
     \A p \in Procs : inStoreMap[p] => (holdsDirFlag[p] /\ dirExists)
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanInheritALink == symlinkOnDisk /\ dirLockHolder = "none"
+CanMaintainWhileHeld == maintenance /\ dirLockHolder /= "none"
+CanOutliveTheOther == \E p, q \in Procs : ~procAlive[p] /\ dirLockHolder = q /\ symlinkOnDisk
+
 =============================================================================

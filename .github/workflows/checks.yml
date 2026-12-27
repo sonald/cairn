@@ -2,10 +2,10 @@ name: Affected checks
 
 on:
   pull_request:
-    paths: ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
+    paths: &paths ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', 'specs/tla/AIRunProtocol.tla', 'specs/tla/AIRunTrace.*', 'specs/tla/LSPPipe.tla', 'specs/tla/LSPPipeTrace.*', '.github/workflows/checks.yml']
   push:
     branches: [main]
-    paths: ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', '.github/workflows/checks.yml']
+    paths: *paths
   workflow_dispatch:
 
 permissions:
@@ -18,7 +18,8 @@ concurrency:
 jobs:
   checks:
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Every domain together takes 27 to 30 minutes.
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -64,6 +65,12 @@ jobs:
               elif path.startswith(('Helpers/', 'scripts/build-ai-helper.sh')):
                   # SkeletonTests reads Helpers/cairn-ai/src/main.rs.
                   domains.update({'reader', 'app'})
+              elif path.startswith(('specs/', 'scripts/check-traces.py')):
+                  # These tests record the runs that the traces job checks against the models.
+                  if 'LSPPipe' not in path:
+                      domains.add('app')
+                  if 'AIRun' not in path:
+                      domains.add('exact')
               elif path.startswith('fixtures/'):
                   domains.update({'reader', 'engine', 'app'})
               elif path.startswith('goldset/'):
@@ -99,3 +106,30 @@ jobs:
             .build/ci-*.log
             .build/ci-test-list.txt
             .build/ci-selected-tests.txt
+            .build/ai-traces/
+            .build/lsp-traces/
+
+  # What the tests recorded of real runs has to be possible in specs/tla/AIRunProtocol.tla and
+  # LSPPipe.tla. The Mac has no Java, so TLC runs here.
+  traces:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: affected-checks-${{ github.run_id }}
+          path: .build
+      - name: Check the recorded runs
+        run: |
+          curl -fsSL --retry 3 -o .build/tla2tools.jar \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  .build/tla2tools.jar" | sha256sum -c
+          for pair in app:ai-traces exact:lsp-traces; do
+            if grep -qw "${pair%:*}" .build/check-domains.txt; then
+              python3 scripts/check-traces.py .build/tla2tools.jar ".build/${pair#*:}"
+            else
+              echo "SKIP: ${pair#*:}: the tests in ${pair%:*} were not selected"
+            fi
+          done

@@ -24,6 +24,8 @@ final class FakeProvider: @unchecked Sendable {
     private var replies: [Reply]
     private var received: [Received] = []
     private var open: [NWConnection] = []
+    /// Set before the first request.
+    var trace: AITrace?
 
     init(replies: [Reply]) throws {
         self.replies = replies
@@ -82,6 +84,7 @@ final class FakeProvider: @unchecked Sendable {
     }
 
     private func respond(_ connection: NWConnection, _ request: Received) {
+        trace?.request(request.json)
         let reply = lock.withLock { () -> Reply? in
             received.append(request)
             return replies.isEmpty ? nil : replies.removeFirst()

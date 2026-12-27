@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Checks what the tests recorded of real runs against the models in specs/tla.
+
+usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
+
+The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla) or lsp-traces
+(LSPTraceTests.swift, LSPPipeTrace.tla). Every recorded run must be a behaviour of the model. To
+show that the check can fail, each one is also changed in ways the code never behaves, and TLC
+must refuse every one.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+SPECS = Path(__file__).resolve().parent.parent / "specs/tla"
+SENT = {"ask", "tool_results", "cancel", "close"}
+ENDS_ROUND = {"done", "tool_calls", "error"}
+
+
+def blocks(message):
+    content = message.get("content")
+    return content if isinstance(content, list) else [{"type": "text", "text": content or ""}]
+
+
+def kind(message):
+    """The model's name for a message of either wire protocol; None for the system prompt."""
+    role, types = message["role"], {block.get("type") for block in blocks(message)}
+    if role == "system":
+        return None
+    if role == "tool" or "tool_result" in types:
+        return "ToolRes"
+    if role == "assistant":
+        return "AsstTool" if message.get("tool_calls") or "tool_use" in types else "AsstText"
+    if role == "user":
+        return "User"
+    raise ValueError(f"unknown role: {role}")
+
+
+def history(messages):
+    kinds = []
+    for message in messages:
+        name = kind(message)
+        # OpenAI's protocol has one message per tool result; the history has one per round.
+        if name and not (name == "ToolRes" and kinds[-1:] == ["ToolRes"]):
+            kinds.append(name)
+    return kinds
+
+
+def question(messages):
+    """The text of the last question in a request."""
+    for message in reversed(messages):
+        if kind(message) == "User":
+            return "".join(block.get("text", "") for block in blocks(message))
+    return ""
+
+
+def ai_traces(path):
+    """The events of each conversation in one recording, or all of them if one run had them."""
+    found, asked, others = {}, {}, set()
+    one_run = False
+    for line in path.read_text().splitlines():
+        entry = json.loads(line)
+        what, data = entry["ev"], entry["line"]
+        if what == "ask failed":
+            continue
+        if what == "one run":
+            one_run = True
+            continue
+        if what == "request":
+            # A request does not name its conversation: it is the last one that asked this question.
+            owner = asked.get(question(data["messages"]))
+            if owner is None:
+                sys.exit(f"FAIL: {path.name}: nobody asked what a provider request says")
+            found["run" if one_run else owner].append({"ev": what, "kinds": history(data["messages"])})
+            continue
+        conversation, name = data["conversation"], data["type"]
+        # The list of models has no history and no rounds.
+        if name == "list_models":
+            others.add(conversation)
+        if conversation in others:
+            continue
+        if what == "send":
+            if name not in SENT:
+                sys.exit(f"FAIL: {path.name}: the model has no line {name!r}")
+            if name == "ask":
+                asked[data["text"]] = conversation
+        elif name not in ENDS_ROUND:
+            continue
+        found.setdefault("run" if one_run else conversation, []).append({"ev": what, "type": name, "r": data.get("round", 0)})
+    return list(found.values())
+
+
+def tampered_ai(trace):
+    """(what, trace): changes after which no behaviour of the model fits."""
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        if event["ev"] == "send" and event["type"] == "tool_results":
+            yield "tool results in the wrong round", before + [event | {"r": event["r"] + 1}] + after
+            asked = [e for e in before if not (e["ev"] == "recv" and e["r"] == event["r"] - 1)]
+            yield "tool results nobody asked for", asked + [event] + after
+        if event["ev"] == "recv":
+            yield "a round that ends twice", before + [event, event] + after
+        if event["ev"] == "request":
+            yield "two user turns in a row", before + [event | {"kinds": event["kinds"] + ["User", "User"]}] + after
+
+
+def ai_data(traces, recordings):
+    """AskMayFail: the runs in which the test let an ask fail."""
+    failing = {path.stem for path in recordings if '"ask failed"' in path.read_text()}
+    return {"AskMayFail": [name in failing for name in traces]}, {}
+
+
+def lsp_traces(path):
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    return [[event for event in events if event["ev"] != "ready"]]
+
+
+def tampered_lsp(trace):
+    ended = {event["id"]: event["how"] for event in trace if event["ev"] == "ret"}
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        if event["ev"] == "read":
+            yield "a message read twice", before + [event, event] + after
+        if event["ev"] == "ret" and event["how"] == "ok" and event["id"].startswith("r"):
+            answer = {"ev": "write", "id": event["id"]}
+            yield "a result nobody sent", [e for e in before if e != answer] + [event] + after
+        if event["ev"] == "ret" and event["how"] != "cancelled" and "cancel" not in {e["ev"] for e in before}:
+            if not any(e["ev"] == "close" for e in before):
+                yield "a cancel nobody asked for", before + [event | {"how": "cancelled"}] + after
+        if event["ev"] == "write" and event["id"].startswith("r") and ended.get(event["id"]) == "ok":
+            read = {"ev": "read", "id": event["id"]}
+            yield "an answer to an unread request", [e for e in before if e != read] + [event] + after
+
+
+def lsp_data(traces, recordings):
+    """The constants of LSPPipe.tla: every name that occurs."""
+    names = {event["id"] for path in recordings for trace in lsp_traces(path) for event in trace if "id" in event}
+    kinds = {"Reqs": "r", "Tells": "t", "Asks": "a", "Notes": "n"}
+    return {}, {key: "{" + ", ".join(f'"{n}"' for n in sorted(names) if n[0] == letter and n != "close") + "}"
+                for key, letter in kinds.items()}
+
+
+def tla(value):
+    if isinstance(value, bool):
+        return str(value).upper()
+    if isinstance(value, dict):
+        return "[" + ", ".join(f"{key} |-> {tla(item)}" for key, item in value.items()) + "]"
+    if isinstance(value, list):
+        return "<<" + ", ".join(map(tla, value)) + ">>"
+    return json.dumps(value)
+
+
+def reached(jar, model, trace_spec, traces, definitions, constants):
+    """How many events of each trace the model can follow."""
+    with tempfile.TemporaryDirectory() as work:
+        for name in (f"{model}.tla", f"{trace_spec}.tla", f"{trace_spec}.cfg"):
+            shutil.copy(SPECS / name, work)
+        with open(Path(work, f"{trace_spec}.cfg"), "a") as config:
+            config.writelines(f"CONSTANT {name} = {value}\n" for name, value in constants.items())
+        body = ",\n".join(map(tla, traces))
+        defined = "".join(f"{name} == {tla(value)}\n" for name, value in definitions.items())
+        Path(work, f"{trace_spec}Data.tla").write_text(
+            f"---- MODULE {trace_spec}Data ----\n{defined}Traces == <<\n{body}\n>>\n====\n")
+        run = subprocess.run(
+            ["java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}", "-cp", str(Path(jar).resolve()), "tlc2.TLC",
+             "-workers", "1", "-deadlock", trace_spec],
+            cwd=work, capture_output=True, text=True, timeout=600)
+    if run.returncode != 0:
+        sys.exit(f"{run.stdout[-20000:]}{run.stderr}\nFAIL: TLC stopped with status {run.returncode}")
+    furthest = [0] * len(traces)
+    for t, i in re.findall(r'<<"reached", (\d+), (\d+)>>', run.stdout):
+        furthest[int(t) - 1] = max(furthest[int(t) - 1], int(i) - 1)
+    return furthest
+
+
+KINDS = {
+    "ai-traces": ("AIRunProtocol", "AIRunTrace", ai_traces, tampered_ai, ai_data),
+    "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
+}
+
+
+def main():
+    if len(sys.argv) != 3 or Path(sys.argv[2]).name not in KINDS:
+        sys.exit(__doc__)
+    jar, directory = sys.argv[1], Path(sys.argv[2])
+    model, trace_spec, traces_in, tampered, data = KINDS[directory.name]
+    recordings = sorted(directory.glob("*.jsonl"))
+    real = [(path.stem, trace) for path in recordings for trace in traces_in(path)]
+    if not real:
+        sys.exit(f"FAIL: no recorded runs in {directory}")
+    changed = [(name, what, trace) for name, original in real for what, trace in tampered(original)]
+    furthest = reached(jar, model, trace_spec, [trace for _, trace in real] + [trace for _, _, trace in changed],
+                       *data([name for name, *_ in real + changed], recordings))
+    failed = False
+    for (name, trace), count in zip(real, furthest):
+        if count < len(trace):
+            failed = True
+            print(f"FAIL: {name}: {model}.tla does not allow event {count + 1} of {len(trace)}", file=sys.stderr)
+            for n, event in enumerate(trace[:count + 1], 1):
+                print(f"  {'>' if n > count else ' '} {n} {json.dumps(event)}", file=sys.stderr)
+    for (name, what, trace), count in zip(changed, furthest[len(real):]):
+        if count == len(trace):
+            failed = True
+            print(f"FAIL: the check accepts {name} with {what}", file=sys.stderr)
+    if failed:
+        sys.exit(1)
+    events = sum(len(trace) for _, trace in real)
+    print(f"PASS: {len(real)} recorded runs ({events} events) are behaviours of {model}.tla; "
+          f"{len(changed)} changed ones are not")
+
+
+if __name__ == "__main__":
+    main()

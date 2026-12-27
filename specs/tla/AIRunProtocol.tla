@@ -18,9 +18,20 @@
  *   - A round that the service could not take (5xx) waits and sends its request again. An
  *     ask, a cancel or a close may land during the wait. AIRetry.tla takes that step apart.
  *
+ *   - `ask()` takes its round at once and sends the line later, once the provider settings are
+ *     read (a ChatGPT token may need a refresh). A cancel in between sends "cancel" alone.
+ *
+ *   - One conversation at a time: "close" forgets it, and the next ask starts another one under
+ *     a new ID. Round numbers go on, so what is left of the old one is stale by its number too.
+ *
  *   - The helper checks that tool results answer the pending call and rejects them
  *     otherwise. FixRoundOwnership already keeps that from happening, so the check is a
  *     backup: the model always has it, and NoRejectedToolResults says it is never needed.
+ *
+ * Not here: the helper process exiting, and a helper that cannot be started.
+ *
+ * AIRunTrace.tla checks recorded runs of the real Swift and Rust code against this model, so a
+ * step the code can take has to be a step here, with the round numbers the code uses.
  *
  * Toggle the four Fix* constants in the .cfg file:
  *   - All FALSE : the implementation before the fixes
@@ -29,10 +40,11 @@
 EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    MaxRound,                   \* Small bound on round counter (e.g. 3)
-    FixTerminalSendResult,      \* AIRun.swift:236 send terminal tool result (or close/ack) before ending
-    FixRollbackFailedUserTurn,  \* main.rs:190,200,371 rollback unanswered User turn on cancel/error
-    FixDropDanglingOnCancel,    \* main.rs:227,371 drop unanswered AsstToolCall on cancel/truncation
+    MaxRound,                   \* Small bound on round counter; an ask over a running one takes 2
+    MaxQueue,                   \* Messages in flight per pipe
+    FixTerminalSendResult,      \* AIRun.runTools closes the conversation once the draft is accepted
+    FixRollbackFailedUserTurn,  \* drop_unanswered_tail drops an unanswered User turn on cancel/error
+    FixDropDanglingOnCancel,    \* ... and an unanswered AsstTool on cancel/truncation
     FixRoundOwnership           \* main.rs owned_by_this_round: only the tracked round may commit or roll back
 
 ASSUME MaxRound \in Nat /\ MaxRound >= 2
@@ -44,11 +56,13 @@ VARIABLES
     \* --- Cairn (@MainActor AIRun) state ---
     swiftRound,         \* 0..MaxRound
     isRunning,          \* BOOLEAN
+    pendingAsk,         \* 0..MaxRound: an ask whose line is not sent yet (0 = none)
+    hasConversation,    \* BOOLEAN: conversationID /= nil
     toolTaskRound,      \* 0..MaxRound (0 = no toolTask running)
     toolIsTerminal,     \* BOOLEAN: pending tool call is the terminal tool
 
     \* --- Pipes (FIFO queues) ---
-    toRust,             \* Seq of [type \in {"ask", "tool_results", "cancel"}, r \in 0..MaxRound]
+    toRust,             \* Seq of [type \in {"ask", "tool_results", "cancel", "close"}, r \in 0..MaxRound]
     toSwift,            \* Seq of [type \in {"done", "tool_calls", "error"}, r \in 1..MaxRound, term \in BOOLEAN]
 
     \* --- cairn-ai (Rust helper) state ---
@@ -60,12 +74,10 @@ VARIABLES
     rejectedToolRes,    \* BOOLEAN: witness that the helper rejected tool_results Cairn sent
     consecSameRole      \* BOOLEAN: witness that two User or two Asst messages appeared consecutively
 
-vars == <<
-    swiftRound, isRunning, toolTaskRound, toolIsTerminal,
-    toRust, toSwift,
-    history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole,
-    abortedRounds, trackedRound
->>
+swift == <<swiftRound, isRunning, pendingAsk, hasConversation, toolTaskRound, toolIsTerminal>>
+rust == <<history, activeRounds, abortedRounds, trackedRound,
+          lastSentValid, rejectedToolRes, consecSameRole>>
+vars == <<swift, toRust, toSwift, rust>>
 
 -----------------------------------------------------------------------------
 (* Helpers *)
@@ -96,9 +108,10 @@ DropTrailingUser(h) ==
     ELSE h
 
 -----------------------------------------------------------------------------
-Init ==
-    /\ swiftRound = 0
+InitButRound ==
     /\ isRunning = FALSE
+    /\ pendingAsk = 0
+    /\ hasConversation = FALSE
     /\ toolTaskRound = 0
     /\ toolIsTerminal = FALSE
     /\ toRust = <<>>
@@ -111,35 +124,67 @@ Init ==
     /\ rejectedToolRes = FALSE
     /\ consecSameRole = FALSE
 
+Init == swiftRound = 0 /\ InitButRound
+
 -----------------------------------------------------------------------------
 (* --- Cairn (Swift @MainActor) Actions --- *)
 
-(* AIRun.ask() — L115-148: cancels any active run, bumps round, sends "ask" *)
-SwiftAsk ==
-    /\ swiftRound < MaxRound
-    /\ Len(toRust) < 3
-    /\ LET r == swiftRound + 1
-           q1 == IF isRunning THEN Append(toRust, [type |-> "cancel", r |-> 0]) ELSE toRust
-       IN /\ swiftRound' = r
-          /\ isRunning' = TRUE
-          /\ toolTaskRound' = 0
-          /\ toolIsTerminal' = FALSE
-          /\ toRust' = Append(q1, [type |-> "ask", r |-> r])
-    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
+Send(message) == Len(toRust) < MaxQueue /\ toRust' = Append(toRust, message)
 
-(* AIRun.cancel() — L152-160 *)
+NoToolTask == toolTaskRound' = 0 /\ toolIsTerminal' = FALSE
+
+(* AIRun.ask(): cancels the running request, which takes a round of its own, and takes the next
+   round. *)
+SwiftAsk ==
+    /\ LET r == swiftRound + (IF isRunning THEN 2 ELSE 1)
+       IN /\ r <= MaxRound
+          /\ swiftRound' = r
+          /\ pendingAsk' = r
+    /\ IF isRunning THEN Send([type |-> "cancel", r |-> 0]) ELSE UNCHANGED toRust
+    /\ isRunning' = TRUE
+    /\ hasConversation' = TRUE
+    /\ NoToolTask
+    /\ UNCHANGED <<toSwift, rust>>
+
+(* The task in ask() has the settings and the round is still the current one *)
+SwiftSendAsk ==
+    /\ pendingAsk /= 0
+    /\ Send([type |-> "ask", r |-> pendingAsk])
+    /\ pendingAsk' = 0
+    /\ UNCHANGED <<swiftRound, isRunning, hasConversation, toolTaskRound, toolIsTerminal, toSwift, rust>>
+
+(* ... or it could not get them *)
+SwiftAskFails ==
+    /\ pendingAsk /= 0
+    /\ pendingAsk' = 0
+    /\ isRunning' = FALSE
+    /\ UNCHANGED <<swiftRound, hasConversation, toolTaskRound, toolIsTerminal, toRust, toSwift, rust>>
+
+(* AIRun.cancel(), also by runTools() after the last closing round *)
 SwiftCancel ==
     /\ isRunning
     /\ swiftRound < MaxRound
-    /\ Len(toRust) < 3
+    /\ Send([type |-> "cancel", r |-> 0])
     /\ isRunning' = FALSE
     /\ swiftRound' = swiftRound + 1
-    /\ toolTaskRound' = 0
-    /\ toolIsTerminal' = FALSE
-    /\ toRust' = Append(toRust, [type |-> "cancel", r |-> 0])
-    /\ UNCHANGED <<toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ pendingAsk' = 0
+    /\ NoToolTask
+    /\ UNCHANGED <<hasConversation, toSwift, rust>>
 
-(* AIRun.handle(event, round) — L201-217 *)
+(* AIRun.reset(), which cancels first, and deinit, which does not: nothing of the run is
+   left then, which a round of its own stands for. *)
+SwiftClose ==
+    /\ hasConversation
+    /\ isRunning => swiftRound < MaxRound
+    /\ Send([type |-> "close", r |-> 0])
+    /\ swiftRound' = IF isRunning THEN swiftRound + 1 ELSE swiftRound
+    /\ isRunning' = FALSE
+    /\ pendingAsk' = 0
+    /\ hasConversation' = FALSE
+    /\ NoToolTask
+    /\ UNCHANGED <<toSwift, rust>>
+
+(* AIRun.handle(event, round) *)
 SwiftRecvEvent ==
     /\ Len(toSwift) > 0
     /\ LET ev == Head(toSwift)
@@ -148,45 +193,40 @@ SwiftRecvEvent ==
              THEN UNCHANGED <<isRunning, toolTaskRound, toolIsTerminal>>
              ELSE IF ev.type = "done" \/ ev.type = "error"
                   THEN /\ isRunning' = FALSE
-                       /\ toolTaskRound' = 0
-                       /\ toolIsTerminal' = FALSE
+                       /\ NoToolTask
                   ELSE \* ev.type = "tool_calls" -> spawns toolTask
                        /\ toolTaskRound' = ev.r
                        /\ toolIsTerminal' = ev.term
                        /\ UNCHANGED isRunning
-    /\ UNCHANGED <<swiftRound, toRust, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ UNCHANGED <<swiftRound, pendingAsk, hasConversation, toRust, rust>>
 
-(* AIRun.runTools() finishes normal tool call & sends tool_results — L260-262 *)
+(* AIRun.runTools() finishes normal tool calls and sends their results as the next round *)
 SwiftSendToolResults ==
     /\ toolTaskRound /= 0
     /\ ~toolIsTerminal
     /\ swiftRound < MaxRound
-    /\ Len(toRust) < 3
     /\ toolTaskRound = swiftRound
     /\ isRunning
-    /\ LET nextR == swiftRound + 1
-       IN /\ swiftRound' = nextR
-          /\ toolTaskRound' = 0
-          /\ toRust' = Append(toRust, [type |-> "tool_results", r |-> toolTaskRound, nextR |-> nextR])
-    /\ UNCHANGED <<isRunning, toolIsTerminal, toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ swiftRound' = swiftRound + 1
+    /\ toolTaskRound' = 0
+    /\ Send([type |-> "tool_results", r |-> toolTaskRound, nextR |-> swiftRound + 1])
+    /\ UNCHANGED <<isRunning, pendingAsk, hasConversation, toolIsTerminal, toSwift, rust>>
 
-(* AIRun.runTools() accepts terminal tool — L230-239.
-   BUG in current code: sets isRunning = FALSE and returns WITHOUT sending
-   a tool_result or notifying Rust -> leaves unanswered AsstTool in history!
-   With FixTerminalSendResult: sends cancel/close or drops the pending turn cleanly. *)
+(* AIRun.runTools() accepts the terminal tool call. Before the fix it stopped without telling the
+   helper, which left the call unanswered in the history. *)
 SwiftAcceptTerminal ==
     /\ toolTaskRound /= 0
     /\ toolIsTerminal
     /\ toolTaskRound = swiftRound
     /\ isRunning
-    /\ Len(toRust) < 3
+    /\ swiftRound < MaxRound
     /\ isRunning' = FALSE
-    /\ toolTaskRound' = 0
-    /\ toolIsTerminal' = FALSE
-    /\ toRust' = IF FixTerminalSendResult
-                 THEN Append(toRust, [type |-> "cancel", r |-> 0])
-                 ELSE toRust
-    /\ UNCHANGED <<swiftRound, toSwift, history, activeRounds, lastSentValid, rejectedToolRes, consecSameRole, abortedRounds, trackedRound>>
+    /\ swiftRound' = swiftRound + 1
+    /\ NoToolTask
+    /\ IF FixTerminalSendResult
+       THEN Send([type |-> "close", r |-> 0]) /\ hasConversation' = FALSE
+       ELSE UNCHANGED <<toRust, hasConversation>>
+    /\ UNCHANGED <<pendingAsk, toSwift, rust>>
 
 -----------------------------------------------------------------------------
 (* --- cairn-ai (Rust Helper) Actions --- *)
@@ -198,13 +238,13 @@ AbortTracked(next) ==
     /\ abortedRounds' = abortedRounds \cup (activeRounds \cap {trackedRound})
     /\ trackedRound' = next
 
-(* main.rs:329-391 handle(line) *)
+(* main.rs handle(line) *)
 RustHandleRequest ==
     /\ Len(toRust) > 0
     /\ LET req == Head(toRust)
        IN /\ toRust' = Tail(toRust)
           /\ IF req.type = "ask"
-             THEN \* L336-359: aborts previous round, drops unanswered AsstTool, pushes User, spawns run_round
+             THEN \* aborts previous round, drops unanswered AsstTool, pushes User, spawns run_round
                   LET h1 == DropTrailingAsstTool(history)
                       h2 == IF FixRollbackFailedUserTurn THEN DropTrailingUser(h1) ELSE h1
                       h3 == Append(h2, [kind |-> "User", r |-> req.r])
@@ -226,19 +266,26 @@ RustHandleRequest ==
                           /\ UNCHANGED <<abortedRounds, rejectedToolRes, consecSameRole, lastSentValid, toSwift>>
                      ELSE /\ rejectedToolRes' = TRUE
                           /\ UNCHANGED <<history, activeRounds, abortedRounds, trackedRound, consecSameRole, lastSentValid, toSwift>>
-             ELSE \* req.type = "cancel" (L370-375)
+             ELSE IF req.type = "close"
+             THEN \* The conversation leaves the map, so its rounds find nothing to commit to
+                  /\ history' = <<>>
+                  /\ activeRounds' = {}
+                  /\ abortedRounds' = {}
+                  /\ trackedRound' = 0
+                  /\ UNCHANGED <<rejectedToolRes, consecSameRole, lastSentValid, toSwift>>
+             ELSE \* req.type = "cancel"
                   LET h1 == IF FixDropDanglingOnCancel THEN DropTrailingAsstTool(history) ELSE history
                       h2 == IF FixRollbackFailedUserTurn THEN DropTrailingUser(h1) ELSE h1
                   IN /\ AbortTracked(0)
                      /\ history' = h2
                      /\ UNCHANGED <<rejectedToolRes, consecSameRole, lastSentValid, toSwift>>
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal>>
+    /\ UNCHANGED swift
 
 (* An aborted task stops, at a yield or because it finds it is no longer tracked *)
 RustAbortLands(r) ==
     /\ r \in abortedRounds
     /\ abortedRounds' = abortedRounds \ {r}
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, toSwift,
+    /\ UNCHANGED <<swift, toRust, toSwift,
                    history, activeRounds, trackedRound, lastSentValid, rejectedToolRes, consecSameRole>>
 
 (* A round, aborted or not, takes the lock to commit or roll back. Before the fix it did so
@@ -261,54 +308,59 @@ RustRoundResends(r) ==
                          /\ HistoryTailKind(history) \in {"User", "ToolRes"}
                          /\ ~HistoryHasConsecSameRole(history)
                          /\ ~HistoryHasOrphanToolRes(history))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, toSwift,
+    /\ UNCHANGED <<swift, toRust, toSwift,
                    history, activeRounds, abortedRounds, trackedRound, rejectedToolRes, consecSameRole>>
 
-(* main.rs:161-240 run_round finishes with Done (text answer) *)
-RustRoundDone(r) ==
+(* run_round ends with text. `recorded` is FALSE when the reply was empty: genai then has no
+   message for the history. `cutOff` is a text that hit the output limit: it is kept, and Cairn
+   gets an error. *)
+RustRoundText(r, recorded, cutOff) ==
     /\ RoundEnds(r)
-    /\ Len(toSwift) < 3
-    /\ LET h1 == Append(history, [kind |-> "AsstText", r |-> r])
+    /\ Len(toSwift) < MaxQueue
+    /\ LET h1 == IF recorded THEN Append(history, [kind |-> "AsstText", r |-> r]) ELSE history
        IN /\ history' = h1
-          /\ toSwift' = Append(toSwift, [type |-> "done", r |-> r, term |-> FALSE])
+          /\ toSwift' = Append(toSwift, [type |-> IF cutOff THEN "error" ELSE "done", r |-> r, term |-> FALSE])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
+    /\ UNCHANGED <<swift, toRust, lastSentValid, rejectedToolRes>>
 
-(* main.rs:161-240 run_round finishes with ToolCalls (normal or terminal) *)
+(* run_round finishes with ToolCalls (normal or terminal) *)
 RustRoundToolCalls(r, isTerm) ==
     /\ RoundEnds(r)
-    /\ Len(toSwift) < 3
+    /\ Len(toSwift) < MaxQueue
     /\ LET h1 == Append(history, [kind |-> "AsstTool", r |-> r])
        IN /\ history' = h1
           /\ toSwift' = Append(toSwift, [type |-> "tool_calls", r |-> r, term |-> isTerm])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
+    /\ UNCHANGED <<swift, toRust, lastSentValid, rejectedToolRes>>
 
-(* main.rs:200, 227-230 run_round fails with provider error OR MaxTokens truncation *)
-RustRoundError(r, wasTruncatedToolCall) ==
+(* run_round fails, or its tool calls were cut off at the output limit. Neither is recorded, and
+   an unanswered User turn goes. *)
+RustRoundError(r, cutOffToolCall) ==
     /\ RoundEnds(r)
-    /\ Len(toSwift) < 3
-    /\ LET h1 == IF wasTruncatedToolCall
-                 THEN IF FixDropDanglingOnCancel THEN history
-                      ELSE Append(history, [kind |-> "AsstTool", r |-> r])
+    /\ Len(toSwift) < MaxQueue
+    /\ LET h1 == IF cutOffToolCall /\ ~FixDropDanglingOnCancel
+                 THEN Append(history, [kind |-> "AsstTool", r |-> r])
                  ELSE IF FixRollbackFailedUserTurn THEN DropTrailingUser(history)
-                      ELSE history
+                 ELSE history
        IN /\ history' = h1
           /\ toSwift' = Append(toSwift, [type |-> "error", r |-> r, term |-> FALSE])
           /\ consecSameRole' = (consecSameRole \/ HistoryHasConsecSameRole(h1))
-    /\ UNCHANGED <<swiftRound, isRunning, toolTaskRound, toolIsTerminal, toRust, lastSentValid, rejectedToolRes>>
+    /\ UNCHANGED <<swift, toRust, lastSentValid, rejectedToolRes>>
 
 -----------------------------------------------------------------------------
 Next ==
     \/ SwiftAsk
+    \/ SwiftSendAsk
+    \/ SwiftAskFails
     \/ SwiftCancel
+    \/ SwiftClose
     \/ SwiftRecvEvent
     \/ SwiftSendToolResults
     \/ SwiftAcceptTerminal
     \/ RustHandleRequest
     \/ \E r \in 1..MaxRound : RustAbortLands(r)
     \/ \E r \in 1..MaxRound : RustRoundResends(r)
-    \/ \E r \in 1..MaxRound : RustRoundDone(r)
+    \/ \E r \in 1..MaxRound, recorded, cutOff \in BOOLEAN : RustRoundText(r, recorded, cutOff)
     \/ \E r \in 1..MaxRound, t \in BOOLEAN : RustRoundToolCalls(r, t)
     \/ \E r \in 1..MaxRound, tr \in BOOLEAN : RustRoundError(r, tr)
 
@@ -320,16 +372,16 @@ Spec == Init /\ [][Next]_vars
 (* INV 1: tool results always answer the pending call, so the helper never rejects any *)
 NoRejectedToolResults == ~rejectedToolRes
 
-(* INV 2 (main.rs:190,200,357): No consecutive User/User or Asst/Asst messages *)
+(* INV 2: No consecutive User/User or Asst/Asst messages *)
 NoConsecutiveSameRole == ~consecSameRole
 
-(* INV 3 (AIRun.swift:236, main.rs:227,371): When conversation settles idle,
+(* INV 3: When conversation settles idle,
    history must NEVER end with a dangling unanswered AsstTool call *)
 NoDanglingToolCallAtIdle ==
-    (~isRunning /\ toolTaskRound = 0 /\ activeRounds = {} /\ Len(toRust) = 0 /\ Len(toSwift) = 0)
+    (~isRunning /\ toolTaskRound = 0 /\ hasConversation /\ activeRounds = {} /\ Len(toRust) = 0 /\ Len(toSwift) = 0)
         => HistoryTailKind(history) /= "AsstTool"
 
-(* INV 4 (main.rs:360-390): At most one streaming run_round active per conversation *)
+(* INV 4: At most one streaming run_round active per conversation *)
 SingleActiveRustRound == Cardinality(activeRounds) <= 1
 
 (* INV 5: a running round is the tracked one, so cancel can always stop it *)
@@ -338,5 +390,15 @@ RunningRoundIsCancellable == activeRounds \subseteq {trackedRound}
 (* INV 6: what is sent, the first time or again, is a history providers accept, and never a
    request of a round that was cancelled or replaced *)
 SentRequestsAreValid == lastSentValid
+
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanCancelAnUnsentAsk == Len(toRust) > 0 /\ toRust[1].type = "cancel" /\ history = <<>> /\ trackedRound = 0
+CanOutliveItsAbort == abortedRounds /= {} /\ activeRounds /= {}
+CanCallToolsTooLate == Len(toSwift) > 0 /\ toSwift[1].type = "tool_calls" /\ toSwift[1].r /= swiftRound
+CanAnswerAfterTools == Len(history) > 1 /\ HistoryTailKind(history) = "AsstText" /\ history[Len(history) - 1].kind = "ToolRes"
+CanAskAgainAfterClose == hasConversation /\ \E i \in 1..Len(toRust) : toRust[i].type = "close"
 
 =============================================================================

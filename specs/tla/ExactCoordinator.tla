@@ -727,4 +727,14 @@ NoOrphanLiveSession ==
             \/ (prepPC = "commit" /\ prepSid = id)
             \/ (restartPC = "commit" /\ restartNewSid = id)
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanRevokeDuringPrepare == revokePC = "awaitClose" /\ prepPC = "detached" /\ prepTrust = "trusted"
+CanWorkAfterRevoke == trustReg = "safe" /\ ~suspended /\ \E id \in SessionIDs : sessions[id].state = "live"
+CanClearDuringRestart == clearPC = "awaitPrior" /\ restartPC = "commit"
+CanShutDownDuringPrepare == shutdownPC = "closing" /\ prepPC = "commit"
+CanReadACheckout == checkoutDir = "present" /\ active /= 0 /\ sessions[active].slot = "checkout"
+
 =============================================================================

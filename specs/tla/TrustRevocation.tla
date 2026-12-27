@@ -263,4 +263,14 @@ TrustFollowsFile ==
 (* LIVE: Every revoke, and every answer to a file change, returns *)
 RevokeReturns == \A p \in Procs : rev[p] /= "idle" ~> rev[p] = "idle"
 
+-----------------------------------------------------------------------------
+(* States that must be reachable: the properties above say something only if these occur.
+   scripts/check-tla.sh looks for each Can* one. *)
+
+CanRevokeWhileAServerStarts == \E p \in Procs, w \in Windows : rev[p] = "find" /\ win[p][w] = [st |-> "answered", trust |-> TRUE]
+CanLearnOfAForeignRevoke ==
+    \E p \in Procs, w \in Windows :
+        notice[p] /\ "A" \notin disk /\ rev[p] = "idle" /\ win[p][w] = [st |-> "running", trust |-> TRUE]
+CanWorkAfterRevoke == \E p \in Procs, w \in Windows : settled[p] /\ rev[p] = "idle" /\ win[p][w].st = "running"
+
 =============================================================================
