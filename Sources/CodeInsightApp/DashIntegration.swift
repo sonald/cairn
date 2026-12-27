@@ -46,9 +46,7 @@ enum DashIntegration {
     /// `this` say nothing a docset could match.
     static func receiver(in bytes: [UInt8], identifierAt offset: UInt32) -> String? {
         func isIdentifier(_ byte: UInt8) -> Bool {
-            byte >= 0x80 || byte == UInt8(ascii: "_") || byte == UInt8(ascii: "$")
-                || (UInt8(ascii: "0")...UInt8(ascii: "9")).contains(byte)
-                || (UInt8(ascii: "a")...UInt8(ascii: "z")).contains(byte | 0x20)
+            byte.isIdentifierByte || byte == UInt8(ascii: "$")
         }
         var start = min(Int(offset), bytes.count)
         while start > 0, isIdentifier(bytes[start - 1]) { start -= 1 }

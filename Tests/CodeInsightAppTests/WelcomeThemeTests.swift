@@ -81,7 +81,7 @@ func welcomeMarksTrustedRecentsAndShowsWhenEachWasLastRead() async throws {
         recordsRecentProjects: false
     )
     defer { controller.close() }
-    controller.renderForSelfTest()
+    controller.render()
     let reader = try #require(mirrored("readerController", of: controller, as: ReaderViewController.self))
     let welcome = try #require(mirrored("emptyStateView", of: reader, as: EmptyStateView?.self) ?? nil)
     let trustedLabel = CodeInsightApp.localized("main.trusted")

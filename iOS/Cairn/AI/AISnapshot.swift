@@ -9,14 +9,9 @@ extension AIView {
         // Remote code exists only in the capture. Never interpret remote paths as
         // local URLs or expose an SSH host, account or credentials to the model.
         let base = root ?? URL(string: "cairn://snapshot/remote")!
-        let prefix = base.standardizedFileURL.pathComponents
         return AISnapshot(root: base, revision: revision, id: source.snapshotID, files: files,
                           source: { [source] url in
-            let components = url.standardizedFileURL.pathComponents
-            guard components.starts(with: prefix), components.count > prefix.count else {
-                throw CocoaError(.fileReadNoSuchFile)
-            }
-            let name = components.dropFirst(prefix.count).joined(separator: "/")
+            guard let name = url.path(under: base), !name.isEmpty else { throw CocoaError(.fileReadNoSuchFile) }
             return try source.readBytes(path: name)
         }, sessions: sessions.map { ($0, $0.analysisContext) }, exact: exact)
     }
@@ -34,11 +29,6 @@ struct AITrace: Codable, Identifiable {
 }
 
 extension AITools {
-    enum ExactScope {
-        case covered(RemoteUnit, ExactAttribution)
-        case unused(String)
-    }
-
     static func exactSummary(_ analysis: RemoteAnalysis?, snapshot: AISnapshot) -> String {
         analysis == nil ? "unavailable; use the index" : "remote, per analysis unit; falls back to the index"
     }
@@ -52,7 +42,7 @@ extension AITools {
         do {
             let prefix = try exact.prefix(for: path)
             let session = try await exact.session(for: path)
-            return .covered(RemoteUnit(session: session, prefix: prefix.isEmpty ? "" : prefix + "/"), session.attribution)
+            return .covered(ExactUnit(session: session, prefix: prefix.isEmpty ? "" : prefix + "/"))
         } catch {
             return .unused("remote analysis unavailable for this file")
         }
@@ -60,56 +50,58 @@ extension AITools {
 
     static func exactLocationIsInDependency(_ file: String) -> Bool { file.hasPrefix("/") }
 
-    struct AIRelation: Sendable {
-        let name: String?
-        let location: ExactLocation
-        let callSites: [ExactLocation]
-    }
-
     // The server speaks unit-relative paths. AI tools speak project-relative
     // paths. Dependencies retain absolute paths for the shared redaction code.
-    struct RemoteUnit: Sendable {
+    struct ExactUnit: Sendable {
         let session: any ExactSession
         let prefix: String
+        var provider: String { session.attribution.provider }
+
+        func heading() async -> String {
+            let limits = session.attribution.environment.limitations.map(\.displayName).sorted()
+            return "[exact · " + ([provider] + limits).joined(separator: " · ") + "]"
+        }
+
+        func dependencyReader() async -> DependencyReader? { nil }
 
         func projectLocation(_ site: ExactLocation) -> ExactLocation {
             if site.file.hasPrefix("/") { return site }
             return ExactLocation(file: prefix + site.file, byteOffset: site.byteOffset, line: site.line, column: site.column)
         }
 
-        func definition(file: String, offset: UInt32) -> ExactDefinitionQueryResult? {
+        func definition(file: String, offset: UInt32) async -> [ExactLocation]? {
             guard file.hasPrefix(prefix), !Task.isCancelled,
                   case .completed(let targets) = try? session.definition(file: String(file.dropFirst(prefix.count)),
                                                                          byteOffset: Int(offset)) else { return nil }
-            return .completed(targets.map { ExactTarget(location: projectLocation($0.location)) })
+            return targets.map { projectLocation($0.location) }
         }
 
-        func hover(file: String, offset: UInt32, batch: ExactRequestBatch) -> String? {
+        func hover(file: String, offset: UInt32, batch: ExactRequestBatch) async -> String? {
             guard file.hasPrefix(prefix), !Task.isCancelled,
                   case .completed(let text) = try? session.hover(file: String(file.dropFirst(prefix.count)),
                                                                 byteOffset: Int(offset), batch: batch) else { return nil }
             return text
         }
 
-        func relations(file: String, offset: UInt32, relation: String, batch: ExactRequestBatch) -> [AIRelation]? {
-            guard file.hasPrefix(prefix), !Task.isCancelled else { return nil }
+        func relations(file: String, offset: UInt32, relation: String, batch: ExactRequestBatch) async -> ExactRelations? {
+            guard file.hasPrefix(prefix), !Task.isCancelled else { return .unsupported }
             let file = String(file.dropFirst(prefix.count))
             let position = Int(offset)
             do {
                 if relation == "callers" || relation == "callees" {
-                    guard let item = try session.prepareCallHierarchy(file: file, byteOffset: position, batch: batch)?.first else { return nil }
+                    guard let item = try session.prepareCallHierarchy(file: file, byteOffset: position, batch: batch)?.first else { return .unsupported }
                     let results = try relation == "callers" ? session.incomingCalls(item: item, batch: batch) :
                         session.outgoingCalls(item: item, batch: batch)
-                    return results?.map {
-                        AIRelation(name: $0.item.name, location: projectLocation($0.item.selectionRange),
-                                   callSites: $0.callSites.map(projectLocation))
-                    }
+                    return results.map { .found($0.map {
+                        ExactRelation(name: $0.item.name, location: projectLocation($0.item.selectionRange),
+                                      callSites: $0.callSites.map(projectLocation))
+                    }) } ?? .unsupported
                 }
                 let sites = try relation == "implementations" ?
                     session.implementations(file: file, byteOffset: position, batch: batch) :
                     session.references(file: file, byteOffset: position, includeDeclaration: false, batch: batch)
-                return sites?.map { AIRelation(name: nil, location: projectLocation($0), callSites: []) }
-            } catch { return nil }
+                return sites.map { .found($0.map { ExactRelation(location: projectLocation($0)) }) } ?? .unsupported
+            } catch { return .unsupported }
         }
     }
 }

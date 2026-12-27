@@ -56,13 +56,7 @@ package struct BracketPairs: Sendable {
     /// than the pair whose interior is exactly that range; repeated calls with
     /// the previous interior therefore widen one level at a time.
     package func enclosingPair(lower: UInt32, upper: UInt32) -> (open: UInt32, close: UInt32)? {
-        var low = 0
-        var high = offsets.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if offsets[middle] < lower { low = middle + 1 } else { high = middle }
-        }
-        var index = low - 1
+        var index = offsets.sortedIndex { $0 >= lower } - 1
         while index >= 0 {
             let partner = partners[index]
             if partner > index {
@@ -82,13 +76,8 @@ package struct BracketPairs: Sendable {
     }
 
     private func index(of offset: UInt32) -> Int? {
-        var low = 0
-        var high = offsets.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if offsets[middle] < offset { low = middle + 1 } else { high = middle }
-        }
-        return low < offsets.count && offsets[low] == offset ? low : nil
+        let index = offsets.sortedIndex { $0 >= offset }
+        return index < offsets.count && offsets[index] == offset ? index : nil
     }
 
     private struct Kind {
@@ -261,16 +250,7 @@ package struct IdentifierIndex: Sendable {
     private func tokenIndex(at byteOffset: UInt32) -> Int? {
         guard Int(byteOffset) < sourceBytes.count,
               sourceBytes[Int(byteOffset)] & 0xC0 != 0x80 else { return nil }
-        var lower = 0
-        var upper = tokensBySource.count
-        while lower < upper {
-            let middle = lower + (upper - lower) / 2
-            if tokensBySource[middle].range.lowerBound <= byteOffset {
-                lower = middle + 1
-            } else {
-                upper = middle
-            }
-        }
+        let lower = tokensBySource.sortedIndex { $0.range.lowerBound > byteOffset }
         guard lower > 0, tokensBySource[lower - 1].range.contains(byteOffset) else { return nil }
         return lower - 1
     }

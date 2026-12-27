@@ -7,6 +7,18 @@ public enum LanguageID: UInt8, Codable, Sendable {
     case javascript = 3
     case go = 4
     case swift = 5
+
+    /// Lowercased, it is also part of every analysis profile's identity.
+    public var displayName: String {
+        switch self {
+        case .rust: "Rust"
+        case .python: "Python"
+        case .typescript: "TypeScript"
+        case .javascript: "JavaScript"
+        case .go: "Go"
+        case .swift: "Swift"
+        }
+    }
 }
 
 public struct LanguageMode: Codable, Hashable, Sendable {
@@ -187,7 +199,7 @@ public enum DeclarationVisibility: UInt8, Codable, Sendable {
     case `private`
 }
 
-public struct SymbolGroupID: Codable, Hashable, Sendable {
+public struct SymbolGroupID: Codable, RawRepresentable, Hashable, Sendable {
     public let rawValue: UInt32
 
     public init(rawValue: UInt32) {
@@ -199,7 +211,7 @@ public struct DeclarationFacet: Codable, Sendable {
     public let symbolGroupID: SymbolGroupID
     public let space: SymbolSpace
     public let kind: DeclarationKind
-    public let nameID: NameID
+    public package(set) var nameID: NameID
     public let range: ByteRange
     public let nameRange: ByteRange
     public let parentFacetIndex: UInt32?
@@ -207,7 +219,7 @@ public struct DeclarationFacet: Codable, Sendable {
     public let bodyFingerprint: ContentID?
     /// Where a field's type is spelled (only fields carry it today).
     public let typeRef: TypeRef?
-    public let visibility: DeclarationVisibility?
+    public private(set) var visibility: DeclarationVisibility?
 
     public init(
         symbolGroupID: SymbolGroupID,
@@ -238,20 +250,17 @@ public struct DeclarationFacet: Codable, Sendable {
     /// The same facet with another visibility (extractors that learn it
     /// after the walk, such as TypeScript's trailing `export { x }`).
     public func with(visibility: DeclarationVisibility?) -> DeclarationFacet {
-        DeclarationFacet(
-            symbolGroupID: symbolGroupID, space: space, kind: kind, nameID: nameID,
-            range: range, nameRange: nameRange, parentFacetIndex: parentFacetIndex,
-            signatureFingerprint: signatureFingerprint, bodyFingerprint: bodyFingerprint,
-            typeRef: typeRef, visibility: visibility
-        )
+        var facet = self
+        facet.visibility = visibility
+        return facet
     }
 }
 
 public struct ImplRelation: Codable, Sendable {
     public let implFacetIndex: UInt32
-    public let traitNameID: NameID?
+    public package(set) var traitNameID: NameID?
     public let traitNameRange: ByteRange?
-    public let typeNameID: NameID
+    public package(set) var typeNameID: NameID
 
     public init(
         implFacetIndex: UInt32,
@@ -271,7 +280,7 @@ public struct ImplRelation: Codable, Sendable {
 /// identifier is kept (`mod.Base[T]` records `Base`).
 public struct SupertypeRelation: Codable, Sendable {
     public let facetIndex: UInt32
-    public let nameID: NameID
+    public package(set) var nameID: NameID
     public let nameRange: ByteRange
 
     public init(facetIndex: UInt32, nameID: NameID, nameRange: ByteRange) {
@@ -295,41 +304,19 @@ public struct ContentRegion: Codable, Equatable, Sendable {
         self.range = range
         self.kind = kind
     }
-
-    // A compact tuple avoids repeating field names for every literal and comment.
-    public init(from decoder: Decoder) throws {
-        var values = try decoder.unkeyedContainer()
-        let lower = try values.decode(UInt32.self)
-        let upper = try values.decode(UInt32.self)
-        guard lower < upper else {
-            throw DecodingError.dataCorruptedError(in: values, debugDescription: "Empty or reversed content region")
-        }
-        range = ByteRange(lowerBound: lower, upperBound: upper)
-        kind = try values.decode(ContentRegionKind.self)
-        guard values.isAtEnd else {
-            throw DecodingError.dataCorruptedError(in: values, debugDescription: "Extra content region fields")
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var values = encoder.unkeyedContainer()
-        try values.encode(range.lowerBound)
-        try values.encode(range.upperBound)
-        try values.encode(kind)
-    }
 }
 
 public struct ContentIndex: Codable, Sendable {
     public let key: ContentIndexKey
     public let scopes: [ScopeRecord]
-    public let bindings: [BindingRecord]
+    public private(set) var bindings: [BindingRecord]
     public let executableRegions: [ExecutableRegionRecord]
-    public let symbols: [DeclarationFacet]
-    public let implRelations: [ImplRelation]
-    public let supertypes: [SupertypeRelation]
-    public let calls: [UnresolvedCall]
-    public let imports: [ImportBinding]
-    public let exports: [ExportRecord]
+    public private(set) var symbols: [DeclarationFacet]
+    public private(set) var implRelations: [ImplRelation]
+    public private(set) var supertypes: [SupertypeRelation]
+    public private(set) var calls: [UnresolvedCall]
+    public private(set) var imports: [ImportBinding]
+    public private(set) var exports: [ExportRecord]
     public let lineTable: LineTable
     public let regions: [ContentRegion]
 
@@ -359,6 +346,62 @@ public struct ContentIndex: Codable, Sendable {
         self.exports = exports
         self.lineTable = lineTable
         self.regions = regions
+    }
+
+    /// Moves the names and strings of every record to other interners.
+    package mutating func rename(names: (NameID) -> NameID, strings: (StringID) -> StringID) {
+        for i in bindings.indices {
+            bindings[i].localNameID = names(bindings[i].localNameID)
+            if let hint = bindings[i].targetHint { bindings[i].targetHint?.nameID = names(hint.nameID) }
+        }
+        for i in symbols.indices { symbols[i].nameID = names(symbols[i].nameID) }
+        for i in implRelations.indices {
+            implRelations[i].traitNameID = implRelations[i].traitNameID.map(names)
+            implRelations[i].typeNameID = names(implRelations[i].typeNameID)
+        }
+        for i in supertypes.indices { supertypes[i].nameID = names(supertypes[i].nameID) }
+        for i in calls.indices { calls[i].nameID = names(calls[i].nameID) }
+        for i in imports.indices {
+            imports[i].moduleSpecifier = strings(imports[i].moduleSpecifier)
+            imports[i].importedName = imports[i].importedName.map(names)
+            imports[i].localName = imports[i].localName.map(names)
+        }
+        for i in exports.indices { exports[i].exportedName = names(exports[i].exportedName) }
+    }
+
+    /// The declaration at `index`; nil when the file has none there.
+    public func facet(_ index: UInt32?) -> DeclarationFacet? {
+        guard let index, symbols.indices.contains(Int(index)) else { return nil }
+        return symbols[Int(index)]
+    }
+
+    /// The declaration `occurrence` names; nil for bindings, calls and imports.
+    public func facet(for occurrence: SymbolOccurrenceID) -> DeclarationFacet? {
+        occurrence.localKind == .declarationFacet ? facet(occurrence.localIndex) : nil
+    }
+
+    /// Whether one of `offsets` is where the declaration at `facet` names its
+    /// base `name`: the recorded base, or the `import name as Base` that the
+    /// recorded base comes through.
+    public func derives(_ facet: UInt32, from name: NameID, at offsets: some Collection<UInt32>) -> Bool {
+        supertypes.contains { base in
+            base.facetIndex == facet && (offsets.contains(base.nameRange.lowerBound) || imports.contains { binding in
+                binding.importedName == name && binding.localName == base.nameID
+                    && offsets.contains(where: binding.range.contains)
+            })
+        }
+    }
+
+    /// Where the file names `occurrence`: a declaration's name, or the whole
+    /// call or import.
+    public func range(of occurrence: SymbolOccurrenceID) -> ByteRange? {
+        let index = Int(occurrence.localIndex)
+        return switch occurrence.localKind {
+        case .declarationFacet: facet(for: occurrence)?.nameRange
+        case .binding: bindings.indices.contains(index) ? bindings[index].declarationRange : nil
+        case .callSite: calls.indices.contains(index) ? calls[index].range : nil
+        case .importBinding: imports.indices.contains(index) ? imports[index].range : nil
+        }
     }
 }
 

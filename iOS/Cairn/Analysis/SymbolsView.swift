@@ -32,7 +32,7 @@ struct SymbolsView: View {
                     ProgressView().frame(maxWidth: .infinity)
                 } else {
                     let summary = model.summary
-                    Text("\(summary.shown) / \(summary.total) · \(summary.files) \(analysisLabel("Files")) · \(summary.languages.map(\.analysisName).joined(separator: ", "))")
+                    Text("\(summary.shown) / \(summary.total) · \(summary.files) \(analysisLabel("Files")) · \(summary.languages.map(\.displayName).joined(separator: ", "))")
                         .foregroundStyle(.secondary).font(.caption)
                     if !note.isEmpty { Text(note).foregroundStyle(.secondary) }
                     ForEach(nodes(), id: \.key) { item in
@@ -167,7 +167,7 @@ struct SymbolsView: View {
         case .group(let kind): return kind.title
         case .unit(let id):
             guard let listing = model.listing(id) else { return nil }
-            return listing.language.analysisName + " · " + listing.unitRoot
+            return listing.language.displayName + " · " + listing.unitRoot
         case .crate(let name), .module(let name), .file(let name): return name
         case .unmounted: return analysisLabel("Unmounted files")
         default: return nil
@@ -186,7 +186,7 @@ struct SymbolsView: View {
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.body.monospaced()).lineLimit(2).truncationMode(.head)
-                    Text("\(symbol.kind.language.analysisName) · \(path):\(symbol.line)")
+                    Text("\(symbol.kind.language.displayName) · \(path):\(symbol.line)")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                 }
             }

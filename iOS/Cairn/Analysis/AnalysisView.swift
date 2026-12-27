@@ -260,7 +260,7 @@ struct AnalysisView: View {
             }
             if let note = search.displayTruncationMessage { Text(note) }
             if search.totalMatches == 0 { Text(search.placeholder) }
-            Text(search.searchedLanguages.map(\.analysisName).joined(separator: " · "))
+            Text(search.searchedLanguages.map(\.displayName).joined(separator: " · "))
             Text(coverage.filter { $0.1 > 0 }.map { "\(analysisLabel($0.0)) \($0.1)" }.joined(separator: " · "))
         }.font(.caption).foregroundStyle(.secondary)
     }
@@ -328,7 +328,7 @@ private struct SearchConditions: View {
                 }
             }
         }
-        .alert(analysisLabel("Edit condition"), isPresented: Binding(get: { original != nil }, set: { if !$0 { original = nil } }),
+        .alert(analysisLabel("Edit condition"), isPresented: $original.isPresent(),
                presenting: original) { token in
             TextField(analysisLabel("Condition"), text: $edit)
             Button(analysisLabel("Apply")) { update(token, with: edit) }
@@ -346,19 +346,6 @@ private struct SearchConditions: View {
 private extension QueryState {
     var options: String { [caseSensitive ? "Aa" : "", wholeWord ? "W" : "", isRegex ? ".*" : ""].joined(separator: " ") }
     var textAndOptions: String { text + options }
-}
-
-extension LanguageID {
-    var analysisName: String {
-        switch self {
-        case .rust: "Rust"
-        case .python: "Python"
-        case .typescript: "TypeScript"
-        case .javascript: "JavaScript"
-        case .go: "Go"
-        case .swift: "Swift"
-        }
-    }
 }
 
 private extension SearchMatch {

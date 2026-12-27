@@ -59,26 +59,32 @@ public final class ProjectIndexStore: @unchecked Sendable {
         registerSourceContentIDs(bytesByContent.keys)
     }
 
-    func insert(
-        _ index: ContentIndex,
-        bytes: [UInt8],
-        containsErrorNodes: Bool
-    ) {
+    /// Installs the drafts in order. Each worker owns its parser and temporary
+    /// interners; global IDs are assigned only here, so scheduling and cache
+    /// hits cannot change NameID or StringID allocation.
+    func insert(_ drafts: some Sequence<ExtractionDraft>) {
+        insert(drafts.map { draft in
+            let names = draft.names.values.map(self.names.intern)
+            let strings = draft.strings.values.map(self.strings.intern)
+            var index = draft.index
+            index.rename(names: { names[Int($0.rawValue)] }, strings: { strings[Int($0.rawValue)] })
+            return (index, draft.bytes, draft.containsErrorNodes)
+        })
+    }
+
+    func insert(_ index: ContentIndex, bytes: [UInt8], containsErrorNodes: Bool) {
         insert([(index, bytes, containsErrorNodes)])
     }
 
-    func insert(_ entries: [(ContentIndex, [UInt8], Bool)], cachingBytes: Bool = true) {
+    func insert(_ entries: [(ContentIndex, [UInt8], Bool)]) {
         lock.withLock {
-            for (index, _, containsErrorNodes) in entries {
-                guard storedContentIndexes[index.key] == nil else { continue }
+            for (index, _, containsErrorNodes) in entries where storedContentIndexes[index.key] == nil {
                 storedContentIndexes[index.key] = index
                 storedSourceContentIDs.insert(index.key.contentID)
                 storedContainsErrorNodes[index.key] = containsErrorNodes
             }
         }
-        if cachingBytes {
-            for (index, bytes, _) in entries { sourceBytes.insert(bytes, for: index.key.contentID) }
-        }
+        for (index, bytes, _) in entries { sourceBytes.insert(bytes, for: index.key.contentID) }
     }
 }
 
@@ -110,8 +116,8 @@ struct SourceReader: Sendable {
 struct SnapshotView: Sendable {
     let store: ProjectIndexStore
     let manifest: SnapshotManifest
-    let stats: IndexStats
-    let analysisProfile: AnalysisProfile
+    private(set) var stats: IndexStats
+    private(set) var analysisProfile: AnalysisProfile
     let extractor: any LanguageExtractor
     let contentIndexes: [ContentIndexKey: ContentIndex]
     let contentKeysByPath: [PathID: ContentIndexKey]
@@ -152,28 +158,12 @@ struct SnapshotView: Sendable {
             return file.detectedLanguage == analysisProfile.language && isWithin(root: rootPath, path: path)
         }
         activePathIDs = Set(activeFiles.map(\.pathID))
-        let activeManifest = SnapshotManifest(
-            snapshotID: manifest.snapshotID,
-            files: activeFiles,
-            ruleExcludedPathCount: manifest.ruleExcludedPathCount,
-            nonSourcePathCount: manifest.nonSourcePathCount,
-            unreadablePathCount: manifest.unreadablePathCount
-        )
         var contentIndexes: [ContentIndexKey: ContentIndex] = [:]
         var contentKeysByPath: [PathID: ContentIndexKey] = [:]
         for file in activeFiles {
-            let path = store.paths.resolve(file.pathID)
-            guard let mode = LanguageMode.classify(
-                path: path,
-                language: analysisProfile.language
-            ) else { continue }
-            let key = ContentIndexKey(
-                contentID: file.contentID,
-                languageMode: mode,
-                grammarVersion: extractor.grammarVersion,
-                extractorVersion: extractor.extractorVersion
-            )
-            guard let index = storeState.contentIndexes[key] else { continue }
+            guard let key = extractor.key(for: file.contentID, path: store.paths.resolve(file.pathID)),
+                  let index = storeState.contentIndexes[key]
+            else { continue }
             contentIndexes[key] = index
             contentKeysByPath[file.pathID] = key
         }
@@ -183,7 +173,7 @@ struct SnapshotView: Sendable {
             try Self.sourceBytes(for: contentID, store: store, reader: sourceReader, paths: sourcePathByContent)
         }
         moduleMap = try ModuleMap(
-            manifest: activeManifest,
+            files: activeFiles,
             language: analysisProfile.language,
             indexes: contentIndexes,
             bytes: bytes,
@@ -240,41 +230,18 @@ struct SnapshotView: Sendable {
                   let module = try bytes(file.contentID).flatMap(ModuleMap.goModulePath(inGoMod:))
             else { continue }
             var directory = String(path.dropLast("go.mod".count).dropLast())
-            if root != ".", !root.isEmpty {
-                directory = directory == root ? "" : String(directory.dropFirst(root.count + 1))
-            }
+            if root != ".", !root.isEmpty { directory = String(directory.dropFirst(root.count + 1)) }
             modules[directory.isEmpty ? "." : directory] = module
         }
         return modules
     }
 
-    init(
-        reprofiling view: SnapshotView,
-        analysisProfile: AnalysisProfile
-    ) {
-        store = view.store
-        manifest = view.manifest
-        stats = IndexStats(
-            fileCount: view.stats.fileCount,
-            uniqueContentCount: view.stats.uniqueContentCount,
-            scopeCount: view.stats.scopeCount,
-            bindingCount: view.stats.bindingCount,
-            symbolCount: view.stats.symbolCount,
-            callCount: view.stats.callCount,
-            importCount: view.stats.importCount,
-            elapsedMilliseconds: 0,
-            filesWithErrorNodes: view.stats.filesWithErrorNodes,
-            reusedCount: view.stats.uniqueContentCount,
-            extractedCount: 0
-        )
+    /// `view` under another profile of its unit.
+    init(reprofiling view: SnapshotView, analysisProfile: AnalysisProfile) {
+        self = view
         self.analysisProfile = analysisProfile
-        extractor = view.extractor
-        contentIndexes = view.contentIndexes
-        contentKeysByPath = view.contentKeysByPath
-        activePathIDs = view.activePathIDs
-        moduleMap = view.moduleMap
-        storeState = view.storeState
-        sourceReader = view.sourceReader
-        sourcePathByContent = view.sourcePathByContent
+        stats.elapsedMilliseconds = 0
+        stats.reusedCount = stats.uniqueContentCount
+        stats.extractedCount = 0
     }
 }

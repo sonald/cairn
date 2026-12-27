@@ -222,14 +222,10 @@ func locationsOutsideTheSnapshotResolveToTheirRealDependencyPath() throws {
     let snapshot = TreeSnapshot(files: ["src/main.ts": "import { Tokenizer } from 'lib'\n"])
     let real = workspaceModules.appendingPathComponent("index.d.ts").resolvingSymlinksInPath().path
     func parse(_ url: URL) throws -> ExactLocation {
-        try parseExactLocation(
-            [
-                "uri": url.absoluteString,
-                "range": ["start": ["line": 0, "character": 13]],
-            ],
-            projectURL: checkout,
-            snapshot: snapshot
-        )
+        try LSPResponseReader(projectURL: checkout, snapshot: snapshot).location([
+            "uri": url.absoluteString,
+            "range": ["start": ["line": 0, "character": 13]],
+        ])
     }
 
     // Through the borrowed link, and as the real path the server may report.
@@ -254,11 +250,8 @@ func changedSnapshotLocationDoesNotBecomeADependency() throws {
     try Data("const changed = 2".utf8).write(to: file)
 
     do {
-        _ = try parseExactLocation(
-            ["uri": file.absoluteString, "range": ["start": ["line": 0, "character": 6]]],
-            projectURL: root,
-            snapshot: snapshot
-        )
+        _ = try LSPResponseReader(projectURL: root, snapshot: snapshot)
+            .location(["uri": file.absoluteString, "range": ["start": ["line": 0, "character": 6]]])
         Issue.record("an edited snapshot file was accepted as a dependency")
     } catch GitError.changedSinceCapture(let path) {
         #expect(path == "main.ts")

@@ -7,10 +7,6 @@ import Foundation
 struct DependencySourceProbe: Sendable {
     let registrySourceRoots: [URL]
 
-    init(registrySourceRoots: [URL]) {
-        self.registrySourceRoots = registrySourceRoots
-    }
-
     /// `~/.cargo/registry/src/*` (or `$CARGO_HOME/registry/src/*`).
     static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> Self {
         let cargoHome = environment["CARGO_HOME"].map { URL(fileURLWithPath: $0) }

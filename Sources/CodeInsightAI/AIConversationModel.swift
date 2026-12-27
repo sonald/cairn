@@ -467,38 +467,24 @@ public final class AIConversationModel {
     }
 
     /// Sends one request under a fresh ID and waits for the first event
-    /// `answer` maps to a result, or 45 seconds.
+    /// `reply` maps to a result, or 45 seconds.
     private static func oneShot<T: Sendable>(
         _ helper: AIHelper, timeout: T, _ request: [String: Any],
-        answer: @escaping @Sendable (AIHelperEvent) -> T?
+        reply: @escaping @Sendable (AIHelperEvent) -> T?
     ) async -> T {
         let id = "oneshot-" + UUID().uuidString
         var request = request
         request["conversation"] = id
-        let result = await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
-            let once = OnceBox(continuation)
-            helper.observe(id) { _, event in
-                if let result = answer(event) { once.resume(result) }
-            }
-            helper.send(request)
-            Task {
-                try? await Task.sleep(for: .seconds(45))
-                once.resume(timeout)
-            }
+        let answer = Promise<T>()
+        helper.observe(id) { _, event in
+            if let result = reply(event) { answer.resolve(result) }
         }
-        helper.forget(id)
-        return result
-    }
-}
-
-private final class OnceBox<T: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<T, Never>?
-    init(_ continuation: CheckedContinuation<T, Never>) { self.continuation = continuation }
-    func resume(_ value: T) {
-        lock.withLock { () -> CheckedContinuation<T, Never>? in
-            defer { continuation = nil }
-            return continuation
-        }?.resume(returning: value)
+        helper.send(request)
+        Task {
+            try? await Task.sleep(for: .seconds(45))
+            answer.resolve(timeout)
+        }
+        defer { helper.forget(id) }
+        return await answer.value()
     }
 }

@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CryptoKit
 import Foundation
 import Network
@@ -358,9 +359,7 @@ public enum ChatGPTAccount {
 private final class LoopbackListener: @unchecked Sendable {
     private let listener: NWListener
     private let queue = DispatchQueue(label: "Cairn ChatGPT sign-in")
-    private let lock = NSLock()
-    private var waiting: CheckedContinuation<[String: String], Error>?
-    private var finished: Result<[String: String], Error>?
+    private let query = Promise<Result<[String: String], any Error>>()
     private let state: String
     var port: UInt16 { listener.port?.rawValue ?? 0 }
 
@@ -373,49 +372,28 @@ private final class LoopbackListener: @unchecked Sendable {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let me = LoopbackListener(try NWListener(using: parameters), state: state)
-        try await withCheckedThrowingContinuation { (ready: CheckedContinuation<Void, Error>) in
-            let pending = Pending(ready)
-            me.listener.stateUpdateHandler = { state in
-                switch state {
-                case .ready: pending.resume(.success(()))
-                case .failed(let error): pending.resume(.failure(error))
-                case .cancelled: pending.resume(.failure(CancellationError()))
-                default: break
-                }
+        let ready = Promise<Result<Void, any Error>>()
+        me.listener.stateUpdateHandler = { state in
+            switch state {
+            case .ready: ready.resolve(.success(()))
+            case .failed(let error): ready.resolve(.failure(error))
+            case .cancelled: ready.resolve(.failure(CancellationError()))
+            default: break
             }
-            me.listener.newConnectionHandler = { [weak me] connection in me?.serve(connection) }
-            me.listener.start(queue: me.queue)
         }
+        me.listener.newConnectionHandler = { [weak me] connection in me?.serve(connection) }
+        me.listener.start(queue: me.queue)
+        try await ready.value().get()
         return me
     }
 
     func callback() async throws -> [String: String] {
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                let done = lock.withLock { () -> Result<[String: String], Error>? in
-                    if finished == nil { waiting = continuation }
-                    return finished
-                }
-                if let done { continuation.resume(with: done) }
-            }
-        } onCancel: {
-            finish(.failure(CancellationError()))
-        }
+        try await query.value(cancelled: .failure(CancellationError())).get()
     }
 
     func stop() {
         listener.cancel()
-        finish(.failure(CancellationError()))
-    }
-
-    private func finish(_ result: Result<[String: String], Error>) {
-        let continuation = lock.withLock { () -> CheckedContinuation<[String: String], Error>? in
-            guard finished == nil else { return nil }
-            finished = result
-            defer { waiting = nil }
-            return waiting
-        }
-        continuation?.resume(with: result)
+        query.resolve(.failure(CancellationError()))
     }
 
     private func serve(_ connection: NWConnection, received: Data = Data()) {
@@ -451,19 +429,6 @@ private final class LoopbackListener: @unchecked Sendable {
         let response = "HTTP/1.1 \(matches ? "200 OK" : "404 Not Found")\r\nContent-Type: text/html; charset=utf-8\r\n"
             + "Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\nContent-Length: \(page.utf8.count)\r\n\r\n" + page
         connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in connection.cancel() })
-        if matches { finish(.success(query)) }
-    }
-}
-
-/// Resumes its continuation once; the listener reports states after `.ready` too.
-private final class Pending: @unchecked Sendable {
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Error>?
-    init(_ continuation: CheckedContinuation<Void, Error>) { self.continuation = continuation }
-    func resume(_ result: Result<Void, Error>) {
-        lock.withLock { () -> CheckedContinuation<Void, Error>? in
-            defer { continuation = nil }
-            return continuation
-        }?.resume(with: result)
+        if matches { self.query.resolve(.success(query)) }
     }
 }

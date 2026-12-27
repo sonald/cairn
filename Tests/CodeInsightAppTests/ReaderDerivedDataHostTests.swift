@@ -170,8 +170,8 @@ func readonlyMainWindowShowsPreparationWithoutReplacingFocusNotice() async throw
     controller.showWindow(nil)
     controller.openProject(root: root)
     try #require(await readonlyStatusWaitUntil { model.snapshotPhase == .fullReady })
-    controller.openFileForSelfTest(file)
-    controller.renderForSelfTest()
+    controller.navigate(to: file)
+    controller.render()
     let content = try #require(window.contentView)
     func labels(in view: NSView) -> [NSTextField] {
         ((view as? NSTextField).map { [$0] } ?? [])
@@ -195,7 +195,7 @@ func readonlyMainWindowShowsPreparationWithoutReplacingFocusNotice() async throw
     // This genuine Focus failure uses its existing status channel while preparation is blocked.
     #expect(!controller.toggleFocusCurrentScope())
     let focusNotice = localized("main.no.enclosing.scope.to.focus")
-    #expect(controller.selfTestIndexStatusText.contains(focusNotice))
+    #expect(controller.indexLabel.stringValue.contains(focusNotice))
     #expect(!label.isHiddenOrHasHiddenAncestor)
     content.layoutSubtreeIfNeeded()
     let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
@@ -211,7 +211,7 @@ func readonlyMainWindowShowsPreparationWithoutReplacingFocusNotice() async throw
     // Focus notices are intentionally transient across normal model renders.
     // A new Focus action still uses its own visible channel after preparation ends.
     #expect(!controller.toggleFocusCurrentScope())
-    #expect(controller.selfTestIndexStatusText.contains(focusNotice))
+    #expect(controller.indexLabel.stringValue.contains(focusNotice))
     #expect(controller.selfTestIndexStatusVisible)
     #expect(await store.statistics.buildCount == 1)
 }

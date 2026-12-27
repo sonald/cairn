@@ -7,11 +7,11 @@ public final class TabStripModel {
     public struct Tab {
         package fileprivate(set) var content: TabContent
         public var fileURL: URL? { content.fileURL }
-        public fileprivate(set) var isPreview: Bool
+        public fileprivate(set) var isPreview = false
         public fileprivate(set) var scrollByteOffset: UInt32?
         public fileprivate(set) var selectionByteOffset: UInt32?
         package fileprivate(set) var readingSetScrollOffset: Double?
-        package fileprivate(set) var readingSetSkippedReasons: [String]
+        package fileprivate(set) var readingSetSkippedReasons: [String] = []
         package fileprivate(set) var collectionID: UUID? = nil
         package fileprivate(set) var collectionNote: String? = nil
         package fileprivate(set) var anchorContentID: ContentID?
@@ -20,7 +20,7 @@ public final class TabStripModel {
 
         package var title: String { content.title }
 
-        package var lastActivated: UInt64
+        package var lastActivated: UInt64 = 0
     }
 
     public private(set) var tabs: [Tab] = []
@@ -73,25 +73,28 @@ public final class TabStripModel {
         scrollAnchor: SessionCodec.Anchor?,
         selectionAnchor: SessionCodec.Anchor?
     ) -> Int? {
-        guard isRestoringBatch else { return nil }
         let file = file.standardizedFileURL
-        guard !tabs.contains(where: {
-            $0.fileURL?.standardizedFileURL == file
-        }) else { return nil }
-        let tab = Tab(
+        guard index(of: file) == nil else { return nil }
+        return installRestored(Tab(
             content: .file(file),
             isPreview: isPreview,
             scrollByteOffset: scrollAnchor?.byteOffset,
             selectionByteOffset: selectionAnchor?.byteOffset,
-            readingSetScrollOffset: nil,
-            readingSetSkippedReasons: [],
             anchorContentID: anchorContentID,
             scrollAnchor: scrollAnchor,
-            selectionAnchor: selectionAnchor,
-            lastActivated: UInt64(max(activationRank ?? tabs.count, 0))
-        )
+            selectionAnchor: selectionAnchor
+        ), rank: activationRank)
+    }
+
+    private func installRestored(_ tab: Tab, rank: Int?) -> Int? {
+        guard isRestoringBatch else { return nil }
         tabs.append(tab)
+        tabs[tabs.count - 1].lastActivated = UInt64(max(rank ?? tabs.count - 1, 0))
         return tabs.count - 1
+    }
+
+    private func index(of file: URL) -> Int? {
+        tabs.firstIndex { $0.fileURL?.standardizedFileURL == file }
     }
 
     @discardableResult
@@ -104,23 +107,13 @@ public final class TabStripModel {
         scrollOffset: Double?,
         activationRank: Int?
     ) -> Int? {
-        guard isRestoringBatch else { return nil }
-        let tab = Tab(
+        installRestored(Tab(
             content: .readingSet(title: title, excerpts: excerpts),
-            isPreview: false,
-            scrollByteOffset: nil,
-            selectionByteOffset: nil,
             readingSetScrollOffset: scrollOffset,
             readingSetSkippedReasons: skippedReasons,
             collectionID: collectionID ?? UUID(),
-            collectionNote: collectionNote,
-            anchorContentID: nil,
-            scrollAnchor: nil,
-            selectionAnchor: nil,
-            lastActivated: UInt64(max(activationRank ?? tabs.count, 0))
-        )
-        tabs.append(tab)
-        return tabs.count - 1
+            collectionNote: collectionNote
+        ), rank: activationRank)
     }
 
     /// Ends a restore batch: the active tab gets the freshest activation,
@@ -147,9 +140,7 @@ public final class TabStripModel {
         selectionByteOffset: UInt32? = nil
     ) {
         let file = file.standardizedFileURL
-        if let existing = tabs.firstIndex(where: {
-            $0.fileURL?.standardizedFileURL == file
-        }) {
+        if let existing = index(of: file) {
             if inNewTab { keepOpen(existing) }
             activate(existing)
             if let selectionByteOffset {
@@ -158,20 +149,7 @@ public final class TabStripModel {
             return
         }
 
-        activationClock &+= 1
-        let tab = Tab(
-            content: .file(file),
-            isPreview: !inNewTab,
-            scrollByteOffset: nil,
-            selectionByteOffset: selectionByteOffset,
-            readingSetScrollOffset: nil,
-            readingSetSkippedReasons: [],
-            anchorContentID: nil,
-            scrollAnchor: nil,
-            selectionAnchor: nil,
-            lastActivated: activationClock
-        )
-        install(tab)
+        install(Tab(content: .file(file), isPreview: !inNewTab, selectionByteOffset: selectionByteOffset))
     }
 
     /// false, with nothing changed, when no further Reading Set fits.
@@ -193,8 +171,7 @@ public final class TabStripModel {
             return zip(openExcerpts, excerpts).allSatisfy { open, requested in
                 open.role == requested.role
                     && open.path == requested.path
-                    && open.byteRange.lowerBound == requested.byteRange.lowerBound
-                    && open.byteRange.upperBound == requested.byteRange.upperBound
+                    && open.byteRange == requested.byteRange
                     && open.contentID == requested.contentID
                     && open.sourceText == requested.sourceText
             }
@@ -204,26 +181,19 @@ public final class TabStripModel {
         }
         guard readingSetCount < maximumReadingSetCount else { return false }
 
-        activationClock &+= 1
-        let tab = Tab(
+        install(Tab(
             content: .readingSet(title: title, excerpts: excerpts),
-            isPreview: false,
-            scrollByteOffset: nil,
-            selectionByteOffset: nil,
-            readingSetScrollOffset: nil,
             readingSetSkippedReasons: skippedReasons,
             collectionID: collectionID ?? UUID(),
-            collectionNote: collectionNote,
-            anchorContentID: nil,
-            scrollAnchor: nil,
-            selectionAnchor: nil,
-            lastActivated: activationClock
-        )
-        install(tab)
+            collectionNote: collectionNote
+        ))
         return true
     }
 
-    private func install(_ tab: Tab) {
+    private func install(_ new: Tab) {
+        activationClock &+= 1
+        var tab = new
+        tab.lastActivated = activationClock
         activeDocument = nil
         if tab.isPreview, let preview = tabs.firstIndex(where: \.isPreview) {
             tabs[preview] = tab

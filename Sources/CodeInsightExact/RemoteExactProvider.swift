@@ -46,7 +46,7 @@ public struct RemoteExactConnection: Sendable {
         #else
         let namespace = remoteRoot
         #endif
-        return SHA256.hash(data: Data(namespace.utf8)).prefix(8).map { String(format: "%02x", $0) }.joined()
+        return SHA256.hash(data: Data(namespace.utf8)).prefix(8).hex
     }
 
     /// Stops the project's language servers on the remote host and deletes
@@ -243,9 +243,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession {
-        guard profile.language == language else {
-            throw ExactError.unavailable("provider language does not match the profile")
-        }
+        try requireLanguage(of: profile)
         let tools = toolchain.tools
         func tool(_ name: String) throws -> String {
             guard let path = tools[name] else { throw RemoteExactUnavailable.toolsMissing([name], usesMise: false) }
@@ -317,58 +315,42 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
         }
         let fields = ["launch", connection.cacheDigest, connection.remoteRoot, unitPath,
                       Self.languageName(language)!, pathPrefix, String(argv.count)] + argv
-        let makeClient: @Sendable () throws -> LSPClient = { [connection, projectRoot, pythonPath] in
-            let rewrite = LSPURIRewrite(local: projectRoot, remote: connection.remoteRoot)
-            let configuration: [String: Any] = pythonPath.map { ["python": ["pythonPath": $0]] } ?? [:]
-            #if os(iOS)
-            let handles = try connection.scriptLaunch(remoteExactScript, fields)
-            return LSPClient(readHandle: handles.read, writeHandle: handles.write, errorReadHandle: handles.errors,
-                             configuration: configuration, uriRewrite: rewrite)
-            #else
-            let launch = connection.scriptLaunch(remoteExactScript, fields)
-            return try LSPClient(
-                executableURL: launch.executable,
-                arguments: launch.arguments,
-                configuration: configuration,
-                preamble: launch.preamble,
-                uriRewrite: rewrite
-            )
-            #endif
-        }
-        let client = try makeClient()
-        do {
-            return try LSPLanguageSession.start(
-                client: client,
-                restartClient: makeClient,
-                projectURL: unitURL,
-                snapshot: snapshot,
-                language: spec,
-                requestTimeout: requestTimeout,
-                closeGrace: closeGrace,
-                attribution: ExactAttribution(
-                    provider: spec.serverName == "typescript" ? "typescript-language-server" : spec.serverName,
-                    toolVersion: toolVersion,
-                    configFingerprint: profile.configFingerprint,
-                    environmentFingerprint: profile.environmentFingerprint,
-                    featureSelection: profile.featureSelection,
-                    environment: ExactAnalysisEnvironment(trustMode: trustMode, limitations: limitations),
-                    generatedAt: Date()
+        return try LSPLanguageSession.start(
+            makeClient: { [connection, projectRoot, pythonPath] in
+                let rewrite = LSPURIRewrite(local: projectRoot, remote: connection.remoteRoot)
+                let configuration: [String: Any] = pythonPath.map { ["python": ["pythonPath": $0]] } ?? [:]
+                #if os(iOS)
+                let handles = try connection.scriptLaunch(remoteExactScript, fields)
+                return LSPClient(readHandle: handles.read, writeHandle: handles.write, errorReadHandle: handles.errors,
+                                 configuration: configuration, uriRewrite: rewrite)
+                #else
+                let launch = connection.scriptLaunch(remoteExactScript, fields)
+                return try LSPClient(
+                    executableURL: launch.executable,
+                    arguments: launch.arguments,
+                    configuration: configuration,
+                    preamble: launch.preamble,
+                    uriRewrite: rewrite
                 )
-            )
-        } catch {
-            client.close(grace: closeGrace)
-            throw error
-        }
+                #endif
+            },
+            projectURL: unitURL,
+            snapshot: snapshot,
+            language: spec,
+            requestTimeout: requestTimeout,
+            closeGrace: closeGrace,
+            profile: profile,
+            toolVersion: toolVersion,
+            analysis: ExactAnalysisEnvironment(trustMode: trustMode, limitations: limitations)
+        )
     }
 
     /// A file a response names outside the snapshot: under the project
     /// (a `node_modules` or `.venv` the snapshot leaves out) by relative
     /// path, elsewhere only under the probed dependency roots.
     public func readDependency(_ url: URL) throws -> [UInt8] {
-        let components = url.standardizedFileURL.pathComponents
-        let root = projectRoot.pathComponents
-        let bytes = if components.starts(with: root) {
-            try connection.readFile(components.dropFirst(root.count).joined(separator: "/"))
+        let bytes = if let path = url.path(under: projectRoot) {
+            try connection.readFile(path)
         } else {
             try connection.readAbsolute(url.standardizedFileURL.path, toolchain.dependencyRoots)?.bytes
         }
@@ -381,7 +363,7 @@ public final class RemoteExactProvider: ExactProvider, @unchecked Sendable {
     /// refused: project files are read without a check of where links lead.
     public var dependencyReader: DependencyReader {
         DependencyReader(isLocal: false) { [connection, projectRoot, roots = toolchain.dependencyRoots] path in
-            guard !URL(fileURLWithPath: path).standardizedFileURL.pathComponents.starts(with: projectRoot.pathComponents) else {
+            guard URL(fileURLWithPath: path).path(under: projectRoot) == nil else {
                 throw DependencyReader.Refused(description: "dependencies inside a remote project cannot be read yet")
             }
             guard let file = try connection.readAbsolute(path, roots) else { throw DependencyReader.Refused.notInstalled }

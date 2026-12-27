@@ -14,10 +14,23 @@ public struct IndexStats: Sendable {
     public let symbolCount: Int
     public let callCount: Int
     public let importCount: Int
-    public let elapsedMilliseconds: UInt64
+    public internal(set) var elapsedMilliseconds: UInt64
     public let filesWithErrorNodes: Int
-    public let reusedCount: Int
-    public let extractedCount: Int
+    public internal(set) var reusedCount: Int
+    public internal(set) var extractedCount: Int
+}
+
+extension LanguageExtractor {
+    /// What the index of a file is stored under; nil for a file in another
+    /// language.
+    func key(for contentID: ContentID, path: String) -> ContentIndexKey? {
+        LanguageMode.classify(path: path, language: language).map {
+            ContentIndexKey(
+                contentID: contentID, languageMode: $0,
+                grammarVersion: grammarVersion, extractorVersion: extractorVersion
+            )
+        }
+    }
 }
 
 public struct ProjectIndexer: Sendable {
@@ -44,16 +57,12 @@ public struct ProjectIndexer: Sendable {
     private let cache: IndexCache?
     private let extractorOverride: (any LanguageExtractor)?
 
-    public init() {
-        parallelism = max(1, ProcessInfo.processInfo.activeProcessorCount)
-        cache = nil
-        extractorOverride = nil
-    }
-
-    public init(persistingProjectAt root: URL) {
-        parallelism = max(1, ProcessInfo.processInfo.activeProcessorCount)
-        cache = try? IndexCache(projectURL: root)
-        extractorOverride = nil
+    /// `root` names the project whose persistent index cache is used.
+    public init(persistingProjectAt root: URL? = nil) {
+        self.init(
+            parallelism: ProcessInfo.processInfo.activeProcessorCount,
+            cache: root.flatMap { try? IndexCache(projectURL: $0) }
+        )
     }
 
     init(
@@ -70,177 +79,85 @@ public struct ProjectIndexer: Sendable {
         cache?.flush()
     }
 
-    public func index(root: URL) throws -> EngineSession {
-        try index(root: root, language: .rust)
-    }
-
+    /// Indexes a directory as one unit; only its sources are in the manifest.
     public func index(
         root: URL,
-        language: LanguageID,
+        language: LanguageID = .rust,
         pathRules: ProjectPathRules = ProjectPathRules()
     ) throws -> EngineSession {
         let extractor = try languageExtractor(for: language)
         let startedAt = Date()
         let root = root.standardizedFileURL
         let walked = try ProjectTreeWalk.regularFiles(under: root, rules: pathRules)
-        let files = walked.files.filter {
-            LanguageMode.classify(path: $0.path, language: language) != nil
-        }.sorted {
-            relativePath(of: $0, under: root) < relativePath(of: $1, under: root)
+        func relativePath(_ file: URL) -> String {
+            ProjectTreeWalk.relativePath(of: file, under: root)
         }
-        let store = ProjectIndexStore()
+        let sources = walked.files.filter { LanguageMode.classify(path: $0.path, language: language) != nil }
+            .map { (relativePath($0), $0) }.sorted { $0.0 < $1.0 }
+        // Go packages take their import paths from the module files.
+        let modules = language == .go
+            ? walked.files.filter { $0.lastPathComponent == "go.mod" }.map { (relativePath($0), $0) } : []
 
+        let store = ProjectIndexStore()
         var occurrences: [FileOccurrence] = []
-        var hasErrors: [ContentIndexKey: Bool] = [:]
-        var fileInputs: [FileInput] = []
-        var uniqueInputs: [ExtractionInput] = []
+        var inputs: [ExtractionInput] = []
         var seenKeys: Set<ContentIndexKey> = []
         var bytesByContent: [ContentID: [UInt8]] = [:]
-
-        for fileURL in files {
-            let data = try Data(contentsOf: fileURL, options: .mappedIfSafe)
-            let bytes = [UInt8](data)
-            let contentID = ContentID.sha256(of: data)
-            let relativePath = relativePath(of: fileURL, under: root)
+        for (path, url) in sources + modules {
+            let bytes = try [UInt8](Data(contentsOf: url, options: .mappedIfSafe))
+            let contentID = ContentID.sha256(of: bytes)
             bytesByContent[contentID] = bytes
-            guard let mode = LanguageMode.classify(path: relativePath, language: language)
-            else { continue }
-            let key = try contentKey(
-                contentID: contentID,
-                mode: mode,
-                extractor: extractor
-            )
-            fileInputs.append(FileInput(
-                relativePath: relativePath,
-                contentID: contentID,
-                key: key,
-                size: UInt64(data.count)
-            ))
-            if seenKeys.insert(key).inserted {
-                uniqueInputs.append(ExtractionInput(
-                    order: uniqueInputs.count,
-                    bytes: bytes,
-                    key: key
-                ))
-            }
-        }
-
-        var cachedDrafts: [ExtractionDraft] = []
-        var extractionInputs: [ExtractionInput] = []
-        let cachedByOrder = Dictionary(uniqueKeysWithValues: loadCachedDrafts(
-            for: uniqueInputs
-        ).map { ($0.order, $0) })
-        for input in uniqueInputs {
-            if let draft = cachedByOrder[input.order] {
-                cachedDrafts.append(draft)
-            } else {
-                extractionInputs.append(input)
-            }
-        }
-        let extractedDrafts = try extract(extractionInputs, using: extractor)
-        let drafts = (cachedDrafts + extractedDrafts).sorted { $0.order < $1.order }
-        // Each worker owns its parser and temporary interners. Global IDs are
-        // assigned only here, in first-path order, so scheduling and cache hits
-        // cannot change NameID/StringID allocation.
-        store.insert(remap(drafts, into: store))
-        for draft in drafts {
-            hasErrors[draft.index.key] = draft.containsErrorNodes
-        }
-        persist(extractedDrafts)
-
-        for (offset, input) in fileInputs.enumerated() {
-            guard let occurrenceID = UInt32(exactly: offset) else {
-                preconditionFailure("File count exceeds UInt32")
+            let key = extractor.key(for: contentID, path: path)
+            if let key, seenKeys.insert(key).inserted {
+                inputs.append(ExtractionInput(order: inputs.count, bytes: bytes, key: key))
             }
             occurrences.append(FileOccurrence(
-                occurrenceID: FileOccurrenceID(rawValue: occurrenceID),
-                pathID: store.paths.intern(input.relativePath),
-                contentID: input.contentID,
-                detectedLanguage: input.key.languageMode.language,
+                occurrenceID: Self.occurrenceID(occurrences.count),
+                pathID: store.paths.intern(path),
+                contentID: contentID,
+                detectedLanguage: key?.languageMode.language,
                 sourceKind: .untracked,
                 fileMode: .regular,
-                size: input.size
+                size: UInt64(bytes.count)
             ))
         }
 
-        if language == .go {
-            // Go packages take their import paths from the module files.
-            var moduleBytes: [ContentID: [UInt8]] = [:]
-            for fileURL in walked.files where fileURL.lastPathComponent == "go.mod" {
-                let bytes = try [UInt8](Data(contentsOf: fileURL))
-                let contentID = ContentID.sha256(of: bytes)
-                moduleBytes[contentID] = bytes
-                occurrences.append(FileOccurrence(
-                    occurrenceID: FileOccurrenceID(rawValue: UInt32(occurrences.count)),
-                    pathID: store.paths.intern(relativePath(of: fileURL, under: root)),
-                    contentID: contentID,
-                    detectedLanguage: nil,
-                    sourceKind: .untracked,
-                    fileMode: .regular,
-                    size: UInt64(bytes.count)
-                ))
-            }
-            store.insert(moduleBytes)
-        }
+        let cached = loadCachedDrafts(for: inputs)
+        let extracted = try extract(uncached(inputs, cached), using: extractor)
+        store.insert((cached + extracted).sorted { $0.order < $1.order })
+        cache?.store(extracted)
         let manifest = SnapshotManifest(
             snapshotID: SnapshotID(rawValue: UUID()),
             files: occurrences,
             ruleExcludedPathCount: walked.ruleExcluded.count,
-            nonSourcePathCount: walked.files.count - files.count
-        )
-        let indexes = store.contentIndexes
-        let stats = IndexStats(
-            fileCount: fileInputs.count,
-            uniqueContentCount: indexes.count,
-            scopeCount: indexes.values.reduce(0) { $0 + $1.scopes.count },
-            bindingCount: indexes.values.reduce(0) { $0 + $1.bindings.count },
-            symbolCount: indexes.values.reduce(0) { $0 + $1.symbols.count },
-            callCount: indexes.values.reduce(0) { $0 + $1.calls.count },
-            importCount: indexes.values.reduce(0) { $0 + $1.imports.count },
-            elapsedMilliseconds: UInt64(max(0, Date().timeIntervalSince(startedAt) * 1_000)),
-            filesWithErrorNodes: fileInputs.reduce(0) { count, input in
-                count + (hasErrors[input.key] == true ? 1 : 0)
-            },
-            reusedCount: cachedDrafts.count,
-            extractedCount: extractedDrafts.count
-        )
-        let profile = try analysisProfile(
-            root: root,
-            language: language,
-            projectRoot: store.paths.intern(".")
+            nonSourcePathCount: walked.files.count - sources.count
         )
         store.insert(bytesByContent)
-        let snapshotView = try SnapshotView(
+        return EngineSession(store: store, snapshotView: try SnapshotView(
             store: store,
             manifest: manifest,
-            stats: stats,
-            analysisProfile: profile,
+            stats: stats(
+                of: manifest, in: store, extractor: extractor,
+                reusedCount: cached.count, extractedCount: extracted.count, startedAt: startedAt
+            ),
+            analysisProfile: ProfileDetector.detect(
+                projectURL: root, language: language, projectRoot: store.paths.intern(".")
+            ),
             extractor: extractor,
             // A directory index reads the file again, and the cache checks
             // that it still has the indexed content.
             sourceReader: SourceReader(vouchesIdentity: false) { path in
                 try [UInt8](Data(contentsOf: root.appendingPathComponent(path)))
             }
-        )
-        return EngineSession(
-            store: store,
-            snapshotView: snapshotView
-        )
+        ))
     }
 
     /// Builds a manifest and queryable cached-only sessions. S4 can publish
     /// `cachedSessions` for first paint, then run `completeSnapshot` off-thread.
     public func prepareSnapshot(
         _ snapshot: any Snapshot,
-        into store: ProjectIndexStore
-    ) throws -> PreparedSnapshot {
-        try prepareSnapshot(snapshot, into: store, language: .rust)
-    }
-
-    public func prepareSnapshot(
-        _ snapshot: any Snapshot,
         into store: ProjectIndexStore,
-        language: LanguageID
+        language: LanguageID = .rust
     ) throws -> PreparedSnapshot {
         try prepareSnapshots(snapshot, into: store, languages: [language])[0]
     }
@@ -267,17 +184,17 @@ public struct ProjectIndexer: Sendable {
                 sourcePaths: sourcePaths,
                 configurationPaths: snapshot.configurationPaths,
                 internPath: { store.paths.intern($0) }
-            ).map { try validated($0, for: language) }
+            )
         }
         var occurrences: [FileOccurrence] = []
         var newInputs = Array(repeating: [ExtractionInput](), count: languages.count)
         var missingKeys = Array(repeating: Set<ContentIndexKey>(), count: languages.count)
-        var reusedKeys = Array(repeating: Set<ContentIndexKey>(), count: languages.count)
+        var reusedKeys = missingKeys
         var sourceContentIDs = Set<ContentID>()
         let sourceReader = SourceReader.reading(snapshot)
         let configurationPaths = Set(snapshot.configurationPaths)
 
-        for (offset, file) in files.enumerated() {
+        for file in files {
             try Task.checkCancellation()
             let mode = file.fileMode.isRegularFile
                 ? LanguageMode.classify(path: file.path, languages: languages) : nil
@@ -303,11 +220,8 @@ public struct ProjectIndexer: Sendable {
                 }
             }
             let size = try bytes.map { UInt64($0.count) } ?? snapshot.fileSize(path: file.path)
-            guard let occurrenceID = UInt32(exactly: offset) else {
-                preconditionFailure("File count exceeds UInt32")
-            }
             occurrences.append(FileOccurrence(
-                occurrenceID: FileOccurrenceID(rawValue: occurrenceID),
+                occurrenceID: Self.occurrenceID(occurrences.count),
                 pathID: store.paths.intern(file.path),
                 contentID: file.contentID,
                 detectedLanguage: mode?.language,
@@ -316,60 +230,27 @@ public struct ProjectIndexer: Sendable {
                 size: size
             ))
             guard let mode, let bytes, file.fileMode != .lfsPointer,
-                  let slot = languages.firstIndex(of: mode.language)
+                  let slot = languages.firstIndex(of: mode.language),
+                  let key = extractors[slot].key(for: file.contentID, path: file.path)
             else { continue }
-            let key = try contentKey(
-                contentID: file.contentID,
-                mode: mode,
-                extractor: extractors[slot]
-            )
             if stored.contentIndexes[key] != nil {
                 reusedKeys[slot].insert(key)
             } else if missingKeys[slot].insert(key).inserted {
-                newInputs[slot].append(ExtractionInput(
-                    order: newInputs[slot].count,
-                    bytes: bytes,
-                    key: key
-                ))
+                newInputs[slot].append(ExtractionInput(order: newInputs[slot].count, bytes: bytes, key: key))
             }
         }
         try Task.checkCancellation()
         // The bytes went through the cache already.
         store.registerSourceContentIDs(sourceContentIDs)
-        var pending: [(
-            missing: [ExtractionInput],
-            deferred: [ExtractionDraft],
-            readyReusedCount: Int,
-            reusedCount: Int
-        )] = []
-        for slot in languages.indices {
-            var missingInputs: [ExtractionInput] = []
-            var leadingDrafts: [ExtractionDraft] = []
-            var deferredDrafts: [ExtractionDraft] = []
-            var canInstallCachedDraft = true
-            var reused = reusedKeys[slot]
-            var readyReused = reused
-            let cachedByOrder = Dictionary(uniqueKeysWithValues: loadCachedDrafts(
-                for: newInputs[slot]
-            ).map { ($0.order, $0) })
-            for input in newInputs[slot] {
-                if let draft = cachedByOrder[input.order] {
-                    reused.insert(input.key)
-                    if canInstallCachedDraft {
-                        leadingDrafts.append(draft)
-                        readyReused.insert(input.key)
-                    } else {
-                        deferredDrafts.append(draft)
-                    }
-                } else {
-                    canInstallCachedDraft = false
-                    missingInputs.append(input)
-                }
-            }
-            store.insert(remap(leadingDrafts, into: store))
-            pending.append((missingInputs, deferredDrafts, readyReused.count, reused.count))
+        let drafts = newInputs.map { inputs in
+            let cached = loadCachedDrafts(for: inputs)
+            let missing = uncached(inputs, cached)
+            // Drafts enter the store in path order: those behind the first
+            // file that still needs extraction wait for it.
+            let ready = cached.prefix { $0.order < missing.first?.order ?? .max }
+            store.insert(ready)
+            return (ready: ready, deferred: Array(cached[ready.endIndex...]), missing: missing)
         }
-        let storedAfterCache = store.snapshot()
 
         let manifest = SnapshotManifest(
             snapshotID: snapshot.snapshotID,
@@ -379,20 +260,16 @@ public struct ProjectIndexer: Sendable {
             unreadablePathCount: snapshot.unreadablePaths.count
         )
         return try languages.indices.map { slot in
-            let stats = try snapshotStats(
-                manifest: manifest,
-                paths: store.paths,
-                stored: storedAfterCache,
-                extractor: extractors[slot],
-                reusedCount: pending[slot].readyReusedCount,
-                extractedCount: 0,
-                startedAt: startedAt
-            )
+            let (ready, deferred, missing) = drafts[slot]
+            let reusedCount = reusedKeys[slot].count + ready.count
             return PreparedSnapshot(
                 cachedSessions: try unitSessions(
                     store: store,
                     manifest: manifest,
-                    stats: stats,
+                    stats: stats(
+                        of: manifest, in: store, extractor: extractors[slot],
+                        reusedCount: reusedCount, extractedCount: 0, startedAt: startedAt
+                    ),
                     profiles: profiles[slot],
                     extractor: extractors[slot],
                     sourceReader: sourceReader
@@ -401,14 +278,24 @@ public struct ProjectIndexer: Sendable {
                 manifest: manifest,
                 profiles: profiles[slot],
                 extractor: extractors[slot],
-                missingInputs: pending[slot].missing,
-                deferredDrafts: pending[slot].deferred,
+                missingInputs: missing,
+                deferredDrafts: deferred,
                 cache: cache,
                 sourceReader: sourceReader,
-                reusedCount: pending[slot].reusedCount,
+                reusedCount: reusedCount + deferred.count,
                 startedAt: startedAt
             )
         }
+    }
+
+    private static func occurrenceID(_ offset: Int) -> FileOccurrenceID {
+        FileOccurrenceID(rawValue: UInt32(offset))
+    }
+
+    /// The inputs no draft was cached for.
+    private func uncached(_ inputs: [ExtractionInput], _ cached: [ExtractionDraft]) -> [ExtractionInput] {
+        let orders = Set(cached.map(\.order))
+        return inputs.filter { !orders.contains($0.order) }
     }
 
     /// Extracts the language once, then builds every unit's session from
@@ -430,27 +317,19 @@ public struct ProjectIndexer: Sendable {
             prepared.missingInputs,
             using: prepared.extractor
         )
-        let drafts = (prepared.deferredDrafts + extractedDrafts)
-            .sorted { $0.order < $1.order }
         // Extraction is pure and completes before the shared store changes;
         // failed work therefore leaves no partially extracted snapshot behind.
         try Task.checkCancellation()
-        prepared.store.insert(remap(drafts, into: prepared.store))
-        persist(extractedDrafts, to: prepared.cache)
-        let stored = prepared.store.snapshot()
-        let stats = try snapshotStats(
-            manifest: prepared.manifest,
-            paths: prepared.store.paths,
-            stored: stored,
-            extractor: prepared.extractor,
-            reusedCount: prepared.reusedCount,
-            extractedCount: extractedDrafts.count,
-            startedAt: prepared.startedAt
-        )
+        prepared.store.insert((prepared.deferredDrafts + extractedDrafts).sorted { $0.order < $1.order })
+        (prepared.cache ?? cache)?.store(extractedDrafts)
         return try unitSessions(
             store: prepared.store,
             manifest: prepared.manifest,
-            stats: stats,
+            stats: stats(
+                of: prepared.manifest, in: prepared.store, extractor: prepared.extractor,
+                reusedCount: prepared.reusedCount, extractedCount: extractedDrafts.count,
+                startedAt: prepared.startedAt
+            ),
             profiles: prepared.profiles,
             extractor: prepared.extractor,
             sourceReader: prepared.sourceReader
@@ -493,71 +372,43 @@ public struct ProjectIndexer: Sendable {
         }
     }
 
-    public func indexSnapshot(
-        _ snapshot: any Snapshot,
-        into store: ProjectIndexStore
-    ) throws -> EngineSession {
-        try indexSnapshot(snapshot, into: store, language: .rust)
-    }
-
     /// The language's unit with the most source files; a tie keeps the
     /// earlier unit root.
     public func indexSnapshot(
         _ snapshot: any Snapshot,
         into store: ProjectIndexStore,
-        language: LanguageID
+        language: LanguageID = .rust
     ) throws -> EngineSession {
-        let sessions = try completeSnapshot(prepareSnapshot(
-            snapshot,
-            into: store,
-            language: language
-        ))
+        let sessions = try completeSnapshot(prepareSnapshot(snapshot, into: store, language: language))
         return sessions.dropFirst().reduce(sessions[0]) { best, next in
             next.activePathIDs.count > best.activePathIDs.count ? next : best
         }
     }
 
-    private func snapshotStats(
-        manifest: SnapshotManifest,
-        paths: Interner<PathID>,
-        stored: ProjectIndexStore.State,
+    private func stats(
+        of manifest: SnapshotManifest,
+        in store: ProjectIndexStore,
         extractor: any LanguageExtractor,
         reusedCount: Int,
         extractedCount: Int,
         startedAt: Date
-    ) throws -> IndexStats {
-        var activeFiles: [(FileOccurrence, ContentIndexKey)] = []
-        for file in manifest.files {
-            guard file.detectedLanguage == extractor.language,
-                  let mode = LanguageMode.classify(
-                    path: paths.resolve(file.pathID),
-                    language: extractor.language
-                  )
-            else { continue }
-            activeFiles.append((file, try contentKey(
-                contentID: file.contentID,
-                mode: mode,
-                extractor: extractor
-            )))
+    ) -> IndexStats {
+        let stored = store.snapshot()
+        let keys = manifest.files.compactMap { file in
+            file.detectedLanguage == extractor.language
+                ? extractor.key(for: file.contentID, path: store.paths.resolve(file.pathID)) : nil
         }
-        let keys = Set(activeFiles.map(\.1))
-        let indexes = keys.compactMap { stored.contentIndexes[$0] }
+        let indexes = Set(keys).compactMap { stored.contentIndexes[$0] }
         return IndexStats(
-            fileCount: activeFiles.count,
+            fileCount: keys.count,
             uniqueContentCount: indexes.count,
             scopeCount: indexes.reduce(0) { $0 + $1.scopes.count },
             bindingCount: indexes.reduce(0) { $0 + $1.bindings.count },
             symbolCount: indexes.reduce(0) { $0 + $1.symbols.count },
             callCount: indexes.reduce(0) { $0 + $1.calls.count },
             importCount: indexes.reduce(0) { $0 + $1.imports.count },
-            elapsedMilliseconds: UInt64(max(
-                0,
-                Date().timeIntervalSince(startedAt) * 1_000
-            )),
-            filesWithErrorNodes: activeFiles.reduce(0) { count, input in
-                count + (stored.containsErrorNodes[input.1] == true
-                    ? 1 : 0)
-            },
+            elapsedMilliseconds: UInt64(max(0, Date().timeIntervalSince(startedAt) * 1_000)),
+            filesWithErrorNodes: keys.filter { stored.containsErrorNodes[$0] == true }.count,
             reusedCount: reusedCount,
             extractedCount: extractedCount
         )
@@ -576,85 +427,17 @@ public struct ProjectIndexer: Sendable {
             return extractorOverride
         }
         switch language {
-        case .rust:
-            return RustExtractor()
-        case .python:
-            return PythonExtractor()
-        case .typescript:
-            return TypeScriptExtractor()
-        case .go:
-            return GoExtractor()
-        case .swift:
-            return SwiftExtractor()
+        case .rust: return RustExtractor()
+        case .python: return PythonExtractor()
+        case .typescript: return TypeScriptExtractor()
+        case .go: return GoExtractor()
+        case .swift: return SwiftExtractor()
         case .javascript:
-            throw unsupportedLanguage(language)
+            throw CocoaError(.featureUnsupported, userInfo: [
+                NSLocalizedFailureReasonErrorKey:
+                    "ProjectIndexer does not support \(String(describing: language))",
+            ])
         }
-    }
-
-    private func contentKey(
-        contentID: ContentID,
-        mode: LanguageMode,
-        extractor: any LanguageExtractor
-    ) throws -> ContentIndexKey {
-        guard mode.language == extractor.language else {
-            throw invalidIdentity(
-                "Mode \(String(describing: mode.language)) does not match extractor "
-                    + "\(String(describing: extractor.language))"
-            )
-        }
-        return ContentIndexKey(
-            contentID: contentID,
-            languageMode: mode,
-            grammarVersion: extractor.grammarVersion,
-            extractorVersion: extractor.extractorVersion
-        )
-    }
-
-    private func analysisProfile(
-        root: URL,
-        language: LanguageID,
-        projectRoot: PathID
-    ) throws -> AnalysisProfile {
-        let profile: AnalysisProfile
-        switch language {
-        case .rust:
-            profile = ProfileDetector.detect(root: root, projectRoot: projectRoot)
-        case .python:
-            profile = ProfileDetector.detect(
-                projectURL: root,
-                language: language,
-                projectRoot: projectRoot
-            )
-        case .typescript, .go, .swift:
-            profile = ProfileDetector.detect(
-                projectURL: root,
-                language: language,
-                projectRoot: projectRoot
-            )
-        case .javascript:
-            throw unsupportedLanguage(language)
-        }
-        return try validated(profile, for: language)
-    }
-
-    private func validated(
-        _ profile: AnalysisProfile,
-        for language: LanguageID
-    ) throws -> AnalysisProfile {
-        guard profile.language == language else {
-            throw invalidIdentity(
-                "Profile \(String(describing: profile.language)) does not match requested "
-                    + "\(String(describing: language))"
-            )
-        }
-        return profile
-    }
-
-    private func unsupportedLanguage(_ language: LanguageID) -> CocoaError {
-        CocoaError(.featureUnsupported, userInfo: [
-            NSLocalizedFailureReasonErrorKey:
-                "ProjectIndexer does not support \(String(describing: language))",
-        ])
     }
 
     private func invalidIdentity(_ reason: String) -> CocoaError {
@@ -663,12 +446,7 @@ public struct ProjectIndexer: Sendable {
         ])
     }
 
-    private func relativePath(of file: URL, under root: URL) -> String {
-        file.standardizedFileURL.pathComponents
-            .dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
-    }
-
+    /// In input order.
     private func loadCachedDrafts(
         for inputs: [ExtractionInput]
     ) -> [ExtractionDraft] {
@@ -692,46 +470,13 @@ public struct ProjectIndexer: Sendable {
                 return nil
             }
         }
-        return (drafts ?? []).compactMap { $0 }.sorted { $0.order < $1.order }
-    }
-
-    private func remap(
-        _ drafts: [ExtractionDraft],
-        into store: ProjectIndexStore
-    ) -> [(ContentIndex, [UInt8], Bool)] {
-        drafts.map { draft in
-            (
-                remap(
-                    draft.index,
-                    localNames: draft.names,
-                    localStrings: draft.strings,
-                    names: store.names,
-                    strings: store.strings
-                ),
-                draft.bytes,
-                draft.containsErrorNodes
-            )
-        }
-    }
-
-    private func persist(
-        _ drafts: [ExtractionDraft],
-        to cache: IndexCache? = nil
-    ) {
-        let cache = cache ?? self.cache
-        guard let cache else { return }
-        cache.store(drafts)
+        return (drafts ?? []).compactMap { $0 }
     }
 
     private func extract(
         _ inputs: [ExtractionInput],
         using extractor: any LanguageExtractor
     ) throws -> [ExtractionDraft] {
-        guard inputs.allSatisfy({
-            $0.key.languageMode.language == extractor.language
-        }) else {
-            throw invalidIdentity("Extraction input language does not match extractor")
-        }
         let drafts = try parallelMap(inputs.count, width: parallelism) {
             index -> ExtractionDraft? in
             let input = inputs[index]
@@ -757,127 +502,7 @@ public struct ProjectIndexer: Sendable {
                 containsErrorNodes: result.containsErrorNodes
             )
         }
-        return drafts.compactMap { $0 }.sorted { $0.order < $1.order }
-    }
-
-    private func remap(
-        _ index: ContentIndex,
-        localNames: Interner<NameID>,
-        localStrings: Interner<StringID>,
-        names: Interner<NameID>,
-        strings: Interner<StringID>
-    ) -> ContentIndex {
-        var referencedNames = Set(index.bindings.map(\.localNameID))
-        referencedNames.formUnion(index.bindings.compactMap { $0.targetHint?.nameID })
-        referencedNames.formUnion(index.symbols.map(\.nameID))
-        referencedNames.formUnion(index.implRelations.compactMap(\.traitNameID))
-        referencedNames.formUnion(index.implRelations.map(\.typeNameID))
-        referencedNames.formUnion(index.supertypes.map(\.nameID))
-        referencedNames.formUnion(index.calls.map(\.nameID))
-        referencedNames.formUnion(index.imports.compactMap(\.importedName))
-        referencedNames.formUnion(index.imports.compactMap(\.localName))
-        referencedNames.formUnion(index.exports.map(\.exportedName))
-
-        let nameMap = Dictionary(uniqueKeysWithValues: referencedNames
-            .sorted { $0.rawValue < $1.rawValue }
-            .map { ($0, names.intern(localNames.resolve($0))) })
-        let stringMap = Dictionary(uniqueKeysWithValues: Set(index.imports.map(\.moduleSpecifier))
-            .sorted { $0.rawValue < $1.rawValue }
-            .map { ($0, strings.intern(localStrings.resolve($0))) })
-
-        func name(_ id: NameID) -> NameID { nameMap[id]! }
-        func optionalName(_ id: NameID?) -> NameID? { id.map(name) }
-
-        return ContentIndex(
-            key: index.key,
-            scopes: index.scopes,
-            bindings: index.bindings.map {
-                BindingRecord(
-                    scopeID: $0.scopeID,
-                    localNameID: name($0.localNameID),
-                    space: $0.space,
-                    kind: $0.kind,
-                    declarationRange: $0.declarationRange,
-                    targetHint: $0.targetHint.map {
-                        UnresolvedSymbolRef(
-                            nameID: name($0.nameID),
-                            hintKind: $0.hintKind
-                        )
-                    },
-                    typeRef: $0.typeRef
-                )
-            },
-            executableRegions: index.executableRegions,
-            symbols: index.symbols.map {
-                DeclarationFacet(
-                    symbolGroupID: $0.symbolGroupID,
-                    space: $0.space,
-                    kind: $0.kind,
-                    nameID: name($0.nameID),
-                    range: $0.range,
-                    nameRange: $0.nameRange,
-                    parentFacetIndex: $0.parentFacetIndex,
-                    signatureFingerprint: $0.signatureFingerprint,
-                    bodyFingerprint: $0.bodyFingerprint,
-                    typeRef: $0.typeRef,
-                    visibility: $0.visibility
-                )
-            },
-            implRelations: index.implRelations.map {
-                ImplRelation(
-                    implFacetIndex: $0.implFacetIndex,
-                    traitNameID: optionalName($0.traitNameID),
-                    traitNameRange: $0.traitNameRange,
-                    typeNameID: name($0.typeNameID)
-                )
-            },
-            supertypes: index.supertypes.map {
-                SupertypeRelation(
-                    facetIndex: $0.facetIndex,
-                    nameID: name($0.nameID),
-                    nameRange: $0.nameRange
-                )
-            },
-            calls: index.calls.map {
-                UnresolvedCall(
-                    regionID: $0.regionID,
-                    nameID: name($0.nameID),
-                    range: $0.range,
-                    nameRange: $0.nameRange,
-                    syntacticKind: $0.syntacticKind,
-                    qualifierRange: $0.qualifierRange,
-                    receiverRange: $0.receiverRange,
-                    argumentCount: $0.argumentCount
-                )
-            },
-            imports: index.imports.map {
-                ImportBinding(
-                    moduleSpecifier: stringMap[$0.moduleSpecifier]!,
-                    importedName: optionalName($0.importedName),
-                    localName: optionalName($0.localName),
-                    kind: $0.kind,
-                    flags: $0.flags,
-                    scopeID: $0.scopeID,
-                    range: $0.range
-                )
-            },
-            exports: index.exports.map {
-                ExportRecord(
-                    exportedName: name($0.exportedName),
-                    sourceBindingIndex: $0.sourceBindingIndex,
-                    range: $0.range
-                )
-            },
-            lineTable: index.lineTable,
-            regions: index.regions
-        )
-    }
-
-    private struct FileInput: Sendable {
-        let relativePath: String
-        let contentID: ContentID
-        let key: ContentIndexKey
-        let size: UInt64
+        return drafts.compactMap { $0 }
     }
 
     fileprivate struct ExtractionInput: Sendable {
@@ -885,7 +510,6 @@ public struct ProjectIndexer: Sendable {
         let bytes: [UInt8]
         let key: ContentIndexKey
     }
-
 }
 
 package struct ExtractionDraft: Sendable {
@@ -972,8 +596,6 @@ private final class ParallelMapState<Value>: @unchecked Sendable {
     }
 
     func values() throws -> [Value] {
-        try lock.withLock {
-            try results.compactMap { try $0?.get() }
-        }
+        try lock.withLock { try results.compactMap { try $0?.get() } }
     }
 }

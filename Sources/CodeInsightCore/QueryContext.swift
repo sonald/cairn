@@ -1,64 +1,37 @@
 import Foundation
 
+/// The digest of a file's name and bytes; nil without the file.
+private func digest(of name: String, _ readBytes: (String) -> [UInt8]?) -> String? {
+    readBytes(name).map { ContentID.sha256(of: Array(name.utf8) + [0] + $0).bytes.hex }
+}
+
+/// The digest of those of `names` that exist, each framed by its sizes.
+private func digest(framing names: [String], _ readBytes: (String) -> [UInt8]?) -> String? {
+    let present = names.compactMap { name in readBytes(name).map { (name, $0) } }
+    guard !present.isEmpty else { return nil }
+    return ContentID.sha256(of: present.flatMap { name, bytes in
+        Array("\(name.utf8.count):\(name)\(bytes.count):".utf8) + bytes
+    }).bytes.hex
+}
+
 package func pythonConfigIdentity(
     readBytes: (String) -> [UInt8]?
 ) -> (config: String, environment: String) {
-    let config: (name: String, bytes: [UInt8])?
-    if let bytes = readBytes("pyrightconfig.json") {
-        config = ("pyrightconfig.json", bytes)
-    } else if let bytes = readBytes("pyproject.toml") {
-        config = ("pyproject.toml", bytes)
-    } else {
-        config = nil
-    }
-
-    let configFingerprint = config.map { item in
-        ContentID.sha256(of: Array(item.name.utf8) + [0] + item.bytes)
-            .bytes
-            .map { String(format: "%02x", $0) }
-            .joined()
-    } ?? "ad63780a0cbd089b3305c2cf137e6b6bf21da9bd79e5c110172db574a847be12"
-    let environmentFingerprint = readBytes("uv.lock").map { bytes in
-        ContentID.sha256(of: Array("uv.lock".utf8) + [0] + bytes)
-            .bytes
-            .map { String(format: "%02x", $0) }
-            .joined()
-    } ?? ""
-    return (configFingerprint, environmentFingerprint)
+    (
+        digest(of: "pyrightconfig.json", readBytes) ?? digest(of: "pyproject.toml", readBytes)
+            ?? "ad63780a0cbd089b3305c2cf137e6b6bf21da9bd79e5c110172db574a847be12",
+        digest(of: "uv.lock", readBytes) ?? ""
+    )
 }
 
 package func typescriptConfigIdentity(
     readBytes: (String) -> [UInt8]?
 ) -> (config: String, environment: String) {
-    let candidates: [(String, [UInt8])] = [
-        ("tsconfig.json", readBytes("tsconfig.json")),
-        ("package.json", readBytes("package.json")),
-    ].compactMap { name, bytes in
-        bytes.map { (name, $0) }
-    }
-
-    var configBytes: [UInt8] = []
-    for (name, bytes) in candidates {
-        let nameBytes = Array(name.utf8)
-        configBytes += Array(String(nameBytes.count).utf8)
-        configBytes.append(UInt8(ascii: ":"))
-        configBytes += nameBytes
-        configBytes += Array(String(describing: bytes.count).utf8)
-        configBytes.append(UInt8(ascii: ":"))
-        configBytes += bytes
-    }
-    let configFingerprint = (candidates.isEmpty
-        ? ContentID.sha256(of: Array("typescript-config\0none".utf8))
-        : ContentID.sha256(of: configBytes)
-    ).bytes.map { String(format: "%02x", $0) }.joined()
-
-    let environmentFingerprint = readBytes("bun.lockb").map { bytes in
-        ContentID.sha256(of: Array("bun.lockb".utf8) + [0] + bytes)
-            .bytes
-            .map { String(format: "%02x", $0) }
-            .joined()
-    } ?? ""
-    return (configFingerprint, environmentFingerprint)
+    (
+        digest(framing: ["tsconfig.json", "package.json"], readBytes)
+            ?? ContentID.sha256(of: Array("typescript-config\0none".utf8)).bytes.hex,
+        digest(of: "bun.lockb", readBytes) ?? ""
+    )
 }
 
 /// Go's configuration is the workspace file when there is one, else the
@@ -67,20 +40,10 @@ package func typescriptConfigIdentity(
 package func goConfigIdentity(
     readBytes: (String) -> [UInt8]?
 ) -> (config: String, environment: String) {
-    func framed(_ names: [String]) -> [UInt8]? {
-        let present = names.compactMap { name in readBytes(name).map { (name, $0) } }
-        guard !present.isEmpty else { return nil }
-        return present.flatMap { name, bytes in
-            Array("\(name.utf8.count):\(name)\(bytes.count):".utf8) + bytes
-        }
-    }
-    func hex(_ bytes: [UInt8]) -> String {
-        ContentID.sha256(of: bytes).bytes.map { String(format: "%02x", $0) }.joined()
-    }
-    let config = framed(readBytes("go.work") != nil ? ["go.work"] : ["go.mod"])
-    return (
-        hex(config ?? Array("go-config\0none".utf8)),
-        framed(["go.sum", "go.work.sum"]).map(hex) ?? ""
+    (
+        digest(framing: ["go.work"], readBytes) ?? digest(framing: ["go.mod"], readBytes)
+            ?? ContentID.sha256(of: Array("go-config\0none".utf8)).bytes.hex,
+        digest(framing: ["go.sum", "go.work.sum"], readBytes) ?? ""
     )
 }
 
@@ -102,7 +65,7 @@ public struct AnalysisProfileID: Hashable, Sendable {
         // Changing it changes profile identity for every supported language.
         let fields = [
             "codeinsight.analysis-profile.v1",
-            language.profileIdentityName,
+            language.displayName.lowercased(),
             projectUnitName,
             configFingerprint.lowercased(),
             environmentFingerprint.lowercased(),
@@ -156,12 +119,12 @@ public struct AnalysisProfile: Sendable {
         language: LanguageID,
         projectRoot: PathID,
         projectUnitName: String,
-        configFingerprint: String,
-        environmentFingerprint: String,
-        featureSelection: FeatureSelection,
-        featureNames: [String],
-        edition: String?,
-        trustMode: TrustMode
+        configFingerprint: String = "",
+        environmentFingerprint: String = "",
+        featureSelection: FeatureSelection = .defaultFeatures,
+        featureNames: [String] = [],
+        edition: String? = nil,
+        trustMode: TrustMode = .safe
     ) {
         self.language = language
         self.projectRoot = projectRoot
@@ -188,30 +151,7 @@ public struct AnalysisProfile: Sendable {
         language: LanguageID,
         root: PathID
     ) -> AnalysisProfile {
-        AnalysisProfile(
-            language: language,
-            projectRoot: root,
-            projectUnitName: ".",
-            configFingerprint: "",
-            environmentFingerprint: "",
-            featureSelection: .defaultFeatures,
-            featureNames: [],
-            edition: nil,
-            trustMode: .safe
-        )
-    }
-}
-
-private extension LanguageID {
-    var profileIdentityName: String {
-        switch self {
-        case .rust: "rust"
-        case .python: "python"
-        case .typescript: "typescript"
-        case .javascript: "javascript"
-        case .go: "go"
-        case .swift: "swift"
-        }
+        AnalysisProfile(language: language, projectRoot: root, projectUnitName: ".")
     }
 }
 

@@ -300,7 +300,7 @@ public struct ScoreCache: Sendable {
         // No variant keeps the key it had before variants counted.
         let key = ([contentHash, "\(language)", String(ruleVersion), service.model] + (variant.map { [$0] } ?? []))
             .joined(separator: "\n")
-        let name = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let name = SHA256.hash(data: Data(key.utf8)).hex
         return directory.appendingPathComponent(name + ".json")
     }
 }

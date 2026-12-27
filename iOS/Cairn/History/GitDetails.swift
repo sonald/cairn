@@ -68,7 +68,6 @@ struct GitDetails: View {
     let setBase: () -> Void
 
     private enum Mode { case parent, current, selected }
-    @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode?
     @State private var comparison: GitComparison?
@@ -78,7 +77,7 @@ struct GitDetails: View {
     @State private var showFiles = false
     @State private var filter = ""
 
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
     private var currentSHA: String? { (snapshot as? CommitSnapshot)?.commitOID.hex }
     private var choice: Mode { mode ?? (base == nil ? .parent : .selected) }
     private var current: String { currentSHA.map { String($0.prefix(7)) } ?? (zh ? "工作区" : "Working tree") }
@@ -227,7 +226,6 @@ private struct GitFileDiff: View {
     let open: (String, String?, Int) -> Void
     let proxy: ScrollViewProxy
 
-    @Environment(\.locale) private var locale
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var left: [UInt8]?
     @State private var right: [UInt8]?
@@ -235,7 +233,7 @@ private struct GitFileDiff: View {
     @State private var functions: [DiffCore.FunctionChange] = []
     @State private var problem: String?
 
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
 
     var body: some View {
         Section(path) {

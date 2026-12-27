@@ -235,15 +235,9 @@ private func confirmedSubtypes(engine: EngineSession, path: String, offset: UInt
         let path = engine.paths.resolve(id.pathID)
         let relative = prefix.isEmpty ? path : String(path.dropFirst(prefix.count + 1))
         guard let offsets = positions[relative], let content = engine.searchIndex(for: id.pathID),
-              content.supertypes.contains(where: { base in
-                  base.facetIndex == id.localIndex && (offsets.contains(base.nameRange.lowerBound) ||
-                      content.imports.contains { binding in
-                          binding.importedName == name && binding.localName == base.nameID &&
-                              offsets.contains(where: binding.range.contains)
-                      })
-              }) else { return nil }
-        let start = content.symbols[Int(id.localIndex)].nameRange.lowerBound
-        guard let point = content.lineTable.lineColumn(at: start) else { return nil }
+              content.derives(id.localIndex, from: name, at: offsets),
+              let start = content.range(of: id)?.lowerBound,
+              let point = content.lineTable.lineColumn(at: start) else { return nil }
         return ExactLocation(file: relative, byteOffset: Int(start), line: Int(point.line), column: Int(point.column))
     }
 }

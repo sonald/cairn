@@ -144,155 +144,60 @@ public struct ExactProfileKey: Hashable, Sendable {
 
     public init(
         projectURL: URL,
+        language: LanguageID = .rust,
         featureSelection: FeatureSelection = .defaultFeatures
     ) throws {
-        try self.init(
-            projectURL: projectURL,
-            language: .rust,
-            featureSelection: featureSelection
-        )
-    }
-
-    public init(
-        projectURL: URL,
-        language: LanguageID,
-        featureSelection: FeatureSelection = .defaultFeatures
-    ) throws {
-        try Self.requireSupportedFingerprint(language)
-        self.language = language
         let root = projectURL.standardizedFileURL
-        switch language {
-        case .rust:
-            let cargo = root.appendingPathComponent("Cargo.toml")
-            guard FileManager.default.isReadableFile(atPath: cargo.path) else {
-                throw ExactError.missingConfiguration(cargo.path)
-            }
-            configFingerprint = try Self.sha256(contentsOf: cargo)
-            let lock = root.appendingPathComponent("Cargo.lock")
-            environmentFingerprint = FileManager.default.isReadableFile(
-                atPath: lock.path
-            ) ? try Self.sha256(contentsOf: lock) : ""
-            self.featureSelection = featureSelection
-        case .python:
-            let fingerprints = pythonConfigIdentity { path in
-                try? [UInt8](Data(
-                    contentsOf: root.appendingPathComponent(path),
-                    options: .mappedIfSafe
-                ))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
-        case .typescript:
-            let fingerprints = typescriptConfigIdentity { path in
-                try? [UInt8](Data(
-                    contentsOf: root.appendingPathComponent(path),
-                    options: .mappedIfSafe
-                ))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
-        case .go:
-            let fingerprints = goConfigIdentity { path in
-                try? [UInt8](Data(
-                    contentsOf: root.appendingPathComponent(path),
-                    options: .mappedIfSafe
-                ))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
-        case .javascript, .swift:
-            throw Self.unsupportedFingerprint(language)
+        try self.init(language: language, featureSelection: featureSelection, path: { root.path + "/" + $0 }) {
+            try [UInt8](Data(contentsOf: root.appendingPathComponent($0), options: .mappedIfSafe))
         }
     }
 
     public init(
         snapshot: any Snapshot,
+        language: LanguageID = .rust,
         featureSelection: FeatureSelection = .defaultFeatures,
         pathPrefix: String = ""
     ) throws {
+        let isRoot = pathPrefix.isEmpty || pathPrefix == "."
+        guard isRoot || pathPrefix.isPlainRelativePath else { throw ExactError.invalidPath(pathPrefix) }
         try self.init(
-            snapshot: snapshot,
-            language: .rust,
-            featureSelection: featureSelection,
-            pathPrefix: pathPrefix
-        )
+            language: language, featureSelection: featureSelection, path: { isRoot ? $0 : "\(pathPrefix)/\($0)" }
+        ) { try snapshot.readBytes(path: isRoot ? $0 : "\(pathPrefix)/\($0)") }
     }
 
-    public init(
-        snapshot: any Snapshot,
+    /// `path` names a file of the unit in errors.
+    private init(
         language: LanguageID,
-        featureSelection: FeatureSelection = .defaultFeatures,
-        pathPrefix: String = ""
+        featureSelection: FeatureSelection,
+        path: (String) -> String,
+        read: (String) throws -> [UInt8]
     ) throws {
-        let resolvedPrefix = try Self.resolvePrefix(pathPrefix)
-        func prefixed(_ path: String) -> String {
-            resolvedPrefix.isEmpty ? path : "\(resolvedPrefix)/\(path)"
-        }
-        try Self.requireSupportedFingerprint(language)
-        self.language = language
+        func readable(_ name: String) -> [UInt8]? { try? read(name) }
+        let identity: (config: String, environment: String)
         switch language {
         case .rust:
-            let cargo: [UInt8]
-            do {
-                cargo = try snapshot.readBytes(path: prefixed("Cargo.toml"))
-            } catch {
-                throw ExactError.missingConfiguration(prefixed("Cargo.toml"))
-            }
-            configFingerprint = Self.sha256(bytes: cargo)
-            environmentFingerprint = (try? snapshot.readBytes(
-                path: prefixed("Cargo.lock")
-            )).map(Self.sha256(bytes:)) ?? ""
-            self.featureSelection = featureSelection
-        case .python:
-            let fingerprints = pythonConfigIdentity { path in
-                try? snapshot.readBytes(path: prefixed(path))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
-        case .typescript:
-            let fingerprints = typescriptConfigIdentity { path in
-                try? snapshot.readBytes(path: prefixed(path))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
-        case .go:
-            let fingerprints = goConfigIdentity { path in
-                try? snapshot.readBytes(path: prefixed(path))
-            }
-            configFingerprint = fingerprints.config
-            environmentFingerprint = fingerprints.environment
-            try Self.requireDefaultFeatures(featureSelection)
-            self.featureSelection = .defaultFeatures
+            guard let cargo = readable("Cargo.toml") else { throw ExactError.missingConfiguration(path("Cargo.toml")) }
+            identity = (SHA256.hash(data: cargo).hex, readable("Cargo.lock").map { SHA256.hash(data: $0).hex } ?? "")
+        case .python: identity = pythonConfigIdentity(readBytes: readable)
+        case .typescript: identity = typescriptConfigIdentity(readBytes: readable)
+        case .go: identity = goConfigIdentity(readBytes: readable)
         case .javascript, .swift:
-            throw Self.unsupportedFingerprint(language)
+            throw CocoaError(.featureUnsupported, userInfo: [
+                NSLocalizedFailureReasonErrorKey: "Exact fingerprint does not support \(language)",
+            ])
         }
-    }
-
-    public init(
-        configFingerprint: String,
-        environmentFingerprint: String,
-        featureSelection: FeatureSelection = .defaultFeatures
-    ) {
+        guard language == .rust || featureSelection == .defaultFeatures else {
+            throw ExactError.unavailable("Exact non-Rust feature selection must be .defaultFeatures")
+        }
         self.init(
-            language: .rust,
-            configFingerprint: configFingerprint,
-            environmentFingerprint: environmentFingerprint,
+            language: language, configFingerprint: identity.config, environmentFingerprint: identity.environment,
             featureSelection: featureSelection
         )
     }
 
     public init(
-        language: LanguageID,
+        language: LanguageID = .rust,
         configFingerprint: String,
         environmentFingerprint: String,
         featureSelection: FeatureSelection = .defaultFeatures
@@ -302,72 +207,16 @@ public struct ExactProfileKey: Hashable, Sendable {
         self.environmentFingerprint = environmentFingerprint
         self.featureSelection = featureSelection
     }
-
-    private static func requireSupportedFingerprint(
-        _ language: LanguageID
-    ) throws {
-        switch language {
-        case .rust, .python, .typescript, .go:
-            return
-        case .javascript, .swift:
-            throw Self.unsupportedFingerprint(language)
-        }
-    }
-
-    private static func requireDefaultFeatures(
-        _ featureSelection: FeatureSelection
-    ) throws {
-        guard featureSelection == .defaultFeatures else {
-            throw ExactError.unavailable(
-                "Exact non-Rust feature selection must be .defaultFeatures"
-            )
-        }
-    }
-
-    private static func resolvePrefix(_ pathPrefix: String) throws -> String {
-        guard !pathPrefix.isEmpty, pathPrefix != "." else { return "" }
-        let components = pathPrefix.split(
-            separator: "/",
-            omittingEmptySubsequences: false
-        )
-        guard !pathPrefix.hasPrefix("/"),
-              !components.isEmpty,
-              components.allSatisfy({
-                  $0 != "." && $0 != ".." && !$0.isEmpty
-              })
-        else { throw ExactError.invalidPath(pathPrefix) }
-        return components.joined(separator: "/")
-    }
-
-    private static func unsupportedFingerprint(
-        _ language: LanguageID
-    ) -> CocoaError {
-        CocoaError(.featureUnsupported, userInfo: [
-            NSLocalizedFailureReasonErrorKey:
-                "Exact fingerprint does not support "
-                    + String(describing: language),
-        ])
-    }
-
-    private static func sha256(contentsOf url: URL) throws -> String {
-        sha256(bytes: try Data(contentsOf: url, options: .mappedIfSafe))
-    }
-
-    private static func sha256<D: DataProtocol>(bytes: D) -> String {
-        SHA256.hash(data: Data(bytes))
-            .map { String(format: "%02x", $0) }
-            .joined()
-    }
 }
 
 public struct ExactAttribution: Sendable {
-    public let provider: String
-    public let toolVersion: String
-    public let configFingerprint: String
-    public let environmentFingerprint: String
-    public let featureSelection: FeatureSelection
-    public let environment: ExactAnalysisEnvironment
-    public let generatedAt: Date
+    public internal(set) var provider: String
+    public internal(set) var toolVersion: String
+    public internal(set) var configFingerprint: String
+    public internal(set) var environmentFingerprint: String
+    public internal(set) var featureSelection: FeatureSelection
+    public internal(set) var environment: ExactAnalysisEnvironment
+    public internal(set) var generatedAt: Date
 
     public init(
         provider: String,
@@ -405,6 +254,14 @@ public protocol ExactProvider: Sendable {
 
 extension ExactProvider {
     public var dependencyRoots: [URL] { [] }
+
+    func requireLanguage(of profile: ExactProfileKey) throws {
+        guard profile.language == language else {
+            throw ExactError.unavailable(
+                "provider language \(language) does not match profile language \(profile.language)"
+            )
+        }
+    }
 }
 
 public final class ExactRequestBatch: @unchecked Sendable {
@@ -416,39 +273,30 @@ public final class ExactRequestBatch: @unchecked Sendable {
 
     public init() {}
 
-    public var isCurrent: Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return current
-    }
+    public var isCurrent: Bool { condition.withLock { current } }
 
     public func cancel() {
-        condition.lock()
-        current = false
-        condition.broadcast()
-        condition.unlock()
+        condition.withLock {
+            current = false
+            condition.broadcast()
+        }
     }
 
     func acquire() -> Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        while current,
-              activeRequests >= Self.maximumConcurrentRequests
-        {
-            _ = condition.wait(
-                until: Date().addingTimeInterval(0.01)
-            )
+        condition.withLock {
+            while current, activeRequests >= Self.maximumConcurrentRequests {
+                _ = condition.wait(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            if current { activeRequests += 1 }
+            return current
         }
-        guard current else { return false }
-        activeRequests += 1
-        return true
     }
 
     func release() {
-        condition.lock()
-        activeRequests -= 1
-        condition.broadcast()
-        condition.unlock()
+        condition.withLock {
+            activeRequests -= 1
+            condition.broadcast()
+        }
     }
 }
 
@@ -478,28 +326,16 @@ public struct ExactFileChange: Equatable, Sendable {
         under root: URL
     ) -> [ExactFileChange] {
         func onDisk(_ snapshot: any Snapshot) -> [String: ContentID] {
-            var files: [String: ContentID] = [:]
-            for file in snapshot.listFiles()
-                where file.fileMode != .symlink && file.fileMode != .gitlink
-            {
-                files[file.path] = file.contentID
-            }
-            return files
+            Dictionary(snapshot.listFiles().filter { $0.fileMode != .symlink && $0.fileMode != .gitlink }
+                .map { ($0.path, $0.contentID) }) { $1 }
         }
         let before = onDisk(old)
         let after = onDisk(new)
-        var changes: [(String, Kind)] = []
-        for (path, content) in after {
-            if let previous = before[path] {
-                if previous != content { changes.append((path, .changed)) }
-            } else {
-                changes.append((path, .created))
-            }
+        let changed: [(String, Kind)] = after.compactMap { path, content in
+            before[path] == content ? nil : (path, before[path] == nil ? .created : .changed)
         }
-        for path in before.keys where after[path] == nil {
-            changes.append((path, .deleted))
-        }
-        return changes.sorted { $0.0 < $1.0 }.map {
+        let deleted: [(String, Kind)] = before.keys.filter { after[$0] == nil }.map { ($0, .deleted) }
+        return (changed + deleted).sorted { $0.0 < $1.0 }.map {
             ExactFileChange(url: root.appendingPathComponent($0.0), kind: $0.1)
         }
     }
@@ -634,10 +470,7 @@ public extension ExactSession {
         byteOffset: Int,
         batch: ExactRequestBatch
     ) throws -> ExactDefinitionQueryResult {
-        guard batch.acquire() else { return .cancelled }
-        defer { batch.release() }
-        guard batch.isCurrent else { return .cancelled }
-        return try definition(file: file, byteOffset: byteOffset)
+        try inBatch(batch) { try definition(file: file, byteOffset: byteOffset) } ?? .cancelled
     }
 
     func typeDefinition(
@@ -652,10 +485,7 @@ public extension ExactSession {
         byteOffset: Int,
         batch: ExactRequestBatch
     ) throws -> ExactDefinitionQueryResult {
-        guard batch.acquire() else { return .cancelled }
-        defer { batch.release() }
-        guard batch.isCurrent else { return .cancelled }
-        return try typeDefinition(file: file, byteOffset: byteOffset)
+        try inBatch(batch) { try typeDefinition(file: file, byteOffset: byteOffset) } ?? .cancelled
     }
 
     func implementations(
@@ -819,17 +649,7 @@ struct LSPPositionMap {
     }
 
     private func lastLineStart(atMost offset: Int) -> Int {
-        var low = 0
-        var high = lineStarts.count
-        while low < high {
-            let middle = (low + high) / 2
-            if lineStarts[middle] <= offset {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        return low - 1
+        lineStarts.sortedIndex { $0 > offset } - 1
     }
 
     private func scalarWidth(firstByte: UInt8) -> Int {

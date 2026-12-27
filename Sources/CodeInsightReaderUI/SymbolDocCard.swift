@@ -25,9 +25,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     /// The card's rendered text (signature band + Markdown body), for
     /// acceptance tests that check the real AppKit content.
-    public var textContent: String {
-        textView.string
-    }
+    public var textContent: String { textView.string }
 
     /// The laid-out visual lines of the card's text, for tests that check
     /// where AppKit wraps.
@@ -50,10 +48,8 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     /// Every link URL in the rendered body.
     public var links: [URL] {
         var urls: [URL] = []
-        textView.textStorage?.enumerateAttribute(
-            .link,
-            in: NSRange(location: 0, length: textView.textStorage?.length ?? 0)
-        ) { value, _, _ in
+        guard let text = textView.textStorage else { return urls }
+        text.enumerateAttribute(.link, in: NSRange(location: 0, length: text.length)) { value, _, _ in
             if let url = value as? URL { urls.append(url) }
         }
         return urls
@@ -167,7 +163,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         panel.appearance = parent.effectiveAppearance
         if !unchangedContent { applyContent() }
         let size = layoutSize()
-        panel.setFrame(placement(for: size, anchor: anchor, within: parent.frame), display: true)
+        panel.setFrame(Self.placement(for: size, anchor: anchor, within: parent.frame), display: true)
         layoutSubviews(size: size)
         // Only new content starts at the top; a relayout (the footer's link
         // preview) keeps what the reader scrolled to.
@@ -207,10 +203,6 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         return NSRect(x: x, y: y, width: size.width, height: size.height)
     }
 
-    private func placement(for size: NSSize, anchor: NSRect, within bounds: NSRect) -> NSRect {
-        Self.placement(for: size, anchor: anchor, within: bounds)
-    }
-
     // MARK: - Content
 
     private func applyContent() {
@@ -234,29 +226,21 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         externalLinks: [(title: String, url: URL)] = []
     ) -> NSAttributedString {
         let output = NSMutableAttributedString()
-        let pad = paddingBlock(top: 9, bottom: 0)
         if let location = doc.location {
             let style = NSMutableParagraphStyle()
-            style.textBlocks = [pad]
+            style.textBlocks = [paddingBlock(top: 9, bottom: 0)]
             style.lineBreakMode = .byCharWrapping
-            output.append(NSAttributedString(string: location + "\n", attributes: [
-                .font: ReaderFontResolver.shared.resolve(theme: theme, size: 11).font,
-                .foregroundColor: theme.chromeTertiaryColor,
-                .paragraphStyle: style,
-            ]))
+            output.append(
+                location + "\n", ReaderFontResolver.shared.resolve(theme: theme, size: 11).font,
+                theme.chromeTertiaryColor, style
+            )
         }
         if let signature = doc.signature {
-            let band = NSTextBlock()
-            band.setValue(100, type: .percentageValueType, for: .width)
+            let band = paddingBlock(top: 8, bottom: 9)
             band.backgroundColor = theme.chromeColor.withAlphaComponent(0.72)
-            band.setWidth(1, type: .absoluteValueType, for: .border, edge: .minY)
-            band.setWidth(1, type: .absoluteValueType, for: .border, edge: .maxY)
+            band.set(.border, 1, .minY, .maxY)
             band.setBorderColor(theme.chromeDividerColor)
-            band.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .minX)
-            band.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-            band.setWidth(8, type: .absoluteValueType, for: .padding, edge: .minY)
-            band.setWidth(9, type: .absoluteValueType, for: .padding, edge: .maxY)
-            band.setWidth(doc.location == nil ? 0 : 7, type: .absoluteValueType, for: .margin, edge: .minY)
+            band.set(.margin, doc.location == nil ? 0 : 7, .minY)
             let style = NSMutableParagraphStyle()
             style.textBlocks = [band]
             // Break long one-line signatures (typescript-language-server's)
@@ -285,52 +269,30 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
         if !externalLinks.isEmpty {
             let style = NSMutableParagraphStyle()
             style.textBlocks = [paddingBlock(top: 8, bottom: 0)]
-            let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: theme.accentColor,
-                .paragraphStyle: style,
-            ]
+            let font = NSFont.systemFont(ofSize: 11)
             for (index, link) in externalLinks.enumerated() {
-                if index > 0 { output.append(NSAttributedString(string: "    ", attributes: attributes)) }
-                var linked = attributes
-                linked[.link] = link.url
-                output.append(NSAttributedString(string: link.title, attributes: linked))
+                if index > 0 { output.append("    ", font, theme.accentColor, style) }
+                let start = output.length
+                output.append(link.title, font, theme.accentColor, style)
+                output.addAttribute(.link, value: link.url, range: NSRange(location: start, length: output.length - start))
             }
-            output.append(NSAttributedString(string: "\n", attributes: attributes))
+            output.append("\n", font, theme.accentColor, style)
         }
-        let body: NSAttributedString?
+        let body = NSMutableAttributedString()
         if !doc.markdown.isEmpty {
-            body = MarkdownPreviewRenderer(
-                theme: theme,
-                baseURL: nil,
-                bodyPointSize: bodyPointSize,
-                compactHeadings: true
-            ).render(doc.markdown)
+            MarkdownPreviewRenderer(theme: theme, baseURL: nil, bodyPointSize: bodyPointSize, compactHeadings: true)
+                .render(doc.markdown).map(body.append)
         } else if doc.signature != nil {
-            body = NSAttributedString(string: localized("reader.hover.noDocs"), attributes: [
-                .font: NSFontManager.shared.convert(
-                    .systemFont(ofSize: bodyPointSize),
-                    toHaveTrait: .italicFontMask
-                ),
-                .foregroundColor: theme.chromeTertiaryColor,
-            ])
-        } else {
-            body = nil
+            let font = NSFontManager.shared.convert(.systemFont(ofSize: bodyPointSize), toHaveTrait: .italicFontMask)
+            body.append(localized("reader.hover.noDocs"), font, theme.chromeTertiaryColor)
         }
-        if let body, body.length > 0 {
-            let wrapped = NSMutableAttributedString(attributedString: body)
-            let outer = paddingBlock(top: 10, bottom: 12)
-            wrapped.enumerateAttribute(
-                .paragraphStyle,
-                in: NSRange(location: 0, length: wrapped.length)
-            ) { value, range, _ in
-                let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
-                    ?? NSMutableParagraphStyle()
-                style.textBlocks = [outer] + style.textBlocks
-                wrapped.addAttribute(.paragraphStyle, value: style, range: range)
-            }
-            output.append(wrapped)
+        let outer = paddingBlock(top: 10, bottom: 12)
+        body.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: body.length)) { value, range, _ in
+            let style = (value as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle ?? .init()
+            style.textBlocks = [outer] + style.textBlocks
+            body.addAttribute(.paragraphStyle, value: style, range: range)
         }
+        output.append(body)
         while output.string.hasSuffix("\n") {
             output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1))
         }
@@ -346,12 +308,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     /// One shared block per section so consecutive paragraphs pad as one.
     private static func paddingBlock(top: CGFloat, bottom: CGFloat) -> NSTextBlock {
-        let block = NSTextBlock()
-        block.setValue(100, type: .percentageValueType, for: .width)
-        block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .minX)
-        block.setWidth(horizontalPadding, type: .absoluteValueType, for: .padding, edge: .maxX)
-        block.setWidth(top, type: .absoluteValueType, for: .padding, edge: .minY)
-        block.setWidth(bottom, type: .absoluteValueType, for: .padding, edge: .maxY)
+        let block = NSTextBlock.fullWidth()
+        block.set(.padding, horizontalPadding, .minX, .maxX)
+        block.set(.padding, top, .minY)
+        block.set(.padding, bottom, .maxY)
         return block
     }
 
@@ -365,34 +325,28 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
                 .foregroundColor: theme.color(for: .number),
                 .baselineOffset: 1.5,
             ]))
-            text.append(NSAttributedString(string: note, attributes: [
-                .font: NSFont.systemFont(ofSize: 11),
-                .foregroundColor: theme.chromeSecondaryColor,
-            ]))
+            text.append(note, .systemFont(ofSize: 11), theme.chromeSecondaryColor)
         }
+        setFooter(text)
+    }
+
+    private func setFooter(_ text: NSAttributedString) {
         footer.attributedStringValue = text
-        footer.isHidden = notes.isEmpty
-        footerDivider.isHidden = notes.isEmpty
+        footer.isHidden = text.length == 0
+        footerDivider.isHidden = footer.isHidden
     }
 
     private func showLinkInFooter(_ url: URL?) {
         guard let theme else { return }
-        guard let url, url.scheme != symbolLinkScheme, url.scheme != docsPanelLinkScheme else {
+        if let url, url.scheme != symbolLinkScheme, url.scheme != docsPanelLinkScheme {
+            let text = NSMutableAttributedString()
+            text.append("↗ ", .systemFont(ofSize: 10), theme.accentColor)
+            let font = ReaderFontResolver.shared.resolve(theme: theme, size: 10.5).font
+            text.append(url.absoluteString, font, theme.chromeTertiaryColor)
+            setFooter(text)
+        } else {
             applyFooter(notes)
-            relayout()
-            return
         }
-        let text = NSMutableAttributedString(string: "↗ ", attributes: [
-            .font: NSFont.systemFont(ofSize: 10),
-            .foregroundColor: theme.accentColor,
-        ])
-        text.append(NSAttributedString(string: url.absoluteString, attributes: [
-            .font: ReaderFontResolver.shared.resolve(theme: theme, size: 10.5).font,
-            .foregroundColor: theme.chromeTertiaryColor,
-        ]))
-        footer.attributedStringValue = text
-        footer.isHidden = false
-        footerDivider.isHidden = false
         relayout()
     }
 
@@ -410,10 +364,10 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
 
     // MARK: - Layout
 
-    private var footerHeight: CGFloat {
+    private func footerHeight(cardWidth: CGFloat) -> CGFloat {
         guard !footer.isHidden else { return 0 }
         return footer.sizeThatFits(NSSize(
-            width: panel.frame.width - 2 * Self.horizontalPadding,
+            width: cardWidth - 2 * Self.horizontalPadding,
             height: .greatestFiniteMagnitude
         )).height + 12
     }
@@ -421,10 +375,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     private func layoutSize() -> NSSize {
         let width = preferredWidth()
         footer.preferredMaxLayoutWidth = width - 2 * Self.horizontalPadding
-        let footerSize = footer.isHidden ? 0 : footer.sizeThatFits(NSSize(
-            width: width - 2 * Self.horizontalPadding,
-            height: .greatestFiniteMagnitude
-        )).height + 12
+        let footerSize = footerHeight(cardWidth: width)
         textView.frame.size.width = width
         textView.textContainer?.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         var contentHeight: CGFloat = 0
@@ -443,7 +394,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     }
 
     private func layoutSubviews(size: NSSize) {
-        let footerSize = footer.isHidden ? 0 : footerHeight
+        let footerSize = footerHeight(cardWidth: panel.frame.width)
         let hasContent = textView.textStorage?.length ?? 0 > 0
         scrollView.isHidden = !hasContent
         footerDivider.isHidden = footer.isHidden || !hasContent
@@ -488,8 +439,7 @@ public final class SymbolDocCard: NSObject, NSTextViewDelegate {
     // MARK: - NSTextViewDelegate
 
     public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-        let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
-        guard let url else { return false }
+        guard let url = linkURL(link) else { return false }
         onOpenLink?(url)
         return true
     }
@@ -517,6 +467,10 @@ public func symbolDocNoteText(_ note: SymbolDoc.Note) -> String {
     }
 }
 
+private func linkURL(_ value: Any) -> URL? {
+    (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+}
+
 private final class CardPanel: NSPanel {
     var escape: (() -> Void)?
     override var canBecomeKey: Bool { true }
@@ -531,15 +485,7 @@ private final class TrackingView: NSView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let area { removeTrackingArea(area) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        self.area = area
+        track(&area, [.mouseEnteredAndExited, .activeAlways])
     }
 
     override func mouseEntered(with event: NSEvent) { entered?() }
@@ -561,43 +507,34 @@ private final class CardTextView: NSTextView {
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let linkArea { removeTrackingArea(linkArea) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        linkArea = area
+        track(&linkArea, [.mouseMoved, .mouseEnteredAndExited, .activeAlways])
     }
 
     override func mouseMoved(with event: NSEvent) {
         super.mouseMoved(with: event)
         let point = convert(event.locationInWindow, from: nil)
         let index = characterIndexForInsertion(at: point)
-        var link: URL?
+        var hovered: URL?
         if let storage = textStorage, index < storage.length,
            let manager = layoutManager, let container = textContainer
         {
             let glyph = manager.glyphIndexForCharacter(at: index)
             let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
             if rect.insetBy(dx: -1, dy: -1).contains(point) {
-                let value = storage.attribute(.link, at: index, effectiveRange: nil)
-                link = (value as? URL) ?? (value as? String).flatMap(URL.init(string:))
+                hovered = storage.attribute(.link, at: index, effectiveRange: nil).flatMap(linkURL)
             }
         }
-        if link != lastLink {
-            lastLink = link
-            hoveredLink?(link)
-        }
+        report(hovered)
     }
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
-        if lastLink != nil {
-            lastLink = nil
-            hoveredLink?(nil)
-        }
+        report(nil)
+    }
+
+    private func report(_ link: URL?) {
+        guard link != lastLink else { return }
+        lastLink = link
+        hoveredLink?(link)
     }
 }

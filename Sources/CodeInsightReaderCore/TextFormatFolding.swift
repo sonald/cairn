@@ -10,12 +10,11 @@ extension TextFormat {
         let lineTable = LineTable(bytes: bytes)
         let map = ByteUTF16Map(validUTF8: bytes)
         if case .syntaxTree(let mode) = format, map.utf16Count <= CodeSnippetHighlighter.snippetUTF16Limit {
-            let parseMode = mode.language == .javascript ? LanguageMode(language: .typescript, variant: "tsx") : mode
             if let highlighted = try? DocumentLoader.highlightWithFolds(
-                bytes: bytes, languageMode: parseMode, resolutionObserver: nil
+                bytes: bytes, languageMode: mode.parsed, resolutionObserver: nil
             ) {
                 return ReaderDocument(
-                    bytes: bytes, languageMode: parseMode, lineTable: lineTable, byteUTF16Map: map,
+                    bytes: bytes, languageMode: mode.parsed, lineTable: lineTable, byteUTF16Map: map,
                     highlightSpans: highlighted.spans, outlineFacets: highlighted.outlineFacets,
                     foldRegions: highlighted.folds, localBindings: highlighted.bindings,
                     referencesByBinding: highlighted.referencesByBinding, analysisPhase: .syntax
@@ -47,15 +46,14 @@ extension TextFormat {
         var host = format
         if case .jinja(let inner) = format { host = inner }
         let lines = LexicalLines(bytes: bytes, lineTable: lineTable)
-        var accumulator = FoldCandidateAccumulator()
+        var accumulator = FoldCandidateAccumulator(bytes: bytes)
         func emit(header: Int, last: Int, depth: Int) {
             guard last > header else { return }
             accumulator.appendCandidate(
                 kind: .block,
                 headerRange: ByteRange(lowerBound: lines.start(header), upperBound: lines.contentEnd(header)),
                 bodyRange: ByteRange(lowerBound: lines.contentEnd(header), upperBound: lines.contentEnd(last)),
-                foldDepth: depth,
-                bytes: bytes
+                foldDepth: depth
             )
         }
         switch host {
@@ -69,7 +67,7 @@ extension TextFormat {
         default:
             lines.indentation(yamlSequences: host == .yaml, emit: emit)
         }
-        return accumulator.resolve(outlineFacets: [], observer: nil)
+        return accumulator.resolve(outlineFacets: [])
     }
 }
 

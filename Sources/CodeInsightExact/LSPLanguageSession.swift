@@ -77,12 +77,11 @@ struct LSPLanguageSpec {
     /// Reads files a response names outside the snapshot (dependencies).
     var dependencyFile: LSPDependencyReader = localDependencyFile
 
-    /// Call on every client before `initialize`.
-    func configure(_ client: LSPClient) {
+    /// Initializes a client; returns the server's answer.
+    func initialize(_ client: LSPClient, rootURL: URL, timeout: TimeInterval) throws -> Any {
         if let workspaceLoad { client.trackLoadProgress(title: workspaceLoad.title) }
-        if let keepsPublishedDiagnostic {
-            client.keepPublishedDiagnostics(matching: keepsPublishedDiagnostic)
-        }
+        if let keepsPublishedDiagnostic { client.keepPublishedDiagnostics(matching: keepsPublishedDiagnostic) }
+        return try client.initialize(rootURL: rootURL, initializationOptions: initializationOptions, timeout: timeout)
     }
 }
 
@@ -93,37 +92,22 @@ func advertisedCapabilities(
     _ initializeResult: Any,
     _ providers: KeyValuePairs<String, ExactCapabilities>
 ) -> ExactCapabilities {
-    var advertised: ExactCapabilities = []
-    guard let result = initializeResult as? [String: Any],
-          let capabilities = result["capabilities"] as? [String: Any]
-    else { return advertised }
-    for (key, capability) in providers {
-        if let provider = capabilities[key],
-           (provider as? Bool) == true || provider is [String: Any]
-        {
-            advertised.insert(capability)
-        }
+    let advertised = (initializeResult as? [String: Any])?["capabilities"] as? [String: Any] ?? [:]
+    return providers.reduce(into: []) { capabilities, provider in
+        let value = advertised[provider.key]
+        if value as? Bool == true || value is [String: Any] { capabilities.insert(provider.value) }
     }
-    return advertised
 }
 
 final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     let negotiatedCapabilities: ExactCapabilities
 
     var attribution: ExactAttribution {
-        stateLock.lock()
-        let environment = currentEnvironment
-        let baseAttribution = baseAttribution
-        stateLock.unlock()
-        return ExactAttribution(
-            provider: baseAttribution.provider,
-            toolVersion: baseAttribution.toolVersion,
-            configFingerprint: baseAttribution.configFingerprint,
-            environmentFingerprint: baseAttribution.environmentFingerprint,
-            featureSelection: baseAttribution.featureSelection,
-            environment: environment,
-            generatedAt: baseAttribution.generatedAt
-        )
+        stateLock.withLock {
+            var attribution = baseAttribution
+            attribution.environment = currentEnvironment
+            return attribution
+        }
     }
 
     /// A switch waits for its readiness signal no longer than this; a
@@ -156,7 +140,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     private let closeGrace: TimeInterval
     private var client: LSPClient
     private var initializingClient: LSPClient?
-    private var state: ExactReadiness = .preparing
+    private var state: ExactReadiness
     private var openedFiles: Set<String> = []
     private var cancelled = false
     private var cancelGeneration: UInt64 = 0
@@ -173,57 +157,74 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     private var switchGeneration: UInt64 = 0
 
     var processIdentifier: Int32? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return client.processIdentifier
+        stateLock.withLock { client.processIdentifier }
     }
 
     var readiness: ExactReadiness {
-        stateLock.lock()
-        let state = state
-        let client = client
-        stateLock.unlock()
-        if case .unavailable(let reason) = state {
-            // Read at presentation time so diagnostics arriving after process exit
-            // are included too.
-            let diagnostic = client.diagnosticSummary
-            if !diagnostic.isEmpty {
-                return .unavailable(reason + "\n" + diagnostic)
-            }
-        }
-        return state
+        let (state, client) = stateLock.withLock { (self.state, self.client) }
+        // Read at presentation time so diagnostics arriving after process exit
+        // are included too.
+        guard case .unavailable(let reason) = state,
+              case let diagnostic = client.diagnosticSummary, !diagnostic.isEmpty
+        else { return state }
+        return .unavailable(reason + "\n" + diagnostic)
     }
 
     var onEnvironmentChange: (@Sendable (ExactAnalysisEnvironment) -> Void)? {
-        get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return environmentObserver
-        }
+        get { stateLock.withLock { environmentObserver } }
         set {
-            stateLock.lock()
-            environmentObserver = newValue
-            let environment = currentEnvironment
-            stateLock.unlock()
+            let environment = stateLock.withLock {
+                environmentObserver = newValue
+                return currentEnvironment
+            }
             newValue?(environment)
         }
     }
 
     var onReady: (@Sendable () -> Void)? {
-        get {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return readyObserver
-        }
+        get { stateLock.withLock { readyObserver } }
         set {
-            stateLock.lock()
-            readyObserver = newValue
-            let ready = state == .ready
-            stateLock.unlock()
-            if ready { newValue?() }
+            let isReady = stateLock.withLock {
+                readyObserver = newValue
+                return state == .ready
+            }
+            if isReady { newValue?() }
         }
     }
 
+    /// Starts a session on the client `makeClient` opens, now and after a crash.
+    static func start(
+        makeClient: @escaping @Sendable () throws -> LSPClient,
+        projectURL: URL,
+        snapshot: any Snapshot,
+        language: LSPLanguageSpec,
+        requestTimeout: TimeInterval,
+        closeGrace: TimeInterval,
+        profile: ExactProfileKey,
+        toolVersion: String,
+        analysis: ExactAnalysisEnvironment
+    ) throws -> LSPLanguageSession {
+        try start(
+            client: makeClient(),
+            restartClient: makeClient,
+            projectURL: projectURL,
+            snapshot: snapshot,
+            language: language,
+            requestTimeout: requestTimeout,
+            closeGrace: closeGrace,
+            attribution: ExactAttribution(
+                provider: language.serverName == "typescript" ? "typescript-language-server" : language.serverName,
+                toolVersion: toolVersion,
+                configFingerprint: profile.configFingerprint,
+                environmentFingerprint: profile.environmentFingerprint,
+                featureSelection: profile.featureSelection,
+                environment: analysis,
+                generatedAt: Date()
+            )
+        )
+    }
+
+    /// Initializes `client`, which is closed when that or the startup check fails.
     static func start(
         client: LSPClient,
         restartClient: @escaping @Sendable () throws -> LSPClient,
@@ -234,38 +235,32 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         closeGrace: TimeInterval,
         attribution: ExactAttribution
     ) throws -> LSPLanguageSession {
-        language.configure(client)
-        let initializeResult = try client.initialize(
-            rootURL: projectURL,
-            initializationOptions: language.initializationOptions,
-            timeout: requestTimeout
-        )
-        let negotiated = language.capabilities(initializeResult)
-        if let startupCheck = language.startupCheck {
-            do {
-                try startupCheck(negotiated)
-            } catch {
-                client.close(grace: closeGrace)
-                throw error
-            }
+        do {
+            let capabilities = language.capabilities(
+                try language.initialize(client, rootURL: projectURL, timeout: requestTimeout)
+            )
+            try language.startupCheck?(capabilities)
+            return LSPLanguageSession(
+                client: client,
+                restartClient: restartClient,
+                capabilities: capabilities,
+                projectURL: projectURL,
+                snapshot: snapshot,
+                language: language,
+                requestTimeout: requestTimeout,
+                closeGrace: closeGrace,
+                attribution: attribution
+            )
+        } catch {
+            client.close(grace: closeGrace)
+            throw error
         }
-        return LSPLanguageSession(
-            client: client,
-            restartClient: restartClient,
-            negotiatedCapabilities: negotiated,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            language: language,
-            requestTimeout: requestTimeout,
-            closeGrace: closeGrace,
-            attribution: attribution
-        )
     }
 
     private init(
         client: LSPClient,
         restartClient: @escaping @Sendable () throws -> LSPClient,
-        negotiatedCapabilities: ExactCapabilities,
+        capabilities: ExactCapabilities,
         projectURL: URL,
         snapshot: any Snapshot,
         language: LSPLanguageSpec,
@@ -275,7 +270,7 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
     ) {
         self.client = client
         self.restartClient = restartClient
-        self.negotiatedCapabilities = negotiatedCapabilities
+        negotiatedCapabilities = capabilities
         self.projectURL = projectURL
         self.snapshot = snapshot
         self.language = language
@@ -290,280 +285,340 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         observe(client)
     }
 
-    func definition(
-        file: String,
-        byteOffset: Int
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/definition",
-            parse: parseDefinition
-        ) ?? .cancelled
+    // MARK: Requests
+
+    func definition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
+        try definition(file: file, byteOffset: byteOffset, batch: ExactRequestBatch())
     }
 
-    func definition(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/definition",
-            batch: batch,
-            parse: parseDefinition
-        ) ?? .cancelled
+    func definition(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactDefinitionQueryResult {
+        try targets("textDocument/definition", file, byteOffset, batch)
     }
 
-    func typeDefinition(
-        file: String,
-        byteOffset: Int
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/typeDefinition",
-            parse: parseDefinition
-        ) ?? .cancelled
+    func typeDefinition(file: String, byteOffset: Int) throws -> ExactDefinitionQueryResult {
+        try typeDefinition(file: file, byteOffset: byteOffset, batch: ExactRequestBatch())
     }
 
-    func typeDefinition(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactDefinitionQueryResult {
-        try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/typeDefinition",
-            batch: batch,
-            parse: parseDefinition
-        ) ?? .cancelled
+    func typeDefinition(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactDefinitionQueryResult {
+        try targets("textDocument/typeDefinition", file, byteOffset, batch)
     }
 
-    func implementations(
-        file: String,
-        byteOffset: Int
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.implementations) else {
-            return nil
+    private func targets(
+        _ method: String, _ file: String, _ byteOffset: Int, _ batch: ExactRequestBatch
+    ) throws -> ExactDefinitionQueryResult {
+        try request(method, file: file, byteOffset: byteOffset, batch: batch) {
+            .completed(try (reader.locations($0) ?? []).map(ExactTarget.init(location:)))
+        } ?? .cancelled
+    }
+
+    func implementations(file: String, byteOffset: Int) throws -> [ExactLocation]? {
+        try implementations(file: file, byteOffset: byteOffset, batch: ExactRequestBatch())
+    }
+
+    func implementations(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> [ExactLocation]? {
+        guard negotiatedCapabilities.contains(.implementations) else { return nil }
+        return try request("textDocument/implementation", file: file, byteOffset: byteOffset, batch: batch) {
+            try reader.locations($0)
         }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/implementation",
-            parse: parseLocations
-        )
     }
 
-    func implementations(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.implementations) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/implementation",
-            batch: batch,
-            parse: parseLocations
+    func references(file: String, byteOffset: Int, includeDeclaration: Bool) throws -> [ExactLocation]? {
+        try references(
+            file: file, byteOffset: byteOffset, includeDeclaration: includeDeclaration, batch: ExactRequestBatch()
         )
     }
 
     func references(
-        file: String,
-        byteOffset: Int,
-        includeDeclaration: Bool
+        file: String, byteOffset: Int, includeDeclaration: Bool, batch: ExactRequestBatch
     ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.references) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/references",
-            includeDeclaration: includeDeclaration,
-            parse: parseLocations
-        )
+        guard negotiatedCapabilities.contains(.references) else { return nil }
+        return try request(
+            "textDocument/references", file: file, byteOffset: byteOffset,
+            context: ["includeDeclaration": includeDeclaration], batch: batch
+        ) { try reader.locations($0) }
     }
 
-    func references(
-        file: String,
-        byteOffset: Int,
-        includeDeclaration: Bool,
-        batch: ExactRequestBatch
-    ) throws -> [ExactLocation]? {
-        guard negotiatedCapabilities.contains(.references) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/references",
-            includeDeclaration: includeDeclaration,
-            batch: batch,
-            parse: parseLocations
-        )
-    }
-
-    func hover(
-        file: String,
-        byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> ExactHoverQueryResult? {
+    func hover(file: String, byteOffset: Int, batch: ExactRequestBatch) throws -> ExactHoverQueryResult? {
         guard negotiatedCapabilities.contains(.hover) else { return nil }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/hover",
-            batch: batch,
-            parse: { ExactHoverQueryResult.completed(exactHoverMarkdown($0)) }
-        ) ?? .cancelled
+        return try request("textDocument/hover", file: file, byteOffset: byteOffset, batch: batch) {
+            ExactHoverQueryResult.completed(exactHoverMarkdown($0))
+        } ?? .cancelled
+    }
+
+    func prepareCallHierarchy(file: String, byteOffset: Int) throws -> [ExactCallHierarchyItem]? {
+        try prepareCallHierarchy(file: file, byteOffset: byteOffset, batch: ExactRequestBatch())
     }
 
     func prepareCallHierarchy(
-        file: String,
-        byteOffset: Int
+        file: String, byteOffset: Int, batch: ExactRequestBatch
     ) throws -> [ExactCallHierarchyItem]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
+        guard negotiatedCapabilities.contains(.callHierarchy) else { return nil }
+        return try request("textDocument/prepareCallHierarchy", file: file, byteOffset: byteOffset, batch: batch) {
+            try reader.callHierarchyItems($0)
         }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/prepareCallHierarchy",
-            parse: parseCallHierarchyItems
+    }
+
+    func incomingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        try incomingCalls(item: item, batch: ExactRequestBatch())
+    }
+
+    func incomingCalls(item: ExactCallHierarchyItem, batch: ExactRequestBatch) throws -> [ExactCallRelation]? {
+        try calls("callHierarchy/incomingCalls", item, batch) { try reader.callRelations($0, itemKey: "from") }
+    }
+
+    func outgoingCalls(item: ExactCallHierarchyItem) throws -> [ExactCallRelation]? {
+        try outgoingCalls(item: item, batch: ExactRequestBatch())
+    }
+
+    func outgoingCalls(item: ExactCallHierarchyItem, batch: ExactRequestBatch) throws -> [ExactCallRelation]? {
+        try calls("callHierarchy/outgoingCalls", item, batch) {
+            try reader.callRelations($0, itemKey: "to", callSiteURI: item.uri)
+        }
+    }
+
+    private func calls(
+        _ method: String, _ item: ExactCallHierarchyItem, _ batch: ExactRequestBatch,
+        parse: (Any) throws -> [ExactCallRelation]?
+    ) throws -> [ExactCallRelation]? {
+        guard negotiatedCapabilities.contains(.callHierarchy), let view = currentView(batch) else { return nil }
+        let reader = LSPResponseReader(
+            projectURL: projectURL, snapshot: view.snapshot, dependencyFile: language.dependencyFile
+        )
+        var object: [String: Any] = [
+            "name": item.name,
+            "kind": item.kind,
+            "uri": item.uri,
+            "range": try reader.lspRange(at: item.range),
+            "selectionRange": try reader.lspRange(at: item.selectionRange),
+        ]
+        if let data = item.data {
+            object["data"] = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        }
+        return try request(
+            method, params: ["item": object], view: view, batch: batch,
+            beforeRequest: { try open(item: item, client: $0) }, parse: parse
         )
     }
 
-    func prepareCallHierarchy(
+    private func request<Result>(
+        _ method: String,
         file: String,
         byteOffset: Int,
-        batch: ExactRequestBatch
-    ) throws -> [ExactCallHierarchyItem]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestLocations(
-            file: file,
-            byteOffset: byteOffset,
-            method: "textDocument/prepareCallHierarchy",
-            batch: batch,
-            parse: parseCallHierarchyItems
+        context: [String: Any]? = nil,
+        batch: ExactRequestBatch,
+        parse: (Any) throws -> Result?
+    ) throws -> Result? {
+        let path = try relativeProjectPath(file, projectURL: projectURL)
+        guard language.acceptsPath(path) else { throw ExactError.invalidPath(path) }
+        guard let view = currentView(batch) else { return nil }
+        let bytes = try view.snapshot.readBytes(path: path)
+        var params: [String: Any] = [
+            "textDocument": ["uri": uri(path)],
+            "position": try LSPResponseReader.lspPosition(at: byteOffset, in: bytes, of: path),
+        ]
+        params["context"] = context
+        return try request(
+            method, params: params, view: view, batch: batch,
+            beforeRequest: { try open(path: path, bytes: bytes, client: $0) }, parse: parse
         )
     }
 
-    func incomingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
+    /// Two phases per attempt, each under the operation lock: prepare (pick
+    /// the client, open documents) and request. With `.awaitQuiescence` the
+    /// session waits between them, outside the lock. A crash or closed
+    /// connection in either phase restarts the server once; a second one is
+    /// "restart exhausted". A switch since `view` cancels the request: its
+    /// bytes and positions belong to the old snapshot.
+    private func request<Result>(
+        _ method: String,
+        params: Any,
+        view: View,
+        batch: ExactRequestBatch,
+        beforeRequest: (LSPClient) throws -> Void,
+        parse: (Any) throws -> Result?
+    ) throws -> Result? {
+        guard batch.acquire() else { return nil }
+        defer { batch.release() }
+        let awaitsQuiescence = language.requestFlow == .awaitQuiescence
+        var client: LSPClient?
+        var hasRestarted = false
+        // Content-modified retries used; only `.awaitQuiescence` retries.
+        var retries = 0
+        while true {
+            do {
+                let prepared = try withOperationLock(batch) {
+                    // One step, so a cancel cannot fall between the check and the reset.
+                    let isWanted = stateLock.withLock {
+                        guard isCurrent(view) else { return false }
+                        cancelled = false
+                        return true
+                    }
+                    guard isWanted else { throw LSPError.cancelled(method) }
+                    let current = try client ?? clientForRequest()
+                    client = current
+                    try beforeRequest(current)
+                    return current
+                }
+                guard let prepared else { return nil }
+                if awaitsQuiescence {
+                    try prepared.waitForQuiescence(
+                        method: method, timeout: language.workspaceLoad?.limit ?? requestTimeout
+                    ) { self.isCurrent(view, batch) }
+                }
+                markReady()
+                let outcome = try withOperationLock(batch) { () -> (answer: Result?, isFinal: Bool) in
+                    guard isCurrent(view, batch) else { throw LSPError.cancelled(method) }
+                    let wasQuiescent = prepared.isQuiescent
+                    let response = try prepared.request(method, params: params, timeout: requestTimeout) {
+                        self.isCurrent(view, batch)
+                    }
+                    let answer = try parse(response)
+                    // An empty answer from a server still loading is asked for
+                    // again without using the retry budget.
+                    let isFinal = answer != nil || !awaitsQuiescence || wasQuiescent && prepared.isQuiescent
+                    if isFinal { markReady() } else { markPreparing() }
+                    return (answer, isFinal)
+                }
+                if outcome?.isFinal != false { return outcome?.answer }
+            } catch LSPError.cancelled {
+                return nil
+            } catch LSPError.requestFailed(let code, _) where awaitsQuiescence && code == -32801 && retries < 2 {
+                // rust-analyzer reports content-modified while its workspace
+                // snapshot catches up.
+                markPreparing()
+                retries += 1
+            } catch LSPError.processExited, LSPError.connectionClosed {
+                guard !hasRestarted else {
+                    let reason = "\(language.serverName) restart exhausted"
+                    becomeUnavailable(reason)
+                    throw ExactError.unavailable(reason)
+                }
+                client = try withOperationLock(batch) { try restartAfterCrash(replacing: client) }
+                guard client != nil else { return nil }
+                hasRestarted = true
+                retries = 0
+            }
         }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/incomingCalls",
-            itemKey: "from",
-            callSiteURI: { $0.uri }
-        )
     }
 
-    func incomingCalls(
-        item: ExactCallHierarchyItem,
-        batch: ExactRequestBatch
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
+    /// Runs `operation` for `batch`; nil once that is no longer current.
+    private func withOperationLock<Result>(
+        _ batch: ExactRequestBatch, _ operation: () throws -> Result
+    ) throws -> Result? {
+        repeat {
+            guard batch.isCurrent else { return nil }
+        } while !operationLock.lock(before: Date(timeIntervalSinceNow: 0.01))
+        defer {
+            stateLock.withLock { if activeBatch === batch { activeBatch = nil } }
+            operationLock.unlock()
         }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/incomingCalls",
-            itemKey: "from",
-            callSiteURI: { $0.uri },
-            batch: batch
-        )
+        guard batch.isCurrent else { return nil }
+        stateLock.withLock { activeBatch = batch }
+        return try operation()
     }
 
-    func outgoingCalls(
-        item: ExactCallHierarchyItem
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
-        }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/outgoingCalls",
-            itemKey: "to",
-            callSiteURI: { _ in item.uri }
-        )
+    /// The snapshot a request reads, and the generations it belongs to.
+    private struct View {
+        let snapshot: any Snapshot
+        let switchGeneration: UInt64
+        let cancelGeneration: UInt64
     }
 
-    func outgoingCalls(
-        item: ExactCallHierarchyItem,
-        batch: ExactRequestBatch
-    ) throws -> [ExactCallRelation]? {
-        guard negotiatedCapabilities.contains(.callHierarchy) else {
-            return nil
+    /// Waits out a switch in progress; nil once `batch` is no longer current.
+    private func currentView(_ batch: ExactRequestBatch) -> View? {
+        stateLock.withLock {
+            while switching {
+                guard batch.isCurrent else { return nil }
+                _ = stateLock.wait(until: Date(timeIntervalSinceNow: 0.01))
+            }
+            return View(snapshot: snapshot, switchGeneration: switchGeneration, cancelGeneration: cancelGeneration)
         }
-        return try requestCallRelations(
-            item: item,
-            method: "callHierarchy/outgoingCalls",
-            itemKey: "to",
-            callSiteURI: { _ in item.uri },
-            batch: batch
-        )
     }
+
+    /// Whether nothing was cancelled, closed or switched since `view`. Call
+    /// with `stateLock` held.
+    private func isCurrent(_ view: View) -> Bool {
+        state != .closed && cancelGeneration == view.cancelGeneration && switchGeneration == view.switchGeneration
+    }
+
+    private func isCurrent(_ view: View, _ batch: ExactRequestBatch) -> Bool {
+        batch.isCurrent && stateLock.withLock { isCurrent(view) }
+    }
+
+    private func clientForRequest() throws -> LSPClient {
+        let (state, client, canRestart) = stateLock.withLock { (self.state, self.client, !didRestart) }
+        return switch state {
+        case .preparing, .ready: client
+        case .unavailable where canRestart: try restartAfterCrash(replacing: nil)
+        case .unavailable(let reason): throw ExactError.unavailable(reason)
+        case .closed: throw ExactError.unavailable("session is closed")
+        }
+    }
+
+    private func open(path: String, bytes: [UInt8], client: LSPClient) throws {
+        // Recorded only once sent: a failed send (dead client) must not
+        // stop the replacement client from receiving `didOpen`.
+        guard !openedFiles.contains(path) else { return }
+        guard let text = String(data: Data(bytes), encoding: .utf8) else { throw ExactError.invalidUTF8(path) }
+        try client.notify("textDocument/didOpen", params: ["textDocument": [
+            "uri": uri(path), "languageId": language.languageID(path), "version": 1, "text": text,
+        ]], timeout: requestTimeout)
+        openedFiles.insert(path)
+    }
+
+    private func open(item: ExactCallHierarchyItem, client: LSPClient) throws {
+        guard let url = URL(string: item.uri), url.isFileURL else { throw ExactError.invalidDefinitionResponse(item.uri) }
+        // Dependency items (outside the project, or under it through a
+        // borrowed link) are not snapshot files; the server reads them.
+        guard let path = url.path(under: projectURL),
+              let bytes = try snapshotBytesIfPresent(path: path, snapshot: snapshot)
+        else { return }
+        try open(path: path, bytes: bytes, client: client)
+    }
+
+    private func uri(_ path: String) -> String { projectURL.appendingPathComponent(path).absoluteString }
+
+    /// Reads one response against the snapshot. Used with `operationLock` held.
+    private var reader: LSPResponseReader {
+        LSPResponseReader(projectURL: projectURL, snapshot: snapshot, dependencyFile: language.dependencyFile)
+    }
+
+    // MARK: Cancelling and closing
 
     func cancel(batch: ExactRequestBatch) {
         batch.cancel()
-        stateLock.lock()
-        guard activeBatch === batch else {
-            stateLock.unlock()
-            return
-        }
-        let activeClient = client
-        stateLock.unlock()
-        activeClient.cancelOutstandingRequests()
+        stateLock.withLock { activeBatch === batch ? client : nil }?.cancelOutstandingRequests()
     }
 
     func cancel() {
-        stateLock.lock()
-        cancelled = true
-        cancelGeneration &+= 1
-        let activeClient = client
-        let pendingClient = initializingClient
-        stateLock.unlock()
-        activeClient.cancelOutstandingRequests()
-        pendingClient?.cancelOutstandingRequests()
+        let clients = stateLock.withLock {
+            cancelled = true
+            cancelGeneration &+= 1
+            return [client, initializingClient]
+        }
+        for client in clients { client?.cancelOutstandingRequests() }
     }
 
     func close() {
-        stateLock.lock()
-        guard state != .closed else {
-            stateLock.unlock()
-            return
+        let clients: [LSPClient?] = stateLock.withLock {
+            guard state != .closed else { return [] }
+            state = .closed
+            cancelled = true
+            cancelGeneration &+= 1
+            defer { initializingClient = nil }
+            return [client, initializingClient === client ? nil : initializingClient]
         }
-        state = .closed
-        cancelled = true
-        cancelGeneration &+= 1
-        let activeClient = client
-        let pendingClient = initializingClient
-        initializingClient = nil
-        stateLock.unlock()
-        activeClient.cancelOutstandingRequests()
-        activeClient.close(grace: closeGrace)
-        if let pendingClient, pendingClient !== activeClient {
-            pendingClient.cancelOutstandingRequests()
-            pendingClient.close(grace: closeGrace)
+        for client in clients {
+            client?.cancelOutstandingRequests()
+            client?.close(grace: closeGrace)
         }
     }
 
     deinit {
         close()
     }
+
+    // MARK: Switching
 
     /// Decision 5's fixed order. The operation lock is held from closing
     /// documents to the readiness confirmation, so no request can open a
@@ -576,811 +631,220 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
         configChanged: Bool,
         prepareFiles: () throws -> Void
     ) throws {
-        stateLock.lock()
-        guard state == .ready || state == .preparing else {
-            let current = state
-            stateLock.unlock()
-            throw ExactError.unavailable(
-                "cannot switch a session that is \(current)"
-            )
+        let inFlight = try stateLock.withLock {
+            guard state == .ready || state == .preparing else {
+                throw ExactError.unavailable("cannot switch a session that is \(state)")
+            }
+            switching = true
+            switchGeneration &+= 1
+            state = .preparing
+            cancelled = false
+            return client
         }
-        switching = true
-        switchGeneration &+= 1
-        state = .preparing
-        cancelled = false
-        let inFlight = client
-        stateLock.unlock()
         // Requests that already read the old snapshot stop here or at
         // their next lock (generation check).
         inFlight.cancelOutstandingRequests()
         operationLock.lock()
         defer {
             operationLock.unlock()
-            stateLock.lock()
-            switching = false
-            stateLock.broadcast()
-            stateLock.unlock()
+            stateLock.withLock {
+                switching = false
+                stateLock.broadcast()
+            }
         }
         do {
-            stateLock.lock()
-            let currentState = state
-            let wasCancelled = cancelled
-            let activeClient = client
-            stateLock.unlock()
-            guard currentState != .closed else {
-                throw ExactError.unavailable("session is closed")
-            }
-            guard !wasCancelled else {
-                throw LSPError.cancelled("switchSnapshot")
+            let client = try stateLock.withLock {
+                guard state != .closed else { throw ExactError.unavailable("session is closed") }
+                guard !cancelled else { throw LSPError.cancelled("switchSnapshot") }
+                return client
             }
             for path in openedFiles.sorted() {
-                try activeClient.notify("textDocument/didClose", params: [
-                    "textDocument": [
-                        "uri": projectURL.appendingPathComponent(path).absoluteString,
-                    ],
-                ], timeout: requestTimeout)
+                try client.notify(
+                    "textDocument/didClose", params: ["textDocument": ["uri": uri(path)]], timeout: requestTimeout
+                )
             }
             openedFiles.removeAll()
             try prepareFiles()
-            stateLock.lock()
-            snapshot = newSnapshot
-            baseAttribution = ExactAttribution(
-                provider: baseAttribution.provider,
-                toolVersion: baseAttribution.toolVersion,
-                configFingerprint: profile.configFingerprint,
-                environmentFingerprint: profile.environmentFingerprint,
-                featureSelection: baseAttribution.featureSelection,
-                environment: baseAttribution.environment,
-                generatedAt: Date()
-            )
-            stateLock.unlock()
+            stateLock.withLock {
+                snapshot = newSnapshot
+                baseAttribution.configFingerprint = profile.configFingerprint
+                baseAttribution.environmentFingerprint = profile.environmentFingerprint
+                baseAttribution.generatedAt = Date()
+            }
             if !changes.isEmpty {
-                let mark = activeClient.signalMark
-                try activeClient.notify(
-                    "workspace/didChangeWatchedFiles",
-                    params: ["changes": changes.map {
-                        ["uri": $0.url.absoluteString, "type": $0.kind.rawValue]
-                    }], timeout: requestTimeout
-                )
-                try awaitSwitchReadiness(
-                    activeClient,
-                    after: mark,
-                    configChanged: configChanged
-                )
+                let mark = client.signalMark
+                try client.notify("workspace/didChangeWatchedFiles", params: ["changes": changes.map {
+                    ["uri": $0.url.absoluteString, "type": $0.kind.rawValue]
+                }], timeout: requestTimeout)
+                try awaitSwitchReadiness(client, after: mark, configChanged: configChanged)
             }
-            stateLock.lock()
-            if state == .preparing { state = .ready }
-            stateLock.unlock()
+            stateLock.withLock { if state == .preparing { state = .ready } }
         } catch {
-            stateLock.lock()
-            if state != .closed {
-                // Half switched: the old answers are wrong and a restart
-                // would reopen the same directory, so stay unavailable
-                // until the coordinator replaces the session.
-                didRestart = true
-                state = .unavailable(
-                    "\(language.serverName) switch failed: \(error)"
-                )
-            }
-            stateLock.unlock()
+            // Half switched: the old answers are wrong and a restart would
+            // reopen the same directory, so stay unavailable until the
+            // coordinator replaces the session.
+            becomeUnavailable("\(language.serverName) switch failed: \(error)", forGood: true)
             throw error
         }
     }
 
-    private func awaitSwitchReadiness(
-        _ client: LSPClient,
-        after mark: Int,
-        configChanged: Bool
-    ) throws {
-        let shouldContinue: @Sendable () -> Bool = { [weak self] in
-            self.map { !$0.isCancelled } ?? false
+    private func awaitSwitchReadiness(_ client: LSPClient, after mark: Int, configChanged: Bool) throws {
+        func wait(
+            after mark: Int, _ timeout: TimeInterval, for matches: (String, [String: Any]) -> Bool
+        ) throws -> (mark: Int, params: [String: Any])? {
+            try client.waitForSignal(after: mark, timeout: timeout, shouldContinue: {
+                self.stateLock.withLock { !self.cancelled && self.state != .closed }
+            }, matching: matches)
         }
-        func progress(
-            _ method: String,
-            _ params: [String: Any],
-            kind: String
-        ) -> [String: Any]? {
-            guard method == "$/progress",
-                  let value = params["value"] as? [String: Any],
-                  value["kind"] as? String == kind
+        func progress(_ method: String, _ params: [String: Any], _ kind: String) -> [String: Any]? {
+            guard method == "$/progress", let value = params["value"] as? [String: Any], value["kind"] as? String == kind
             else { return nil }
             return value
         }
-        func notReady(_ signal: String) -> LSPError {
-            .timeout("\(language.serverName) \(signal) after switch")
-        }
+        let missing: String
         switch language.switchReadiness {
         case nil:
             return
         case .rustAnalyzer:
-            guard let fetching = try client.waitForSignal(
-                after: mark,
-                timeout: Self.signalWindow,
-                shouldContinue: shouldContinue,
-                matching: { method, params in
-                    progress(method, params, kind: "begin") != nil
-                        && params["token"] as? String == "rustAnalyzer/Fetching"
-                }
-            ) else { return }
-            guard try client.waitForSignal(
-                after: fetching.mark,
-                timeout: Self.switchReadyLimit,
-                shouldContinue: shouldContinue,
-                matching: { method, params in
-                    method == "experimental/serverStatus"
-                        && params["quiescent"] as? Bool == true
-                }
-            ) != nil else { throw notReady("quiescence") }
+            guard let fetching = try wait(after: mark, Self.signalWindow, for: {
+                progress($0, $1, "begin") != nil && $1["token"] as? String == "rustAnalyzer/Fetching"
+            }), try wait(after: fetching.mark, Self.switchReadyLimit, for: {
+                $0 == "experimental/serverStatus" && $1["quiescent"] as? Bool == true
+            }) == nil else { return }
+            missing = "quiescence"
         case .pyright:
-            guard configChanged else { return }
-            guard try client.waitForSignal(
-                after: mark,
-                timeout: Self.configReloadWindow,
-                shouldContinue: shouldContinue,
-                matching: { method, params in
-                    method == "window/logMessage"
-                        && (params["message"] as? String)?
-                            .contains("Reloading configuration file") == true
-                }
-            ) != nil else { throw notReady("configuration reload") }
+            guard configChanged, try wait(after: mark, Self.configReloadWindow, for: {
+                $0 == "window/logMessage"
+                    && ($1["message"] as? String)?.contains("Reloading configuration file") == true
+            }) == nil else { return }
+            missing = "configuration reload"
         case .typeScript:
-            guard let begin = try client.waitForSignal(
-                after: mark,
-                timeout: Self.signalWindow,
-                shouldContinue: shouldContinue,
-                matching: { method, params in
-                    (progress(method, params, kind: "begin")?["title"] as? String)?
-                        .contains("Initializing JS/TS language features") == true
-                }
-            ) else { return }
+            guard let begin = try wait(after: mark, Self.signalWindow, for: {
+                (progress($0, $1, "begin")?["title"] as? String)?
+                    .contains("Initializing JS/TS language features") == true
+            }) else { return }
             let token = "\(begin.params["token"] ?? "")"
-            guard try client.waitForSignal(
-                after: begin.mark,
-                timeout: Self.switchReadyLimit,
-                shouldContinue: shouldContinue,
-                matching: { method, params in
-                    progress(method, params, kind: "end") != nil
-                        && "\(params["token"] ?? "")" == token
-                }
-            ) != nil else { throw notReady("project load") }
+            guard try wait(after: begin.mark, Self.switchReadyLimit, for: {
+                progress($0, $1, "end") != nil && "\($1["token"] ?? "")" == token
+            }) == nil else { return }
+            missing = "project load"
         }
+        throw LSPError.timeout("\(language.serverName) \(missing) after switch")
     }
 
-    /// Waits out a switch in progress, then returns the snapshot a request
-    /// reads and the switch generation it belongs to; nil once `batch` is
-    /// no longer current.
-    private func currentView(
-        batch: ExactRequestBatch?
-    ) -> (snapshot: any Snapshot, generation: UInt64, cancelGeneration: UInt64)? {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        while switching {
-            guard batch?.isCurrent != false else { return nil }
-            _ = stateLock.wait(until: Date().addingTimeInterval(0.01))
-        }
-        return (snapshot, switchGeneration, cancelGeneration)
-    }
-
-    private func isSwitchGeneration(_ generation: UInt64) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return switchGeneration == generation
-    }
-
-    private func isCancelledFor(_ expectedCancel: UInt64) -> Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return state == .closed || cancelGeneration != expectedCancel
-    }
-
-    private func requestLocations<Result>(
-        file: String,
-        byteOffset: Int,
-        method: String,
-        includeDeclaration: Bool? = nil,
-        batch: ExactRequestBatch? = nil,
-        parse: (Any) throws -> Result?
-    ) throws -> Result? {
-        let path = try relativePath(file)
-        guard language.acceptsPath(path) else {
-            throw ExactError.invalidPath(path)
-        }
-        guard let view = currentView(batch: batch) else { return nil }
-        let bytes = try view.snapshot.readBytes(path: path)
-        guard let map = LSPPositionMap(utf8: bytes) else {
-            throw ExactError.invalidUTF8(path)
-        }
-        guard let position = map.position(forByteOffset: byteOffset) else {
-            throw ExactError.invalidPosition(path, byteOffset)
-        }
-        var params: [String: Any] = [
-            "textDocument": [
-                "uri": projectURL.appendingPathComponent(path).absoluteString,
-            ],
-            "position": [
-                "line": position.line,
-                "character": position.character,
-            ],
-        ]
-        if let includeDeclaration {
-            params["context"] = [
-                "includeDeclaration": includeDeclaration,
-            ]
-        }
-        return try request(
-            method: method,
-            params: params,
-            switchGeneration: view.generation,
-            cancelGeneration: view.cancelGeneration,
-            beforeRequest: { client in
-                try self.open(path: path, bytes: bytes, client: client)
-            },
-            batch: batch,
-            parse: parse
-        )
-    }
-
-    /// Two phases per attempt, each under the operation lock: prepare (pick
-    /// the client, open documents) and request. With `.awaitQuiescence` the
-    /// session waits between them, outside the lock. A crash or closed
-    /// connection in either phase restarts the server once; a second one is
-    /// "restart exhausted". A switch since `switchGeneration` cancels the
-    /// request: its bytes and positions belong to the old snapshot.
-    private func request<Result>(
-        method: String,
-        params: Any,
-        switchGeneration expectedSwitch: UInt64,
-        cancelGeneration expectedCancel: UInt64,
-        beforeRequest: (LSPClient) throws -> Void,
-        batch: ExactRequestBatch? = nil,
-        parse: (Any) throws -> Result?
-    ) throws -> Result? {
-        guard batch?.acquire() != false else { return nil }
-        defer { batch?.release() }
-        let awaitsQuiescence = language.requestFlow == .awaitQuiescence
-        var activeClient: LSPClient?
-        var retriedAfterCrash = false
-        // Content-modified retries used; only `.awaitQuiescence` retries.
-        var attempt = 0
-        while true {
-            do {
-                let prepared: LSPClient? = try withOperationLock(
-                    batch: batch,
-                    cancelledResult: nil
-                ) {
-                    stateLock.lock()
-                    let isRequestCancelled = state == .closed || cancelGeneration != expectedCancel
-                    if !isRequestCancelled {
-                        cancelled = false
-                        activeBatch = batch
-                    }
-                    stateLock.unlock()
-                    guard !isRequestCancelled,
-                          batch?.isCurrent != false,
-                          isSwitchGeneration(expectedSwitch)
-                    else {
-                        throw LSPError.cancelled(method)
-                    }
-                    if activeClient == nil {
-                        activeClient = try clientForRequest()
-                    }
-                    guard let currentClient = activeClient else {
-                        throw LSPError.cancelled(method)
-                    }
-                    try beforeRequest(currentClient)
-                    try throwIfCancelled(method, expectedCancel: expectedCancel)
-                    return currentClient
-                }
-                guard let readyClient = prepared else { return nil }
-                if awaitsQuiescence {
-                    try readyClient.waitForQuiescence(
-                        method: method,
-                        timeout: language.workspaceLoad?.limit ?? requestTimeout,
-                        shouldContinue: { [weak self] in
-                            guard let self else { return false }
-                            return batch?.isCurrent != false
-                                && !self.isCancelledFor(expectedCancel)
-                                && self.isSwitchGeneration(expectedSwitch)
-                        }
-                    )
-                }
-            } catch LSPError.cancelled {
-                return nil
-            } catch LSPError.processExited where !retriedAfterCrash {
-                activeClient = try withOperationLock(
-                    batch: batch,
-                    cancelledResult: nil
-                ) { try restartAfterCrash(replacing: activeClient) }
-                guard activeClient != nil else { return nil }
-                retriedAfterCrash = true
-                attempt = 0
-                continue
-            } catch LSPError.connectionClosed where !retriedAfterCrash {
-                activeClient = try withOperationLock(
-                    batch: batch,
-                    cancelledResult: nil
-                ) { try restartAfterCrash(replacing: activeClient) }
-                guard activeClient != nil else { return nil }
-                retriedAfterCrash = true
-                attempt = 0
-                continue
-            } catch LSPError.processExited {
-                throw exhaustedError()
-            } catch LSPError.connectionClosed {
-                throw exhaustedError()
-            }
-            markReady()
-            let outcome: (
-                result: Result?,
-                retry: Bool,
-                countsTowardRetry: Bool,
-                restarted: Bool
-            ) = try withOperationLock(
-                batch: batch,
-                cancelledResult: (nil, false, false, false)
-            ) {
-                stateLock.lock()
-                activeBatch = batch
-                stateLock.unlock()
-                guard batch?.isCurrent != false else {
-                    return (nil, false, false, false)
-                }
-                if activeClient == nil {
-                    activeClient = try clientForRequest()
-                }
-                guard let currentClient = activeClient else {
-                    return (nil, false, false, false)
-                }
-                do {
-                    try throwIfCancelled(method, expectedCancel: expectedCancel)
-                    guard isSwitchGeneration(expectedSwitch) else {
-                        throw LSPError.cancelled(method)
-                    }
-                    let requestWasReady = awaitsQuiescence
-                        && currentClient.isQuiescent
-                    let response = try currentClient.request(
-                        method,
-                        params: params,
-                        timeout: requestTimeout,
-                        shouldStart: {
-                            batch?.isCurrent != false && !self.isCancelledFor(expectedCancel)
-                        }
-                    )
-                    if let result = try parse(response) {
-                        markReady()
-                        return (result, false, false, false)
-                    }
-                    if !awaitsQuiescence
-                        || (requestWasReady && currentClient.isQuiescent)
-                    {
-                        markReady()
-                        return (nil, false, false, false)
-                    }
-                    // Empty answer from a server still loading: retry
-                    // without using the retry budget.
-                    markPreparing()
-                    return (nil, true, false, false)
-                } catch LSPError.requestFailed(let code, _)
-                    where awaitsQuiescence && code == -32801 && attempt < 2
-                {
-                    // rust-analyzer reports content-modified while its
-                    // workspace snapshot catches up.
-                    markPreparing()
-                    return (nil, true, true, false)
-                } catch LSPError.processExited where !retriedAfterCrash {
-                    activeClient = try restartAfterCrash(replacing: currentClient)
-                    retriedAfterCrash = true
-                    attempt = 0
-                    return (nil, false, false, true)
-                } catch LSPError.connectionClosed where !retriedAfterCrash {
-                    activeClient = try restartAfterCrash(replacing: currentClient)
-                    retriedAfterCrash = true
-                    attempt = 0
-                    return (nil, false, false, true)
-                } catch LSPError.processExited {
-                    throw self.exhaustedError()
-                } catch LSPError.connectionClosed {
-                    throw self.exhaustedError()
-                } catch LSPError.cancelled {
-                    return (nil, false, false, false)
-                }
-            }
-            if outcome.restarted { continue }
-            if let result = outcome.result { return result }
-            guard outcome.retry else { return nil }
-            guard batch?.isCurrent != false else { return nil }
-            if outcome.countsTowardRetry { attempt += 1 }
-        }
-    }
-
-    private func withOperationLock<Result>(
-        batch: ExactRequestBatch?,
-        cancelledResult: Result,
-        _ operation: () throws -> Result
-    ) throws -> Result {
-        if let batch {
-            while batch.isCurrent {
-                if operationLock.lock(
-                    before: Date().addingTimeInterval(0.01)
-                ) {
-                    guard batch.isCurrent else {
-                        operationLock.unlock()
-                        return cancelledResult
-                    }
-                    break
-                }
-            }
-            guard batch.isCurrent else { return cancelledResult }
-        } else {
-            operationLock.lock()
-        }
-        defer {
-            stateLock.lock()
-            if let batch, activeBatch === batch {
-                activeBatch = nil
-            }
-            stateLock.unlock()
-            operationLock.unlock()
-        }
-        return try operation()
-    }
-
-    private func clientForRequest() throws -> LSPClient {
-        stateLock.lock()
-        let currentState = state
-        let activeClient = client
-        let canRestart = !didRestart
-        stateLock.unlock()
-        switch currentState {
-        case .preparing, .ready:
-            return activeClient
-        case .unavailable where canRestart:
-            return try restartAfterCrash(replacing: nil)
-        case .unavailable(let reason):
-            throw ExactError.unavailable(reason)
-        case .closed:
-            throw ExactError.unavailable("session is closed")
-        }
-    }
+    // MARK: Crashes and readiness
 
     /// Call with `operationLock` held. `failed` is the client the caller
     /// saw fail; when another request already replaced it, the caller gets
     /// the replacement instead of "restart exhausted".
     private func restartAfterCrash(replacing failed: LSPClient?) throws -> LSPClient {
-        stateLock.lock()
-        if let failed, client !== failed, state == .preparing || state == .ready {
-            let current = client
-            stateLock.unlock()
-            return current
+        let (current, isReplaced) = try stateLock.withLock {
+            if let failed, client !== failed, state == .preparing || state == .ready { return (client, true) }
+            guard state != .closed, !didRestart else {
+                throw ExactError.unavailable(
+                    state == .closed ? "session is closed" : "\(language.serverName) restart exhausted"
+                )
+            }
+            didRestart = true
+            state = .preparing
+            return (client, false)
         }
-        guard state != .closed, !didRestart else {
-            let reason = state == .closed
-                ? "session is closed" : "\(language.serverName) restart exhausted"
-            stateLock.unlock()
-            throw ExactError.unavailable(reason)
-        }
-        didRestart = true
-        state = .preparing
-        let oldClient = client
-        stateLock.unlock()
-
-        oldClient.close(grace: closeGrace)
+        if isReplaced { return current }
+        current.close(grace: closeGrace)
         Thread.sleep(forTimeInterval: 0.1)
         let newClient: LSPClient
         do {
             newClient = try restartClient()
         } catch {
-            stateLock.lock()
-            if state != .closed {
-                state = .unavailable(
-                    "\(language.serverName) restart exhausted: \(error)"
-                )
-            }
-            stateLock.unlock()
+            becomeUnavailable("\(language.serverName) restart exhausted: \(error)")
             throw error
         }
-        stateLock.lock()
-        guard state != .closed else {
-            stateLock.unlock()
+        /// Closes the new client instead when the session closed meanwhile.
+        func unlessClosed(_ change: () -> Void) throws {
+            let isOpen = stateLock.withLock {
+                if state != .closed { change() }
+                return state != .closed
+            }
+            guard !isOpen else { return }
             newClient.close(grace: closeGrace)
             throw ExactError.unavailable("session is closed")
         }
-        initializingClient = newClient
-        stateLock.unlock()
-        defer {
-            stateLock.lock()
-            if initializingClient === newClient {
-                initializingClient = nil
-            }
-            stateLock.unlock()
-        }
-        language.configure(newClient)
+        try unlessClosed { initializingClient = newClient }
+        defer { stateLock.withLock { if initializingClient === newClient { initializingClient = nil } } }
         do {
-            _ = try newClient.initialize(
-                rootURL: projectURL,
-                initializationOptions: language.initializationOptions,
-                timeout: requestTimeout
-            )
+            _ = try language.initialize(newClient, rootURL: projectURL, timeout: requestTimeout)
         } catch {
             newClient.close(grace: closeGrace)
-            stateLock.lock()
-            if state != .closed {
-                state = .unavailable(
-                    "\(language.serverName) restart failed: \(error)"
-                )
-            }
-            stateLock.unlock()
+            becomeUnavailable("\(language.serverName) restart failed: \(error)")
             throw error
         }
-        stateLock.lock()
-        guard state != .closed else {
-            stateLock.unlock()
-            newClient.close(grace: closeGrace)
-            throw ExactError.unavailable("session is closed")
+        try unlessClosed {
+            client = newClient
+            // The old client's termination callback may have fired since the
+            // first `.preparing`; it no longer describes this session.
+            state = .preparing
         }
-        client = newClient
-        initializingClient = nil
-        // The old client's termination callback may have fired since the
-        // first `.preparing`; it no longer describes this session.
-        state = .preparing
         openedFiles.removeAll()
-        stateLock.unlock()
         observe(newClient)
         return newClient
     }
 
-    private func observe(_ observedClient: LSPClient) {
-        observedClient.observeTermination { [weak self, weak observedClient] status in
-            guard let self, let observedClient else { return }
-            stateLock.lock()
-            if state != .closed, client === observedClient {
-                state = .unavailable("\(language.serverName) exited (\(status))")
-            }
-            stateLock.unlock()
+    private func observe(_ observed: LSPClient) {
+        observed.observeTermination { [weak self, weak observed] status in
+            guard let self, let observed else { return }
+            becomeUnavailable("\(language.serverName) exited (\(status))", from: observed)
         }
         let onDiagnostic = language.onDiagnostic
         let unavailableReason = language.unavailableReason
         // `experimental/serverStatus` reaches the diagnostics observer too.
         let watchesQuiescence = language.requestFlow == .awaitQuiescence
-        guard onDiagnostic != nil || unavailableReason != nil || watchesQuiescence
-        else { return }
-        observedClient.observeDiagnostics { [weak self, weak observedClient] diagnostic in
-            guard let self, let observedClient else { return }
-            if let reason = unavailableReason?(diagnostic) {
-                stateLock.lock()
-                if state != .closed, client === observedClient {
-                    state = .unavailable(reason)
-                    didRestart = true
-                }
-                stateLock.unlock()
-            }
+        guard onDiagnostic != nil || unavailableReason != nil || watchesQuiescence else { return }
+        observed.observeDiagnostics { [weak self, weak observed] diagnostic in
+            guard let self, let observed else { return }
+            if let reason = unavailableReason?(diagnostic) { becomeUnavailable(reason, from: observed, forGood: true) }
             if let onDiagnostic {
-                stateLock.lock()
-                let base = baseAttribution.environment
-                stateLock.unlock()
-                publishEnvironment(
-                    onDiagnostic(base, diagnostic),
-                    from: observedClient
-                )
+                publish(onDiagnostic(stateLock.withLock { self.baseAttribution.environment }, diagnostic), from: observed)
             }
-            if watchesQuiescence, observedClient.isQuiescent {
-                markLoaded(observedClient)
-            }
+            // The first quiescence after start or a crash restart: the same
+            // signal requests wait for. A switch confirms its own readiness.
+            if watchesQuiescence, observed.isQuiescent { markReady(observed) }
         }
     }
 
-    /// The first quiescence after start (or a crash restart): the same
-    /// signal requests wait for. A switch confirms its own readiness.
-    private func markLoaded(_ observedClient: LSPClient) {
-        stateLock.lock()
-        guard client === observedClient, !switching, state == .preparing else {
-            stateLock.unlock()
-            return
+    /// Does nothing once closed, or when `source` is no longer the session's
+    /// client. `forGood` also uses up the one restart.
+    private func becomeUnavailable(_ reason: String, from source: LSPClient? = nil, forGood: Bool = false) {
+        stateLock.withLock {
+            guard state != .closed, source == nil || client === source else { return }
+            state = .unavailable(reason)
+            if forGood { didRestart = true }
         }
-        state = .ready
-        let observer = readyObserver
-        stateLock.unlock()
-        observer?()
     }
 
-    private func publishEnvironment(
-        _ environment: ExactAnalysisEnvironment,
-        from observedClient: LSPClient
-    ) {
-        stateLock.lock()
-        guard state != .closed,
-              client === observedClient,
-              currentEnvironment.limitations != environment.limitations
-        else {
-            stateLock.unlock()
-            return
+    private func publish(_ environment: ExactAnalysisEnvironment, from source: LSPClient) {
+        let observer = stateLock.withLock { () -> (@Sendable (ExactAnalysisEnvironment) -> Void)? in
+            guard state != .closed, client === source, currentEnvironment.limitations != environment.limitations
+            else { return nil }
+            currentEnvironment = environment
+            return environmentObserver
         }
-        currentEnvironment = environment
-        let observer = environmentObserver
-        stateLock.unlock()
         observer?(environment)
-    }
-
-    private func open(
-        path: String,
-        bytes: [UInt8],
-        client: LSPClient
-    ) throws {
-        // Recorded only once sent: a failed send (dead client) must not
-        // stop the replacement client from receiving `didOpen`.
-        guard !openedFiles.contains(path) else { return }
-        guard let text = String(data: Data(bytes), encoding: .utf8) else {
-            throw ExactError.invalidUTF8(path)
-        }
-        try client.notify("textDocument/didOpen", params: [
-            "textDocument": [
-                "uri": projectURL.appendingPathComponent(path).absoluteString,
-                "languageId": language.languageID(path),
-                "version": 1,
-                "text": text,
-            ],
-        ], timeout: requestTimeout)
-        openedFiles.insert(path)
-    }
-
-    private func open(
-        item: ExactCallHierarchyItem,
-        client: LSPClient
-    ) throws {
-        guard let url = URL(string: item.uri), url.isFileURL else {
-            throw ExactError.invalidDefinitionResponse(item.uri)
-        }
-        // Dependency items (outside the project, or under it through a
-        // borrowed link) are not snapshot files; the server reads them.
-        guard let path = projectRelativePath(
-            of: url,
-            projectURL: projectURL
-        ), let bytes = try snapshotBytesIfPresent(path: path, snapshot: snapshot)
-        else { return }
-        try open(path: path, bytes: bytes, client: client)
-    }
-
-    private func requestCallRelations(
-        item: ExactCallHierarchyItem,
-        method: String,
-        itemKey: String,
-        callSiteURI: @escaping (ExactCallHierarchyItem) -> String,
-        batch: ExactRequestBatch? = nil
-    ) throws -> [ExactCallRelation]? {
-        guard let view = currentView(batch: batch) else { return nil }
-        return try request(
-            method: method,
-            params: ["item": try callHierarchyItemObject(item, snapshot: view.snapshot)],
-            switchGeneration: view.generation,
-            cancelGeneration: view.cancelGeneration,
-            beforeRequest: { client in
-                try self.open(item: item, client: client)
-            },
-            batch: batch,
-            parse: {
-                try self.parseCallRelations(
-                    $0,
-                    itemKey: itemKey,
-                    callSiteURI: callSiteURI
-                )
-            }
-        )
-    }
-
-    private func parseCallHierarchyItems(
-        _ value: Any
-    ) throws -> [ExactCallHierarchyItem]? {
-        try CodeInsightExact.parseCallHierarchyItems(
-            value,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            dependencyFile: language.dependencyFile
-        )
-    }
-
-    private func parseCallRelations(
-        _ value: Any,
-        itemKey: String,
-        callSiteURI: (ExactCallHierarchyItem) -> String
-    ) throws -> [ExactCallRelation]? {
-        try CodeInsightExact.parseCallRelations(
-            value,
-            itemKey: itemKey,
-            callSiteURI: callSiteURI,
-            projectURL: projectURL,
-            snapshot: snapshot,
-            dependencyFile: language.dependencyFile
-        )
-    }
-
-    private func callHierarchyItemObject(
-        _ item: ExactCallHierarchyItem,
-        snapshot: any Snapshot
-    ) throws -> [String: Any] {
-        var object: [String: Any] = [
-            "name": item.name,
-            "kind": item.kind,
-            "uri": item.uri,
-            "range": try exactLSPRange(
-                for: item.range,
-                projectURL: projectURL,
-                snapshot: snapshot,
-                dependencyFile: language.dependencyFile
-            ),
-            "selectionRange": try exactLSPRange(
-                for: item.selectionRange,
-                projectURL: projectURL,
-                snapshot: snapshot,
-                dependencyFile: language.dependencyFile
-            ),
-        ]
-        if let data = item.data {
-            object["data"] = try JSONSerialization.jsonObject(
-                with: data,
-                options: [.fragmentsAllowed]
-            )
-        }
-        return object
-    }
-
-    private func parseDefinition(_ value: Any) throws -> ExactDefinitionQueryResult {
-        .completed(try (parseLocations(value) ?? []).map(ExactTarget.init(location:)))
-    }
-
-    private func parseLocations(_ value: Any) throws -> [ExactLocation]? {
-        try exactLocations(
-            value, projectURL: projectURL, snapshot: snapshot, dependencyFile: language.dependencyFile
-        )
-    }
-
-    private func relativePath(_ input: String) throws -> String {
-        try relativeProjectPath(input, projectURL: projectURL)
-    }
-
-    private func throwIfCancelled(_ method: String, expectedCancel: UInt64) throws {
-        stateLock.lock()
-        let wasCancelled = state == .closed || cancelGeneration != expectedCancel
-        stateLock.unlock()
-        if wasCancelled { throw LSPError.cancelled(method) }
-    }
-
-    private var isCancelled: Bool {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return cancelled || state == .closed
     }
 
     // A switch owns the state until it confirms readiness.
     private func markPreparing() {
-        stateLock.lock()
-        if !switching, state == .preparing || state == .ready {
-            state = .preparing
-        }
-        stateLock.unlock()
+        stateLock.withLock { if !switching, state == .ready { state = .preparing } }
     }
 
-    /// A request that waited out the load can get here before the load's
-    /// own `markLoaded`; it tells the ready observer then, since a failed
+    /// A request that waited out the load can get here before the load's own
+    /// signal is heard; it tells the ready observer then, since a failed
     /// answer reaches no one else.
-    private func markReady() {
-        stateLock.lock()
-        guard !switching, state == .preparing || state == .ready else {
-            stateLock.unlock()
-            return
+    private func markReady(_ source: LSPClient? = nil) {
+        let observer = stateLock.withLock { () -> (@Sendable () -> Void)? in
+            guard !switching, state == .preparing, source == nil || client === source else { return nil }
+            state = .ready
+            return readyObserver
         }
-        let observer = state == .preparing ? readyObserver : nil
-        state = .ready
-        stateLock.unlock()
         observer?()
-    }
-
-    private func exhaustedError() -> ExactError {
-        let reason = "\(language.serverName) restart exhausted"
-        stateLock.lock()
-        if state != .closed {
-            state = .unavailable(reason)
-        }
-        stateLock.unlock()
-        return ExactError.unavailable(reason)
     }
 }

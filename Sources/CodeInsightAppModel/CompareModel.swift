@@ -56,7 +56,7 @@ public final class CompareModel {
         rightSnapshot = snapshot
         rightSnapshotID = snapshot.snapshotID
         rightSource = { file in
-            guard let path = Self.relativePath(of: file, under: root) else {
+            guard let path = file.path(under: root) else {
                 throw CocoaError(.fileReadNoSuchFile)
             }
             do {
@@ -97,7 +97,7 @@ public final class CompareModel {
             } catch {
                 // A moved file can be absent entirely in the other revision.
                 // Never turn a failed read of an existing blob into a deletion.
-                guard let root, let path = Self.relativePath(of: file, under: root),
+                guard let root, let path = file.path(under: root),
                       let rightSnapshot, !rightSnapshot.listFiles().contains(where: { $0.path == path })
                 else { throw error }
                 right = []
@@ -163,7 +163,7 @@ public final class CompareModel {
               change.kind == .removed, functionChanges.contains(change)
         else { return nil }
         let generation = diffGeneration
-        let work = Task.detached(priority: .userInitiated) {
+        let result = try? await detachedValue {
             var matches: [Candidate] = []
             var partial = false
             let core = DiffCore()
@@ -207,11 +207,6 @@ public final class CompareModel {
             }
             return (matches, partial)
         }
-        let result = await withTaskCancellationHandler {
-            await work.value
-        } onCancel: {
-            work.cancel()
-        }
         guard generation == diffGeneration, !Task.isCancelled else { return nil }
         return result
     }
@@ -254,19 +249,6 @@ public final class CompareModel {
         let current = selectedHunkIndex ?? (delta > 0 ? -1 : 0)
         selectedHunkIndex = (current + delta + diff.hunks.count) % diff.hunks.count
         return currentHunk
-    }
-
-    nonisolated private static func relativePath(
-        of file: URL,
-        under root: URL
-    ) -> String? {
-        let root = root.standardizedFileURL
-        let file = file.standardizedFileURL
-        guard file.pathComponents.starts(with: root.pathComponents),
-              file.pathComponents.count > root.pathComponents.count
-        else { return nil }
-        return file.pathComponents.dropFirst(root.pathComponents.count)
-            .joined(separator: "/")
     }
 
     nonisolated private static func readFile(_ file: URL) throws -> [UInt8] {

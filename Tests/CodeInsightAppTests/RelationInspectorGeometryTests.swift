@@ -54,43 +54,43 @@ func relationInspectorDividerPreservesGeometryAndFrozenEvidenceAcrossLayouts() t
         .compactMap { $0 as? NSButton }
         .first { $0.accessibilityLabel() == CodeInsightApp.localized("relation.inspector.close") })
 
-    #expect(controller.selfTestInspectorIsFrozen)
-    #expect(controller.selfTestInspectorText.contains(CodeInsightApp.localized("relation.capture")))
-    #expect(controller.selfTestInspectorText.contains(display.sourceBody))
-    let capturedText = controller.selfTestInspectorText
+    #expect(controller.isInspectorFrozen)
+    #expect(controller.inspectorView.selfTestVisibleText.contains(CodeInsightApp.localized("relation.capture")))
+    #expect(controller.inspectorView.selfTestVisibleText.contains(display.sourceBody))
+    let capturedText = controller.inspectorView.selfTestVisibleText
 
     split.setPosition(350, ofDividerAt: 0)
     layout()
-    let firstList = controller.selfTestRelationListFrame
-    let firstInspector = controller.selfTestInspectorFrame
+    let firstList = controller.listPane.frameInWindow
+    let firstInspector = controller.inspectorView.frameInWindow
     #expect(abs(firstList.width - 350) <= 2)
     #expect(firstList.width >= 280 && firstInspector.width >= 300)
     #expect(firstList.intersection(firstInspector).isEmpty)
 
     split.setPosition(500, ofDividerAt: 0)
     layout()
-    #expect(controller.selfTestRelationListFrame.width > firstList.width + 140)
-    #expect(controller.selfTestInspectorFrame.width < firstInspector.width - 140)
-    #expect(controller.selfTestInspectorFrame.width >= 300)
+    #expect(controller.listPane.frameInWindow.width > firstList.width + 140)
+    #expect(controller.inspectorView.frameInWindow.width < firstInspector.width - 140)
+    #expect(controller.inspectorView.frameInWindow.width >= 300)
 
     split.setPosition(350, ofDividerAt: 0)
     layout()
-    #expect(abs(controller.selfTestRelationListFrame.width - firstList.width) <= 2)
-    #expect(abs(controller.selfTestInspectorFrame.width - firstInspector.width) <= 2)
-    let fraction = controller.selfTestRelationListFrame.width
+    #expect(abs(controller.listPane.frameInWindow.width - firstList.width) <= 2)
+    #expect(abs(controller.inspectorView.frameInWindow.width - firstInspector.width) <= 2)
+    let fraction = controller.listPane.frameInWindow.width
         / (split.bounds.width - split.dividerThickness)
 
     resize(to: 610)
-    #expect(!controller.selfTestListPaneHidden)
-    #expect(controller.selfTestRelationListFrame.width >= 279)
-    #expect(controller.selfTestInspectorFrame.width >= 299)
-    #expect(controller.selfTestRelationListFrame.intersection(
-        controller.selfTestInspectorFrame
+    #expect(!controller.listPane.isHidden)
+    #expect(controller.listPane.frameInWindow.width >= 279)
+    #expect(controller.inspectorView.frameInWindow.width >= 299)
+    #expect(controller.listPane.frameInWindow.intersection(
+        controller.inspectorView.frameInWindow
     ).isEmpty)
     resize(to: 400)
-    #expect(controller.selfTestListPaneHidden)
-    #expect(abs(controller.selfTestInspectorFrame.width - split.bounds.width) <= 2)
-    #expect(controller.selfTestInspectorText == capturedText)
+    #expect(controller.listPane.isHidden)
+    #expect(abs(controller.inspectorView.frameInWindow.width - split.bounds.width) <= 2)
+    #expect(controller.inspectorView.selfTestVisibleText == capturedText)
     let sourceLabel = try #require(inspectorGeometryViews(in: controller.view)
         .compactMap { $0 as? NSTextField }.first { $0.stringValue == display.sourceBody })
     let inspectorScroll = try #require(sourceLabel.enclosingScrollView)
@@ -104,37 +104,37 @@ func relationInspectorDividerPreservesGeometryAndFrozenEvidenceAcrossLayouts() t
     // Not performClick: its highlight spin stops the test runner's main run loop.
     _ = close.sendAction(close.action, to: close.target)
     layout()
-    #expect(!controller.selfTestInspectorVisible)
-    #expect(!controller.selfTestListPaneHidden)
-    #expect(abs(controller.selfTestRelationListFrame.width - split.bounds.width) <= 2)
+    #expect(!controller.isInspectorShown)
+    #expect(!controller.listPane.isHidden)
+    #expect(abs(controller.listPane.frameInWindow.width - split.bounds.width) <= 2)
     controller.showFrozenInspector(display)
     layout()
-    #expect(controller.selfTestListPaneHidden)
+    #expect(controller.listPane.isHidden)
 
     resize(to: 610)
-    #expect(controller.selfTestListPaneHidden)
-    #expect(abs(controller.selfTestInspectorFrame.width - split.bounds.width) <= 2)
+    #expect(controller.listPane.isHidden)
+    #expect(abs(controller.inspectorView.frameInWindow.width - split.bounds.width) <= 2)
     resize(to: 900)
-    #expect(!controller.selfTestListPaneHidden)
-    #expect(controller.selfTestInspectorVisible)
-    #expect(abs(controller.selfTestRelationListFrame.width
+    #expect(!controller.listPane.isHidden)
+    #expect(controller.isInspectorShown)
+    #expect(abs(controller.listPane.frameInWindow.width
         / (split.bounds.width - split.dividerThickness) - fraction) <= 0.005)
-    #expect(controller.selfTestInspectorText == capturedText)
+    #expect(controller.inspectorView.selfTestVisibleText == capturedText)
 
     // Not performClick: its highlight spin stops the test runner's main run loop.
     _ = close.sendAction(close.action, to: close.target)
     layout()
-    #expect(!controller.selfTestInspectorVisible)
-    #expect(abs(controller.selfTestRelationListFrame.width - split.bounds.width) <= 2)
+    #expect(!controller.isInspectorShown)
+    #expect(abs(controller.listPane.frameInWindow.width - split.bounds.width) <= 2)
     controller.showFrozenInspector(display)
     layout()
-    #expect(controller.selfTestInspectorIsFrozen)
-    #expect(!controller.selfTestListPaneHidden)
-    #expect(abs(controller.selfTestRelationListFrame.width
+    #expect(controller.isInspectorFrozen)
+    #expect(!controller.listPane.isHidden)
+    #expect(abs(controller.listPane.frameInWindow.width
         / (split.bounds.width - split.dividerThickness) - fraction) <= 0.005)
-    #expect(controller.selfTestInspectorText == capturedText)
-    #expect(controller.selfTestRelationListFrame.intersection(
-        controller.selfTestInspectorFrame
+    #expect(controller.inspectorView.selfTestVisibleText == capturedText)
+    #expect(controller.listPane.frameInWindow.intersection(
+        controller.inspectorView.frameInWindow
     ).isEmpty)
 }
 
@@ -165,14 +165,14 @@ func frozenInspectorClosesWhenProjectContextChanges() async {
         .empty,
     ] {
         controller.showFrozenInspector(display) { oldProjectActionCalls += 1 }
-        #expect(controller.selfTestInspectorIsFrozen)
+        #expect(controller.isInspectorFrozen)
         model.updateProjectState(state)
         // Drain the observation callback queued on the main actor.
         for _ in 0..<10 { await Task.yield() }
         controller.view.layoutSubtreeIfNeeded()
-        #expect(!controller.selfTestInspectorIsFrozen)
-        #expect(!controller.selfTestInspectorVisible)
-        controller.selfTestOpenFormerCandidate()
+        #expect(!controller.isInspectorFrozen)
+        #expect(!controller.isInspectorShown)
+        controller.inspectorView.onOpenFormerCandidate?()
         #expect(oldProjectActionCalls == 0)
     }
 }

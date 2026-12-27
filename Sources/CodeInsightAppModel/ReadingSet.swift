@@ -29,116 +29,98 @@ package func makeInspectorDisplay(
     revision: String?,
     contentID: ContentID,
     capturedAt: Date,
-    atCapture: Bool = true,
-    language: String? = nil
+    atCapture: Bool = true
 ) -> ReadingSetExcerpt.FrozenInspectorDisplay? {
-    if language == nil && atCapture {
-        let displays = Dictionary(uniqueKeysWithValues: ["en", "zh-Hans"].compactMap { (language: String) in
-            makeInspectorDisplay(
-                node: node, context: context, correctedTitles: correctedTitles,
-                readiness: readiness, sourceKind: sourceKind, revision: revision,
-                contentID: contentID, capturedAt: capturedAt, atCapture: atCapture,
-                language: language
-            ).map { (language, $0) }
-        })
-        guard var display = displays[modelDisplayLanguage] ?? displays["en"] else { return nil }
-        display.localizedDisplays = displays
-        return display
-    }
+    typealias Display = ReadingSetExcerpt.FrozenInspectorDisplay
     guard let explanation = node.explanation else { return nil }
     let clauses = narrativeClauses(for: explanation, context: context)
-    let sourceClauses = clauses.filter(inspectorIsSourceClause)
-    let verificationClauses = clauses.filter { !inspectorIsSourceClause($0) }
-    let sourceText = sourceClauses.map { renderLocalized($0, language: language) }.joined(separator: " ")
-    let verificationText = verificationClauses.map { renderLocalized($0, language: language) }
-        .joined(separator: " ")
-    let why = (sourceClauses.first ?? verificationClauses.first)
-        .map { renderLocalized($0, language: language) } ?? localized("model.inspector.noExplanation", language: language)
-    let badge: ReadingSetExcerpt.FrozenInspectorDisplay.Badge = switch node.certainty {
+    let badge: Display.Badge = switch node.certainty {
     case .exact: .verified
     case .unresolved: .unresolved
     default: .inferred
     }
-    let provenance = switch sourceKind {
-    case .projectCommit:
-        revision.map { localizedFormat("model.inspector.projectCommit", language: language, $0) } ?? localized("model.inspector.projectCaptured", language: language)
-    case .worktreeCaptured: localized("model.inspector.worktreeCaptured", language: language)
-    case .aiAnswer: "AI"
-    case .dependencyCaptured: localized("model.inspector.dependencyCaptured", language: language)
-    }
-    let availability = switch (readiness, atCapture) {
-    case (.preparing, true): localized("model.inspector.preparingCaptured", language: language)
-    case (.preparing, false): localized("model.inspector.preparing", language: language)
-    case (.ready, true): localized("model.inspector.readyCaptured", language: language)
-    case (.ready, false): localized("model.inspector.ready", language: language)
-    case (.unavailable(let reason), true):
-        localizedFormat("model.inspector.unavailableCaptured", language: language, frozenReadinessReason(reason, language: language))
-    case (.unavailable(let reason), false):
-        localizedFormat("model.inspector.unavailable", language: language, frozenReadinessReason(reason, language: language))
-    case (.off(let reason), true): localizedFormat("model.inspector.offCaptured", language: language, frozenReadinessReason(reason, language: language))
-    case (.off(let reason), false): localizedFormat("model.inspector.off", language: language, frozenReadinessReason(reason, language: language))
-    }
-    let environment = inspectorEnvironment(
-        explanation.primaryTrace,
-        context: context
-    ).map { value in
-        let limitations = value.limitations
-            .sorted { $0.rawValue < $1.rawValue }
-            .map { limitation in
-                switch limitation {
-                case .buildScriptsDisabled: localized("model.limitation.buildScripts", language: language)
-                case .procMacrosDisabled: localized("model.limitation.procMacros", language: language)
-                case .dependenciesUnavailableOffline: localized("model.limitation.offline", language: language)
-                case .dependenciesBorrowedFromWorkspace: localized("model.limitation.borrowed", language: language)
+    func display(in language: String?) -> Display {
+        func localized(_ key: String) -> String { CodeInsightAppModel.localized(key, language: language) }
+        func localizedFormat(_ key: String, _ argument: String) -> String {
+            CodeInsightAppModel.localizedFormat(key, language: language, argument)
+        }
+        func text(isSource: Bool) -> [String] {
+            clauses.filter { $0.isSource == isSource }.map { renderLocalized($0, language: language) }
+        }
+        let source = text(isSource: true), verification = text(isSource: false)
+        let why = source.first ?? verification.first ?? localized("model.inspector.noExplanation")
+        let provenance = switch sourceKind {
+        case .projectCommit:
+            revision.map { localizedFormat("model.inspector.projectCommit", $0) } ?? localized("model.inspector.projectCaptured")
+        case .worktreeCaptured: localized("model.inspector.worktreeCaptured")
+        case .aiAnswer: "AI"
+        case .dependencyCaptured: localized("model.inspector.dependencyCaptured")
+        }
+        func reason(_ text: String) -> String { frozenReadinessReason(text, language: language) }
+        let availability = switch (readiness, atCapture) {
+        case (.preparing, true): localized("model.inspector.preparingCaptured")
+        case (.preparing, false): localized("model.inspector.preparing")
+        case (.ready, true): localized("model.inspector.readyCaptured")
+        case (.ready, false): localized("model.inspector.ready")
+        case (.unavailable(let text), true): localizedFormat("model.inspector.unavailableCaptured", reason(text))
+        case (.unavailable(let text), false): localizedFormat("model.inspector.unavailable", reason(text))
+        case (.off(let text), true): localizedFormat("model.inspector.offCaptured", reason(text))
+        case (.off(let text), false): localizedFormat("model.inspector.off", reason(text))
+        }
+        let environment = inspectorEnvironment(explanation.primaryTrace, context: context).map { value in
+            let trust = switch value.trustMode {
+            case .safe: localized("model.inspector.safe")
+            case .trusted: localized("model.inspector.trusted")
+            }
+            let limitations = value.limitations.sorted { $0.rawValue < $1.rawValue }.map {
+                switch $0 {
+                case .buildScriptsDisabled: localized("model.limitation.buildScripts")
+                case .procMacrosDisabled: localized("model.limitation.procMacros")
+                case .dependenciesUnavailableOffline: localized("model.limitation.offline")
+                case .dependenciesBorrowedFromWorkspace: localized("model.limitation.borrowed")
                 }
             }
-        let trust = switch value.trustMode {
-        case .safe: localized("model.inspector.safe", language: language)
-        case .trusted: localized("model.inspector.trusted", language: language)
+            return ([trust] + limitations).joined(separator: " · ")
         }
-        return ([trust] + limitations).joined(separator: " · ")
+        let isConflict = clauses.contains { if case .conflict = $0 { true } else { false } }
+        return Display(
+            nodeTitle: node.title,
+            badge: badge,
+            why: why,
+            sourceBody: source.joined(separator: " "),
+            verificationTitle: isConflict
+                ? localized("model.inspector.conflict") : localized("model.inspector.verification"),
+            verificationBody: verification.joined(separator: " "),
+            correctionBody: correctedTitles.isEmpty
+                ? "" : localizedFormat("model.inspector.replaced", correctedTitles.joined(separator: ", ")),
+            availabilityBody: availability,
+            environmentBody: !atCapture ? environment ?? ""
+                : environment.map { localizedFormat("model.inspector.environmentCaptured", $0) }
+                    ?? localized("model.inspector.noEnvironment"),
+            auditRows: [
+                .init(label: localized("model.inspector.source"), value: provenance),
+                .init(label: localized("model.inspector.content"), value: contentID.bytes.prefix(8).hex),
+                .init(label: localized("model.inspector.capturedAt"), value: ISO8601DateFormatter().string(from: capturedAt)),
+            ],
+            accessibilityValue: ([localized("model.relation." + badge.rawValue), why]
+                + clauses.map { renderLocalized($0, language: language) }).joined(separator: ", "),
+            capturedAt: capturedAt,
+            formerCandidateAvailable: node.isCorrectedCandidate
+        )
     }
-    let environmentBody = if atCapture {
-        environment.map { localizedFormat("model.inspector.environmentCaptured", language: language, $0) }
-            ?? localized("model.inspector.noEnvironment", language: language)
-    } else {
-        environment ?? ""
-    }
-    let contentPrefix = contentID.bytes.prefix(8).map {
-        String(format: "%02x", $0)
-    }.joined()
-    let captured = ISO8601DateFormatter().string(from: capturedAt)
-    let correction = correctedTitles.isEmpty ? "" :
-        localizedFormat("model.inspector.replaced", language: language, correctedTitles.joined(separator: ", "))
-    return ReadingSetExcerpt.FrozenInspectorDisplay(
-        nodeTitle: node.title,
-        badge: badge,
-        why: why,
-        sourceBody: sourceText,
-        verificationTitle: verificationClauses.contains {
-            if case .conflict = $0 { return true }
-            return false
-        } ? localized("model.inspector.conflict", language: language) : localized("model.inspector.verification", language: language),
-        verificationBody: verificationText,
-        correctionBody: correction,
-        availabilityBody: availability,
-        environmentBody: environmentBody,
-        auditRows: [
-            .init(label: localized("model.inspector.source", language: language), value: provenance),
-            .init(label: localized("model.inspector.content", language: language), value: contentPrefix),
-            .init(label: localized("model.inspector.capturedAt", language: language), value: captured),
-        ],
-        accessibilityValue: ([localized("model.relation." + badge.rawValue.lowercased(), language: language), why] + clauses.map { renderLocalized($0, language: language) })
-            .compactMap { $0 }.joined(separator: ", "),
-        capturedAt: capturedAt,
-        formerCandidateAvailable: node.isCorrectedCandidate
-    )
+    guard atCapture else { return display(in: nil) }
+    let displays = ["en": display(in: "en"), "zh-Hans": display(in: "zh-Hans")]
+    var current = displays[modelDisplayLanguage] ?? displays["en"]
+    current?.localizedDisplays = displays
+    return current
 }
 
-private func inspectorIsSourceClause(_ clause: NarrativeClause) -> Bool {
-    switch clause {
-    case .sourceEvidence, .candidateCompleteness, .candidateRelationSet: true
-    default: false
+private extension NarrativeClause {
+    var isSource: Bool {
+        switch self {
+        case .sourceEvidence, .candidateCompleteness, .candidateRelationSet: true
+        default: false
+        }
     }
 }
 
@@ -146,56 +128,13 @@ private func inspectorEnvironment(
     _ trace: ResolutionTrace,
     context: RelationQueryContext
 ) -> ExactAnalysisEnvironment? {
-    let attribution: ExactAttribution? = switch trace {
-    case .verificationOnly(let observation),
-         .corroborated(_, let observation): observation.attribution
+    switch trace {
+    case .verificationOnly(let observation), .corroborated(_, let observation):
+        return observation.attribution.environment
     case .candidateOnly, .conflict:
-        if case .completed(.completed(let value, _, _)) = context.exactQuery {
-            value
-        } else {
-            nil
-        }
+        guard case .completed(.completed(let value, _, _)) = context.exactQuery else { return nil }
+        return value.environment
     }
-    return attribution?.environment
-}
-
-package func makeReadingSetExcerpt(
-    role: String,
-    node: RelationTreeModel.Node,
-    context: RelationQueryContext,
-    correctedTitles: [String],
-    readiness: ExactCoordinator.Readiness,
-    languageMode: LanguageMode,
-    bytes: [UInt8],
-    contentID: ContentID,
-    revision: String?,
-    sourceKind: ReadingSetExcerpt.SourceKind,
-    capturedAt: Date = Date()
-) -> ReadingSetExcerpt? {
-    guard let target = node.target,
-          let inspector = makeInspectorDisplay(
-              node: node,
-              context: context,
-              correctedTitles: correctedTitles,
-              readiness: readiness,
-              sourceKind: sourceKind,
-              revision: revision,
-              contentID: contentID,
-              capturedAt: capturedAt
-          )
-    else { return nil }
-    return makeReadingSetExcerpt(
-        role: role,
-        symbol: node.title,
-        path: target.path,
-        targetByte: target.byteOffset,
-        languageMode: languageMode,
-        bytes: bytes,
-        contentID: contentID,
-        revision: revision,
-        sourceKind: sourceKind,
-        inspector: inspector
-    )
 }
 
 package func makeReadingSetExcerpt(
@@ -210,22 +149,18 @@ package func makeReadingSetExcerpt(
     sourceKind: ReadingSetExcerpt.SourceKind,
     inspector: ReadingSetExcerpt.FrozenInspectorDisplay
 ) -> ReadingSetExcerpt? {
-    guard ContentID.sha256(of: bytes) == contentID else { return nil }
-    let loader = DocumentLoader(source: { _ in bytes })
-    guard let document = try? loader.load(
-        file: URL(fileURLWithPath: path),
-        languageMode: languageMode
-    ).document,
-          let coordinate = document.lineTable.lineColumn(at: targetByte)
+    guard ContentID.sha256(of: bytes) == contentID,
+          let document = try? DocumentLoader(source: { _ in bytes }).load(
+              file: URL(fileURLWithPath: path), languageMode: languageMode
+          ).document,
+          let coordinate = document.lineTable.lineColumn(at: targetByte),
+          let frozen = frozenReadingSetSource(
+              bytes: bytes,
+              targetByte: targetByte,
+              enclosingRange: document.outlineFacets.map(\.range).filter { $0.contains(targetByte) }
+                  .min { $0.length < $1.length }
+          )
     else { return nil }
-    let facet = document.outlineFacets.filter {
-        $0.range.contains(targetByte)
-    }.min { $0.range.length < $1.range.length }
-    guard let frozen = frozenReadingSetSource(
-        bytes: bytes,
-        targetByte: targetByte,
-        enclosingRange: facet?.range
-    ) else { return nil }
     return ReadingSetExcerpt(
         role: role,
         symbol: symbol,
@@ -261,24 +196,17 @@ package func expandedReadingSetExcerpt(
               previousWasPartialLine: excerpt.partialLine
           )
     else { return nil }
-    return ReadingSetExcerpt(
-        role: excerpt.role,
-        symbol: excerpt.symbol,
-        path: excerpt.path,
-        line: excerpt.line,
-        column: excerpt.column,
-        firstLine: frozen.firstLine,
-        byteRange: frozen.byteRange,
-        sourceText: frozen.sourceText,
-        contentID: excerpt.contentID,
-        revision: excerpt.revision,
-        capturedAt: excerpt.capturedAt,
-        sourceKind: excerpt.sourceKind,
-        inspector: excerpt.inspector,
-        caveat: excerpt.caveat,
-        partialLine: frozen.partialLine
-    )
+    var expanded = excerpt
+    expanded.firstLine = frozen.firstLine
+    expanded.byteRange = frozen.byteRange
+    expanded.sourceText = frozen.sourceText
+    expanded.partialLine = frozen.partialLine
+    return expanded
 }
+
+/// Whole lines around a target, or the part of its line that fits when one
+/// line alone is too long.
+package typealias FrozenSource = (byteRange: ByteRange, sourceText: String, firstLine: UInt32, partialLine: Bool)
 
 package func frozenReadingSetSource(
     bytes: [UInt8],
@@ -286,195 +214,86 @@ package func frozenReadingSetSource(
     enclosingRange: ByteRange? = nil,
     previousRange: ByteRange? = nil,
     previousWasPartialLine: Bool = false
-) -> (
-    byteRange: ByteRange,
-    sourceText: String,
-    firstLine: UInt32,
-    partialLine: Bool
-)? {
-    guard String(bytes: bytes, encoding: .utf8) != nil else { return nil }
+) -> FrozenSource? {
     let table = LineTable(bytes: bytes)
-    guard let targetCoordinate = table.lineColumn(at: targetByte) else {
-        return nil
-    }
+    guard String(bytes: bytes, encoding: .utf8) != nil, let target = table.line(at: targetByte) else { return nil }
     let lineCount = table.lineStarts.count
-    let targetLine = Int(targetCoordinate.line)
-    let expanded = previousRange != nil
-    let byteLimit = expanded ? 16 * 1_024 : 8 * 1_024
-    let lineLimit = expanded ? 200 : 80
-
-    if previousWasPartialLine {
-        return partialReadingSetLine(
-            bytes: bytes,
-            table: table,
-            targetByte: targetByte,
-            targetLine: targetLine,
-            byteLimit: byteLimit
-        )
+    let byteLimit = previousRange == nil ? 8 * 1_024 : 16 * 1_024
+    let lineLimit = previousRange == nil ? 80 : 200
+    func lines(of range: ByteRange) -> ClosedRange<Int>? {
+        guard range.upperBound > 0, let first = table.line(at: range.lowerBound),
+              let last = table.line(at: max(range.lowerBound, min(UInt32(bytes.count), range.upperBound) &- 1))
+        else { return nil }
+        return first...last
+    }
+    func widened(_ lines: ClosedRange<Int>, by margin: Int) -> ClosedRange<Int> {
+        max(1, lines.lowerBound - margin)...min(lineCount, lines.upperBound + margin)
     }
 
-    let outerLower: Int
-    let outerUpper: Int
-    var requestedLower: Int
-    var requestedUpper: Int
-    if let previousRange,
-       let previousLower = table.lineColumn(at: previousRange.lowerBound)?.line,
-       previousRange.upperBound > 0,
-       let previousUpper = table.lineColumn(
-           at: min(UInt32(bytes.count), previousRange.upperBound) &- 1
-       )?.line
-    {
-        outerLower = 1
-        outerUpper = lineCount
-        requestedLower = max(outerLower, Int(previousLower) - 40)
-        requestedUpper = min(outerUpper, Int(previousUpper) + 40)
-    } else if let enclosingRange,
-              enclosingRange.upperBound > enclosingRange.lowerBound,
-              let lower = table.lineColumn(at: enclosingRange.lowerBound)?.line
-    {
-        let lastByte = max(
-            enclosingRange.lowerBound,
-            min(UInt32(bytes.count), enclosingRange.upperBound) &- 1
-        )
-        guard let upper = table.lineColumn(at: lastByte)?.line else { return nil }
-        outerLower = Int(lower)
-        outerUpper = Int(upper)
-        requestedLower = outerLower
-        requestedUpper = outerUpper
+    /// What there is to show, and how much of it this step asks for.
+    let whole, wanted: ClosedRange<Int>
+    if let previous = previousRange.flatMap(lines) {
+        whole = 1...lineCount
+        wanted = widened(previous, by: 40)
     } else {
-        outerLower = max(1, targetLine - 20)
-        outerUpper = min(lineCount, targetLine + 20)
-        requestedLower = outerLower
-        requestedUpper = outerUpper
+        whole = enclosingRange.flatMap(lines) ?? widened(target...target, by: 20)
+        wanted = whole
     }
+    let earliest = min(wanted.lowerBound, target)
+    var first = max(earliest, target - (lineLimit - 1) / 2)
+    var last = min(max(wanted.upperBound, target), first + lineLimit - 1)
+    first = max(earliest, last - lineLimit + 1)
 
-    requestedLower = min(requestedLower, targetLine)
-    requestedUpper = max(requestedUpper, targetLine)
-    var lowerLine = max(requestedLower, targetLine - (lineLimit - 1) / 2)
-    var upperLine = min(requestedUpper, lowerLine + lineLimit - 1)
-    lowerLine = max(requestedLower, upperLine - lineLimit + 1)
-
-    func byteRange(_ lower: Int, _ upper: Int) -> ByteRange {
-        let start = table.lineStarts[lower - 1]
-        let end = upper < lineCount
-            ? table.lineStarts[upper]
-            : UInt32(bytes.count)
-        return ByteRange(lowerBound: start, upperBound: end)
-    }
-    func markerBytes(_ lower: Int, _ upper: Int) -> Int {
-        (lower > outerLower ? 4 : 0) + (upper < outerUpper ? 4 : 0)
-    }
-
-    var frozenRange = byteRange(lowerLine, upperLine)
-    while Int(frozenRange.length) + markerBytes(lowerLine, upperLine) > byteLimit,
-          lowerLine < upperLine
-    {
-        if targetLine - lowerLine > upperLine - targetLine {
-            lowerLine += 1
-        } else {
-            upperLine -= 1
-        }
-        frozenRange = byteRange(lowerLine, upperLine)
-    }
-    if Int(frozenRange.length) + markerBytes(lowerLine, upperLine) > byteLimit {
-        return partialReadingSetLine(
-            bytes: bytes,
-            table: table,
-            targetByte: targetByte,
-            targetLine: targetLine,
-            byteLimit: byteLimit
+    var range: ByteRange {
+        ByteRange(
+            lowerBound: table.lineStarts[first - 1],
+            upperBound: last < lineCount ? table.lineStarts[last] : UInt32(bytes.count)
         )
     }
-    guard let lower = Int(exactly: frozenRange.lowerBound),
-          let upper = Int(exactly: frozenRange.upperBound),
-          upper <= bytes.count,
-          let source = String(bytes: bytes[lower..<upper], encoding: .utf8)
-    else { return nil }
-    let prefix = lowerLine > outerLower ? "…\n" : ""
-    let suffix = upperLine < outerUpper
-        ? (source.hasSuffix("\n") ? "…" : "\n…")
-        : ""
-    let text = prefix + source + suffix
-    guard text.utf8.count <= byteLimit else { return nil }
-    return (frozenRange, text, UInt32(lowerLine), false)
+    /// "…" and a line break take four bytes.
+    var isTooLong: Bool {
+        Int(range.length) + (first > whole.lowerBound ? 4 : 0) + (last < whole.upperBound ? 4 : 0) > byteLimit
+    }
+    while !previousWasPartialLine, isTooLong, first < last {
+        if target - first > last - target { first += 1 } else { last -= 1 }
+    }
+    if previousWasPartialLine || isTooLong {
+        return partialReadingSetLine(bytes: bytes, table: table, targetByte: Int(targetByte), line: target, byteLimit: byteLimit)
+    }
+    let source = String(decoding: bytes[Int(range.lowerBound)..<Int(range.upperBound)], as: UTF8.self)
+    let suffix = last >= whole.upperBound ? "" : source.hasSuffix("\n") ? "…" : "\n…"
+    return (range, (first > whole.lowerBound ? "…\n" : "") + source + suffix, UInt32(first), false)
 }
 
+/// As many characters of one line as fit, with the target in their middle.
 private func partialReadingSetLine(
-    bytes: [UInt8],
-    table: LineTable,
-    targetByte: UInt32,
-    targetLine: Int,
-    byteLimit: Int
-) -> (
-    byteRange: ByteRange,
-    sourceText: String,
-    firstLine: UInt32,
-    partialLine: Bool
-)? {
-    let lineStart = Int(table.lineStarts[targetLine - 1])
-    let nextLine = targetLine < table.lineStarts.count
-        ? Int(table.lineStarts[targetLine])
-        : bytes.count
-    var lineEnd = nextLine
-    if lineEnd > lineStart, bytes[lineEnd - 1] == 0x0A { lineEnd -= 1 }
-    if lineEnd > lineStart, bytes[lineEnd - 1] == 0x0D { lineEnd -= 1 }
-    guard lineStart < lineEnd else { return nil }
-
-    let target = min(max(Int(targetByte), lineStart), lineEnd - 1)
-    var scalarStart = target
-    while scalarStart > lineStart, bytes[scalarStart] & 0xC0 == 0x80 {
-        scalarStart -= 1
+    bytes: [UInt8], table: LineTable, targetByte: Int, line: Int, byteLimit: Int
+) -> FrozenSource? {
+    let start = Int(table.lineStarts[line - 1])
+    var end = table.start(ofLine: line + 1).map(Int.init) ?? bytes.count
+    if end > start, bytes[end - 1] == 0x0A { end -= 1 }
+    if end > start, bytes[end - 1] == 0x0D { end -= 1 }
+    guard start < end else { return nil }
+    /// Where the character that holds `index` begins.
+    func characterStart(_ index: Int) -> Int {
+        index == end ? end : (start...index).last { bytes[$0] & 0xC0 != 0x80 } ?? start
     }
-    var scalarEnd = scalarStart + 1
-    while scalarEnd < lineEnd, bytes[scalarEnd] & 0xC0 == 0x80 {
-        scalarEnd += 1
-    }
-    let prefixBytes = scalarStart > lineStart ? 3 : 0
-    let suffixBytes = scalarEnd < lineEnd ? 3 : 0
-    let sourceBudget = byteLimit - prefixBytes - suffixBytes
-    guard sourceBudget >= scalarEnd - scalarStart else { return nil }
-
-    var lower = max(lineStart, scalarStart - sourceBudget / 2)
-    while lower > lineStart, bytes[lower] & 0xC0 == 0x80 { lower -= 1 }
-    var upper = min(lineEnd, lower + sourceBudget)
-    while upper > scalarEnd, upper < lineEnd, bytes[upper] & 0xC0 == 0x80 {
-        upper -= 1
-    }
-    if upper < scalarEnd {
-        upper = scalarEnd
-        lower = max(lineStart, upper - sourceBudget)
-        while lower < scalarStart, bytes[lower] & 0xC0 == 0x80 { lower += 1 }
-    }
-    while upper < lineEnd,
-          upper - lower < sourceBudget,
-          bytes[upper] & 0xC0 != 0x80
-    {
-        let next = upper + 1
-        var scalarBoundary = next
-        while scalarBoundary < lineEnd, bytes[scalarBoundary] & 0xC0 == 0x80 {
-            scalarBoundary += 1
-        }
-        guard scalarBoundary - lower <= sourceBudget else { break }
-        upper = scalarBoundary
-    }
-    guard lower <= scalarStart,
-          upper >= scalarEnd,
-          let source = String(bytes: bytes[lower..<upper], encoding: .utf8)
-    else { return nil }
-    let prefix = lower > lineStart ? "…" : ""
-    let suffix = upper < lineEnd ? "…" : ""
-    let text = prefix + source + suffix
-    guard text.utf8.count <= byteLimit else { return nil }
+    let target = characterStart(min(max(targetByte, start), end - 1))
+    let targetEnd = (target + 1..<end).first { bytes[$0] & 0xC0 != 0x80 } ?? end
+    // "…" takes three bytes.
+    let budget = byteLimit - (target > start ? 3 : 0) - (targetEnd < end ? 3 : 0)
+    let lower = characterStart(max(start, target - budget / 2))
+    let upper = characterStart(min(end, lower + budget))
     return (
         ByteRange(lowerBound: UInt32(lower), upperBound: UInt32(upper)),
-        text,
-        UInt32(targetLine),
-        lower > lineStart || upper < lineEnd
+        (lower > start ? "…" : "") + String(decoding: bytes[lower..<upper], as: UTF8.self) + (upper < end ? "…" : ""),
+        UInt32(line),
+        lower > start || upper < end
     )
 }
 
-package struct ReadingSetExcerpt: Sendable {
-    package enum SourceKind: Sendable {
+package struct ReadingSetExcerpt: Codable, Sendable {
+    package enum SourceKind: String, Codable, Sendable {
         case projectCommit
         case worktreeCaptured
         case dependencyCaptured
@@ -492,7 +311,7 @@ package struct ReadingSetExcerpt: Sendable {
         )
     }
 
-    package struct FrozenInspectorDisplay: Sendable {
+    package struct FrozenInspectorDisplay: Codable, Sendable {
         package static func manual(capturedAt: Date) -> Self {
             Self(nodeTitle: "", badge: .unresolved, why: "", sourceBody: "",
                  verificationTitle: "", verificationBody: "", correctionBody: "",
@@ -511,10 +330,8 @@ package struct ReadingSetExcerpt: Sendable {
             return selected
         }
 
-        package enum Badge: String, Sendable {
-            case verified = "VERIFIED"
-            case inferred = "INFERRED"
-            case unresolved = "UNRESOLVED"
+        package enum Badge: String, Codable, Sendable {
+            case verified, inferred, unresolved
 
             package var displayText: String {
                 switch self {
@@ -525,7 +342,7 @@ package struct ReadingSetExcerpt: Sendable {
             }
         }
 
-        package struct AuditRow: Sendable {
+        package struct AuditRow: Codable, Sendable {
             package let label: String
             package let value: String
 
@@ -585,16 +402,16 @@ package struct ReadingSetExcerpt: Sendable {
     package let path: String
     package let line: UInt32
     package let column: UInt32
-    package let firstLine: UInt32
-    package let byteRange: ByteRange
-    package let sourceText: String
+    package fileprivate(set) var firstLine: UInt32
+    package fileprivate(set) var byteRange: ByteRange
+    package fileprivate(set) var sourceText: String
     package let contentID: ContentID
     package let revision: String?
     package let capturedAt: Date
     package let sourceKind: SourceKind
-    package let inspector: FrozenInspectorDisplay
+    package internal(set) var inspector: FrozenInspectorDisplay
     package let caveat: String?
-    package let partialLine: Bool
+    package fileprivate(set) var partialLine: Bool
 
     package init(
         role: String,

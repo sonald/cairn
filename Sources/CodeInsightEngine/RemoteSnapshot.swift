@@ -23,10 +23,12 @@ import Foundation
 /// the hash), so wrong content is never shown. Kept in memory only.
 public final class RemoteSnapshot: Snapshot, @unchecked Sendable {
     public let transport: SSHTransport
-    private let files: [String: RemoteFile]
+    /// Stamped with the listing's mtime token when it agrees with the bytes
+    /// taken (same size); nil means the next capture takes the file again.
+    private let manifest: FileManifest<String?>
     private let sourceBytes: SourceByteCache?
 
-    public let snapshotID: SnapshotID
+    public let snapshotID = SnapshotID(rawValue: UUID())
     public let objectFormat: GitObjectFormat = .sha1
     public let sourceKind: SourceKind = .untracked
     public let projectRootName: String
@@ -93,15 +95,15 @@ public final class RemoteSnapshot: Snapshot, @unchecked Sendable {
         let sources = Set(walked.filter {
             LanguageMode.classify(path: $0) != nil || configurationLanguage(for: fileName(of: $0)) != nil
         })
-        var captured: [String: RemoteFile] = [:]
+        var manifest = FileManifest<String?>()
         var fetched: [String] = []
         var hashed: [String] = []
         for path in walked {
-            if let old = previous?.files[path], let now = stamps[path],
-               old.size == now.size, old.stamp == now.stamp,
-               !sources.contains(path) || sourceBytes?.cachedBytes(old.contentID) != nil
+            if let old = previous?.manifest.files[path], let now = stamps[path],
+               old.facts.size == now.size, old.stamp == now.stamp,
+               !sources.contains(path) || sourceBytes?.cachedBytes(old.facts.contentID) != nil
             {
-                captured[path] = old
+                manifest.files[path] = old
             } else if sources.contains(path) {
                 fetched.append(path)
             } else {
@@ -109,55 +111,38 @@ public final class RemoteSnapshot: Snapshot, @unchecked Sendable {
             }
         }
 
-        try transport.capture(fetched) { index, bytes in
-            let path = fetched[index]
-            guard let bytes else {
+        func take(_ path: String, _ facts: FileFacts?) {
+            guard let facts else {
                 unreadable.append(path)
                 return
             }
-            let contentID = ContentID.sha256(of: bytes)
-            sourceBytes?.insert(bytes, for: contentID)
-            captured[path] = RemoteFile(
-                contentID: contentID,
-                fileMode: bytes.starts(with: lfsPointerPrefix) ? .lfsPointer : .regular,
-                size: UInt64(bytes.count),
-                stamp: stamps[path].flatMap { $0.size == UInt64(bytes.count) ? $0.stamp : nil }
-            )
+            manifest.files[path] = (facts, stamps[path].flatMap { $0.size == facts.size ? $0.stamp : nil })
         }
-        for (path, facts) in zip(hashed, try transport.hash(hashed)) {
-            guard let facts else {
-                unreadable.append(path)
-                continue
-            }
-            captured[path] = RemoteFile(
-                contentID: facts.contentID,
-                fileMode: facts.isLFSPointer ? .lfsPointer : .regular,
-                size: facts.size,
-                stamp: stamps[path].flatMap { $0.size == facts.size ? $0.stamp : nil }
-            )
+        try transport.capture(fetched) { index, bytes in
+            let facts = bytes.map(FileFacts.init)
+            if let bytes, let facts { sourceBytes?.insert(bytes, for: facts.contentID) }
+            take(fetched[index], facts)
         }
+        for (path, facts) in zip(hashed, try transport.hash(hashed)) { take(path, facts) }
 
+        self.manifest = manifest
         self.transport = transport
         self.sourceBytes = sourceBytes
-        snapshotID = SnapshotID(rawValue: UUID())
         projectRootName = transport.remotePath.split(separator: "/").last.map(String.init) ?? "/"
-        files = captured
         ruleExcludedPaths = excluded.sorted()
         unreadablePaths = unreadable.sorted()
-        configurationPaths = captured.keys.filter { configurationLanguage(for: fileName(of: $0)) != nil }.sorted()
-        languages = detectedLanguages(in: captured.map { ($0.key, $0.value.contentID, $0.value.fileMode) })
+        configurationPaths = manifest.configurationPaths
+        languages = manifest.languages
     }
 
-    public func listFiles() -> [(path: String, contentID: ContentID, fileMode: FileMode)] {
-        files.keys.sorted().compactMap { path in files[path].map { (path, $0.contentID, $0.fileMode) } }
-    }
+    public func listFiles() -> [(path: String, contentID: ContentID, fileMode: FileMode)] { manifest.list() }
 
     /// Reads the file again over the connection. Throws `changedSinceCapture`
     /// when it is gone or no longer has the captured content, and the
     /// transport's own error when the link fails, never empty bytes.
     public func readBytes(path: String) throws -> [UInt8] {
-        guard let file = files[path] else { throw GitError.missingPath(path) }
-        guard let bytes = try transport.readFile(path), ContentID.sha256(of: bytes) == file.contentID else {
+        let file = try manifest.file(at: path)
+        guard let bytes = try transport.readFile(path), ContentID.sha256(of: bytes) == file.facts.contentID else {
             throw GitError.changedSinceCapture(path)
         }
         return bytes
@@ -167,22 +152,10 @@ public final class RemoteSnapshot: Snapshot, @unchecked Sendable {
     /// reader shows when the link is down. Nil for a file that was never
     /// fetched (anything but sources and configuration) or has been evicted.
     public func capturedBytes(path: String) -> [UInt8]? {
-        files[path].flatMap { sourceBytes?.cachedBytes($0.contentID) }
+        manifest.files[path].flatMap { sourceBytes?.cachedBytes($0.facts.contentID) }
     }
 
-    public func fileSize(path: String) throws -> UInt64 {
-        guard let file = files[path] else { throw GitError.missingPath(path) }
-        return file.size
-    }
-}
-
-private struct RemoteFile: Sendable {
-    let contentID: ContentID
-    let fileMode: FileMode
-    let size: UInt64
-    /// The listing's mtime token when it agrees with the bytes taken (same
-    /// size); nil means the next capture takes the file again.
-    let stamp: String?
+    public func fileSize(path: String) throws -> UInt64 { try manifest.file(at: path).facts.size }
 }
 
 /// Where a remote project lives: an ssh host (a `~/.ssh/config` name) and an
@@ -226,10 +199,7 @@ public struct RemoteOrigin: Encodable, Equatable, Hashable, Sendable {
         if let root = ProcessInfo.processInfo.environment["CODEINSIGHT_REMOTES_ROOT"], !root.isEmpty {
             return URL(fileURLWithPath: root, isDirectory: true)
         }
-        let applicationSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support", isDirectory: true)
-        return applicationSupport.appendingPathComponent("CodeInsight/remotes", isDirectory: true)
+        return URL.applicationSupportDirectory.appendingPathComponent("CodeInsight/remotes", isDirectory: true)
     }
 
     /// The placeholder directory, created (with its record) if needed.
@@ -265,7 +235,7 @@ public struct RemoteOrigin: Encodable, Equatable, Hashable, Sendable {
     private static let recordName = "remote.json"
 
     private static func name(host: String, path: String) -> String {
-        ContentID.sha256(of: Array("\(host)\0\(path)".utf8)).bytes.map { String(format: "%02x", $0) }.joined()
+        ContentID.sha256(of: Array("\(host)\0\(path)".utf8)).bytes.hex
     }
 
     private static func read(_ record: URL) -> RemoteOrigin? {

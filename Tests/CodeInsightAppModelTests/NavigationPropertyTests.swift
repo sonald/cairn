@@ -85,12 +85,12 @@ func navigationHistoryMatchesTwoBrowserStacks() {
                 let current = Int.random(in: 0..<4, using: &rng) == 0 ? nil : place(&rng)
                 #expect(history.goBack(from: current) == model.goBack(from: current), "seed \(seed) step \(step)")
             case 3, 4:
-                #expect(history.goForwardRecord() == model.goForward(), "seed \(seed) step \(step)")
+                #expect(history.goForward() == model.goForward(), "seed \(seed) step \(step)")
             case 5:
                 // A relaunch in the middle changes nothing.
                 let saved = history.exportState()
                 history = NavigationHistory()
-                history.restore(records: saved.records, cursor: saved.cursor, forwardRecord: saved.forwardRecord)
+                history.restore(saved)
             default:
                 let record = place(&rng)
                 history.push(record)
@@ -105,8 +105,8 @@ func navigationHistoryMatchesTwoBrowserStacks() {
     }
 }
 
-/// The codec keeps its own list of accepted causes; one missing there would
-/// silently drop those trail edges on the next launch.
+/// A cause the codec did not accept would silently drop those trail edges
+/// on the next launch.
 @Test
 func everyNavigationCauseIsAcceptedByTheSessionCodec() throws {
     // Exhaustive on purpose: a new cause fails to compile until it is listed.
@@ -123,11 +123,11 @@ func everyNavigationCauseIsAcceptedByTheSessionCodec() throws {
     }
     let nodes = [trailNode(), trailNode()]
     for cause in sequence(first: NavigationCause.fileSelection, next: next) {
-        #expect(NavigationCause(persistenceKey: cause.persistenceKey) == cause)
+        #expect(NavigationCause(rawValue: cause.rawValue) == cause)
         let restored = try roundTrip(SessionCodec.TrailState(
-            nodes: nodes, edges: [trailEdge(nodes[0], nodes[1], cause.persistenceKey)], activeNodeID: nil
+            nodes: nodes, edges: [trailEdge(nodes[0], nodes[1], cause.rawValue)], activeNodeID: nil
         ))
-        #expect(restored.edges.map(\.cause) == [cause.persistenceKey])
+        #expect(restored.edges.map(\.cause) == [cause.rawValue])
     }
 }
 
@@ -186,15 +186,15 @@ func restoredTrailIsTheLargestForestOfItsSavedEdges() throws {
     }
 }
 
-private func trailNode() -> SessionCodec.TrailState.Node {
-    .init(id: UUID(), jump: SessionCodec.Jump(
+private func trailNode() -> TrailNode {
+    .init(id: UUID(), jump: JumpRecord(
         path: "a.rs", contentID: nil, byteOffset: 0, line: 1, column: 1, symbolAnchor: nil, revision: nil
     ))
 }
 
 private func trailEdge(
-    _ from: SessionCodec.TrailState.Node,
-    _ to: SessionCodec.TrailState.Node,
+    _ from: TrailNode,
+    _ to: TrailNode,
     _ cause: String
 ) -> SessionCodec.TrailState.Edge {
     .init(from: from.id, to: to.id, cause: cause, frozenInspectorDisplay: nil, readingSetRole: nil)

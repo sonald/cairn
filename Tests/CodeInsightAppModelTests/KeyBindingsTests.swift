@@ -256,8 +256,8 @@ func keyBindingStoreDropsUnknownCommandsAndKeepsTheRest() throws {
     let loaded = store.load()
     // Unknown command IDs, including ones a release removed, are dropped
     // entirely.
-    #expect(loaded[CommandID(rawValue: "unknown.command")] == nil)
-    #expect(loaded[CommandID(rawValue: "file.openPythonProject")] == nil)
+    #expect(CommandID(rawValue: "file.openPythonProject") == nil)
+    #expect(Set(loaded.keys) == [.fileQuickOpen, .viewWrapLines, .readerGestureDefinition])
     // Unparseable strings are dropped; the rest of the command's bindings
     // survive.
     #expect(

@@ -261,7 +261,7 @@ struct Browser: View {
                             open: open, freeze: freeze, exact: project.exact, openDependency: { url, line, bytes in
                     dependency = (url, line, String(decoding: bytes, as: UTF8.self))
                 })
-                .navigationDestination(isPresented: Binding(get: { dependency != nil }, set: { if !$0 { dependency = nil } })) {
+                .navigationDestination(isPresented: $dependency.isPresent()) {
                     if let source = dependency {
                         SourceReader(path: source.url.lastPathComponent, text: source.text, line: source.line,
                                      onSelect: { _, _ in }, onAsk: { _ in }, onBookmark: { _ in }, dependency: true)

@@ -60,9 +60,9 @@ public struct SearchMatch: Sendable {
     public let column: UInt32
     public let lineText: String
     public let lineTextRange: ByteRange
-    public let conditionIndices: [Int]
-    public let conditionRanges: [Int: [ByteRange]]
-    public let symbolName: String?
+    public internal(set) var conditionIndices: [Int]
+    public internal(set) var conditionRanges: [Int: [ByteRange]]
+    public internal(set) var symbolName: String?
 
     public init(
         pathID: PathID,
@@ -88,10 +88,10 @@ public struct SearchMatch: Sendable {
 }
 
 public struct SearchBatch: Sendable {
-    public let matchesByPath: [PathID: [SearchMatch]]
-    public let isFinal: Bool
-    public let completeness: Completeness
-    public let truncatedPathIDs: Set<PathID>
+    public internal(set) var matchesByPath: [PathID: [SearchMatch]]
+    public internal(set) var isFinal: Bool
+    public internal(set) var completeness: Completeness
+    public internal(set) var truncatedPathIDs: Set<PathID>
     /// Files of the session's language that the query's path filters kept,
     /// and those they removed; the same on every batch of one search.
     public let searchedPathCount: Int
@@ -99,8 +99,8 @@ public struct SearchBatch: Sendable {
     public let searchedLanguages: [LanguageID]
     public let nonSourcePathCount: Int
     public let projectExcludedPathCount: Int?
-    public let regexSkippedPathCount: Int
-    public let truncatedConditionIndices: Set<Int>
+    public internal(set) var regexSkippedPathCount: Int
+    public internal(set) var truncatedConditionIndices: Set<Int>
 
     public init(
         matchesByPath: [PathID: [SearchMatch]],
@@ -127,6 +127,14 @@ public struct SearchBatch: Sendable {
         self.regexSkippedPathCount = regexSkippedPathCount
         self.truncatedConditionIndices = truncatedConditionIndices
     }
+
+    /// Records files that were not searched to the end, and the conditions
+    /// that are unknown for them.
+    mutating func truncate(_ paths: some Sequence<PathID>, conditions: some Sequence<Int> = []) {
+        completeness = .truncated
+        truncatedPathIDs.formUnion(paths)
+        truncatedConditionIndices.formUnion(conditions)
+    }
 }
 
 public enum SnapshotSearchError: Error {
@@ -134,9 +142,7 @@ public enum SnapshotSearchError: Error {
 }
 
 public struct SnapshotSearchService: Sendable {
-    private static let matchesPerFile = 200
-    private static let totalMatches = 5_000
-    static let regexContentBytes = 4 * 1_024 * 1_024
+    private typealias Batches = AsyncThrowingStream<SearchBatch, Error>
     private static let filesPerBatch = 16
     private static let matchesPerBatch = 200
 
@@ -146,22 +152,11 @@ public struct SnapshotSearchService: Sendable {
     let wallClockLimit: Duration
     let batchInterval: Duration
     let workerCount: Int
-    let searchMatchesPerFile: Int
-    let searchTotalMatches: Int
-
-    // Workers report ranges; only the consumer projects and publishes ordered results.
-    private enum ScanEvent: Sendable {
-        case content(Int, [UInt8]?, [ByteRange]?, regexSkipped: Bool, incompleteConditions: Set<Int>)
-        case workerFinished
-        case flush
-    }
+    let matchesPerFile: Int
+    let totalMatches: Int
 
     public init(source: any SnapshotContentSource) {
-        self.init(
-            source: source,
-            language: .rust,
-            extractor: RustExtractor()
-        )
+        self.init(source: source, language: .rust, extractor: RustExtractor())
     }
 
     init(
@@ -182,296 +177,95 @@ public struct SnapshotSearchService: Sendable {
         self.wallClockLimit = wallClockLimit
         self.batchInterval = batchInterval
         self.workerCount = workerCount
-        searchMatchesPerFile = matchesPerFile
-        searchTotalMatches = totalMatches
+        self.matchesPerFile = matchesPerFile
+        self.totalMatches = totalMatches
     }
 
     public func search(
         _ query: ContentSearchQuery,
         context: QueryContext
     ) throws -> AsyncThrowingStream<SearchBatch, Error> {
-        try search(query, filters: nil, regexForWords: query.isRegex, wholeWordForWords: query.wholeWord, context: context)
+        guard !query.pattern.isEmpty else { throw SnapshotSearchError.emptyPattern }
+        return try search(
+            ProjectSearchQuery(
+                includes: [[.init(text: query.pattern)]],
+                includeGlobs: query.includeGlobs, excludeGlobs: query.excludeGlobs
+            ),
+            caseSensitive: query.caseSensitive, wholeWord: query.wholeWord, isRegex: query.isRegex, context: context
+        )
     }
 
-    func search(
-        _ query: ContentSearchQuery,
-        filters: ProjectSearchQuery?,
-        regexForWords: Bool,
-        wholeWordForWords: Bool,
+    /// `wholeWord` and `isRegex` apply to the query's plain words.
+    public func search(
+        _ query: ProjectSearchQuery,
+        caseSensitive: Bool = false,
+        wholeWord: Bool = false,
+        isRegex: Bool = false,
         context: QueryContext
     ) throws -> AsyncThrowingStream<SearchBatch, Error> {
-        guard !query.pattern.isEmpty else {
-            throw SnapshotSearchError.emptyPattern
+        guard !query.includes.isEmpty else { throw SnapshotSearchError.emptyPattern }
+        try validate(context)
+        let conditions = try (query.includes + query.excludes.map { [$0] }).map { terms in
+            try terms.map { term in
+                let isWord = term.kind == .word
+                return Matcher(
+                    regex: term.kind == .regex || isWord && isRegex
+                        ? try NSRegularExpression(
+                            pattern: term.text, options: caseSensitive ? [] : [.caseInsensitive]
+                        ) : nil,
+                    literal: Array(term.text.utf8),
+                    caseSensitive: caseSensitive,
+                    boundary: isWord && wholeWord ? WordBoundary(allowsDollar: language == .typescript) : nil
+                )
+            }
         }
-        guard context.snapshotID == source.manifest.snapshotID else {
-            throw EngineError.snapshotMismatch(
-                expected: source.manifest.snapshotID,
-                actual: context.snapshotID
-            )
-        }
-        let wordBoundary = query.wholeWord
-            ? WordBoundary(allowsDollar: language == .typescript) : nil
-        let regularExpression: NSRegularExpression?
-        if query.isRegex {
-            regularExpression = try NSRegularExpression(
-                pattern: query.pattern,
-                options: query.caseSensitive ? [] : [.caseInsensitive]
-            )
-        } else {
-            regularExpression = nil
-        }
-        let literalPattern = Array(query.pattern.utf8)
-        let exclusionTerms = filters?.excludes ?? []
-        let exclusionRegexes = try exclusionTerms.map { term -> NSRegularExpression? in
-            guard term.kind == .regex || (term.kind == .word && regexForWords) else { return nil }
-            return try NSRegularExpression(pattern: term.text, options: query.caseSensitive ? [] : [.caseInsensitive])
-        }
-
-
-        let source = source
-        let candidates = textFiles()
         let includes = query.includeGlobs.compactMap(PathGlob.init)
         let excludes = query.excludeGlobs.compactMap(PathGlob.init)
-        let files = candidates.filter { file in
-            guard let path = source.path(for: file.pathID) else { return false }
-            return (includes.isEmpty || includes.contains { $0.matches(path) })
-                && !excludes.contains { $0.matches(path) }
+        let isPlainText = source is ProjectTextSource
+        let candidates = isPlainText ? source.manifest.files : activeFiles().map(\.file)
+        let files = candidates.filter {
+            guard let path = source.path(for: $0.pathID) else { return false }
+            return (includes.isEmpty || includes.contains { $0.matches(path) }) && !excludes.contains { $0.matches(path) }
         }
-        let searchedPathCount = files.count
-        let excludedPathCount = candidates.count - files.count
-        let wallClockLimit = wallClockLimit
-        let matchesPerFile = searchMatchesPerFile
-        let totalMatches = searchTotalMatches
-        let batchInterval = batchInterval
-        let workerCount = workerCount
-        let needsRegions = !(filters?.includedAreas.isEmpty ?? true) || !(filters?.excludedAreas.isEmpty ?? true)
-        return AsyncThrowingStream { continuation in
+        let plan = Plan(query: query, conditions: conditions, files: files, batch: SearchBatch(
+            matchesByPath: [:],
+            isFinal: false,
+            completeness: .complete,
+            searchedPathCount: files.count,
+            excludedPathCount: candidates.count - files.count,
+            searchedLanguages: isPlainText ? [] : [language],
+            nonSourcePathCount: source.manifest.nonSourcePathCount ?? source.manifest.files.filter { file in
+                source.path(for: file.pathID).map { LanguageMode.classify(path: $0) == nil } ?? false
+            }.count,
+            projectExcludedPathCount: source.searchProjectExcludedPathCount
+        ))
+        return coalescing(query.groupsMatchesByLine ? evaluate(plan) : scan(plan))
+    }
+
+    private func validate(_ context: QueryContext) throws {
+        guard context.snapshotID == source.manifest.snapshotID else {
+            throw EngineError.snapshotMismatch(expected: source.manifest.snapshotID, actual: context.snapshotID)
+        }
+    }
+
+    /// The session's own sources, and what each is indexed under.
+    private func activeFiles() -> [(file: FileOccurrence, key: ContentIndexKey)] {
+        source.manifest.files.compactMap { file in
+            guard source.searchIncludes(pathID: file.pathID),
+                  let key = source.path(for: file.pathID).flatMap({ extractor.key(for: file.contentID, path: $0) })
+            else { return nil }
+            return (file, key)
+        }
+    }
+
+    /// A stream that `produce` fills from a task that ends with it.
+    private func stream(
+        _ produce: @escaping @Sendable (Batches.Continuation) async throws -> Void
+    ) -> Batches {
+        Batches { continuation in
             let task = Task.detached(priority: .userInitiated) {
-                let startedAt = ContinuousClock.now
-                let filesByContent = Dictionary(grouping: files, by: \.contentID)
-                var seenContentIDs: Set<ContentID> = []
-                // Equal bytes can have different syntax in .ts and .tsx. Region
-                // filters must use each path's actual index; plain text can deduplicate.
-                let scanGroups = needsRegions ? files.map { [$0] } : files.compactMap {
-                    seenContentIDs.insert($0.contentID).inserted ? filesByContent[$0.contentID] : nil
-                }
-                let allPathIDs = Set(files.map(\.pathID))
-                var processedPathIDs: Set<PathID> = []
-                var truncatedPathIDs: Set<PathID> = []
-                var regexSkippedPathIDs: Set<PathID> = []
-                var truncatedConditionIndices: Set<Int> = []
-                var completeness = Completeness.complete
-                var totalMatchCount = 0
-                var batchMatches: [PathID: [SearchMatch]] = [:]
-                var batchMatchCount = 0
-                var hasSentResults = false
-                var lastSentAt = startedAt
-                var flushTask: Task<Void, Never>?
-                defer { flushTask?.cancel() }
-
-                func flush(isFinal: Bool) {
-                    guard !Task.isCancelled else { return }
-                    flushTask?.cancel()
-                    flushTask = nil
-                    continuation.yield(SearchBatch(
-                        matchesByPath: batchMatches,
-                        isFinal: isFinal,
-                        completeness: completeness,
-                        truncatedPathIDs: truncatedPathIDs,
-                        searchedPathCount: searchedPathCount,
-                        excludedPathCount: excludedPathCount,
-                        regexSkippedPathCount: regexSkippedPathIDs.count,
-                        truncatedConditionIndices: truncatedConditionIndices
-                    ))
-                    hasSentResults = hasSentResults || !batchMatches.isEmpty
-                    lastSentAt = .now
-                    batchMatches.removeAll(keepingCapacity: true)
-                    batchMatchCount = 0
-                }
-
-                // One cache lookup for the whole scan: workers that each took
-                // the cache lock per file queued behind one another at start.
-                let cached = source.cachedBytes(for: scanGroups.map { $0[0].contentID })
-                let events = AsyncThrowingStream<ScanEvent, Error>.makeStream()
                 do {
-                    try await withThrowingTaskGroup(of: Void.self) { group in
-                        defer {
-                            group.cancelAll()
-                            events.continuation.finish()
-                        }
-                        let count = min(workerCount, scanGroups.count)
-                        for worker in 0..<count {
-                            let lower = worker * scanGroups.count / count
-                            let upper = (worker + 1) * scanGroups.count / count
-                            group.addTask {
-                                defer { events.continuation.yield(.workerFinished) }
-                                for offset in lower..<upper {
-                                    try Task.checkCancellation()
-                                    if Self.expired(startedAt, limit: wallClockLimit) { return }
-                                    let bytes = (offset < cached.count ? cached[offset] : nil)
-                                        ?? source.bytes(for: scanGroups[offset][0].contentID)
-                                    try Task.checkCancellation()
-                                    if Self.expired(startedAt, limit: wallClockLimit) { return }
-                                    var ranges: [ByteRange]?
-                                    var skippedRegex = false
-                                    var incompleteConditions: Set<Int> = []
-                                    if let bytes {
-                                        let index = needsRegions ? source.searchIndex(for: scanGroups[offset][0].pathID) : nil
-                                        let accepts: (ByteRange) -> Bool = { range in
-                                            guard needsRegions, let filters else { return true }
-                                            let area = Self.area(at: range.lowerBound, index: index)
-                                            return (filters.includedAreas.isEmpty || filters.includedAreas.contains(area))
-                                                && !filters.excludedAreas.contains(area)
-                                        }
-                                        var mayInclude = !needsRegions || index != nil
-                                        if !mayInclude { incompleteConditions.formUnion(0...exclusionTerms.count) }
-                                        // Negative predicates only ask whether a match exists in this file.
-                                        // They never consume the positive match budget.
-                                        for (number, term) in exclusionTerms.enumerated() where mayInclude {
-                                            let boundary = wholeWordForWords && term.kind == .word ? WordBoundary(allowsDollar: language == .typescript) : nil
-                                            let excluded: [ByteRange]
-                                            if let regex = exclusionRegexes[number] {
-                                                guard bytes.count <= Self.regexContentBytes,
-                                                      let string = String(bytes: bytes, encoding: .utf8) else {
-                                                    mayInclude = false
-                                                    skippedRegex = true
-                                                    incompleteConditions.insert(number + 1)
-                                                    break
-                                                }
-                                                excluded = Self.regexRanges(regex, string: string,
-                                                    accepting: { accepts($0) && (boundary?.isWholeWord($0, in: bytes) ?? true) },
-                                                    startedAt: startedAt, wallClockLimit: wallClockLimit, maximumMatches: 0)
-                                            } else {
-                                                excluded = try literalRanges(Array(term.text.utf8), in: bytes,
-                                                    caseSensitive: query.caseSensitive, wordBoundary: boundary,
-                                                    maximumMatches: 0, accepting: accepts,
-                                                    wallClockExpired: { Self.expired(startedAt, limit: wallClockLimit) })
-                                            }
-                                            try Task.checkCancellation()
-                                            if Self.expired(startedAt, limit: wallClockLimit) { return }
-                                            if !excluded.isEmpty { mayInclude = false; ranges = [] }
-                                        }
-                                        if mayInclude {
-                                            if let regularExpression {
-                                                if bytes.count <= Self.regexContentBytes,
-                                                   let string = String(bytes: bytes, encoding: .utf8) {
-                                                    ranges = Self.regexRanges(regularExpression, string: string,
-                                                        accepting: { accepts($0) && (wordBoundary?.isWholeWord($0, in: bytes) ?? true) },
-                                                        startedAt: startedAt, wallClockLimit: wallClockLimit, maximumMatches: matchesPerFile)
-                                                } else { skippedRegex = true; incompleteConditions.insert(0) }
-                                            } else {
-                                                ranges = try literalRanges(literalPattern, in: bytes,
-                                                    caseSensitive: query.caseSensitive, wordBoundary: wordBoundary,
-                                                    maximumMatches: matchesPerFile,
-                                                    accepting: needsRegions ? accepts : nil,
-                                                    wallClockExpired: { Self.expired(startedAt, limit: wallClockLimit) })
-                                            }
-                                        }
-                                    } else { incompleteConditions.formUnion(0...exclusionTerms.count) }
-                                    try Task.checkCancellation()
-                                    if Self.expired(startedAt, limit: wallClockLimit) { return }
-                                    events.continuation.yield(.content(offset, bytes, ranges, regexSkipped: skippedRegex, incompleteConditions: incompleteConditions))
-                                }
-                            }
-                        }
-                        var finishedWorkers = 0
-                        var nextContent = 0
-                        var pending: [Int: (bytes: [UInt8]?, ranges: [ByteRange]?, regexSkipped: Bool, incompleteConditions: Set<Int>)] = [:]
-                        if count == 0 { return }
-                        eventLoop: for try await event in events.stream {
-                            try Task.checkCancellation()
-                            if Self.expired(startedAt, limit: wallClockLimit) { break }
-                            switch event {
-                            case .flush:
-                                if !batchMatches.isEmpty { flush(isFinal: false) }
-                            case .workerFinished:
-                                finishedWorkers += 1
-                                if finishedWorkers == count { break eventLoop }
-                            case let .content(offset, bytes, ranges, regexSkipped, incompleteConditions):
-                                pending[offset] = (bytes, ranges, regexSkipped, incompleteConditions)
-                                while let scanned = pending.removeValue(forKey: nextContent) {
-                                    try Task.checkCancellation()
-                                    if Self.expired(startedAt, limit: wallClockLimit) { break eventLoop }
-                                    let occurrences = scanGroups[nextContent]
-                                    nextContent += 1
-                                    guard let bytes = scanned.bytes, let ranges = scanned.ranges else {
-                                        if scanned.regexSkipped {
-                                            regexSkippedPathIDs.formUnion(occurrences.map(\.pathID))
-                                        }
-                                        completeness = .truncated
-                                        truncatedConditionIndices.formUnion(scanned.incompleteConditions)
-                                        truncatedPathIDs.formUnion(occurrences.map(\.pathID))
-                                        processedPathIDs.formUnion(occurrences.map(\.pathID))
-                                        continue
-                                    }
-                                    guard !ranges.isEmpty else {
-                                        processedPathIDs.formUnion(occurrences.map(\.pathID))
-                                        continue
-                                    }
-                                    let fileWasTruncated = ranges.count > matchesPerFile
-                                    let visibleRanges = ranges.prefix(matchesPerFile)
-                                    let lineTable = LineTable(bytes: bytes)
-                                    for occurrence in occurrences {
-                                        try Task.checkCancellation()
-                                        if Self.expired(startedAt, limit: wallClockLimit) { break eventLoop }
-                                        let remaining = totalMatches - totalMatchCount
-                                        let projectedRanges = visibleRanges.prefix(max(0, remaining))
-                                        let matches = projectedRanges.compactMap { range -> SearchMatch? in
-                                            guard let coordinate = lineTable.lineColumn(at: range.lowerBound)
-                                            else { return nil }
-                                            let excerpt = Self.lineExcerpt(in: bytes, range: range, lineTable: lineTable)
-                                            return SearchMatch(
-                                                pathID: occurrence.pathID,
-                                                byteRange: range,
-                                                line: coordinate.line,
-                                                column: coordinate.column,
-                                                lineText: excerpt.text,
-                                                lineTextRange: excerpt.range
-                                            )
-                                        }
-                                        processedPathIDs.insert(occurrence.pathID)
-                                        batchMatches[occurrence.pathID] = matches
-                                        batchMatchCount += matches.count
-                                        totalMatchCount += matches.count
-                                        if fileWasTruncated || matches.count < visibleRanges.count {
-                                            truncatedConditionIndices.insert(0)
-                                            completeness = .truncated
-                                            truncatedPathIDs.insert(occurrence.pathID)
-                                        }
-                                        if !hasSentResults || batchMatches.count >= Self.filesPerBatch
-                                            || batchMatchCount >= Self.matchesPerBatch
-                                            || lastSentAt.duration(to: .now) >= batchInterval {
-                                            flush(isFinal: false)
-                                        } else if flushTask == nil {
-                                            let deadline = lastSentAt.advanced(by: batchInterval)
-                                            flushTask = Task {
-                                                do {
-                                                    try await ContinuousClock().sleep(until: deadline)
-                                                    try Task.checkCancellation()
-                                                    events.continuation.yield(.flush)
-                                                } catch {}
-                                            }
-                                        }
-                                        if totalMatchCount == totalMatches {
-                                            break eventLoop
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !Task.isCancelled {
-                        let unprocessed = allPathIDs.subtracting(processedPathIDs)
-                        if !unprocessed.isEmpty {
-                            truncatedConditionIndices.insert(0)
-                            if Self.expired(startedAt, limit: wallClockLimit) {
-                                truncatedConditionIndices.formUnion(1..<(exclusionTerms.count + 1))
-                            }
-                            completeness = .truncated
-                            truncatedPathIDs.formUnion(unprocessed)
-                        }
-                        flush(isFinal: true)
-                    }
+                    try await produce(continuation)
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()
@@ -483,279 +277,441 @@ public struct SnapshotSearchService: Sendable {
         }
     }
 
+    /// Publishes the first matches at once, and later ones by the file, match
+    /// or time limit of a batch, even while a later file is still searched.
+    /// What a match says beyond its line is added on the way, beside the search.
+    private func coalescing(_ batches: Batches) -> Batches {
+        stream { output in
+            // nil asks for what is pending.
+            let events = AsyncThrowingStream<SearchBatch?, Error>.makeStream()
+            @Sendable func forward() async {
+                do {
+                    for try await var batch in batches {
+                        for (path, var matches) in batch.matchesByPath {
+                            let symbolName = symbolNames(in: source.searchIndex(for: path))
+                            for index in matches.indices {
+                                let range = matches[index].byteRange
+                                matches[index].symbolName = symbolName(range.lowerBound)
+                                // One term is one condition.
+                                if matches[index].conditionIndices.isEmpty {
+                                    matches[index].conditionIndices = [0]
+                                    matches[index].conditionRanges = [0: [range]]
+                                }
+                            }
+                            batch.matchesByPath[path] = matches
+                        }
+                        events.continuation.yield(batch)
+                    }
+                    events.continuation.finish()
+                } catch { events.continuation.finish(throwing: error) }
+            }
+            // A child task: cancelling this one stops the search at once.
+            async let _ = forward()
+            var timer: Task<Void, Error>?
+            defer { timer?.cancel(); events.continuation.finish() }
+            var pending: [PathID: [SearchMatch]] = [:]
+            var latest: SearchBatch?
+            var hasSentMatches = false
+            var lastSent = ContinuousClock.now
+            for try await event in events.stream {
+                try Task.checkCancellation()
+                if let event {
+                    latest = event
+                    pending.merge(event.matchesByPath, uniquingKeysWith: +)
+                }
+                guard var batch = latest, batch.isFinal || !pending.isEmpty else { continue }
+                guard batch.isFinal || event == nil || !hasSentMatches || pending.count >= Self.filesPerBatch
+                    || pending.values.reduce(0, { $0 + $1.count }) >= Self.matchesPerBatch
+                else {
+                    if timer == nil {
+                        let deadline = lastSent.advanced(by: batchInterval)
+                        timer = Task {
+                            try await ContinuousClock().sleep(until: deadline)
+                            events.continuation.yield(nil)
+                        }
+                    }
+                    continue
+                }
+                timer?.cancel()
+                timer = nil
+                batch.matchesByPath = pending
+                output.yield(batch)
+                if batch.isFinal { return }
+                hasSentMatches = true
+                pending.removeAll(keepingCapacity: true)
+                lastSent = .now
+            }
+        }
+    }
+
+    // MARK: One term
+
+    /// Searches a single-term query with parallel workers. They report
+    /// ranges; only this task projects them, in manifest order.
+    private func scan(_ plan: Plan) -> Batches {
+        stream { output in
+            let deadline = Deadline(limit: wallClockLimit)
+            let filesByContent = Dictionary(grouping: plan.files, by: \.contentID)
+            var seenContentIDs: Set<ContentID> = []
+            // Equal bytes can have different syntax in .ts and .tsx. Region
+            // filters must use each path's actual index; plain text can deduplicate.
+            let groups = plan.usesAreas ? plan.files.map { [$0] } : plan.files.compactMap {
+                seenContentIDs.insert($0.contentID).inserted ? filesByContent[$0.contentID] : nil
+            }
+            var batch = plan.batch
+            var unprocessed = Set(plan.files.map(\.pathID))
+            var totalCount = 0
+            // One cache lookup for the whole scan: workers that each took
+            // the cache lock per file queued behind one another at start.
+            let cached = source.cachedBytes(for: groups.map { $0[0].contentID })
+            // nil says that a worker is done.
+            let scans = AsyncThrowingStream<Scan?, Error>.makeStream()
+            try await withThrowingTaskGroup(of: Void.self) { workers in
+                defer {
+                    workers.cancelAll()
+                    scans.continuation.finish()
+                }
+                let count = min(workerCount, groups.count)
+                for worker in 0..<count {
+                    workers.addTask {
+                        defer { scans.continuation.yield(nil) }
+                        for offset in worker * groups.count / count..<(worker + 1) * groups.count / count {
+                            try Task.checkCancellation()
+                            if deadline.hasPassed { return }
+                            let file = groups[offset][0]
+                            let bytes = (offset < cached.count ? cached[offset] : nil) ?? source.bytes(for: file.contentID)
+                            guard let scan = try scan(file, bytes, at: offset, plan, deadline) else { return }
+                            scans.continuation.yield(scan)
+                        }
+                    }
+                }
+                var workingCount = count
+                var next = 0
+                var pending: [Int: Scan] = [:]
+                if count == 0 { return }
+                for try await event in scans.stream {
+                    try Task.checkCancellation()
+                    if deadline.hasPassed { return }
+                    guard let event else {
+                        workingCount -= 1
+                        if workingCount == 0 { return }
+                        continue
+                    }
+                    pending[event.offset] = event
+                    while let scan = pending.removeValue(forKey: next) {
+                        let paths = groups[next].map(\.pathID)
+                        next += 1
+                        guard let bytes = scan.bytes, let ranges = scan.ranges, !ranges.isEmpty else {
+                            unprocessed.subtract(paths)
+                            if scan.ranges == nil { batch.truncate(paths, conditions: scan.incomplete) }
+                            if scan.regexSkipped { batch.regexSkippedPathCount += paths.count }
+                            continue
+                        }
+                        let lineTable = LineTable(bytes: bytes)
+                        for path in paths {
+                            try Task.checkCancellation()
+                            if deadline.hasPassed { return }
+                            unprocessed.remove(path)
+                            let shown = ranges.prefix(min(matchesPerFile, totalMatches - totalCount))
+                            totalCount += shown.count
+                            if shown.count < ranges.count { batch.truncate([path], conditions: [0]) }
+                            let rows = rows(of: path, bytes, lineTable)
+                            batch.matchesByPath = [path: shown.map { rows($0, [:]) }]
+                            output.yield(batch)
+                            if totalCount == totalMatches { return }
+                        }
+                    }
+                }
+            }
+            if !unprocessed.isEmpty {
+                batch.truncate(unprocessed, conditions: deadline.hasPassed ? plan.conditions.indices : 0..<1)
+            }
+            batch.matchesByPath = [:]
+            batch.isFinal = true
+            output.yield(batch)
+        }
+    }
+
+    /// What a worker found in one file; nil when time is up.
+    private func scan(
+        _ file: FileOccurrence, _ bytes: [UInt8]?, at offset: Int, _ plan: Plan, _ deadline: Deadline
+    ) throws -> Scan? {
+        var result = Scan(offset: offset, bytes: bytes)
+        let index = plan.usesAreas ? source.searchIndex(for: file.pathID) : nil
+        guard let bytes, !plan.usesAreas || index != nil else {
+            result.incomplete = Set(plan.conditions.indices)
+            return result
+        }
+        // Negative predicates come first and only ask whether a match exists
+        // in this file. They never consume the positive match budget.
+        for condition in Array(plan.conditions.indices.dropFirst()) + [0] {
+            let found = try plan.conditions[condition][0].ranges(
+                in: bytes, limit: condition == 0 ? matchesPerFile : 0, deadline,
+                accepting: plan.usesAreas ? { plan.query.accepts($0, in: index) } : nil
+            )
+            try Task.checkCancellation()
+            if deadline.hasPassed { return nil }
+            guard let found else {
+                result.regexSkipped = true
+                result.incomplete = [condition]
+                break
+            }
+            if condition == 0 {
+                result.ranges = found
+            } else if !found.isEmpty {
+                result.ranges = []
+                break
+            }
+        }
+        return result
+    }
+
+    // MARK: Several terms
+
+    /// Searches every condition file by file, then shows the lines that meet
+    /// them all within the query's scope.
+    private func evaluate(_ plan: Plan) -> Batches {
+        stream { output in
+            let query = plan.query
+            let isScoped = query.near != nil || query.sameFunction
+            let near = query.near ?? .max
+            var batch = plan.batch
+            var totals = plan.conditions.map { _ in 0 }
+            var elapsed = plan.conditions.map { _ in Duration.zero }
+            var evaluationElapsed = Duration.zero
+            for file in plan.files {
+                try Task.checkCancellation()
+                let path = file.pathID
+                guard evaluationElapsed < wallClockLimit else {
+                    batch.truncate([path], conditions: query.includes.indices)
+                    continue
+                }
+                let index = source.searchIndex(for: path)
+                guard let bytes = source.bytes(for: file.contentID),
+                      index != nil || !(query.sameFunction || plan.usesAreas)
+                else {
+                    batch.truncate([path], conditions: plan.conditions.indices)
+                    continue
+                }
+                let lineTable = index?.lineTable ?? LineTable(bytes: bytes)
+                func line(of range: ByteRange) -> Int { Int(lineTable.lineColumn(at: range.lowerBound)?.line ?? 0) }
+                let scopes = query.sameFunction ? Self.functionScopes(index: index) : []
+                func unit(of range: ByteRange) -> ScopeID? {
+                    query.sameFunction ? Self.functionUnit(at: range.lowerBound, scopes: scopes) : nil
+                }
+                // One presence per line/unit suffices; never materialize every
+                // exclusion occurrence or spend the positive match budget on it.
+                var excludedLines: [ScopeID?: Set<Int>] = [:]
+                var isExcluded = false
+                var skippedRegex = false
+                var hits: [[ByteRange]] = []
+                for (condition, matchers) in plan.conditions.enumerated() {
+                    try Task.checkCancellation()
+                    let isExclusion = condition >= query.includes.count
+                    let limit = isExclusion ? .max : min(matchesPerFile, totalMatches - totals[condition])
+                    let deadline = Deadline(limit: wallClockLimit - elapsed[condition])
+                    var ranges: Set<ByteRange> = []
+                    var isComplete = limit > 0 && !deadline.hasPassed
+                    for matcher in matchers where limit > 0 && elapsed[condition] < wallClockLimit {
+                        let found = try matcher.ranges(
+                            in: bytes, limit: !isExclusion ? matchesPerFile : isScoped ? nil : 0, deadline
+                        ) { range in
+                            guard query.accepts(range, in: index) else { return false }
+                            guard isExclusion && isScoped else { return true }
+                            let unit = unit(of: range)
+                            if !query.sameFunction || unit != nil {
+                                excludedLines[unit, default: []].insert(query.near == nil ? 0 : line(of: range))
+                            }
+                            return false
+                        }
+                        if found == nil { skippedRegex = true; isComplete = false }
+                        ranges.formUnion(found ?? [])
+                    }
+                    elapsed[condition] += deadline.start.duration(to: .now)
+                    if !isComplete || ranges.count > limit || elapsed[condition] >= wallClockLimit {
+                        batch.truncate([path], conditions: [condition])
+                        // An unfinished negative predicate is unknown, not false.
+                        if isExclusion { isExcluded = true }
+                    }
+                    if isExclusion {
+                        if !ranges.isEmpty { isExcluded = true }
+                    } else {
+                        hits.append(Array(ranges.sorted {
+                            ($0.lowerBound, $0.upperBound) < ($1.lowerBound, $1.upperBound)
+                        }.prefix(limit)))
+                        totals[condition] += hits[condition].count
+                    }
+                }
+                if skippedRegex { batch.regexSkippedPathCount += 1 }
+                if isExcluded { continue }
+
+                let deadline = Deadline(limit: wallClockLimit - evaluationElapsed)
+                let positions = hits.map { $0.map { (line: line(of: $0), unit: unit(of: $0)) } }
+                let sortedExclusions = excludedLines.mapValues { $0.sorted() }
+                var rowsByLine: [Int: [Int: [ByteRange]]] = [:]
+                var isExpired = false
+                evaluating: for condition in query.includes.indices {
+                    for (range, position) in zip(hits[condition], positions[condition]) {
+                        try Task.checkCancellation()
+                        if deadline.hasPassed {
+                            isExpired = true
+                            break evaluating
+                        }
+                        if query.sameFunction && position.unit == nil { continue }
+                        if let excluded = sortedExclusions[position.unit] {
+                            let first = excluded.sortedIndex { $0 >= position.line - near }
+                            if first < excluded.count && excluded[first] - position.line <= near { continue }
+                        }
+                        if positions.allSatisfy({ others in
+                            others.contains { $0.unit == position.unit && abs($0.line - position.line) <= near }
+                        }) {
+                            rowsByLine[position.line, default: [:]][condition, default: []].append(range)
+                        }
+                    }
+                }
+                evaluationElapsed += deadline.start.duration(to: .now)
+                if isExpired {
+                    batch.truncate([path], conditions: query.includes.indices)
+                } else if !rowsByLine.isEmpty {
+                    let rows = rows(of: path, bytes, lineTable)
+                    batch.matchesByPath = [path: rowsByLine.sorted { $0.key < $1.key }.map { _, ranges in
+                        rows(ranges.sorted { $0.key < $1.key }.flatMap(\.value).min()!, ranges)
+                    }]
+                    output.yield(batch)
+                }
+            }
+            batch.matchesByPath = [:]
+            batch.isFinal = true
+            output.yield(batch)
+        }
+    }
+
+    private static func functionScopes(index: ContentIndex?) -> [ScopeRecord] {
+        guard let index else { return [] }
+        let regions = Dictionary(grouping: index.executableRegions.filter {
+            $0.kind == .function || $0.kind == .method
+        }, by: \.enclosingScopeID)
+        return index.scopes.filter { $0.kind == .function || $0.kind == .closure }.map { scope in
+            guard scope.kind == .function, let region = regions[scope.id]?.first else { return scope }
+            let range = index.facet(region.associatedFacetIndex)?.range ?? region.range
+            return ScopeRecord(id: scope.id, parent: scope.parent, kind: scope.kind, range: range)
+        }.sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
+    private static func functionUnit(at offset: UInt32, scopes: [ScopeRecord]) -> ScopeID? {
+        let low = scopes.sortedIndex { $0.range.lowerBound > offset }
+        var closure: ScopeID?
+        for i in (0..<low).reversed() where scopes[i].range.contains(offset) {
+            if scopes[i].kind == .function { return scopes[i].id }
+            // Without a named function, the outermost enclosing closure is the
+            // top-level function unit; closures nested inside it belong to it.
+            closure = scopes[i].id
+        }
+        return closure
+    }
+
+    // MARK: References
+
+    /// The identifiers spelled `query.pattern`, one range left out.
     func searchReferences(
         _ query: ContentSearchQuery,
         excludingPathID: PathID,
         excludingRange: ByteRange,
         context: QueryContext
     ) throws -> AsyncThrowingStream<SearchBatch, Error> {
-        guard !query.pattern.isEmpty else {
-            throw SnapshotSearchError.emptyPattern
-        }
-        guard context.snapshotID == source.manifest.snapshotID else {
-            throw EngineError.snapshotMismatch(
-                expected: source.manifest.snapshotID,
-                actual: context.snapshotID
-            )
-        }
-        let pattern = Array(query.pattern.utf8)
-        let source = source
-        let extractor = extractor
-        let keyedFiles = activeFiles().map { item in
-            (
-                file: item.file,
-                key: ContentIndexKey(
-                    contentID: item.file.contentID,
-                    languageMode: item.mode,
-                    grammarVersion: extractor.grammarVersion,
-                    extractorVersion: extractor.extractorVersion
-                )
-            )
-        }
-        let wallClockLimit = wallClockLimit
+        guard !query.pattern.isEmpty else { throw SnapshotSearchError.emptyPattern }
+        try validate(context)
+        let files = activeFiles()
         #if DEBUG
         let parseObserver = RustExtractor.parseObserver
         #endif
-        return AsyncThrowingStream { continuation in
-            let task = Task.detached(priority: .userInitiated) {
-                do {
-                    let startedAt = ContinuousClock.now
-                    let filesByKey = Dictionary(grouping: keyedFiles, by: \.key)
-                    var seenKeys: Set<ContentIndexKey> = []
-                    let keys = keyedFiles.compactMap {
-                        seenKeys.insert($0.key).inserted ? $0.key : nil
+        return stream { output in
+            let deadline = Deadline(limit: wallClockLimit)
+            let filesByKey = Dictionary(grouping: files, by: \.key)
+            var seenKeys: Set<ContentIndexKey> = []
+            var unprocessed = Set(files.map(\.file.pathID))
+            var batch = SearchBatch(matchesByPath: [:], isFinal: false, completeness: .complete)
+            var totalCount = 0
+            scanning: for key in files.map(\.key) where seenKeys.insert(key).inserted {
+                try Task.checkCancellation()
+                if deadline.hasPassed { break }
+                let paths = (filesByKey[key] ?? []).map(\.file.pathID)
+                guard let bytes = source.bytes(for: key.contentID) else {
+                    batch.truncate(paths)
+                    unprocessed.subtract(paths)
+                    continue
+                }
+                let found = try literalRanges(
+                    Array(query.pattern.utf8), in: bytes, caseSensitive: query.caseSensitive,
+                    wallClockExpired: { deadline.hasPassed }
+                )
+                try Task.checkCancellation()
+                if deadline.hasPassed { break }
+                if found.isEmpty {
+                    unprocessed.subtract(paths)
+                    continue
+                }
+                func identifierRanges() throws -> [ByteRange] {
+                    try extractor.identifierRanges(named: query.pattern, in: bytes, mode: key.languageMode)
+                }
+                #if DEBUG
+                let identifiers = try RustExtractor.$parseObserver.withValue(parseObserver, operation: identifierRanges)
+                #else
+                let identifiers = try identifierRanges()
+                #endif
+                let offsets = Set(identifiers.map(\.lowerBound))
+                let references = found.filter { offsets.contains($0.lowerBound) }
+                let lineTable = LineTable(bytes: bytes)
+                for path in paths {
+                    try Task.checkCancellation()
+                    unprocessed.remove(path)
+                    let ranges = references.filter { path != excludingPathID || $0 != excludingRange }
+                    let shown = ranges.prefix(min(matchesPerFile, totalMatches - totalCount))
+                    totalCount += shown.count
+                    if shown.count < ranges.count { batch.truncate([path]) }
+                    if !shown.isEmpty {
+                        let rows = rows(of: path, bytes, lineTable)
+                        batch.matchesByPath[path] = shown.map { rows($0, [:]) }
                     }
-                    let allPathIDs = Set(keyedFiles.map(\.file.pathID))
-                    var processedPathIDs: Set<PathID> = []
-                    var truncatedPathIDs: Set<PathID> = []
-                    var completeness = Completeness.complete
-                    var totalMatchCount = 0
-                    var batchMatches: [PathID: [SearchMatch]] = [:]
-                    var batchMatchCount = 0
-
-                    func flush(isFinal: Bool) {
-                        continuation.yield(SearchBatch(
-                            matchesByPath: batchMatches,
-                            isFinal: isFinal,
-                            completeness: completeness,
-                            truncatedPathIDs: truncatedPathIDs
-                        ))
-                        batchMatches.removeAll(keepingCapacity: true)
-                        batchMatchCount = 0
+                    if batch.matchesByPath.count >= Self.filesPerBatch
+                        || batch.matchesByPath.values.reduce(0, { $0 + $1.count }) >= Self.matchesPerBatch
+                    {
+                        output.yield(batch)
+                        batch.matchesByPath = [:]
                     }
-
-                    contentLoop: for key in keys {
-                        try Task.checkCancellation()
-                        if Self.expired(startedAt, limit: wallClockLimit) {
-                            completeness = .truncated
-                            truncatedPathIDs.formUnion(
-                                allPathIDs.subtracting(processedPathIDs)
-                            )
-                            break
-                        }
-
-                        let occurrences = (filesByKey[key] ?? []).map(\.file)
-                        guard let bytes = source.bytes(for: key.contentID) else {
-                            completeness = .truncated
-                            truncatedPathIDs.formUnion(occurrences.map(\.pathID))
-                            processedPathIDs.formUnion(occurrences.map(\.pathID))
-                            continue
-                        }
-                        try Task.checkCancellation()
-                        if Self.expired(startedAt, limit: wallClockLimit) {
-                            completeness = .truncated
-                            truncatedPathIDs.formUnion(
-                                allPathIDs.subtracting(processedPathIDs)
-                            )
-                            break
-                        }
-
-                        let rawRanges = try literalRanges(
-                            pattern,
-                            in: bytes,
-                            caseSensitive: query.caseSensitive,
-                            maximumMatches: nil,
-                            wallClockExpired: {
-                                Self.expired(startedAt, limit: wallClockLimit)
-                            }
-                        )
-                        try Task.checkCancellation()
-                        if Self.expired(startedAt, limit: wallClockLimit) {
-                            completeness = .truncated
-                            truncatedPathIDs.formUnion(
-                                allPathIDs.subtracting(processedPathIDs)
-                            )
-                            break
-                        }
-                        if rawRanges.isEmpty {
-                            processedPathIDs.formUnion(occurrences.map(\.pathID))
-                            continue
-                        }
-
-                        #if DEBUG
-                        let identifiers = try RustExtractor.$parseObserver.withValue(
-                            parseObserver
-                        ) {
-                            try extractor.identifierRanges(
-                                named: query.pattern,
-                                in: bytes,
-                                mode: key.languageMode
-                            )
-                        }
-                        #else
-                        let identifiers = try extractor.identifierRanges(
-                            named: query.pattern,
-                            in: bytes,
-                            mode: key.languageMode
-                        )
-                        #endif
-                        let identifierOffsets = Set(identifiers.map(\.lowerBound))
-                        let verifiedRanges = rawRanges.filter {
-                            identifierOffsets.contains($0.lowerBound)
-                        }
-                        let lineTable = LineTable(bytes: bytes)
-
-                        for occurrence in occurrences {
-                            try Task.checkCancellation()
-
-                            let references = verifiedRanges.filter {
-                                occurrence.pathID != excludingPathID
-                                    || $0 != excludingRange
-                            }
-                            let fileWasTruncated = references.count
-                                > Self.matchesPerFile
-                            let visibleRanges = references.prefix(Self.matchesPerFile)
-                            let remaining = Self.totalMatches - totalMatchCount
-                            let projectedRanges = visibleRanges.prefix(max(0, remaining))
-                            let matches = projectedRanges.compactMap {
-                                range -> SearchMatch? in
-                                guard let coordinate = lineTable.lineColumn(
-                                    at: range.lowerBound
-                                ) else { return nil }
-                                let excerpt = Self.lineExcerpt(
-                                    in: bytes,
-                                    range: range,
-                                    lineTable: lineTable
-                                )
-                                return SearchMatch(
-                                    pathID: occurrence.pathID,
-                                    byteRange: range,
-                                    line: coordinate.line,
-                                    column: coordinate.column,
-                                    lineText: excerpt.text,
-                                    lineTextRange: excerpt.range
-                                )
-                            }
-                            processedPathIDs.insert(occurrence.pathID)
-                            if !matches.isEmpty {
-                                batchMatches[occurrence.pathID] = matches
-                                batchMatchCount += matches.count
-                                totalMatchCount += matches.count
-                            }
-                            if fileWasTruncated || matches.count < visibleRanges.count {
-                                completeness = .truncated
-                                truncatedPathIDs.insert(occurrence.pathID)
-                            }
-
-                            if batchMatches.count >= Self.filesPerBatch
-                                || batchMatchCount >= Self.matchesPerBatch
-                            {
-                                flush(isFinal: false)
-                            }
-
-                            if totalMatchCount == Self.totalMatches {
-                                let unprocessed = allPathIDs.subtracting(
-                                    processedPathIDs
-                                )
-                                if !unprocessed.isEmpty {
-                                    completeness = .truncated
-                                    truncatedPathIDs.formUnion(unprocessed)
-                                    break contentLoop
-                                }
-                            }
-                        }
-                    }
-
-                    flush(isFinal: true)
-                    continuation.finish()
-                } catch is CancellationError {
-                    continuation.finish()
-                } catch {
-                    continuation.finish(throwing: error)
+                    if totalCount == totalMatches, !unprocessed.isEmpty { break scanning }
                 }
             }
-            continuation.onTermination = { _ in task.cancel() }
+            if !unprocessed.isEmpty { batch.truncate(unprocessed) }
+            batch.isFinal = true
+            output.yield(batch)
         }
     }
 
-    func textFiles() -> [FileOccurrence] {
-        if source is ProjectTextSource { return source.manifest.files }
-        return activeFiles().map(\.file)
-    }
+    // MARK: Rows
 
-    func activeFiles() -> [(
-        file: FileOccurrence,
-        mode: LanguageMode
-    )] {
-        source.manifest.files.compactMap { file in
-            guard source.searchIncludes(pathID: file.pathID),
-                  let path = source.path(for: file.pathID),
-                  let mode = LanguageMode.classify(path: path, language: language)
-            else { return nil }
-            return (file, mode)
+    /// Makes the rows of one file: a match and the ranges of each condition
+    /// it shows, with its line.
+    private func rows(
+        of path: PathID, _ bytes: [UInt8], _ lineTable: LineTable
+    ) -> (ByteRange, [Int: [ByteRange]]) -> SearchMatch {
+        { range, conditions in
+            let start = lineTable.lineColumn(at: range.lowerBound)
+            let excerpt = Self.lineExcerpt(in: bytes, range: range, lineTable: lineTable)
+            return SearchMatch(
+                pathID: path,
+                byteRange: range,
+                line: start?.line ?? 0,
+                column: start?.column ?? 1,
+                lineText: excerpt.text,
+                lineTextRange: excerpt.range,
+                conditionIndices: conditions.keys.sorted(),
+                conditionRanges: conditions
+            )
         }
     }
 
-    static func regexRanges(
-        _ regex: NSRegularExpression,
-        string: String,
-        accepting accepts: (ByteRange) -> Bool,
-        startedAt: ContinuousClock.Instant,
-        wallClockLimit: Duration,
-        maximumMatches: Int = Self.matchesPerFile
-    ) -> [ByteRange] {
-        var ranges: [ByteRange] = []
-        var progressCallbacks = 0
-        regex.enumerateMatches(
-            in: string,
-            options: .reportProgress,
-            range: NSRange(string.startIndex..., in: string)
-        ) { result, _, stop in
-            if result == nil {
-                // Foundation can report progress at every candidate position.
-                // Sample these callbacks; always check when a match is delivered.
-                progressCallbacks += 1
-                guard progressCallbacks & 63 == 0 else { return }
-            }
-            guard !Task.isCancelled, !expired(startedAt, limit: wallClockLimit) else {
-                stop.pointee = true
-                return
-            }
-            guard let result else { return }
-            guard let range = Range(result.range, in: string),
-                  let lower = range.lowerBound.samePosition(in: string.utf8),
-                  let upper = range.upperBound.samePosition(in: string.utf8),
-                  let lowerBound = UInt32(exactly: string.utf8.distance(
-                    from: string.utf8.startIndex,
-                    to: lower
-                  )),
-                  let upperBound = UInt32(exactly: string.utf8.distance(
-                    from: string.utf8.startIndex,
-                    to: upper
-                  ))
-            else {
-                stop.pointee = true
-                return
-            }
-            let hit = ByteRange(lowerBound: lowerBound, upperBound: upperBound)
-            guard accepts(hit) else { return }
-            ranges.append(hit)
-            if ranges.count > maximumMatches { stop.pointee = true }
-        }
-        return ranges
-    }
-
-    static func lineExcerpt(
+    private static func lineExcerpt(
         in bytes: [UInt8],
         range: ByteRange,
         lineTable: LineTable
@@ -798,11 +754,150 @@ public struct SnapshotSearchService: Sendable {
         )
     }
 
-    static func expired(
-        _ startedAt: ContinuousClock.Instant,
-        limit: Duration
-    ) -> Bool {
-        startedAt.duration(to: .now) >= limit
+    private static let functionKinds: Set<DeclarationKind> = [
+        .rustFn, .rustMethod, .pythonFunction, .typescriptFunction, .goFunction, .goMethod, .swiftFunction,
+    ]
+    /// What a method can belong to.
+    private static let ownerKinds: Set<DeclarationKind> = [
+        .rustImpl, .rustStruct, .rustEnum, .rustTrait, .pythonClass, .typescriptClass, .goInterface,
+        .swiftStruct, .swiftEnum, .swiftClass, .swiftProtocol, .swiftExtension,
+    ]
+    private static let namedKinds = functionKinds.union(ownerKinds).union([.rustMod, .goStruct])
+
+    /// Names the innermost declaration around an offset.
+    private func symbolNames(in index: ContentIndex?) -> (UInt32) -> String? {
+        guard let index else { return { _ in nil } }
+        let facets = index.symbols.indices.filter { Self.namedKinds.contains(index.symbols[$0].kind) }
+            .sorted { index.symbols[$0].range.lowerBound < index.symbols[$1].range.lowerBound }
+        func name(_ id: NameID) -> String? {
+            source.searchName(for: id).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        func implementedType(_ facet: Int) -> NameID? {
+            index.implRelations.first { $0.implFacetIndex == UInt32(facet) }?.typeNameID
+        }
+        func name(of facet: Int) -> String? {
+            let symbol = index.symbols[facet]
+            return name(symbol.kind == .rustImpl ? implementedType(facet) ?? symbol.nameID : symbol.nameID)
+        }
+        return { offset in
+            let end = facets.sortedIndex { index.symbols[$0].range.lowerBound > offset }
+            guard let closest = facets[..<end].last(where: { index.symbols[$0].range.contains(offset) }),
+                  let ownName = name(of: closest)
+            else { return nil }
+            // Functions display their name; methods add only their immediate owning
+            // type. Module and outer-function chains are not method ownership.
+            // A Go method's owner is its receiver type, not a parent facet.
+            let facet = index.symbols[closest]
+            var owner: String?
+            if facet.kind == .goMethod, facet.parentFacetIndex == nil {
+                owner = implementedType(closest).flatMap(name)
+            } else if Self.functionKinds.contains(facet.kind), let parent = facet.parentFacetIndex,
+                      let kind = index.facet(parent)?.kind, Self.ownerKinds.contains(kind)
+            {
+                owner = name(of: Int(parent))
+            }
+            return owner.map { $0 + (language == .rust ? "::" : ".") + ownName } ?? ownName
+        }
+    }
+}
+
+/// A query over the files it covers.
+private struct Plan: Sendable {
+    let query: ProjectSearchQuery
+    /// The terms any of which meets each condition; the excluded terms, one a
+    /// condition, come last.
+    let conditions: [[Matcher]]
+    let files: [FileOccurrence]
+    /// What every batch says of the whole search.
+    let batch: SearchBatch
+
+    var usesAreas: Bool { !query.includedAreas.isEmpty || !query.excludedAreas.isEmpty }
+}
+
+/// What a worker reports of one file.
+private struct Scan: Sendable {
+    let offset: Int
+    let bytes: [UInt8]?
+    /// nil when the file could not be searched.
+    var ranges: [ByteRange]?
+    var regexSkipped = false
+    /// The conditions that stay unknown.
+    var incomplete: Set<Int> = []
+}
+
+private struct Deadline: Sendable {
+    let start = ContinuousClock.now
+    let limit: Duration
+
+    var hasPassed: Bool { start.duration(to: .now) >= limit }
+}
+
+/// A search term, ready to run over files.
+private struct Matcher: Sendable {
+    static let regexContentBytes = 4 * 1_024 * 1_024
+
+    let regex: NSRegularExpression?
+    let literal: [UInt8]
+    let caseSensitive: Bool
+    let boundary: WordBoundary?
+
+    /// The matches `accepts` lets through; past `limit` it stops after one
+    /// more. nil when the file is too large, or not UTF-8, for a regular
+    /// expression.
+    func ranges(
+        in bytes: [UInt8], limit: Int?, _ deadline: Deadline, accepting accepts: ((ByteRange) -> Bool)?
+    ) throws -> [ByteRange]? {
+        guard let regex else {
+            return try literalRanges(
+                literal, in: bytes, caseSensitive: caseSensitive, wordBoundary: boundary,
+                maximumMatches: limit, accepting: accepts, wallClockExpired: { deadline.hasPassed }
+            )
+        }
+        guard bytes.count <= Self.regexContentBytes, let string = String(bytes: bytes, encoding: .utf8)
+        else { return nil }
+        var ranges: [ByteRange] = []
+        var progressCallbacks = 0
+        regex.enumerateMatches(
+            in: string, options: .reportProgress, range: NSRange(string.startIndex..., in: string)
+        ) { result, _, stop in
+            if result == nil {
+                // Foundation can report progress at every candidate position.
+                // Sample these callbacks; always check when a match is delivered.
+                progressCallbacks += 1
+                guard progressCallbacks & 63 == 0 else { return }
+            }
+            guard !Task.isCancelled, !deadline.hasPassed else {
+                stop.pointee = true
+                return
+            }
+            guard let result else { return }
+            guard let range = Range(result.range, in: string),
+                  let lower = range.lowerBound.samePosition(in: string.utf8),
+                  let upper = range.upperBound.samePosition(in: string.utf8)
+            else {
+                stop.pointee = true
+                return
+            }
+            let hit = ByteRange(
+                lowerBound: UInt32(string.utf8.distance(from: string.utf8.startIndex, to: lower)),
+                upperBound: UInt32(string.utf8.distance(from: string.utf8.startIndex, to: upper))
+            )
+            guard boundary?.isWholeWord(hit, in: bytes) != false, accepts?(hit) != false else { return }
+            ranges.append(hit)
+            if let limit, ranges.count > limit { stop.pointee = true }
+        }
+        return ranges
+    }
+}
+
+private extension ProjectSearchQuery {
+    /// Whether the query searches the area that `range` starts in.
+    func accepts(_ range: ByteRange, in index: ContentIndex?) -> Bool {
+        let regions = index?.regions ?? []
+        let next = regions.sortedIndex { $0.range.lowerBound > range.lowerBound }
+        let isInRegion = next > 0 && regions[next - 1].range.contains(range.lowerBound)
+        let area: Area = !isInRegion ? .code : regions[next - 1].kind == .comment ? .comment : .string
+        return (includedAreas.isEmpty || includedAreas.contains(area)) && !excludedAreas.contains(area)
     }
 }
 
@@ -811,10 +906,7 @@ extension EngineSession: SnapshotContentSource {
     public func searchName(for nameID: NameID) -> String? { names.resolve(nameID) }
     public var searchProjectExcludedPathCount: Int? { manifest.ruleExcludedPathCount }
     public func searchIncludes(pathID: PathID) -> Bool { activePathIDs.contains(pathID) }
-
-    public func path(for pathID: PathID) -> String? {
-        paths.resolve(pathID)
-    }
+    public func path(for pathID: PathID) -> String? { paths.resolve(pathID) }
 
     /// A content that cannot be read back is nil here; search reports
     /// its files as truncated.
@@ -826,16 +918,29 @@ extension EngineSession: SnapshotContentSource {
         store.sourceBytes.cachedBytes(contentIDs)
     }
 
+    private var searchService: SnapshotSearchService {
+        SnapshotSearchService(source: self, language: analysisProfile.language, extractor: extractor)
+    }
+
     public func search(
         _ query: ContentSearchQuery,
         context: QueryContext
     ) throws -> AsyncThrowingStream<SearchBatch, Error> {
         try validate(context)
-        return try SnapshotSearchService(
-            source: self,
-            language: analysisProfile.language,
-            extractor: extractor
-        ).search(query, context: context)
+        return try searchService.search(query, context: context)
+    }
+
+    public func search(
+        _ query: ProjectSearchQuery,
+        caseSensitive: Bool = false,
+        wholeWord: Bool = false,
+        isRegex: Bool = false,
+        context: QueryContext
+    ) throws -> AsyncThrowingStream<SearchBatch, Error> {
+        try validate(context)
+        return try searchService.search(
+            query, caseSensitive: caseSensitive, wholeWord: wholeWord, isRegex: isRegex, context: context
+        )
     }
 
     public func searchReferences(
@@ -845,15 +950,8 @@ extension EngineSession: SnapshotContentSource {
         context: QueryContext
     ) throws -> AsyncThrowingStream<SearchBatch, Error> {
         try validate(context)
-        return try SnapshotSearchService(
-            source: self,
-            language: analysisProfile.language,
-            extractor: extractor
-        ).searchReferences(
-            query,
-            excludingPathID: excludingPathID,
-            excludingRange: excludingRange,
-            context: context
+        return try searchService.searchReferences(
+            query, excludingPathID: excludingPathID, excludingRange: excludingRange, context: context
         )
     }
 }

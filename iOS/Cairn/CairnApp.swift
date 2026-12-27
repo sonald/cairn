@@ -88,7 +88,7 @@ struct Library: View {
                             RemoteView { source in
                                 guard let snapshot = source as? SFTPSnapshot else { return }
                                 let name = snapshot.projectRootName
-                                let id = ContentID.sha256(of: Data(name.utf8)).bytes.map { String(format: "%02x", $0) }.joined()
+                                let id = ContentID.sha256(of: Data(name.utf8)).bytes.hex
                                 let project = Workspace(root: .applicationSupportDirectory, id: id, name: name, scoped: false)
                                 remote = false
                                 workspace = project
@@ -111,9 +111,7 @@ struct Library: View {
             if projectID == "sample" { sample() }
             else if let link = projects.first(where: { $0.id == projectID }) { resume(link) }
         }
-        .alert("Cannot Open Folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
-            Button("OK") { error = nil }
-        } message: { Text(error ?? "") }
+        .alert("Cannot Open Folder", problem: $error)
     }
 
     private func close(_ project: Workspace) {

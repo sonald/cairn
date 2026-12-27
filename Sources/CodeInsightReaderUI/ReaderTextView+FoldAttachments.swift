@@ -40,16 +40,19 @@ final class FoldAttachment: NSTextAttachment, @unchecked Sendable {
         summary = region.summary
         bodyText = Self.bodyText(for: region)
         accessibilityText = Self.accessibilityText(for: region)
-        let resolved = ReaderFontResolver.shared.resolve(
-            theme: theme, size: max(8, theme.fontSize * 10 / 13), weight: .medium
-        )
-        chipFont = resolved.font
-        chipAttributes = resolved.attributes
+        (chipFont, chipAttributes) = Self.font(theme)
         measuredSize = OSAllocatedUnfairLock(initialState: Self.measure(
-            bodyText, font: resolved.font, attributes: resolved.attributes
+            bodyText, font: chipFont, attributes: chipAttributes
         ))
         super.init(data: nil, ofType: "com.codeinsight.fold-attachment")
         allowsTextAttachmentView = true
+    }
+
+    private static func font(_ theme: ReaderTheme) -> (NSFont, [NSAttributedString.Key: Any]) {
+        let resolved = ReaderFontResolver.shared.resolve(
+            theme: theme, size: max(8, theme.fontSize * 10 / 13), weight: .medium
+        )
+        return (resolved.font, resolved.attributes)
     }
 
     private static func measure(_ text: String, font: NSFont,
@@ -63,12 +66,8 @@ final class FoldAttachment: NSTextAttachment, @unchecked Sendable {
 
     func updateTypography(_ theme: ReaderTheme) {
         self.theme = theme
-        let resolved = ReaderFontResolver.shared.resolve(
-            theme: theme, size: max(8, theme.fontSize * 10 / 13), weight: .medium
-        )
-        chipFont = resolved.font
-        chipAttributes = resolved.attributes
-        let size = Self.measure(bodyText, font: resolved.font, attributes: resolved.attributes)
+        (chipFont, chipAttributes) = Self.font(theme)
+        let size = Self.measure(bodyText, font: chipFont, attributes: chipAttributes)
         measuredSize.withLock { $0 = size }
         activeProvider?.update()
     }
@@ -218,15 +217,12 @@ private final class FoldAttachmentViewProvider:
                 return
             }
             provider.view = FoldChipView(attachment: attachment)
-            provider.updateOnMainActor()
+            provider.update()
         }
     }
 
     @MainActor
-    func update() { updateOnMainActor() }
-
-    @MainActor
-    private func updateOnMainActor() {
+    func update() {
         guard let attachment = textAttachment as? FoldAttachment,
               let chip = view as? FoldChipView
         else { return }
@@ -274,23 +270,13 @@ private final class FoldChipView: NSView {
         attributes[.paragraphStyle] = paragraph
         let countWidth: CGFloat = 54
         let textY = floor((bounds.height - font.ascender + font.descender) / 2)
-        (attachment.bodyText as NSString).draw(
-            in: NSRect(
-                x: 5,
-                y: textY,
-                width: max(0, bounds.width - countWidth - 10),
-                height: ceil(font.ascender - font.descender)
-            ),
-            withAttributes: attributes
-        )
-        (exposureText as NSString).draw(
-            in: NSRect(
-                x: bounds.width - countWidth - 5,
-                y: textY,
-                width: countWidth,
-                height: ceil(font.ascender - font.descender)
-            ),
-            withAttributes: attributes
-        )
+        func draw(_ text: String, x: CGFloat, width: CGFloat) {
+            (text as NSString).draw(
+                in: NSRect(x: x, y: textY, width: width, height: ceil(font.ascender - font.descender)),
+                withAttributes: attributes
+            )
+        }
+        draw(attachment.bodyText, x: 5, width: max(0, bounds.width - countWidth - 10))
+        draw(exposureText, x: bounds.width - countWidth - 5, width: countWidth)
     }
 }

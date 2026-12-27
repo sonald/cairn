@@ -23,20 +23,20 @@ final class SidebarViewController: NSViewController,
     /// Files header: how many paths the project's rules removed.
     private let exclusionButton = NSButton()
     var onChooseProject: (() -> Void)?
-    private let fileOutlineView = NSOutlineView()
-    private let symbolOutlineView = NSOutlineView()
+    let fileOutlineView = NSOutlineView()
+    let symbolOutlineView = NSOutlineView()
     let filesController = NSViewController()
     let outlineController = NSViewController()
     /// Title-bar buttons of each panel (exclusion count, collapse all).
     private(set) var filesAccessories: [NSButton] = []
     private(set) var outlineAccessories: [NSButton] = []
-    private let fileScrollView = NSScrollView()
-    private let symbolScrollView = NSScrollView()
-    private let filePlaceholder = NSStackView()
-    private let filePlaceholderLabel = NSTextField(labelWithString: localized("main.no.project.open"))
+    let fileScrollView = NSScrollView()
+    let symbolScrollView = NSScrollView()
+    let filePlaceholder = NSStackView()
+    let filePlaceholderLabel = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let filePlaceholderButton = NSButton()
-    private let fileLoadingIndicator = NSProgressIndicator()
-    private let outlinePlaceholder = NSTextField(labelWithString: localized("main.no.file.open"))
+    let fileLoadingIndicator = NSProgressIndicator.spinner()
+    let outlinePlaceholder = NSTextField.label(size: 11, color: .secondaryLabelColor)
     private let outlineModel = OutlinePanelModel()
     private var tree: FileTreeModel?
     private var facetRows: [NSNumber] = []
@@ -59,47 +59,11 @@ final class SidebarViewController: NSViewController,
         }
         fileOutlineView.backgroundColor = theme.chromeColor
         symbolOutlineView.backgroundColor = theme.chromeColor
-        for body in [filesController.view, outlineController.view] {
-            body.layer?.backgroundColor = theme.chromeColor.cgColor
-        }
+        for body in [filesController.view, outlineController.view] { body.paint(theme.chromeColor) }
         fileOutlineView.reloadData()
         symbolOutlineView.reloadData()
     }
 
-    var selfTestFilesPlaceholderText: String? {
-        loadViewIfNeeded()
-        return filePlaceholderLabel.stringValue
-    }
-    var selfTestFilesPlaceholderVisible: Bool {
-        loadViewIfNeeded()
-        return filePlaceholder.selfTestIsVisibleInWindow
-    }
-    var selfTestFilesLoadingIndicatorVisible: Bool {
-        loadViewIfNeeded()
-        return fileLoadingIndicator.selfTestIsVisibleInWindow
-    }
-    var selfTestFilesContentVisible: Bool {
-        loadViewIfNeeded()
-        return fileScrollView.selfTestIsVisibleInWindow
-    }
-    var selfTestFileContextMenuHasOpenInNewTab: Bool {
-        loadViewIfNeeded()
-        return fileOutlineView.menu?.items.contains {
-            $0.action == #selector(openFileInNewTab(_:))
-        } == true
-    }
-    var selfTestOutlinePlaceholderText: String? {
-        loadViewIfNeeded()
-        return outlinePlaceholder.stringValue
-    }
-    var selfTestOutlinePlaceholderVisible: Bool {
-        loadViewIfNeeded()
-        return outlinePlaceholder.selfTestIsVisibleInWindow
-    }
-    var selfTestOutlineContentVisible: Bool {
-        loadViewIfNeeded()
-        return symbolScrollView.selfTestIsVisibleInWindow
-    }
     /// Panel heights (title bar included) and placeholder centering.
     var selfTestGeometry: (
         filesPaneHeight: CGFloat,
@@ -121,58 +85,41 @@ final class SidebarViewController: NSViewController,
     }
 
     override func loadView() {
-        configure(fileOutlineView, column: "File")
-        configure(symbolOutlineView, column: "Symbol")
         fileOutlineView.target = self
         fileOutlineView.doubleAction = #selector(openFileInNewTab(_:))
-        symbolOutlineView.indentationPerLevel = 13
-        symbolOutlineView.target = self
-        symbolOutlineView.action = #selector(openOutlineRow(_:))
+        symbolOutlineView.act(on: self, #selector(openOutlineRow(_:)))
 
         let fileMenu = NSMenu(title: localized("main.open.file"))
-        let openLeft = NSMenuItem(
-            title: localized("main.open.in.left.reader"),
-            action: #selector(openFileInLeftReader(_:)),
-            keyEquivalent: ""
-        )
-        openLeft.target = self
-        fileMenu.addItem(openLeft)
-        let openInNewTab = NSMenuItem(
-            title: localized("main.open.in.new.tab"),
-            action: #selector(openFileInNewTab(_:)),
-            keyEquivalent: ""
-        )
-        openInNewTab.target = self
-        fileMenu.addItem(openInNewTab)
-        let openRight = NSMenuItem(
-            title: localized("main.open.in.right.reader.compare"),
-            action: #selector(openFileInRightReader(_:)),
-            keyEquivalent: ""
-        )
-        openRight.target = self
-        fileMenu.addItem(openRight)
-        let toSide = NSMenuItem(
-            title: localized("main.open.to.side"),
-            action: #selector(openFileToSide(_:)),
-            keyEquivalent: ""
-        )
-        toSide.target = self
-        fileMenu.addItem(toSide)
+        fileMenu.items = [
+            NSMenuItem(localized("main.open.in.left.reader"), #selector(openFileInLeftReader(_:)), target: self),
+            NSMenuItem(localized("main.open.in.new.tab"), #selector(openFileInNewTab(_:)), target: self),
+            NSMenuItem(localized("main.open.in.right.reader.compare"), #selector(openFileInRightReader(_:)), target: self),
+            NSMenuItem(localized("main.open.to.side"), #selector(openFileToSide(_:)), target: self),
+        ]
         fileOutlineView.menu = fileMenu
 
-        configurePlaceholders()
-        (filesController.view, filesAccessories) = pane(
-            title: localized("main.files"),
-            outlineView: fileOutlineView,
-            scrollView: fileScrollView,
-            placeholder: filePlaceholder
+        filePlaceholderButton.configure(
+            title: localized("main.open.project"), size: 11, bordered: false,
+            target: self, action: #selector(chooseProject(_:))
         )
-        (outlineController.view, outlineAccessories) = pane(
-            title: localized("main.outline"),
-            outlineView: symbolOutlineView,
-            scrollView: symbolScrollView,
-            placeholder: outlinePlaceholder
+        filePlaceholderButton.contentTintColor = .linkColor
+        filePlaceholder.orientation = .vertical
+        filePlaceholder.alignment = .centerX
+        filePlaceholder.spacing = 4
+        filePlaceholder.setViews([fileLoadingIndicator, filePlaceholderLabel, filePlaceholderButton], in: .top)
+        exclusionButton.configure(
+            title: "", symbol: "eye.slash", size: 10.5, bordered: false, small: true,
+            target: self, action: #selector(showExcludedPaths(_:))
         )
+        exclusionButton.imagePosition = .imageLeading
+        exclusionButton.isHidden = true
+
+        filesController.view = pane(fileOutlineView, "File", localized("main.files"), fileScrollView, filePlaceholder)
+        outlineController.view = pane(
+            symbolOutlineView, "Symbol", localized("main.outline"), symbolScrollView, outlinePlaceholder
+        )
+        filesAccessories = [exclusionButton, collapseButton(localized("main.files"), tag: 0)]
+        outlineAccessories = [collapseButton(localized("main.outline"), tag: 1)]
         addChild(filesController)
         addChild(outlineController)
         view = NSView()
@@ -227,8 +174,7 @@ final class SidebarViewController: NSViewController,
         var views: [NSView] = []
         func section(_ titleText: String, _ paths: [String]) {
             guard !paths.isEmpty else { return }
-            let title = NSTextField(labelWithString: titleText)
-            title.font = .systemFont(ofSize: 12, weight: .semibold)
+            let title = NSTextField.label(titleText, size: 12, weight: .semibold)
             let list = NSTextField(wrappingLabelWithString: paths.prefix(50).joined(separator: "\n")
                 + (paths.count > 50 ? "\n" + localizedFormat("main.rules.more", Int64(paths.count - 50)) : ""))
             list.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
@@ -242,17 +188,12 @@ final class SidebarViewController: NSViewController,
         section(localizedFormat("main.unreadable.files", Int64(unreadable.count)), unreadable)
         let edit = NSButton(title: localized("main.rules.edit"), target: self, action: #selector(editRulesFromPopover(_:)))
         edit.bezelStyle = .rounded
-        let stack = NSStackView(views: views + [edit])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 8
-        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
-        let controller = NSViewController()
-        controller.view = stack
+        let stack = NSStackView(
+            .vertical, views + [edit], spacing: 8, alignment: .leading,
+            insets: NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        )
         stack.widthAnchor.constraint(lessThanOrEqualToConstant: 420).isActive = true
-        let popover = NSPopover()
-        popover.behavior = .transient
-        popover.contentViewController = controller
+        let popover = NSPopover(stack)
         exclusionPopover = popover
         popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .maxY)
     }
@@ -266,11 +207,8 @@ final class SidebarViewController: NSViewController,
 
     func setProjectState(_ state: ProjectState) {
         loadViewIfNeeded()
-        if case .indexing = state {
-            updateFilePlaceholder(isIndexing: true)
-        } else {
-            updateFilePlaceholder(isIndexing: false)
-        }
+        let isIndexing = if case .indexing = state { true } else { false }
+        updateFilePlaceholder(isIndexing: isIndexing)
     }
 
     func setSelectedFile(_ file: URL?) {
@@ -291,39 +229,34 @@ final class SidebarViewController: NSViewController,
         guard reveal || file != synchronizedFile else { return true }
         isSynchronizingFileSelection = true
         defer { isSynchronizingFileSelection = false }
-        guard let path = tree?.selectionPath(for: file), let node = path.last else {
+        if tree?.selectionPath(for: file)?.last == nil {
             fileOutlineView.deselectAll(nil)
-            if !reveal { synchronizedFile = file }
-            return true
-        }
-        for parent in path.dropLast() {
-            fileOutlineView.expandItem(parent)
-        }
-        let row = fileOutlineView.row(forItem: node)
-        guard row >= 0 else {
+        } else if let row = expandedRow(of: file) {
+            if fileOutlineView.selectedRow != row {
+                fileOutlineView.selectRowIndexes([row], byExtendingSelection: false)
+            }
+            fileOutlineView.scrollRowToVisible(row)
+        } else {
             fileOutlineView.deselectAll(nil)
             return false
         }
-        if fileOutlineView.selectedRow != row {
-            fileOutlineView.selectRowIndexes([row], byExtendingSelection: false)
-        }
-        fileOutlineView.scrollRowToVisible(row)
         if !reveal { synchronizedFile = file }
         return true
     }
 
     func selectFile(_ file: URL) -> Bool {
         loadViewIfNeeded()
-        guard let path = tree?.selectionPath(for: file), let node = path.last else {
-            return false
-        }
-        for parent in path.dropLast() {
-            fileOutlineView.expandItem(parent)
-        }
-        let row = fileOutlineView.row(forItem: node)
-        guard row >= 0 else { return false }
+        guard let row = expandedRow(of: file) else { return false }
         fileOutlineView.selectRowIndexes([row], byExtendingSelection: false)
         return true
+    }
+
+    /// The file's row, with its folders expanded.
+    private func expandedRow(of file: URL?) -> Int? {
+        guard let path = tree?.selectionPath(for: file), let node = path.last else { return nil }
+        for parent in path.dropLast() { fileOutlineView.expandItem(parent) }
+        let row = fileOutlineView.row(forItem: node)
+        return row >= 0 ? row : nil
     }
 
     func revealPath(_ url: URL) {
@@ -342,12 +275,7 @@ final class SidebarViewController: NSViewController,
 
     var selectedFile: URL? {
         loadViewIfNeeded()
-        guard fileOutlineView.selectedRow >= 0,
-              let node = fileOutlineView.item(atRow: fileOutlineView.selectedRow)
-                as? FileTreeNode,
-              !node.isDirectory
-        else { return nil }
-        return node.url
+        return file(atRow: fileOutlineView.selectedRow)
     }
 
     func setOutline(_ nodes: [OutlineNode], file: URL? = nil) {
@@ -396,11 +324,6 @@ final class SidebarViewController: NSViewController,
         if !symbolScrollView.contentView.documentVisibleRect.contains(rowRect) {
             symbolOutlineView.scrollRowToVisible(row)
         }
-    }
-
-    var selfTestSelectedOutlineRow: Int {
-        loadViewIfNeeded()
-        return symbolOutlineView.selectedRow
     }
 
     func outlineView(
@@ -454,41 +377,22 @@ final class SidebarViewController: NSViewController,
         }
         guard let node = item as? FileTreeNode else { return nil }
         let identifier = NSUserInterfaceItemIdentifier("FileTreeCell")
-        if let cell = outlineView.makeView(withIdentifier: identifier, owner: self)
-            as? NSTableCellView
-        {
-            cell.textField?.stringValue = node.name
-            cell.textField?.textColor = theme.foregroundColor
-            cell.imageView?.image = fileIcon(for: node)
-            cell.imageView?.contentTintColor = fileIconColor(for: node)
-            cell.toolTip = node.url.path
+        let cell = outlineView.makeView(withIdentifier: identifier, owner: self) as? NSTableCellView ?? {
+            let cell = NSTableCellView()
+            cell.identifier = identifier
+            let image = NSImageView()
+            let label = NSTextField.label(size: 12, truncating: .byTruncatingTail)
+            cell.imageView = image
+            cell.textField = label
+            cell.place(image, leading: 2, centerY: 0, width: 16, height: 16)
+            cell.place(label, leading: 23, trailing: 4, centerY: 0)
             return cell
-        }
-        let cell = NSTableCellView()
-        cell.identifier = identifier
-        let image = NSImageView()
-        image.image = fileIcon(for: node)
-        image.contentTintColor = fileIconColor(for: node)
-        image.translatesAutoresizingMaskIntoConstraints = false
-        let label = NSTextField(labelWithString: node.name)
-        label.font = .systemFont(ofSize: 12)
-        label.textColor = theme.foregroundColor
-        label.lineBreakMode = .byTruncatingTail
-        label.translatesAutoresizingMaskIntoConstraints = false
-        cell.imageView = image
-        cell.textField = label
+        }()
+        cell.textField?.stringValue = node.name
+        cell.textField?.textColor = theme.foregroundColor
+        cell.imageView?.image = fileIcon(for: node)
+        cell.imageView?.contentTintColor = fileIconColor(for: node)
         cell.toolTip = node.url.path
-        cell.addSubview(image)
-        cell.addSubview(label)
-        NSLayoutConstraint.activate([
-            image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
-            image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            image.widthAnchor.constraint(equalToConstant: 16),
-            image.heightAnchor.constraint(equalToConstant: 16),
-            label.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5),
-            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-        ])
         return cell
     }
 
@@ -496,12 +400,7 @@ final class SidebarViewController: NSViewController,
         _ outlineView: NSOutlineView,
         rowViewForItem item: Any
     ) -> NSTableRowView? {
-        let identifier = NSUserInterfaceItemIdentifier("ThemeSelectionRow")
-        let row = outlineView.makeView(withIdentifier: identifier, owner: self)
-            as? ThemeSelectionRowView ?? ThemeSelectionRowView()
-        row.identifier = identifier
-        row.selectionColor = theme.chromeSelectionColor
-        return row
+        outlineView.themedRow(theme.chromeSelectionColor)
     }
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
@@ -517,12 +416,7 @@ final class SidebarViewController: NSViewController,
             onOpenOutline?(offset)
         } else {
             guard !isSynchronizingFileSelection else { return }
-            guard outlineView.selectedRow >= 0,
-                  let node = outlineView.item(atRow: outlineView.selectedRow)
-                    as? FileTreeNode,
-                  !node.isDirectory
-            else { return }
-            onOpenFile?(node.url)
+            selectedFile.map { onOpenFile?($0) }
         }
     }
 
@@ -536,23 +430,19 @@ final class SidebarViewController: NSViewController,
     }
 
     @objc private func openFileInLeftReader(_ sender: Any?) {
-        guard let file = contextMenuFile() else { return }
-        onOpenFile?(file)
+        contextMenuFile().map { onOpenFile?($0) }
     }
 
     @objc private func openFileToSide(_ sender: Any?) {
-        guard let file = contextMenuFile() else { return }
-        onOpenFileToSide?(file)
+        contextMenuFile().map { onOpenFileToSide?($0) }
     }
 
     @objc private func openFileInRightReader(_ sender: Any?) {
-        guard let file = contextMenuFile() else { return }
-        onOpenFileInSecondary?(file)
+        contextMenuFile().map { onOpenFileInSecondary?($0) }
     }
 
-    @objc private func openFileInNewTab(_ sender: Any?) {
-        guard let file = contextMenuFile() else { return }
-        onOpenFileInNewTab?(file)
+    @objc func openFileInNewTab(_ sender: Any?) {
+        contextMenuFile().map { onOpenFileInNewTab?($0) }
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -560,129 +450,54 @@ final class SidebarViewController: NSViewController,
     }
 
     private func contextMenuFile() -> URL? {
-        let row = fileOutlineView.clickedRow >= 0
-            ? fileOutlineView.clickedRow
-            : fileOutlineView.selectedRow
-        guard row >= 0,
-              let node = fileOutlineView.item(atRow: row) as? FileTreeNode,
-              !node.isDirectory
-        else { return nil }
+        file(atRow: fileOutlineView.clickedRow >= 0 ? fileOutlineView.clickedRow : fileOutlineView.selectedRow)
+    }
+
+    private func file(atRow row: Int) -> URL? {
+        guard row >= 0, let node = fileOutlineView.item(atRow: row) as? FileTreeNode, !node.isDirectory else { return nil }
         return node.url
     }
 
-    private func configure(_ outlineView: NSOutlineView, column title: String) {
-        let column = NSTableColumn(identifier: .init(title))
-        column.resizingMask = .autoresizingMask
-        outlineView.addTableColumn(column)
-        outlineView.outlineTableColumn = column
-        outlineView.headerView = nil
-        outlineView.dataSource = self
-        outlineView.delegate = self
-        outlineView.selectionHighlightStyle = .regular
-        outlineView.backgroundColor = .clear
-        outlineView.usesAlternatingRowBackgroundColors = false
-        outlineView.style = .plain
-        outlineView.indentationPerLevel = 13
-        outlineView.setAccessibilityLabel(outlineView === fileOutlineView ? localized("main.files") : localized("main.outline"))
-    }
-
-    /// The panel body (scroll view plus placeholder) and the buttons its
-    /// title bar carries.
+    /// A panel's body: its list, with a placeholder over it.
     private func pane(
-        title: String,
-        outlineView: NSOutlineView,
-        scrollView: NSScrollView,
-        placeholder: NSView
-    ) -> (NSView, [NSButton]) {
-        scrollView.documentView = outlineView
-        outlineView.rowSizeStyle = .custom
+        _ outlineView: NSOutlineView, _ column: String, _ title: String, _ scrollView: NSScrollView, _ placeholder: NSView
+    ) -> NSView {
+        outlineView.makeList(column, label: title, owner: self)
+        outlineView.backgroundColor = .clear
+        outlineView.indentationPerLevel = 13
         outlineView.rowHeight = 22
-        outlineView.intercellSpacing = .zero
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
+        scrollView.show(outlineView, autohides: true)
         scrollView.scrollerStyle = .overlay
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = false
-        scrollView.translatesAutoresizingMaskIntoConstraints = false
-        placeholder.translatesAutoresizingMaskIntoConstraints = false
-
-        let collapse = NSButton(title: "", target: self, action: #selector(collapseSidebarTree(_:)))
-        collapse.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)
-        collapse.tag = outlineView === fileOutlineView ? 0 : 1
-        collapse.isBordered = false
-        collapse.controlSize = .small
-        collapse.toolTip = localizedFormat("main.collapse.all", title.lowercased())
-        collapse.setAccessibilityLabel(localizedFormat("main.collapse.all", title.lowercased()))
-        var accessories = [collapse]
-        if outlineView === fileOutlineView {
-            exclusionButton.isBordered = false
-            exclusionButton.controlSize = .small
-            exclusionButton.font = .systemFont(ofSize: 10.5)
-            exclusionButton.image = NSImage(systemSymbolName: "eye.slash", accessibilityDescription: nil)
-            exclusionButton.imagePosition = .imageLeading
-            exclusionButton.target = self
-            exclusionButton.action = #selector(showExcludedPaths(_:))
-            exclusionButton.isHidden = true
-            accessories.insert(exclusionButton, at: 0)
-        }
         let body = NSView()
-        body.wantsLayer = true
-        body.layer?.backgroundColor = theme.chromeColor.cgColor
-        body.addSubview(scrollView)
-        body.addSubview(placeholder)
+        body.paint(theme.chromeColor)
+        body.fill(with: scrollView)
+        body.place(placeholder, centerX: 0, centerY: 0)
         NSLayoutConstraint.activate([
-            scrollView.topAnchor.constraint(equalTo: body.topAnchor),
-            scrollView.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-            scrollView.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            scrollView.bottomAnchor.constraint(equalTo: body.bottomAnchor),
-            placeholder.centerXAnchor.constraint(equalTo: scrollView.centerXAnchor),
-            placeholder.centerYAnchor.constraint(equalTo: scrollView.centerYAnchor),
             placeholder.leadingAnchor.constraint(greaterThanOrEqualTo: body.leadingAnchor, constant: 8),
             placeholder.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor, constant: -8),
         ])
-        return (body, accessories)
+        return body
     }
 
-    private func configurePlaceholders() {
-        filePlaceholderLabel.font = .systemFont(ofSize: 11)
-        filePlaceholderLabel.textColor = .secondaryLabelColor
-        filePlaceholderLabel.alignment = .center
-        filePlaceholderButton.title = localized("main.open.project")
-        filePlaceholderButton.font = .systemFont(ofSize: 11)
-        filePlaceholderButton.isBordered = false
-        filePlaceholderButton.contentTintColor = .linkColor
-        filePlaceholderButton.target = self
-        filePlaceholderButton.action = #selector(chooseProject(_:))
-        fileLoadingIndicator.style = .spinning
-        fileLoadingIndicator.controlSize = .small
-        fileLoadingIndicator.isDisplayedWhenStopped = false
-        filePlaceholder.orientation = .vertical
-        filePlaceholder.alignment = .centerX
-        filePlaceholder.spacing = 4
-        filePlaceholder.addArrangedSubview(fileLoadingIndicator)
-        filePlaceholder.addArrangedSubview(filePlaceholderLabel)
-        filePlaceholder.addArrangedSubview(filePlaceholderButton)
-
-        outlinePlaceholder.font = .systemFont(ofSize: 11)
-        outlinePlaceholder.textColor = .secondaryLabelColor
-        outlinePlaceholder.alignment = .center
+    private func collapseButton(_ title: String, tag: Int) -> NSButton {
+        let button = NSButton()
+        button.configure(
+            title: "", symbol: "chevron.up.chevron.down", help: localizedFormat("main.collapse.all", title.lowercased()),
+            bordered: false, small: true, target: self, action: #selector(collapseSidebarTree(_:))
+        )
+        button.tag = tag
+        return button
     }
 
     private func updateFilePlaceholder(isIndexing: Bool) {
         let showsPlaceholder = isIndexing || tree == nil
         filePlaceholder.isHidden = !showsPlaceholder
         fileScrollView.isHidden = showsPlaceholder
-        if isIndexing {
-            filePlaceholderLabel.stringValue = localized("main.loading.files")
-            filePlaceholderButton.isHidden = true
-            fileLoadingIndicator.isHidden = false
-            fileLoadingIndicator.startAnimation(nil)
-        } else {
-            filePlaceholderLabel.stringValue = localized("main.no.project.open")
-            filePlaceholderButton.isHidden = false
-            fileLoadingIndicator.stopAnimation(nil)
-            fileLoadingIndicator.isHidden = true
-        }
+        filePlaceholderLabel.stringValue = isIndexing
+            ? localized("main.loading.files") : localized("main.no.project.open")
+        filePlaceholderButton.isHidden = isIndexing
+        fileLoadingIndicator.isHidden = !isIndexing
+        fileLoadingIndicator.turn(isIndexing)
     }
 
     private func updateOutlinePlaceholder() {
@@ -706,42 +521,29 @@ final class SidebarViewController: NSViewController,
 
     private func outlineCell(for node: OutlineNode) -> NSView {
         let identifier = NSUserInterfaceItemIdentifier("OutlineFacetCell")
-        let cell: NSStackView
-        if let reused = symbolOutlineView.makeView(withIdentifier: identifier, owner: self)
-            as? NSStackView
-        {
-            cell = reused
-        } else {
+        let cell = symbolOutlineView.makeView(withIdentifier: identifier, owner: self) as? NSStackView ?? {
             let image = NSImageView()
-            image.translatesAutoresizingMaskIntoConstraints = false
-            NSLayoutConstraint.activate([
-                image.widthAnchor.constraint(equalToConstant: 14),
-                image.heightAnchor.constraint(equalToConstant: 14),
-            ])
-            let label = NSTextField(labelWithString: "")
-            label.font = .systemFont(ofSize: 12)
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultHigh, for: .horizontal)
-            let detail = NSTextField(labelWithString: "")
-            detail.font = .systemFont(ofSize: 11)
-            detail.lineBreakMode = .byTruncatingTail
-            detail.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-            detail.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            cell = NSStackView(views: [image, label, detail])
+            image.fix(width: 14, height: 14)
+            let label = NSTextField.label(size: 12, truncating: .byTruncatingTail)
+            label.resists(compression: .defaultHigh)
+            let detail = NSTextField.label(size: 11, truncating: .byTruncatingTail)
+            detail.resists(compression: .defaultLow, hugging: .defaultLow)
+            let cell = NSStackView(
+                .horizontal, [image, label, detail], spacing: 4, alignment: .centerY,
+                insets: NSEdgeInsets(top: 0, left: 2, bottom: 0, right: 4)
+            )
             cell.identifier = identifier
-            cell.orientation = .horizontal
-            cell.alignment = .centerY
-            cell.spacing = 4
-        }
+            for part in cell.arrangedSubviews { part.setAccessibilityElement(false) }
+            cell.setAccessibilityElement(true)
+            cell.setAccessibilityChildren([])
+            return cell
+        }()
         let image = cell.arrangedSubviews[0] as! NSImageView
         let label = cell.arrangedSubviews[1] as! NSTextField
         let detail = cell.arrangedSubviews[2] as! NSTextField
         image.contentTintColor = Self.symbolColor(for: node.kind, theme: theme)
         label.textColor = theme.foregroundColor
-        image.image = NSImage(
-            systemSymbolName: Self.symbolName(for: node.kind),
-            accessibilityDescription: nil
-        )
+        image.image = NSImage(symbol: Self.symbolName(for: node.kind))
         label.stringValue = node.title
         detail.stringValue = node.detail
         detail.textColor = theme.chromeSecondaryColor
@@ -764,19 +566,8 @@ final class SidebarViewController: NSViewController,
         case .variable: localized("main.variable")
         }
         cell.toolTip = [kind, node.title, node.detail].filter { !$0.isEmpty }.joined(separator: " ")
-        image.setAccessibilityElement(false)
-        label.setAccessibilityElement(false)
-        detail.setAccessibilityElement(false)
-        cell.setAccessibilityElement(true)
-        cell.setAccessibilityChildren([])
         cell.setAccessibilityLabel("\(kind) \(node.title)")
         cell.setAccessibilityValue(node.detail)
-        cell.edgeInsets = NSEdgeInsets(
-            top: 0,
-            left: 2,
-            bottom: 0,
-            right: 4
-        )
         return cell
     }
 
@@ -805,19 +596,17 @@ final class SidebarViewController: NSViewController,
         case .enum, .enumMember, .const, .static, .variable: theme.color(for: .number)
         case .macro: theme.color(for: .macro)
         case .fn, .method: theme.color(for: .functionName)
-        case .field: theme.chromeSecondaryColor
-        case .impl, .mod: theme.chromeSecondaryColor
+        case .field, .impl, .mod: theme.chromeSecondaryColor
         }
     }
 
     private func fileIcon(for node: FileTreeNode) -> NSImage? {
-        let symbol: String
-        if node.isDirectory {
-            symbol = "folder"
+        let symbol = if node.isDirectory {
+            "folder"
         } else if LanguageMode.classify(path: node.url.path) != nil {
-            symbol = "curlybraces"
+            "curlybraces"
         } else {
-            symbol = switch node.url.pathExtension.lowercased() {
+            switch node.url.pathExtension.lowercased() {
             case "json", "toml", "yaml", "yml", "lock": "slider.horizontal.3"
             case "md", "txt", "rst", "ipynb": "doc.text"
             case "png", "jpg", "jpeg", "svg": "photo"
@@ -825,10 +614,7 @@ final class SidebarViewController: NSViewController,
             default: "doc"
             }
         }
-        return NSImage(
-            systemSymbolName: symbol,
-            accessibilityDescription: node.isDirectory ? localized("main.folder") : localized("main.file")
-        )
+        return NSImage(symbol: symbol, node.isDirectory ? localized("main.folder") : localized("main.file"))
     }
 
     private func fileIconColor(for node: FileTreeNode) -> NSColor {

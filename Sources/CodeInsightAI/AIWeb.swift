@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CodeInsightReaderCore
 import Foundation
 
@@ -103,17 +104,11 @@ public final class AIWeb: @unchecked Sendable {
 
     /// The tools as the helper sends them to the model.
     static var specs: [[String: Any]] {
-        func spec(_ name: String, _ description: String, _ parameter: String, _ type: String, _ meaning: String) -> [String: Any] {
-            ["name": name, "description": description, "schema": [
-                "type": "object", "properties": [parameter: ["type": type, "description": meaning]],
-                "required": [parameter], "additionalProperties": false,
-            ] as [String: Any]]
-        }
-        return [
-            spec("web_search", "Search the public web. Returns up to \(maxResults) numbered results with title, address and excerpt. The user sees the exact words first and may decline. At most \(maxSearches) searches per question.",
-                 "query", "string", "Search words, up to \(AIWebQuery.maxLength) characters on one line."),
-            spec("web_open", "Read a page as text: a numbered result of web_search, or an address the user wrote. Up to \(AITools.maxReadLines) lines; read continues it by its source number. At most \(maxOpens) pages per question.",
-                 "result", "integer", "The number of the result."),
+        [
+            AITools.spec("web_search", "Search the public web. Returns up to \(maxResults) numbered results with title, address and excerpt. The user sees the exact words first and may decline. At most \(maxSearches) searches per question.",
+                         ["query": AITools.text("Search words, up to \(AIWebQuery.maxLength) characters on one line.")]),
+            AITools.spec("web_open", "Read a page as text: a numbered result of web_search, or an address the user wrote. Up to \(AITools.maxReadLines) lines; read continues it by its source number. At most \(maxOpens) pages per question.",
+                         ["result": AITools.integer("The number of the result.")]),
         ]
     }
 
@@ -208,36 +203,17 @@ public final class AIWeb: @unchecked Sendable {
 }
 
 /// A search waiting for the user, who sees the very words that would be sent.
-public final class AIWebRequest: @unchecked Sendable {
+public final class AIWebRequest: Sendable {
     public let query: String
-    private let lock = NSLock()
-    private var answer: AIWeb.Answer?
-    private var waiting: CheckedContinuation<AIWeb.Answer, Never>?
+    private let answer = Promise<AIWeb.Answer>()
 
     init(query: String) { self.query = query }
 
     /// The first answer counts.
-    public func decide(_ answer: AIWeb.Answer) {
-        lock.withLock { () -> CheckedContinuation<AIWeb.Answer, Never>? in
-            guard self.answer == nil else { return nil }
-            self.answer = answer
-            defer { waiting = nil }
-            return waiting
-        }?.resume(returning: answer)
-    }
+    public func decide(_ answer: AIWeb.Answer) { self.answer.resolve(answer) }
 
     /// Stopping the question declines.
-    func wait() async -> AIWeb.Answer {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let known = lock.withLock {
-                    if answer == nil { waiting = continuation }
-                    return answer
-                }
-                if let known { continuation.resume(returning: known) }
-            }
-        } onCancel: {
-            decide(.decline)
-        }
+    func wait(isolation: isolated (any Actor)? = #isolation) async -> AIWeb.Answer {
+        await answer.value(cancelled: .decline)
     }
 }

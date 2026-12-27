@@ -18,14 +18,11 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
         TypeScriptLanguageServerProvider.supportedCapabilities
     public let toolVersion: String
 
-    private let projectURL: URL
+    private let server: LocalLanguageServer
     private let nodeURL: URL
     private let languageServerURL: URL
     private let tsserverURL: URL
     private let typescriptPackageURL: URL
-    private let cacheURL: URL
-    private let requestTimeout: TimeInterval
-    private let closeGrace: TimeInterval
     private let borrowedFromWorkspace: Bool
 
     /// `borrowedFromWorkspace` marks a commit checkout whose `node_modules`
@@ -41,67 +38,47 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
         closeGrace: TimeInterval = 1,
         borrowedFromWorkspace: Bool = false
     ) throws {
-        let project = projectURL.standardizedFileURL
-        self.projectURL = project
+        func resolved(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
         self.borrowedFromWorkspace = borrowedFromWorkspace
-        let resolvedNode = nodeURL.resolvingSymlinksInPath()
-            .standardizedFileURL
-        let resolvedLanguageServer = languageServerURL.resolvingSymlinksInPath()
-            .standardizedFileURL
-        let resolvedTsserver = tsserverURL.resolvingSymlinksInPath()
-            .standardizedFileURL
-        self.nodeURL = resolvedNode
-        self.languageServerURL = resolvedLanguageServer
-        self.tsserverURL = resolvedTsserver
-        self.typescriptPackageURL = (typescriptPackageURL
-            ?? resolvedTsserver
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
+        self.nodeURL = resolved(nodeURL)
+        self.languageServerURL = resolved(languageServerURL)
+        let tsserver = resolved(tsserverURL)
+        self.tsserverURL = tsserver
+        self.typescriptPackageURL = resolved(
+            typescriptPackageURL ?? tsserver.deletingLastPathComponent().deletingLastPathComponent()
                 .appendingPathComponent("package.json")
-        ).resolvingSymlinksInPath().standardizedFileURL
-        self.cacheURL = cacheURL ?? Self.defaultCacheURL
-        self.requestTimeout = requestTimeout
-        self.closeGrace = closeGrace
+        )
+        server = LocalLanguageServer(
+            projectURL: projectURL, cacheURL: cacheURL, requestTimeout: requestTimeout, closeGrace: closeGrace
+        )
+        let files = [
+            ("typescript-language-server", self.languageServerURL),
+            ("tsserver", self.tsserverURL),
+            ("typescript package", self.typescriptPackageURL),
+        ]
+        for url in [self.nodeURL] + files.map(\.1) {
+            try Self.requireOutsideProject(url, projectURL: server.projectURL)
+        }
+        guard FileManager.default.isExecutableFile(atPath: self.nodeURL.path) else {
+            throw ExactError.unavailable("node is missing or not executable: \(self.nodeURL.path)")
+        }
+        for (name, url) in files where !FileManager.default.isReadableFile(atPath: url.path) {
+            throw ExactError.unavailable("\(name) is missing or unreadable: \(url.path)")
+        }
 
-        let canonicalProject = project.resolvingSymlinksInPath()
-        try Self.requireOutsideProject(
-            self.nodeURL,
-            projectURL: canonicalProject
-        )
-        try Self.requireOutsideProject(
-            self.languageServerURL,
-            projectURL: canonicalProject
-        )
-        try Self.requireOutsideProject(
-            self.tsserverURL,
-            projectURL: canonicalProject
-        )
-        try Self.requireOutsideProject(
-            self.typescriptPackageURL,
-            projectURL: canonicalProject
-        )
-        try Self.requireReadableExecutable(
-            self.nodeURL,
-            name: "node"
-        )
-        try Self.requireReadableFile(
-            self.languageServerURL,
-            name: "typescript-language-server"
-        )
-        try Self.requireReadableFile(self.tsserverURL, name: "tsserver")
-        try Self.requireReadableFile(
-            self.typescriptPackageURL,
-            name: "typescript package"
-        )
+        let nodeVersion = try server.version(of: self.nodeURL, name: "node")
+        let serverPackage = self.languageServerURL.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("package.json")
+        let serverVersion = (try? Self.packageVersion(serverPackage)) ?? "unknown"
+        let tsVersion = try Self.packageVersion(self.typescriptPackageURL) ?? "unknown"
+        toolVersion = "language-server \(serverVersion) | typescript \(tsVersion) | node \(nodeVersion)"
+            + " | node=\(self.nodeURL.path) | server=\(self.languageServerURL.path)"
+            + " | tsserver=\(self.tsserverURL.path)"
+    }
 
-        toolVersion = try Self.readToolVersion(
-            projectURL: project,
-            cacheURL: self.cacheURL,
-            nodeURL: self.nodeURL,
-            languageServerURL: self.languageServerURL,
-            tsserverURL: self.tsserverURL,
-            typescriptPackageURL: self.typescriptPackageURL
-        )
+    private static func packageVersion(_ url: URL) throws -> String? {
+        let data = try Data(contentsOf: url, options: .mappedIfSafe)
+        return (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["version"] as? String
     }
 
     public static func findExecutable(
@@ -109,20 +86,7 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
         projectURL: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
-        guard let found = CodeInsightExact.findExecutable(
-            named: name,
-            environment: environment,
-            projectRoot: projectURL
-        ) else { return nil }
-        do {
-            try requireOutsideProject(
-                found,
-                projectURL: projectURL
-            )
-            return found
-        } catch {
-            return nil
-        }
+        findOutsideProject(name, projectURL: projectURL, environment: environment)
     }
 
     /// TypeScript's own declarations (`lib.dom.d.ts` and the like); a
@@ -150,166 +114,6 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
             return nil
         }
         return candidate
-    }
-
-    static func requireOutsideProject(
-        _ candidateURL: URL,
-        projectURL: URL
-    ) throws {
-        let candidate = candidateURL
-            .resolvingSymlinksInPath()
-            .standardizedFileURL.path
-        let project = projectURL.resolvingSymlinksInPath()
-            .standardizedFileURL.path
-        guard candidate != project,
-              candidate != project + "/",
-              project != "/",
-              !candidate.hasPrefix(project + "/")
-        else {
-            throw ExactError.unavailable(
-                "TypeScript executable is inside the project root"
-            )
-        }
-    }
-
-    static func requireReadableExecutable(
-        _ url: URL,
-        name: String
-    ) throws {
-        guard FileManager.default.isExecutableFile(atPath: url.path) else {
-            throw ExactError.unavailable(
-                "\(name) is missing or not executable: \(url.path)"
-            )
-        }
-    }
-
-    static func requireReadableFile(
-        _ url: URL,
-        name: String
-    ) throws {
-        guard FileManager.default.isReadableFile(atPath: url.path) else {
-            throw ExactError.unavailable(
-                "\(name) is missing or unreadable: \(url.path)"
-            )
-        }
-    }
-
-    static func readVersion(
-        projectURL: URL,
-        cacheURL: URL,
-        nodeURL: URL,
-        arguments: [String],
-        failure: String
-    ) throws -> String {
-        let launch = try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: .safe,
-            helperURL: nodeURL,
-            helperArguments: arguments
-        )
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = launch.executableURL
-        process.arguments = launch.arguments
-        process.currentDirectoryURL = launch.workingDirectoryURL
-        process.environment = sanitizedChildEnvironment(
-            launch.environment,
-            projectRoot: projectURL
-        )
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ExactError.unavailable(
-                "\(failure) exited \(process.terminationStatus)"
-            )
-        }
-        return String(data: output, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
-
-    private static func readToolVersion(
-        projectURL: URL,
-        cacheURL: URL,
-        nodeURL: URL,
-        languageServerURL: URL,
-        tsserverURL: URL,
-        typescriptPackageURL: URL
-    ) throws -> String {
-        let nodeVersion = try readVersion(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            nodeURL: nodeURL,
-            arguments: ["--version"],
-            failure: "node --version"
-        )
-        let packageURL = languageServerURL.deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .appendingPathComponent("package.json")
-        let serverVersion = (try? Self.readJSONValueAtPath(packageURL, key: "version")) ?? "unknown"
-        let tsVersion = try Self.readJSONValueAtPath(
-            typescriptPackageURL,
-            key: "version"
-        ) ?? "unknown"
-        return "language-server \(serverVersion) | typescript \(tsVersion) | node \(nodeVersion)"
-            + " | node=\(nodeURL.resolvingSymlinksInPath().path)"
-            + " | server=\(languageServerURL.resolvingSymlinksInPath().path)"
-            + " | tsserver=\(tsserverURL.resolvingSymlinksInPath().path)"
-    }
-
-    private static func readJSONValueAtPath(
-        _ url: URL,
-        key: String
-    ) throws -> String? {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        guard let object = try JSONSerialization.jsonObject(with: data)
-            as? [String: Any]
-        else { return nil }
-        return object[key] as? String
-    }
-
-    private func safeLaunch() throws -> Sandbox {
-        try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: .safe,
-            helperURL: nodeURL,
-            helperArguments: [
-                languageServerURL.path,
-                "--stdio",
-            ]
-        )
-    }
-
-    private static func client(for launch: Sandbox, projectURL: URL) throws -> LSPClient {
-        try LSPClient(
-            executableURL: launch.executableURL,
-            arguments: launch.arguments,
-            workingDirectory: launch.workingDirectoryURL,
-            environment: sanitizedChildEnvironment(
-                launch.environment,
-                projectRoot: projectURL
-            )
-        )
-    }
-
-    private static var defaultCacheURL: URL {
-        let root = FileManager.default.urls(
-            for: .cachesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches", isDirectory: true)
-        return root.appendingPathComponent(
-            "CodeInsight/Exact",
-            isDirectory: true
-        )
-    }
-
-    private func initializationOptions() -> [String: Any] {
-        Self.initializationOptions(tsserverPath: tsserverURL)
     }
 
     #endif
@@ -351,49 +155,17 @@ public final class TypeScriptLanguageServerProvider: @unchecked Sendable {
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession {
-        guard profile.language == language else {
-            throw ExactError.unavailable(
-                "provider language \(String(describing: language)) does not match "
-                    + "profile language \(String(describing: profile.language))"
+        try requireLanguage(of: profile)
+        return try server.startSession(
+            nodeURL, [languageServerURL.path, "--stdio"],
+            language: .typeScript(initializationOptions: Self.initializationOptions(tsserverPath: tsserverURL)),
+            snapshot: snapshot,
+            profile: profile,
+            toolVersion: toolVersion,
+            analysis: Self.baseEnvironment(
+                trustMode: trustMode, projectURL: server.projectURL, borrowedFromWorkspace: borrowedFromWorkspace
             )
-        }
-        let environment = Self.baseEnvironment(
-            trustMode: trustMode,
-            projectURL: projectURL,
-            borrowedFromWorkspace: borrowedFromWorkspace
         )
-        let launch = try safeLaunch()
-        let client = try Self.client(for: launch, projectURL: projectURL)
-        do {
-            return try LSPLanguageSession.start(
-                client: client,
-                restartClient: {
-                    try Self.client(
-                        for: try self.safeLaunch(),
-                        projectURL: self.projectURL
-                    )
-                },
-                projectURL: projectURL,
-                snapshot: snapshot,
-                language: .typeScript(
-                    initializationOptions: initializationOptions()
-                ),
-                requestTimeout: requestTimeout,
-                closeGrace: closeGrace,
-                attribution: ExactAttribution(
-                    provider: "typescript-language-server",
-                    toolVersion: toolVersion,
-                    configFingerprint: profile.configFingerprint,
-                    environmentFingerprint: profile.environmentFingerprint,
-                    featureSelection: profile.featureSelection,
-                    environment: environment,
-                    generatedAt: Date()
-                )
-            )
-        } catch {
-            client.close(grace: closeGrace)
-            throw error
-        }
     }
     #endif
 }
@@ -438,5 +210,5 @@ extension LSPLanguageSpec {
 }
 
 #if os(macOS)
-extension TypeScriptLanguageServerProvider: ExactProvider {}
+extension TypeScriptLanguageServerProvider: LocalExactProvider {}
 #endif

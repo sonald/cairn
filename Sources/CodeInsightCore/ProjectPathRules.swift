@@ -1,3 +1,5 @@
+import Foundation
+
 /// Which project paths take part in reading, indexing and search.
 ///
 /// Built-in skipped directories apply first (worktree only), then the user's
@@ -69,5 +71,35 @@ public struct ProjectPathRules: Equatable, Sendable {
             verdict = rule.include ? .included : .excludedByRule(rule.line)
         }
         return verdict
+    }
+
+    /// What of `path` the user's rules exclude: the topmost directory above it, as in a walk, or the file itself.
+    /// `known` keeps the directories already looked at.
+    package func exclusion(of path: String, known: inout [String: Bool]) -> String? {
+        var directory = ""
+        for component in path.split(separator: "/").dropLast() {
+            directory += directory.isEmpty ? String(component) : "/" + component
+            let isExcluded = known[directory] ?? verdict(for: directory, isDirectory: true, appliesDefaults: false).isExcluded
+            known[directory] = isExcluded
+            if isExcluded { return directory }
+        }
+        return verdict(for: path, isDirectory: false, appliesDefaults: false).isExcluded ? path : nil
+    }
+}
+
+public extension StringProtocol {
+    /// Whether this is a relative path of plain names: no component is empty, `.` or `..`.
+    var isPlainRelativePath: Bool {
+        // UTF-8 slices: splitting every path of a large project into characters took 15 ms.
+        utf8.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false)
+            .allSatisfy { !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) }
+    }
+}
+
+public extension URL {
+    /// This file's path from `root` down; empty for `root` itself, nil outside it. Links are not followed.
+    func path(under root: URL) -> String? {
+        let root = root.standardizedFileURL.pathComponents, own = standardizedFileURL.pathComponents
+        return own.starts(with: root) ? own.dropFirst(root.count).joined(separator: "/") : nil
     }
 }

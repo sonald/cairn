@@ -240,7 +240,7 @@ final class Workspace {
         let rules = ProjectPathRules(lines: state.rules.components(separatedBy: .newlines))
         loading = Task { [weak self, root] in
             do {
-                let captureTask = Task.detached(priority: .userInitiated) { () -> (any Snapshot, [String], [String: ContentID]) in
+                let capture = try await detachedValue { () -> (any Snapshot, [String], [String: ContentID]) in
                     let source: any Snapshot
                     if let remoteSource { source = remoteSource }
                     else if let previous { source = try previous.reload(pathRules: rules) }
@@ -252,9 +252,6 @@ final class Workspace {
                     let files = source.listFiles().filter { $0.fileMode.isRegularFile }
                     return (source, files.map(\.path).sorted(), Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0.contentID) }))
                 }
-                let capture = try await withTaskCancellationHandler {
-                    try await captureTask.value
-                } onCancel: { captureTask.cancel() }
                 guard !Task.isCancelled, let self else { return }
                 self.files = capture.1
                 self.fileIDs = capture.2
@@ -276,15 +273,12 @@ final class Workspace {
                 }
                 save()
                 indexing = true
-                let work = Task.detached(priority: .utility) {
+                let result = try await detachedValue(priority: .utility) {
                     let indexer = capture.0 is SFTPSnapshot ? ProjectIndexer() : ProjectIndexer(persistingProjectAt: root)
                     let store = ProjectIndexStore(sourceBytes: SourceByteCache(budgetBytes: 48 << 20))
                     let prepared = try indexer.prepareSnapshots(capture.0, into: store, languages: capture.0.languages)
                     return try prepared.flatMap(indexer.completeSnapshot)
                 }
-                let result = try await withTaskCancellationHandler {
-                    try await work.value
-                } onCancel: { work.cancel() }
                 guard !Task.isCancelled else { return }
                 sessions = result.map { session in
                     guard session.analysisProfile.language == .rust,
@@ -321,7 +315,7 @@ final class Workspace {
 
     func go(_ location: Location, cursor: Int? = nil) {
         if remote && location.revision != nil {
-            issue = Locale.current.language.languageCode == "zh" ? "远端不支持历史提交。" : "Remote history is unavailable."
+            warn("远端不支持历史提交。", "Remote history is unavailable.")
             return
         }
         if location.revision != revision {
@@ -334,23 +328,27 @@ final class Workspace {
         }
     }
 
+    private func warn(_ zh: String, _ en: String) {
+        issue = Locale.current.language.languageCode == "zh" ? zh : en
+    }
+
     func bookmark(_ line: Int, at location: Location? = nil) {
         guard var spot = location ?? current else { return }
         spot.line = line
         if let i = state.bookmarks.firstIndex(of: spot) {
             guard isAnchored(spot) else {
-                issue = Locale.current.language.languageCode == "zh" ? "请在书签列表中重新定位此书签。" : "Re-anchor this bookmark in Reading."
+                warn("请在书签列表中重新定位此书签。", "Re-anchor this bookmark in Reading.")
                 return
             }
             state.removeBookmark(at: i)
         } else {
             guard state.bookmarks.count < 32 else {
-                issue = Locale.current.language.languageCode == "zh" ? "最多保存 32 个书签。" : "You can save up to 32 bookmarks."
+                warn("最多保存 32 个书签。", "You can save up to 32 bookmarks.")
                 return
             }
             guard line > 0, spot.revision == revision, let id = fileIDs[spot.path],
                   LanguageMode.classify(path: spot.path) != nil else {
-                issue = Locale.current.language.languageCode == "zh" ? "仅支持已分析的源码文件。" : "Bookmarks require an analyzed source file."
+                warn("仅支持已分析的源码文件。", "Bookmarks require an analyzed source file.")
                 return
             }
             state.anchor(spot, to: id)
@@ -361,6 +359,12 @@ final class Workspace {
     func isAnchored(_ spot: Location) -> Bool {
         guard spot.revision == revision, let digest = state.bookmarkIDs?[spot] else { return false }
         return fileIDs[spot.path] == digest
+    }
+
+    /// Whether `spot` is in the open revision and its file still has these contents.
+    func holds(_ spot: Location, contentID: String?) -> Bool {
+        guard spot.revision == revision, let digest = fileIDs[spot.path] else { return false }
+        return digest.transferHex == contentID
     }
 
     func freeze(_ locations: [Location], evidence: String? = nil) async {

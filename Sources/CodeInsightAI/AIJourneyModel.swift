@@ -13,7 +13,7 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
         public let followUp: String?
 
         fileprivate var valid: Bool {
-            !path.split(separator: "/", omittingEmptySubsequences: false).contains { $0.isEmpty || $0 == "." || $0 == ".." }
+            path.isPlainRelativePath
                 && startLine > 0 && startLine <= endLine
                 && [title, explanation, connection].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         }
@@ -36,7 +36,7 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
         guard revision == snapshot.revision else { return false }
         for (path, expected) in contentIDs {
             guard !Task.isCancelled, let bytes = try? snapshot.verifiedBytes(of: path, expected: expected) else { return false }
-            let count = AITools.lineCount(bytes, LineTable(bytes: bytes))
+            let count = NumberedText(bytes).count
             if steps.contains(where: { $0.path == path && $0.endLine > count }) { return false }
         }
         return true
@@ -363,9 +363,8 @@ public final class AIJourneyModel {
         verification?.cancel()
         isVerifying = true
         if !submitting { isStale = false }
-        let worker = Task.detached { candidate.verified(in: snapshot) }
         verification = Task { [weak self] in
-            let valid = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            let valid = (try? await detachedValue(priority: nil) { candidate.verified(in: snapshot) }) == true
             guard let self, !Task.isCancelled else { return }
             self.isVerifying = false
             if submitting {

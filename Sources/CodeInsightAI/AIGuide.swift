@@ -17,16 +17,8 @@ public enum AIGuide {
     static let roles: Set<String> = ["main", "data", "setup", "helper", "error", "boilerplate", "test", "other"]
 
     static var submitTool: [String: Any] {
-        [
-            "name": "submit_guide",
-            "description": "Hand in the whole guide draft. If it has problems, the result lists each with its draft line and how to fix it; call again with the fixed draft. An accepted draft ends the task.",
-            "schema": [
-                "type": "object",
-                "properties": ["draft": ["type": "string", "description": "The guide in the draft format."]],
-                "required": ["draft"],
-                "additionalProperties": false,
-            ] as [String: Any],
-        ]
+        AITools.spec("submit_guide", "Hand in the whole guide draft. If it has problems, the result lists each with its draft line and how to fix it; call again with the fixed draft. An accepted draft ends the task.",
+                     ["draft": AITools.text("The guide in the draft format.")], required: ["draft"])
     }
 
     /// The first message: what the model would otherwise spend rounds on.
@@ -221,13 +213,6 @@ public struct GuideSymbol: Sendable, Equatable {
     let kind: String
     public let start: Int
     public let end: Int
-
-    init(name: String, kind: String, start: Int, end: Int) {
-        self.name = name
-        self.kind = kind
-        self.start = start
-        self.end = end
-    }
 }
 
 /// Lines a guide anchor points at.
@@ -278,23 +263,17 @@ public struct GuideFile: Sendable {
             symbols = nil
             return
         }
-        symbols = index.symbols.compactMap { facet -> GuideSymbol? in
-            let kind = "\(facet.kind)"
-            guard !["Field", "EnumVariant", "Variable", "Parameter"].contains(where: kind.hasSuffix),
-                  let first = index.lineTable.lineColumn(at: facet.range.lowerBound)?.line,
-                  let last = index.lineTable.lineColumn(at: max(facet.range.upperBound, 1) - 1)?.line
-            else { return nil }
+        symbols = index.symbols.filter { facet in
+            !["Field", "EnumVariant", "Variable", "Parameter"].contains(where: "\(facet.kind)".hasSuffix)
+        }.map { facet in
+            let lines = AITools.lines(of: facet, in: index)
             return GuideSymbol(name: session.names.resolve(facet.nameID), kind: AITools.kindName(facet.kind),
-                               start: Int(first), end: Int(last))
+                               start: lines.lowerBound, end: lines.upperBound)
         }.sorted { ($0.start, $0.end) < ($1.start, $1.end) }
     }
 
-    static func lineCount(_ bytes: [UInt8]) -> Int {
-        var count = 1
-        for byte in bytes where byte == 0x0A { count += 1 }
-        // A final newline ends the last line rather than starting another.
-        return bytes.last == 0x0A ? count - 1 : count
-    }
+    /// An empty file has a line to talk about.
+    static func lineCount(_ bytes: [UInt8]) -> Int { max(NumberedText(bytes).count, 1) }
 
     /// The symbol a name cites: the exact name, else its last segment
     /// (`Type::method`, `Type.method`).

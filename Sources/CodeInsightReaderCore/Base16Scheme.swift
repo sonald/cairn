@@ -102,15 +102,11 @@ extension ThemePalette {
             string: syntax(b[0x0B]),
             number: syntax(b[0x09]),
             functionName: quiet ? fg : syntax(b[0x0D]),
-            declarationTitle: syntax(quiet ? b[0x0D] : b[0x0A]),
             functionCall: quiet ? fg : syntax(b[0x0D]),
-            declarationEmphasis: fg,
             typeName: syntax(quiet ? b[0x0D] : b[0x0A]),
             property: quiet ? fg : syntax(b[0x08]),
             parameter: quiet ? fg : syntax(b[0x08]),
             macro: syntax(b[0x0E]),
-            enumMember: syntax(quiet ? b[0x0D] : b[0x0A]),
-            localBinding: fg,
             diffAdded: b[0x0B],
             diffRemoved: b[0x08],
             diffChanged: b[0x0A],
@@ -125,12 +121,10 @@ extension ThemePalette {
             accent: b[0x0D],
             chromeSecondary: tone(fg, on: chrome, minimum: 4.5, toward: dark ? 0xFFFFFF : 0x000000),
             chromeTertiary: text(blend(fg, over: chrome, 0.7), on: chrome, 3.0),
-            chipBackground: b[0x02],
             chipForeground: fg,
             verified: verified.text,
             inferred: inferred.text,
             unresolved: unresolved.text,
-            unresolvedBorder: unresolved.text,
             warning: warning.text,
             warningBorder: b[0x09],
             amberMark: b[0x09],
@@ -142,9 +136,7 @@ extension ThemePalette {
             slateSoft: inferred.fill,
             rustSoft: unresolved.fill,
             warningFillAlpha: builtIn.warningFillAlpha,
-            primarySelectionFillAlpha: builtIn.primarySelectionFillAlpha,
-            verifiedFillAlpha: builtIn.verifiedFillAlpha,
-            inferredFillAlpha: builtIn.inferredFillAlpha
+            primarySelectionFillAlpha: builtIn.primarySelectionFillAlpha
         )
     }
 }

@@ -55,8 +55,8 @@ struct JourneyIntegrationTests {
             window.openProject(root: root)
             try await wait("project") { model.snapshotPhase == .fullReady }
             if !empty {
-                window.openFileForSelfTest(origin)
-                try await wait("origin") { model.selectedFile == origin && window.selfTestLeftReaderBytes != nil }
+                window.navigate(to: origin)
+                try await wait("origin") { model.selectedFile == origin && window.readerController.displayedBytes != nil }
             }
             window.setPanelVisible(.guide, true)
             window.guideController.showJourneys()
@@ -95,13 +95,13 @@ struct JourneyIntegrationTests {
             panel.onJourneyStep?(index)
             try await wait("step \(index) in \(step.path)") {
                 writer.isStale || (model.selectedFile == target && writer.journey?.index == index
-                    && window.selfTestJourneySelection != nil && panel.readerNote != nil)
+                    && window.readerController.selfTestJourneySelection != nil && panel.readerNote != nil)
             }
             try #require(!writer.isStale)
             let note = try #require(panel.readerNote)
             #expect(note.rootView.item == step)
             #expect(note.bounds.width > 0 && note.bounds.height > 0)
-            let selection = try #require(window.selfTestJourneySelection)
+            let selection = try #require(window.readerController.selfTestJourneySelection)
             // A Markdown step is shown as source text in the preview, which
             // offers no selection to ask about.
             if target.pathExtension != "md" {
@@ -124,7 +124,7 @@ struct JourneyIntegrationTests {
         try await visit(0)
         for index in 1...last { try await visit(index) }
         #expect(model.navigationHistory.exportState().records.count == before)
-        window.openFileForSelfTest(origin)
+        window.navigate(to: origin)
         try await wait("exploration") { model.selectedFile == origin && panel.readerNote == nil }
         #expect(writer.journey?.index == last)
         try await visit(last)
@@ -202,7 +202,7 @@ struct JourneyIntegrationTests {
         }
         let landing = root.appendingPathComponent(route.steps[last].path)
         try await wait("step from its explanation") {
-            saved.isStale || (blank.displayedReaderFile == landing && blank.guideController.readerNote != nil)
+            saved.isStale || (blank.readerController.displayedFile == landing && blank.guideController.readerNote != nil)
         }
         #expect(!saved.isStale)
     }

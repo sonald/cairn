@@ -3,7 +3,7 @@ import CodeInsightReaderCore
 /// Names a project window paints in fixed colors, in the order they were added.
 /// Matching is lexical (same spelling), never a claim that they are one symbol.
 public struct HighlightedNames: Equatable, Sendable {
-    public struct Entry: Equatable, Sendable {
+    public struct Entry: Codable, Equatable, Sendable {
         public let name: String
         /// Color slot 1...`ReaderTheme.highlightSlotCount`, also shown as a number.
         public let slot: UInt8

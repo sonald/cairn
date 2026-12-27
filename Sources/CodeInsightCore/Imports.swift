@@ -21,9 +21,9 @@ public enum ImportKind: UInt8, Codable, Sendable {
 }
 
 public struct ImportBinding: Codable, Sendable {
-    public let moduleSpecifier: StringID
-    public let importedName: NameID?
-    public let localName: NameID?
+    public package(set) var moduleSpecifier: StringID
+    public package(set) var importedName: NameID?
+    public package(set) var localName: NameID?
     public let kind: ImportKind
     public let flags: ImportFlags
     public let scopeID: ScopeID
@@ -49,7 +49,7 @@ public struct ImportBinding: Codable, Sendable {
 }
 
 public struct ExportRecord: Codable, Sendable {
-    public let exportedName: NameID
+    public package(set) var exportedName: NameID
     public let sourceBindingIndex: UInt32?
     public let range: ByteRange
 

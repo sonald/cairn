@@ -188,12 +188,12 @@ func sharedTrustRegistryServesTwoCoordinators() async throws {
     let projectB = URL(fileURLWithPath: "/tmp/window-b", isDirectory: true)
 
     let windowA = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry
     )
     let windowB = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry
     )
@@ -267,7 +267,7 @@ func coordinatorShutdownAndWaitDeletesItsCheckoutDirectory() async throws {
     )
     let providerState = ExactProviderState()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: providerState) },
+        providerFactory: { _, _ in ExactTestProvider(state: providerState) },
         snapshotFactory: { root, revision in
             try CommitSnapshot(
                 repositoryURL: root,
@@ -309,7 +309,7 @@ func suspendedPrepareIsRefusedUntilTheSuspensionLifts() async throws {
     defer { fixture.remove() }
     let state = ExactProviderState()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in ExactTestProvider(state: state) },
+        providerFactory: { _, _ in ExactTestProvider(state: state) },
         snapshotFactory: { root, _ in
             try WorktreeSnapshot(repositoryURL: root)
         },
@@ -360,7 +360,7 @@ func cacheMaintenanceHaltsPreparesAcrossSharedCoordinators() async throws {
     let state = ExactProviderState()
     func makeCoordinator() -> ExactCoordinator {
         ExactCoordinator(
-            providerFactory: { _ in ExactTestProvider(state: state) },
+            providerFactory: { _, _ in ExactTestProvider(state: state) },
             snapshotFactory: { root, _ in
                 try WorktreeSnapshot(repositoryURL: root)
             },
@@ -410,7 +410,7 @@ func revocationBlocksNewProvidersAndRestartsCurrentGenerationSafely() async thro
     defer { closeGate.release() }
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             MultiWindowGatedProvider(state: state, closeGate: closeGate)
         },
         sandboxAvailable: { true },
@@ -476,7 +476,7 @@ func windowOpenedDuringRevocationStartsSafe() async throws {
     let states = [ExactProviderState(), ExactProviderState()]
     let coordinators = states.enumerated().map { index, state in
         ExactCoordinator(
-            providerFactory: { _ in
+            providerFactory: { _, _ in
                 MultiWindowGatedProvider(state: state, closeGate: index == 0 ? closeGate : nil)
             },
             sandboxAvailable: { true },
@@ -513,7 +513,7 @@ func anotherProcessesRevokeStopsTrustedWork(whilePreparing: Bool) async throws {
     try await otherProcess.grant(root, mode: .trusted)
     let state = ExactProviderState()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             MultiWindowGatedProvider(state: state, prepareGate: whilePreparing ? gate : nil)
         },
         sandboxAvailable: { true },
@@ -561,7 +561,7 @@ func anotherProcessesRevokeStopsAReplacedTrustedPrepare() async throws {
     try await otherProcess.grant(roots[0], mode: .trusted)
     let state = ExactProviderState()
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in MultiWindowGatedProvider(state: state, prepareGate: gate) },
+        providerFactory: { _, _ in MultiWindowGatedProvider(state: state, prepareGate: gate) },
         sandboxAvailable: { true },
         trustRegistry: TrustRegistry(fileURL: trustFile)
     )
@@ -594,7 +594,7 @@ func shutdownWaitsForLatePrepareToCloseAndReleaseItsDirectory() async throws {
     defer { prepareGate.release(); closeGate.release() }
     let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in
+        providerFactory: { _, _ in
             MultiWindowGatedProvider(state: state, prepareGate: prepareGate, closeGate: closeGate)
         },
         sandboxAvailable: { true },
@@ -641,7 +641,7 @@ func sharedCacheClearWaitsForBothProvidersAndAllowsRestartAfterMaintenance() asy
     defer { gates.forEach { $0.release() } }
     let coordinators = zip(states, gates).map { state, gate in
         ExactCoordinator(
-            providerFactory: { _ in MultiWindowGatedProvider(state: state, closeGate: gate) },
+            providerFactory: { _, _ in MultiWindowGatedProvider(state: state, closeGate: gate) },
             sandboxAvailable: { true },
             trustRegistry: TrustRegistry(fileURL: root.appendingPathComponent("trust.json")),
             checkoutStore: store

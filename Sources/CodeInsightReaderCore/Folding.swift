@@ -73,41 +73,44 @@ internal struct FoldCandidate: Equatable, Sendable {
 }
 
 internal struct FoldCandidateAccumulator {
+    let bytes: [UInt8]
     private var candidates: [FoldCandidate] = []
 
-    internal init() {}
+    init(bytes: [UInt8]) { self.bytes = bytes }
 
-    internal mutating func visit(
-        node: Node,
-        foldDepth: Int,
-        bytes: [UInt8]
-    ) {
-        appendStructuralCandidate(node: node, foldDepth: foldDepth, bytes: bytes)
-        appendSiblingRunCandidates(parent: node, foldDepth: foldDepth, bytes: bytes)
+    /// The folds a Rust node opens.
+    internal mutating func visit(node: Node, foldDepth: Int) {
+        appendStructuralCandidate(node: node, foldDepth: foldDepth)
+        appendSiblingRunCandidates(parent: node, foldDepth: foldDepth)
     }
 
-    internal mutating func visitPython(
-        node: Node,
-        foldDepth: Int,
-        bytes: [UInt8],
-        headerOwner: Node? = nil
-    ) {
-        appendPythonStructuralCandidate(
-            node: node,
-            foldDepth: foldDepth,
-            bytes: bytes,
-            headerOwner: headerOwner
-        )
-        appendPythonSiblingRunCandidates(
-            parent: node,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
+    /// `headerOwner` is the declaration with its decorators.
+    internal mutating func visitPython(node: Node, foldDepth: Int, headerOwner: Node? = nil) {
+        let kind: FoldKind? = switch node.kind {
+        case "function_definition": .declaration
+        case "class_definition": .container
+        case "if_statement", "for_statement", "while_statement", "try_statement",
+             "with_statement", "match_statement", "case_clause",
+             "elif_clause", "else_clause", "except_clause", "finally_clause": .block
+        default: nil
+        }
+        if let kind, let body = node.namedChildren.first(where: { $0.kind == "block" }) {
+            let start = (headerOwner ?? node).byteRange.lowerBound
+            if start < body.byteRange.lowerBound {
+                append(
+                    kind, from: start, split: body.byteRange.lowerBound, to: body.byteRange.upperBound,
+                    foldDepth: foldDepth
+                )
+            }
+        }
+        let children = node.namedChildren
+        appendRuns(in: children, of: ["import_statement", "import_from_statement"], kind: .imports, foldDepth: foldDepth)
+        appendRuns(in: children, of: ["comment"], kind: .comment, foldDepth: foldDepth)
     }
 
     internal func resolve(
         outlineFacets: [OutlineFacet],
-        observer: (@Sendable (Double, Int, Int) -> Void)?
+        observer: (@Sendable (Double, Int, Int) -> Void)? = nil
     ) -> [FoldRegion] {
         let summarized = candidates.map { candidate in
             guard candidate.kind == .container || candidate.kind == .cfgTest else {
@@ -148,217 +151,63 @@ internal struct FoldCandidateAccumulator {
         return regions
     }
 
-    private mutating func appendStructuralCandidate(
-        node: Node,
-        foldDepth: Int,
-        bytes: [UInt8]
-    ) {
+    private mutating func appendStructuralCandidate(node: Node, foldDepth: Int) {
+        let bodyKind: String
+        var kind = FoldKind.container
+        var itemCount: Int?
         switch node.kind {
         case "function_item":
-            appendBracedCandidate(
-                kind: .declaration,
-                owner: node,
-                bodyKinds: ["block"],
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
+            (kind, bodyKind) = (.declaration, "block")
         case "impl_item", "trait_item", "mod_item":
-            appendBracedCandidate(
-                kind: .container,
-                owner: node,
-                bodyKinds: ["declaration_list"],
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
+            bodyKind = "declaration_list"
         case "struct_item":
-            appendBracedCandidate(
-                kind: .container,
-                owner: node,
-                bodyKinds: ["field_declaration_list"],
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
+            bodyKind = "field_declaration_list"
         case "enum_item":
-            appendBracedCandidate(
-                kind: .container,
-                owner: node,
-                bodyKinds: ["enum_variant_list"],
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
+            bodyKind = "enum_variant_list"
         case "if_expression", "else_clause", "for_expression", "loop_expression",
              "while_expression", "async_block", "unsafe_block", "const_block",
              "try_block", "gen_block", "closure_expression":
-            appendBracedCandidate(
-                kind: .block,
-                owner: node,
-                bodyKinds: ["block"],
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
+            (kind, bodyKind) = (.block, "block")
         case "match_expression":
-            let armCount = node.namedChildren
+            (kind, bodyKind) = (.block, "match_block")
+            itemCount = node.namedChildren
                 .first(where: { $0.kind == "match_block" })?
                 .namedChildren.lazy.filter { $0.kind == "match_arm" }.count
-            appendBracedCandidate(
-                kind: .block,
-                owner: node,
-                bodyKinds: ["match_block"],
-                foldDepth: foldDepth,
-                bytes: bytes,
-                itemCount: armCount
-            )
         case "match_arm":
-            appendMatchArmCandidate(node: node, foldDepth: foldDepth, bytes: bytes)
+            appendMatchArmCandidate(node: node, foldDepth: foldDepth)
+            return
         default:
-            break
+            return
         }
-    }
-
-    private mutating func appendPythonStructuralCandidate(
-        node: Node,
-        foldDepth: Int,
-        bytes: [UInt8],
-        headerOwner: Node? = nil
-    ) {
-        switch node.kind {
-        case "function_definition", "class_definition":
-            appendPythonIndentedCandidate(
-                kind: node.kind == "class_definition" ? .container : .declaration,
-                owner: node,
-                foldDepth: foldDepth,
-                bytes: bytes,
-                headerOwner: headerOwner
-            )
-        case "if_statement", "for_statement", "while_statement", "try_statement",
-             "with_statement", "match_statement", "case_clause",
-             "elif_clause", "else_clause", "except_clause", "finally_clause":
-            appendPythonBlockCandidate(
-                owner: node,
-                foldDepth: foldDepth,
-                bytes: bytes,
-                headerOwner: headerOwner
-            )
-        default:
-            break
-        }
-    }
-
-    private mutating func appendPythonIndentedCandidate(
-        kind: FoldKind,
-        owner: Node,
-        foldDepth: Int,
-        bytes: [UInt8],
-        headerOwner: Node? = nil
-    ) {
-        guard let body = owner.child(namedField: "body"),
-              body.kind == "block"
-        else { return }
-        let headerLowerBound = (headerOwner ?? owner).byteRange.lowerBound
-        let headerUpperBound = body.byteRange.lowerBound
-        guard headerLowerBound < headerUpperBound else { return }
-        appendCandidate(
-            kind: kind,
-            headerRange: CodeInsightCore.ByteRange(
-                lowerBound: headerLowerBound,
-                upperBound: headerUpperBound
-            ),
-            bodyRange: coreRange(body),
-            foldDepth: foldDepth,
-            bytes: bytes
+        guard let body = node.namedChildren.last(where: { $0.kind == bodyKind }) else { return }
+        appendBraced(
+            kind, from: node.byteRange.lowerBound, body: body.byteRange, foldDepth: foldDepth, itemCount: itemCount
         )
     }
 
-    private mutating func appendPythonBlockCandidate(
-        owner: Node,
+    /// Folds what lies between the braces `body` starts and ends with; the
+    /// header ends after the `{`. False when there are no such braces.
+    @discardableResult
+    internal mutating func appendBraced(
+        _ kind: FoldKind,
+        from start: UInt32,
+        body: TreeSitterKit.ByteRange,
         foldDepth: Int,
-        bytes: [UInt8],
-        headerOwner: Node? = nil
-    ) {
-        if let body = owner.namedChildren.first(where: { $0.kind == "block" }) {
-            let headerLowerBound = (headerOwner ?? owner).byteRange.lowerBound
-            let headerUpperBound = body.byteRange.lowerBound
-            guard headerLowerBound < headerUpperBound else { return }
-            appendCandidate(
-                kind: .block,
-                headerRange: CodeInsightCore.ByteRange(
-                    lowerBound: headerLowerBound,
-                    upperBound: headerUpperBound
-                ),
-                bodyRange: coreRange(body),
-                foldDepth: foldDepth,
-                bytes: bytes
-            )
-        }
-    }
-
-    private mutating func appendPythonSiblingRunCandidates(
-        parent: Node,
-        foldDepth: Int,
-        bytes: [UInt8]
-    ) {
-        let children = parent.namedChildren
-        appendRuns(
-            in: children,
-            matching: {
-                $0.kind == "import_statement"
-                    || $0.kind == "import_from_statement"
-            },
-            kind: .imports,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
-        appendRuns(
-            in: children,
-            matching: { $0.kind == "comment" },
-            kind: .comment,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
-    }
-
-    private mutating func appendBracedCandidate(
-        kind: FoldKind,
-        owner: Node,
-        bodyKinds: Set<String>,
-        foldDepth: Int,
-        bytes: [UInt8],
-        headerLowerBound: UInt32? = nil,
         itemCount: Int? = nil
-    ) {
-        guard let body = owner.namedChildren.last(where: {
-            bodyKinds.contains($0.kind)
-        }) else { return }
-        let bodyNodeRange = body.byteRange
-        guard bodyNodeRange.upperBound >= bodyNodeRange.lowerBound,
-              bodyNodeRange.upperBound - bodyNodeRange.lowerBound >= 2,
-              byte(at: bodyNodeRange.lowerBound, in: bytes) == UInt8(ascii: "{"),
-              byte(at: bodyNodeRange.upperBound - 1, in: bytes) == UInt8(ascii: "}")
-        else { return }
-
-        let headerRange = CodeInsightCore.ByteRange(
-            lowerBound: headerLowerBound ?? owner.byteRange.lowerBound,
-            upperBound: bodyNodeRange.lowerBound + 1
+    ) -> Bool {
+        guard body.upperBound >= body.lowerBound,
+              body.upperBound - body.lowerBound >= 2,
+              byte(at: body.lowerBound) == UInt8(ascii: "{"),
+              byte(at: body.upperBound - 1) == UInt8(ascii: "}")
+        else { return false }
+        append(
+            kind, from: start, split: body.lowerBound + 1, to: body.upperBound - 1,
+            foldDepth: foldDepth, itemCount: itemCount
         )
-        let bodyRange = CodeInsightCore.ByteRange(
-            lowerBound: bodyNodeRange.lowerBound + 1,
-            upperBound: bodyNodeRange.upperBound - 1
-        )
-        appendCandidate(
-            kind: kind,
-            headerRange: headerRange,
-            bodyRange: bodyRange,
-            foldDepth: foldDepth,
-            bytes: bytes,
-            itemCount: itemCount
-        )
+        return true
     }
 
-    private mutating func appendMatchArmCandidate(
-        node: Node,
-        foldDepth: Int,
-        bytes: [UInt8]
-    ) {
+    private mutating func appendMatchArmCandidate(node: Node, foldDepth: Int) {
         var arrowUpperBound: UInt32?
         var bodyUpperBound = node.byteRange.upperBound
         for index in 0..<node.childCount {
@@ -370,129 +219,64 @@ internal struct FoldCandidateAccumulator {
             }
         }
         guard let arrowUpperBound else { return }
-        appendCandidate(
-            kind: .block,
-            headerRange: CodeInsightCore.ByteRange(
-                lowerBound: node.byteRange.lowerBound,
-                upperBound: arrowUpperBound
-            ),
-            bodyRange: CodeInsightCore.ByteRange(
-                lowerBound: arrowUpperBound,
-                upperBound: bodyUpperBound
-            ),
-            foldDepth: foldDepth,
-            bytes: bytes
+        append(
+            .block, from: node.byteRange.lowerBound, split: arrowUpperBound, to: bodyUpperBound, foldDepth: foldDepth
         )
     }
 
-    private mutating func appendSiblingRunCandidates(
-        parent: Node,
-        foldDepth: Int,
-        bytes: [UInt8]
-    ) {
+    private mutating func appendSiblingRunCandidates(parent: Node, foldDepth: Int) {
         let children = parent.namedChildren
-        appendRuns(
-            in: children,
-            matching: { $0.kind == "use_declaration" },
-            kind: .imports,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
-        appendRuns(
-            in: children,
-            matching: { $0.kind == "attribute_item" },
-            kind: .attributes,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
-        appendRuns(
-            in: children,
-            matching: { $0.kind == "line_comment" || $0.kind == "block_comment" },
-            kind: .comment,
-            foldDepth: foldDepth,
-            bytes: bytes
-        )
+        appendRuns(in: children, of: ["use_declaration"], kind: .imports, foldDepth: foldDepth)
+        appendRuns(in: children, of: ["attribute_item"], kind: .attributes, foldDepth: foldDepth)
+        appendRuns(in: children, of: ["line_comment", "block_comment"], kind: .comment, foldDepth: foldDepth)
 
         for index in children.indices where children[index].kind == "mod_item" {
-            var attributeStart = index
-            while attributeStart > children.startIndex,
-                  children[attributeStart - 1].kind == "attribute_item"
-            {
-                attributeStart -= 1
-            }
-            guard attributeStart < index else { continue }
-            let attributes = children[attributeStart..<index]
-            guard attributes.contains(where: { attribute in
-                normalizedAttributeText(attribute, bytes: bytes).contains("#[cfg(test)]")
-            }) else { continue }
-            appendBracedCandidate(
-                kind: .cfgTest,
-                owner: children[index],
-                bodyKinds: ["declaration_list"],
-                foldDepth: foldDepth,
-                bytes: bytes,
-                headerLowerBound: children[attributeStart].byteRange.lowerBound
-            )
+            let attributes = children[..<index].reversed().prefix { $0.kind == "attribute_item" }
+            guard let first = attributes.last,
+                  attributes.contains(where: {
+                      (text($0, in: bytes) ?? "").filter { !$0.isWhitespace }.contains("#[cfg(test)]")
+                  }),
+                  let body = children[index].namedChildren.last(where: { $0.kind == "declaration_list" })
+            else { continue }
+            appendBraced(.cfgTest, from: first.byteRange.lowerBound, body: body.byteRange, foldDepth: foldDepth)
         }
     }
 
+    /// Two or more siblings in a row of the given node kinds fold to the
+    /// first. `trimming` keeps the line breaks around a comment run's body out of it.
     internal mutating func appendRuns(
-        in children: [Node],
-        matching predicate: (Node) -> Bool,
-        kind: FoldKind,
-        foldDepth: Int,
-        bytes: [UInt8]
+        in children: [Node], of nodeKinds: [String], kind: FoldKind, foldDepth: Int, trimming: Bool = true
     ) {
-        var start = children.startIndex
-        while start < children.endIndex {
-            guard predicate(children[start]) else {
-                start += 1
-                continue
+        guard children.count >= 2 else { return }
+        for run in children.split(whereSeparator: { !nodeKinds.contains($0.kind) }) where run.count >= 2 {
+            let first = run[run.startIndex].byteRange
+            var split = first.upperBound
+            var end = run[run.endIndex - 1].byteRange.upperBound
+            if kind == .comment, trimming {
+                while split < end, isLineBreak(at: split) { split += 1 }
+                while end > first.upperBound, isLineBreak(at: end - 1) { end -= 1 }
             }
-            var end = start + 1
-            while end < children.endIndex, predicate(children[end]) {
-                end += 1
-            }
-            if end - start >= 2 {
-                let first = children[start].byteRange
-                let last = children[end - 1].byteRange
-                var headerUpperBound = first.upperBound
-                var bodyLowerBound = first.upperBound
-                var bodyUpperBound = last.upperBound
-                if kind == .comment {
-                    while bodyLowerBound < bodyUpperBound,
-                          let separator = byte(at: bodyLowerBound, in: bytes),
-                          separator == UInt8(ascii: "\n")
-                            || separator == UInt8(ascii: "\r")
-                    {
-                        bodyLowerBound += 1
-                        headerUpperBound += 1
-                    }
-                    while bodyUpperBound > first.upperBound,
-                          let trailing = byte(at: bodyUpperBound - 1, in: bytes),
-                          trailing == UInt8(ascii: "\n")
-                            || trailing == UInt8(ascii: "\r")
-                    {
-                        bodyUpperBound -= 1
-                    }
-                }
-                appendCandidate(
-                    kind: kind,
-                    headerRange: CodeInsightCore.ByteRange(
-                        lowerBound: first.lowerBound,
-                        upperBound: headerUpperBound
-                    ),
-                    bodyRange: CodeInsightCore.ByteRange(
-                        lowerBound: bodyLowerBound,
-                        upperBound: bodyUpperBound
-                    ),
-                    foldDepth: foldDepth,
-                    bytes: bytes,
-                    itemCount: end - start
-                )
-            }
-            start = end
+            append(kind, from: first.lowerBound, split: split, to: end, foldDepth: foldDepth, itemCount: run.count)
         }
+    }
+
+    /// A fold whose body follows its header directly.
+    internal mutating func append(
+        _ kind: FoldKind,
+        from start: UInt32,
+        split: UInt32,
+        to end: UInt32,
+        foldDepth: Int,
+        itemCount: Int? = nil
+    ) {
+        guard split < end else { return }
+        appendCandidate(
+            kind: kind,
+            headerRange: CodeInsightCore.ByteRange(lowerBound: start, upperBound: split),
+            bodyRange: CodeInsightCore.ByteRange(lowerBound: split, upperBound: end),
+            foldDepth: foldDepth,
+            itemCount: itemCount
+        )
     }
 
     internal mutating func appendCandidate(
@@ -500,24 +284,35 @@ internal struct FoldCandidateAccumulator {
         headerRange: CodeInsightCore.ByteRange,
         bodyRange: CodeInsightCore.ByteRange,
         foldDepth: Int,
-        bytes: [UInt8],
         itemCount: Int? = nil
     ) {
         guard bodyRange.lowerBound < bodyRange.upperBound else { return }
+        let body = bytes[min(Int(bodyRange.lowerBound), bytes.count)..<min(Int(bodyRange.upperBound), bytes.count)]
         candidates.append(FoldCandidate(
             kind: kind,
             headerRange: headerRange,
             bodyRange: bodyRange,
             outlineDepth: foldDepth,
             summary: FoldSummary(
-                hiddenLineCount: newlineCount(in: bodyRange, bytes: bytes)
-                    + (kind == .comment ? 1 : 0),
+                hiddenLineCount: body.lazy.filter { $0 == 0x0A }.count + (kind == .comment ? 1 : 0),
                 itemCount: itemCount,
                 leadingText: kind == .declaration || kind == .comment
-                    ? leadingText(in: bodyRange, bytes: bytes)
+                    ? String(bytes: body, encoding: .utf8)?
+                        .split(separator: "\n", omittingEmptySubsequences: false)
+                        .lazy
+                        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                        .first { !$0.isEmpty }
                     : nil
             )
         ))
+    }
+
+    private func byte(at offset: UInt32) -> UInt8? {
+        offset < bytes.count ? bytes[Int(offset)] : nil
+    }
+
+    private func isLineBreak(at offset: UInt32) -> Bool {
+        [UInt8(ascii: "\n"), UInt8(ascii: "\r")].contains(byte(at: offset))
     }
 }
 
@@ -565,13 +360,6 @@ internal func resolveFoldCandidates(_ input: [FoldCandidate]) -> [FoldRegion] {
             summary: candidate.summary
         )
     }
-}
-
-internal func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
-    CodeInsightCore.ByteRange(
-        lowerBound: node.byteRange.lowerBound,
-        upperBound: node.byteRange.upperBound
-    )
 }
 
 private func sameGeometry(_ lhs: FoldCandidate, _ rhs: FoldCandidate) -> Bool {
@@ -642,56 +430,6 @@ private func compare<T: Comparable>(_ lhs: T, _ rhs: T) -> Bool? {
     if lhs < rhs { return true }
     if rhs < lhs { return false }
     return nil
-}
-
-private func coreRange(_ range: TreeSitterKit.ByteRange) -> CodeInsightCore.ByteRange {
-    CodeInsightCore.ByteRange(
-        lowerBound: range.lowerBound,
-        upperBound: range.upperBound
-    )
-}
-
-private func byte(at offset: UInt32, in bytes: [UInt8]) -> UInt8? {
-    guard let index = Int(exactly: offset), bytes.indices.contains(index) else {
-        return nil
-    }
-    return bytes[index]
-}
-
-private func newlineCount(
-    in range: CodeInsightCore.ByteRange,
-    bytes: [UInt8]
-) -> Int {
-    let lower = Int(range.lowerBound)
-    let upper = min(Int(range.upperBound), bytes.count)
-    guard lower <= upper, bytes.indices.contains(lower) || lower == bytes.endIndex else {
-        return 0
-    }
-    return bytes[lower..<upper].lazy.filter { $0 == 0x0A }.count
-}
-
-private func leadingText(
-    in range: CodeInsightCore.ByteRange,
-    bytes: [UInt8]
-) -> String? {
-    let lower = Int(range.lowerBound)
-    let upper = min(Int(range.upperBound), bytes.count)
-    guard lower <= upper,
-          let value = String(bytes: bytes[lower..<upper], encoding: .utf8)
-    else { return nil }
-    return value.split(separator: "\n", omittingEmptySubsequences: false)
-        .lazy
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .first(where: { !$0.isEmpty })
-}
-
-private func normalizedAttributeText(_ node: Node, bytes: [UInt8]) -> String {
-    let range = node.byteRange
-    let lower = Int(range.lowerBound)
-    let upper = min(Int(range.upperBound), bytes.count)
-    guard lower <= upper else { return "" }
-    return String(decoding: bytes[lower..<upper], as: UTF8.self)
-        .filter { !$0.isWhitespace }
 }
 
 private func emitFoldDiagnostic(_ message: String) {

@@ -183,41 +183,32 @@ func htmlPreviewSharesSecureInternalLinkDecisionWithDelegate() throws {
     controller.display(page, languageMode: nil)
 
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: page,
-        navigationType: .other,
-        initialLoad: true
+        for: .other, to: page, initialLoad: true
     ) == .allow)
     let sameFileFragment = URL(string: "#section", relativeTo: page)!.absoluteURL
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: sameFileFragment,
-        navigationType: .linkActivated
+        for: .linkActivated, to: sameFileFragment
     ) == .allow)
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: guide,
-        navigationType: .linkActivated
+        for: .linkActivated, to: guide
     ) == .cancel)
     #expect(opened == [guide.standardizedFileURL])
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: URL(string: "https://example.com")!,
-        navigationType: .linkActivated
+        for: .linkActivated, to: URL(string: "https://example.com")!
     ) == .cancel)
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: URL(string: "mailto:team@example.com")!,
-        navigationType: .linkActivated
+        for: .linkActivated, to: URL(string: "mailto:team@example.com")!
     ) == .cancel)
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: URL(string: "javascript:alert(1)")!,
-        navigationType: .linkActivated
+        for: .linkActivated, to: URL(string: "javascript:alert(1)")!
     ) == .cancel)
     #expect(opened == [guide.standardizedFileURL])
     let queriedFragment = URL(string: "page.html?reload=1#section")!
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: queriedFragment,
-        navigationType: .linkActivated
+        for: .linkActivated, to: queriedFragment
     ) == .cancel)
     #expect(controller.selfTestHTMLNavigationPolicy(
-        for: page,
-        navigationType: .formSubmitted
+        for: .formSubmitted, to: page
     ) == .cancel)
 }
 

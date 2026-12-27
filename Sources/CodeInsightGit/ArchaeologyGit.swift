@@ -22,96 +22,67 @@ package enum ArchaeologyGit {
             throw CocoaError(.fileReadInvalidFileName)
         }
         let repo = try GitRepository(url: root)
-        var object: OpaquePointer?
-        try check(git_revparse_single(&object, repo.raw, revision), "git_revparse_single")
-        defer { git_object_free(object) }
-        var commit: OpaquePointer?
-        try check(git_object_peel(&commit, object, GIT_OBJECT_COMMIT), "git_object_peel")
+        var commit: OpaquePointer? = try LibGit2.commit(revision, in: repo.raw)
         defer { git_commit_free(commit) }
+        func read(_ oid: git_oid) throws -> [UInt8] {
+            try Task.checkCancellation()
+            return try LibGit2.blob(oid, in: repo.raw, limit: 2 * 1024 * 1024)
+        }
+        func sha(_ commit: OpaquePointer) -> String { oidString(git_commit_id(commit)).hex }
         var changes: [Change] = []
         var cached: [UInt8]?
         var total = 0
         for scanned in 1...limit {
+            guard let current = commit else { break }
             try Task.checkCancellation()
-            var parent: OpaquePointer?
-            if git_commit_parentcount(commit) > 0 {
-                try check(git_commit_parent(&parent, commit, 0), "git_commit_parent")
-            }
+            let parent = try LibGit2.parent(of: current)
             defer {
-                git_commit_free(commit)
+                git_commit_free(current)
                 commit = parent
             }
-            var tree: OpaquePointer?
-            try check(git_commit_tree(&tree, commit), "git_commit_tree")
+            let tree = try LibGit2.tree(of: current)
             defer { git_tree_free(tree) }
-            var previous: OpaquePointer?
-            if let parent {
-                try check(git_commit_tree(&previous, parent), "git_commit_tree")
-            }
+            let previous = try parent.map(LibGit2.tree)
             defer { git_tree_free(previous) }
-            let current = try oid(tree, path)
-            var prior = try oid(previous, path)
+            let new = try blob(at: path, in: tree)
+            var old = try previous.flatMap { try blob(at: path, in: $0) }
             var oldPath = path
-            if let previous, current != nil, prior == nil,
-               let candidate = try rename(repo, previous, tree, path) {
+            if let previous, new != nil, old == nil, let candidate = try rename(repo, previous, tree, path) {
                 oldPath = candidate
-                prior = try oid(previous, candidate)
+                old = try blob(at: candidate, in: previous)
             }
-            if oldPath != path || current.map(identity) != prior.map(identity) {
-                let after = try cached ?? current.map { try read(repo, $0) }
-                let before = try prior.map { try read(repo, $0) }
+            if oldPath != path || new.map(name) != old.map(name) {
+                let before = try old.map(read)
                 changes.append(Change(
-                    sha: oidString(git_commit_id(commit)).hex,
-                    parent: parent.map { oidString(git_commit_id($0)).hex },
-                    summary: git_commit_summary(commit).map(String.init(cString:)) ?? "",
-                    date: Date(timeIntervalSince1970: TimeInterval(git_commit_time(commit))),
-                    before: before, after: after, oldPath: oldPath
+                    sha: sha(current), parent: parent.map(sha),
+                    summary: LibGit2.string(git_commit_summary(current)),
+                    date: Date(timeIntervalSince1970: TimeInterval(git_commit_time(current))),
+                    before: before, after: try cached ?? new.map(read), oldPath: oldPath
                 ))
                 cached = before
                 total += before?.count ?? 0
-                if oldPath != path || total >= 16 * 1024 * 1024 {
-                    return (changes, changes.last?.parent, scanned)
-                }
+                if oldPath != path || total >= 16 * 1024 * 1024 { return (changes, parent.map(sha), scanned) }
             }
             if parent == nil { return (changes, nil, scanned) }
         }
-        return (changes, commit.map { oidString(git_commit_id($0)).hex }, limit)
+        return (changes, commit.map(sha), limit)
     }
 
-    private static func identity(_ id: git_oid) -> GitOID {
-        var id = id
-        return oidString(&id)
+    private static func name(_ oid: git_oid) -> GitOID {
+        var oid = oid
+        return oidString(&oid)
     }
 
-    private static func oid(_ tree: OpaquePointer?, _ path: String) throws -> git_oid? {
-        guard let tree else { return nil }
-        var entry: OpaquePointer?
-        let result = git_tree_entry_bypath(&entry, tree, path)
-        if result == GIT_ENOTFOUND.rawValue { return nil }
-        try check(result, "git_tree_entry_bypath")
-        defer { git_tree_entry_free(entry) }
-        guard git_tree_entry_type(entry) == GIT_OBJECT_BLOB else { return nil }
-        return git_tree_entry_id(entry).pointee
-    }
-
-    private static func read(_ repo: GitRepository, _ id: git_oid) throws -> [UInt8] {
-        try Task.checkCancellation()
-        var id = id
-        var blob: OpaquePointer?
-        try check(git_blob_lookup(&blob, repo.raw, &id), "git_blob_lookup")
-        defer { git_blob_free(blob) }
-        let size = git_blob_rawsize(blob)
-        guard size <= 2 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        if size == 0 { return [] }
-        guard let raw = git_blob_rawcontent(blob) else { throw CocoaError(.fileReadCorruptFile) }
-        return Array(UnsafeBufferPointer(start: raw.assumingMemoryBound(to: UInt8.self), count: Int(size)))
+    private static func blob(at path: String, in tree: OpaquePointer) throws -> git_oid? {
+        try LibGit2.entry(at: path, in: tree).flatMap { $0.isBlob ? $0.oid : nil }
     }
 
     private static func rename(
-        _ repo: GitRepository, _ previous: OpaquePointer, _ tree: OpaquePointer?, _ path: String
+        _ repo: GitRepository, _ previous: OpaquePointer, _ tree: OpaquePointer, _ path: String
     ) throws -> String? {
-        var diff: OpaquePointer?
-        try check(git_diff_tree_to_tree(&diff, repo.raw, previous, tree, nil), "git_diff_tree_to_tree")
+        let diff = try LibGit2.made("git_diff_tree_to_tree") {
+            git_diff_tree_to_tree(&$0, repo.raw, previous, tree, nil)
+        }
         defer { git_diff_free(diff) }
         var options = git_diff_find_options()
         try check(git_diff_find_options_init(&options, 1), "git_diff_find_options_init")

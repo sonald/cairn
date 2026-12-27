@@ -15,48 +15,33 @@ private final class SymbolSearchCache: @unchecked Sendable {
     }
 }
 
+/// Rust impls and other supertype relations of every content, by name.
 private struct ImplIndex: Sendable {
-    let byTraitName: [NameID: [(ContentIndexKey, UInt32)]]
-    let byTypeName: [NameID: [(ContentIndexKey, UInt32)]]
+    private(set) var byTraitName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
+    private(set) var byTypeName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
     /// Supertype relations by the base name they spell.
-    let byBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]]
+    private(set) var byBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
     /// Supertype relations spelled through `import Base as B`, by `Base`.
-    let byAliasedBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]]
+    private(set) var byAliasedBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
 
     init(indexes: [ContentIndexKey: ContentIndex]) {
-        var byTraitName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
-        var byTypeName: [NameID: [(ContentIndexKey, UInt32)]] = [:]
-        var byBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
-        var byAliasedBaseName: [NameID: [(ContentIndexKey, SupertypeRelation)]] = [:]
         for (key, index) in indexes {
             for relation in index.supertypes {
                 byBaseName[relation.nameID, default: []].append((key, relation))
             }
             for binding in index.imports {
-                guard let imported = binding.importedName, let local = binding.localName,
-                      imported != local
+                guard let imported = binding.importedName, let local = binding.localName, imported != local
                 else { continue }
-                for relation in index.supertypes where relation.nameID == local {
-                    byAliasedBaseName[imported, default: []].append((key, relation))
-                }
+                byAliasedBaseName[imported, default: []] += index.supertypes.filter { $0.nameID == local }
+                    .map { (key, $0) }
             }
             for relation in index.implRelations {
-                if let traitNameID = relation.traitNameID {
-                    byTraitName[traitNameID, default: []].append((
-                        key,
-                        relation.implFacetIndex
-                    ))
+                if let trait = relation.traitNameID {
+                    byTraitName[trait, default: []].append((key, relation.implFacetIndex))
                 }
-                byTypeName[relation.typeNameID, default: []].append((
-                    key,
-                    relation.implFacetIndex
-                ))
+                byTypeName[relation.typeNameID, default: []].append((key, relation.implFacetIndex))
             }
         }
-        self.byTraitName = byTraitName
-        self.byTypeName = byTypeName
-        self.byBaseName = byBaseName
-        self.byAliasedBaseName = byAliasedBaseName
     }
 }
 
@@ -96,6 +81,8 @@ public struct ImplementationResult: Sendable {
 }
 
 public final class EngineSession: Sendable {
+    typealias Definition = (SymbolOccurrenceID, DeclarationFacet, PathID)
+
     public var manifest: SnapshotManifest { snapshotView.manifest }
     public var contentIndexes: [ContentIndexKey: ContentIndex] {
         snapshotView.contentIndexes
@@ -128,7 +115,6 @@ public final class EngineSession: Sendable {
     private let aliasIndex: [NameID: Set<NameID>]
     private let callOwnershipByContent: [ContentIndexKey: CallOwnershipIndex]
     private let implIndex: ImplIndex
-    private let searchableDefinitionNameIDs: [NameID]
     private let symbolSearchCache = SymbolSearchCache()
 
     init(
@@ -139,35 +125,24 @@ public final class EngineSession: Sendable {
         self.store = store
         self.snapshotView = snapshotView
         extractor = snapshotView.extractor
-        let manifest = snapshotView.manifest
-        let contentIndexes = snapshotView.contentIndexes
-        filesByPath = Dictionary(uniqueKeysWithValues: manifest.files.map {
-            ($0.pathID, $0)
-        })
+        filesByPath = Dictionary(uniqueKeysWithValues: snapshotView.manifest.files.map { ($0.pathID, $0) })
+        let contentKeysByPath = snapshotView.contentKeysByPath
+        self.contentKeysByPath = contentKeysByPath
+        occurrencesByContentKey = Dictionary(
+            grouping: snapshotView.manifest.files.filter { contentKeysByPath[$0.pathID] != nil }
+        ) { contentKeysByPath[$0.pathID]! }
 
-        contentKeysByPath = snapshotView.contentKeysByPath
-        var occurrencesByContentKey: [ContentIndexKey: [FileOccurrence]] = [:]
-        for file in manifest.files {
-            guard let key = contentKeysByPath[file.pathID] else { continue }
-            occurrencesByContentKey[key, default: []].append(file)
-        }
-        self.occurrencesByContentKey = occurrencesByContentKey
-
+        let indexes = snapshotView.contentIndexes
         var aliasIndex: [NameID: Set<NameID>] = [:]
-        let viewIndexes = contentIndexes
-        for index in viewIndexes.values {
-            for binding in index.imports {
-                guard let importedName = binding.importedName,
-                      let localName = binding.localName
-                else { continue }
+        for binding in indexes.values.lazy.flatMap(\.imports) {
+            if let importedName = binding.importedName, let localName = binding.localName {
                 aliasIndex[importedName, default: []].insert(localName)
             }
         }
         self.aliasIndex = aliasIndex
-        callOwnershipByContent = viewIndexes.mapValues { CallOwnershipIndex(content: $0) }
-        implIndex = ImplIndex(indexes: viewIndexes)
-        namePosting = NamePosting(indexes: viewIndexes)
-        searchableDefinitionNameIDs = Array(namePosting.definitions.keys)
+        callOwnershipByContent = indexes.mapValues { CallOwnershipIndex(content: $0) }
+        implIndex = ImplIndex(indexes: indexes)
+        namePosting = NamePosting(indexes: indexes)
     }
 
     public func reprofiled(
@@ -186,10 +161,7 @@ public final class EngineSession: Sendable {
         )
         return EngineSession(
             store: store,
-            snapshotView: SnapshotView(
-                reprofiling: snapshotView,
-                analysisProfile: profile
-            )
+            snapshotView: SnapshotView(reprofiling: snapshotView, analysisProfile: profile)
         )
     }
 
@@ -206,7 +178,7 @@ public final class EngineSession: Sendable {
         context: QueryContext
     ) throws -> [CallerResult] {
         try validate(context)
-        return callers(nameID: names.intern(name), definition: nil, context: context)
+        return callers(nameID: names.intern(name), definition: nil)
     }
 
     public func callers(
@@ -214,92 +186,46 @@ public final class EngineSession: Sendable {
         context: QueryContext
     ) throws -> [CallerResult] {
         try validate(context)
-        guard definition.snapshotID == snapshotID,
-              let facet = facet(for: definition)
-        else { return [] }
-        return callers(nameID: facet.nameID, definition: definition, context: context)
+        return facet(for: definition).map { callers(nameID: $0.nameID, definition: definition) } ?? []
     }
 
-    private func callers(
-        nameID: NameID,
-        definition: SymbolOccurrenceID?,
-        context: QueryContext
-    ) -> [CallerResult] {
-        var callNameIDs: Set<NameID> = [nameID]
-        callNameIDs.formUnion(aliasIndex[nameID] ?? [])
-
-        var seen: Set<SymbolOccurrenceID> = []
+    private func callers(nameID: NameID, definition: SymbolOccurrenceID?) -> [CallerResult] {
         var results: [CallerResult] = []
         let resolver = Resolver(session: self)
-        for callNameID in callNameIDs {
+        for callNameID in (aliasIndex[nameID] ?? []).union([nameID]) {
             for posting in namePosting.calls[callNameID] ?? [] {
                 let key = namePosting.keys[Int(posting.content)]
-                guard let index = contentIndexes[key],
-                      index.calls.indices.contains(Int(posting.callIndex))
-                else { continue }
+                guard let index = contentIndexes[key] else { continue }
                 let call = index.calls[Int(posting.callIndex)]
+                guard let region = callOwnershipByContent[key]?.regionIndexByID[call.regionID]
+                    .map({ index.executableRegions[$0] })
+                else { continue }
                 for file in occurrences(of: key) {
-                    let callSite = SymbolOccurrenceID(
-                        snapshotID: snapshotID,
-                        pathID: file.pathID,
-                        localKind: .callSite,
-                        localIndex: posting.callIndex
-                    )
-                    guard seen.insert(callSite).inserted,
-                          let regionOffset = callOwnershipByContent[key]?.regionIndexByID[call.regionID]
-                    else { continue }
-
-                    let region = index.executableRegions[regionOffset]
-                    let candidates = resolver.resolve(
-                        file: file.pathID,
-                        offset: call.nameRange.lowerBound,
-                        context: context
-                    )
-                    let resolved = candidates.filter { candidate in
-                        guard candidate.certainty >= .probable,
-                              isDefinitionEvidence(candidate.evidence),
-                              facet(for: candidate.target) != nil
-                        else { return false }
-                        return true
+                    let resolved = resolver.resolve(file: file.pathID, offset: call.nameRange.lowerBound)
+                        .filter { $0.certainty >= .probable && facet(for: $0.target) != nil }
+                    let matched = resolved.first {
+                        definition == nil ? facet(for: $0.target)?.nameID == nameID : $0.target == definition
                     }
-                    let matched: ResolutionCandidate?
-                    if let definition {
-                        matched = resolved.first { $0.target == definition }
-                        if matched == nil && resolved.contains(where: { $0.target != definition }) {
-                            continue
-                        }
-                    } else {
-                        matched = resolved.first { facet(for: $0.target)?.nameID == nameID }
-                    }
-                    let certainty = callerCertainty(
-                        from: matched,
-                        definitionNameID: nameID
-                    )
+                    // The call is another declaration's.
+                    if definition != nil, matched == nil, !resolved.isEmpty { continue }
+                    let isMethodCall = call.syntacticKind == .methodCall
                     results.append(CallerResult(
-                        callSite: callSite,
+                        callSite: occurrence(.callSite, posting.callIndex, in: file.pathID),
                         region: region,
-                        associatedFacet: region.associatedFacetIndex.flatMap {
-                            index.symbols.indices.contains(Int($0))
-                                ? index.symbols[Int($0)] : nil
-                        },
-                        certainty: certainty,
-                        dispatch: matched?.dispatch ?? dispatch(for: call.syntacticKind),
+                        associatedFacet: index.facet(region.associatedFacetIndex),
+                        certainty: callerCertainty(from: matched, definitionNameID: nameID),
+                        dispatch: matched?.dispatch ?? (isMethodCall ? .dynamicDispatch
+                            : call.syntacticKind == .macroInvocation ? .macroGenerated : .direct),
                         provenance: .fuzzyResolver,
                         completeness: .complete,
-                        evidence: matched?.evidence ?? fallbackEvidence(
-                            for: call.syntacticKind,
-                            nameID: nameID
-                        )
+                        evidence: matched?.evidence
+                            ?? [isMethodCall ? .methodNameOnly(nameID: nameID) : .nameOnly(nameID: nameID)]
                     ))
                 }
             }
         }
         return results.sorted {
-            if $0.certainty != $1.certainty { return $0.certainty > $1.certainty }
-            let lhs = paths.resolve($0.callSite.pathID)
-            let rhs = paths.resolve($1.callSite.pathID)
-            if lhs != rhs { return lhs < rhs }
-            return $0.callSite.localIndex < $1.callSite.localIndex
+            $0.certainty == $1.certainty ? precedes($0.callSite, $1.callSite) : $0.certainty > $1.certainty
         }
     }
 
@@ -308,39 +234,20 @@ public final class EngineSession: Sendable {
         context: QueryContext
     ) throws -> OutgoingCallsResult {
         try validate(context)
-        guard definition.snapshotID == snapshotID,
-              definition.localKind == .declarationFacet,
-              let (key, index) = content(at: definition.pathID),
-              index.symbols.indices.contains(Int(definition.localIndex))
-        else {
+        guard facet(for: definition) != nil, let (key, index) = content(at: definition.pathID) else {
             return OutgoingCallsResult(calls: [], completeness: .complete)
         }
-
         let matching = callOwnershipByContent[key]?.callIndicesByFacet[Int(definition.localIndex)] ?? []
-        let completeness: Completeness = matching.count > 512
-            ? .truncated : .complete
         let resolver = Resolver(session: self)
-        let calls = matching.prefix(512).compactMap {
-            offset -> OutgoingCall? in
+        return OutgoingCallsResult(calls: matching.prefix(512).map { offset in
             let call = index.calls[offset]
-            guard let callIndex = UInt32(exactly: offset) else { return nil }
             return OutgoingCall(
-                callSite: SymbolOccurrenceID(
-                    snapshotID: snapshotID,
-                    pathID: definition.pathID,
-                    localKind: .callSite,
-                    localIndex: callIndex
-                ),
+                callSite: occurrence(.callSite, UInt32(offset), in: definition.pathID),
                 call: call,
                 calleeName: names.resolve(call.nameID),
-                candidates: resolver.resolve(
-                    file: definition.pathID,
-                    offset: call.nameRange.lowerBound,
-                    context: context
-                )
+                candidates: resolver.resolve(file: definition.pathID, offset: call.nameRange.lowerBound)
             )
-        }
-        return OutgoingCallsResult(calls: calls, completeness: completeness)
+        }, completeness: matching.count > 512 ? .truncated : .complete)
     }
 
     public func implementations(
@@ -349,49 +256,40 @@ public final class EngineSession: Sendable {
     ) throws -> [ImplementationResult] {
         try validate(context)
         let traitNameID = names.intern(name)
-        let definitions = definitionOccurrences(named: traitNameID).filter {
-            $0.1.kind == .rustTrait
+        let traits = traitDefinitions(named: traitNameID)
+        let certainty: Certainty = traits.count == 1 ? .strong : .possible
+        let candidates = traits.map {
+            relatedCandidate($0.0, certainty, .languageProof, .nameOnly(nameID: traitNameID))
         }
-        let certainty: Certainty = definitions.count == 1 ? .strong : .possible
-        let definitionCandidates = definitions.map { occurrence, _, _ in
-            ResolutionCandidate(
-                target: occurrence,
-                certainty: certainty,
-                dispatch: .traitDispatch,
-                provenance: .languageProof,
-                completeness: .complete,
-                evidence: [.nameOnly(nameID: traitNameID)]
-            )
-        }
-
-        var results: [ImplementationResult] = []
-        for (key, implFacetIndex) in implIndex.byTraitName[traitNameID] ?? [] {
-            guard let index = contentIndexes[key],
-                  index.symbols.indices.contains(Int(implFacetIndex)),
-                  let relation = index.implRelations.first(where: {
-                      $0.implFacetIndex == implFacetIndex
-                  })
-            else { continue }
-            for file in occurrences(of: key) {
-                results.append(ImplementationResult(
-                    implementation: SymbolOccurrenceID(
-                        snapshotID: snapshotID,
-                        pathID: file.pathID,
-                        localKind: .declarationFacet,
-                        localIndex: implFacetIndex
-                    ),
+        return (implIndex.byTraitName[traitNameID] ?? []).flatMap { key, impl -> [ImplementationResult] in
+            guard let index = contentIndexes[key], index.facet(impl) != nil,
+                  let relation = index.implRelations.first(where: { $0.implFacetIndex == impl })
+            else { return [] }
+            return occurrences(of: key).map {
+                ImplementationResult(
+                    implementation: occurrence(.declarationFacet, impl, in: $0.pathID),
                     typeName: names.resolve(relation.typeNameID),
                     certainty: certainty,
-                    traitDefinitions: definitionCandidates
-                ))
+                    traitDefinitions: candidates
+                )
             }
-        }
-        return results.sorted {
-            let lhs = paths.resolve($0.implementation.pathID)
-            let rhs = paths.resolve($1.implementation.pathID)
-            if lhs != rhs { return lhs < rhs }
-            return $0.implementation.localIndex < $1.implementation.localIndex
-        }
+        }.sorted { precedes($0.implementation, $1.implementation) }
+    }
+
+    private func traitDefinitions(named nameID: NameID) -> [Definition] {
+        definitionOccurrences(named: nameID).filter { $0.1.kind == .rustTrait }
+    }
+
+    private func relatedCandidate(
+        _ target: SymbolOccurrenceID,
+        _ certainty: Certainty,
+        _ provenance: ResolutionProvenance,
+        _ evidence: ResolutionEvidence
+    ) -> ResolutionCandidate {
+        ResolutionCandidate(
+            target: target, certainty: certainty, dispatch: .traitDispatch, provenance: provenance,
+            completeness: .complete, evidence: [evidence]
+        )
     }
 
     /// Declarations that name `declaration` as a direct base: Python and
@@ -408,77 +306,42 @@ public final class EngineSession: Sendable {
         let kinds: Set<DeclarationKind> = [
             .pythonClass, .typescriptClass, .typescriptInterface, .rustTrait, .goInterface, .goStruct,
         ]
-        guard declaration.snapshotID == snapshotID,
-              let base = facet(for: declaration),
-              kinds.contains(base.kind)
-        else { return [] }
+        guard let base = facet(for: declaration), kinds.contains(base.kind) else { return [] }
         let resolver = Resolver(session: self)
-        var seen: Set<SymbolOccurrenceID> = []
-        var results: [ResolutionCandidate] = []
-        let spelled = (implIndex.byBaseName[base.nameID] ?? [])
+        var results: [SymbolOccurrenceID: ResolutionCandidate] = [:]
+        for (key, relation) in (implIndex.byBaseName[base.nameID] ?? [])
             + (implIndex.byAliasedBaseName[base.nameID] ?? [])
-        for (key, relation) in spelled {
-            let definesBase = contentIndexes[key]?.symbols.contains {
+        {
+            guard let index = contentIndexes[key] else { continue }
+            let definesBase = index.symbols.contains {
                 $0.parentFacetIndex == nil && $0.nameID == base.nameID && kinds.contains($0.kind)
-            } ?? false
+            }
             for file in occurrences(of: key) {
-                let target = SymbolOccurrenceID(
-                    snapshotID: snapshotID,
-                    pathID: file.pathID,
-                    localKind: .declarationFacet,
-                    localIndex: relation.facetIndex
-                )
-                guard target != declaration else { continue }
-                let certainty: Certainty
-                let evidence: [ResolutionEvidence]
+                let target = occurrence(.declarationFacet, relation.facetIndex, in: file.pathID)
+                guard target != declaration, results[target] == nil else { continue }
                 if file.pathID == declaration.pathID {
-                    certainty = .strong
-                    evidence = [.sameFile(pathID: file.pathID)]
-                } else if definesBase {
+                    results[target] = relatedCandidate(target, .strong, .fuzzyResolver, .sameFile(pathID: file.pathID))
                     continue
-                } else {
-                    var resolved = resolver.resolve(
-                        file: file.pathID,
-                        offset: relation.nameRange.lowerBound,
-                        context: context
-                    )
-                    // A member base (`h.Base`) can resolve to a binding in
-                    // another file; only this file's own import is followed.
-                    if resolved.contains(where: {
-                        $0.target.localKind == .binding
-                            && $0.target.pathID == file.pathID
-                            && contentIndexes[key]?.bindings[Int($0.target.localIndex)].kind == .importBinding
-                    }) {
-                        resolved = resolver.importTargets(named: relation.nameID, in: file.pathID, context: context)
-                    }
-                    resolved = resolved.filter { $0.certainty != .unresolved }
-                    if let match = resolved.first(where: { $0.target == declaration }) {
-                        certainty = match.certainty
-                        evidence = match.evidence
-                    } else if resolved.isEmpty {
-                        certainty = .possible
-                        evidence = [.nameOnly(nameID: base.nameID)]
-                    } else {
-                        continue
-                    }
                 }
-                guard seen.insert(target).inserted else { continue }
-                results.append(ResolutionCandidate(
-                    target: target,
-                    certainty: certainty,
-                    dispatch: .traitDispatch,
-                    provenance: .fuzzyResolver,
-                    completeness: .complete,
-                    evidence: evidence
-                ))
+                if definesBase { continue }
+                var resolved = resolver.resolve(file: file.pathID, offset: relation.nameRange.lowerBound)
+                // A member base (`h.Base`) can resolve to a binding in
+                // another file; only this file's own import is followed.
+                if resolved.contains(where: {
+                    $0.target.localKind == .binding && $0.target.pathID == file.pathID
+                        && index.bindings[Int($0.target.localIndex)].kind == .importBinding
+                }) {
+                    resolved = resolver.importTargets(named: relation.nameID, in: file.pathID)
+                }
+                resolved.removeAll { $0.certainty == .unresolved }
+                if let match = resolved.first(where: { $0.target == declaration }) {
+                    results[target] = relatedCandidate(target, match.certainty, .fuzzyResolver, match.evidence[0])
+                } else if resolved.isEmpty {
+                    results[target] = relatedCandidate(target, .possible, .fuzzyResolver, .nameOnly(nameID: base.nameID))
+                }
             }
         }
-        return results.sorted {
-            let lhs = paths.resolve($0.target.pathID)
-            let rhs = paths.resolve($1.target.pathID)
-            if lhs != rhs { return lhs < rhs }
-            return $0.target.localIndex < $1.target.localIndex
-        }
+        return results.values.sorted { precedes($0.target, $1.target) }
     }
 
     public func overrides(
@@ -486,57 +349,17 @@ public final class EngineSession: Sendable {
         context: QueryContext
     ) throws -> [ResolutionCandidate] {
         try validate(context)
-        guard method.snapshotID == snapshotID,
-              method.localKind == .declarationFacet,
-              let (_, traitIndex) = content(at: method.pathID),
-              traitIndex.symbols.indices.contains(Int(method.localIndex))
+        guard let traitMethod = facet(for: method), traitMethod.kind == .rustMethod,
+              let trait = content(at: method.pathID)?.1.facet(traitMethod.parentFacetIndex), trait.kind == .rustTrait
         else { return [] }
-        let traitMethod = traitIndex.symbols[Int(method.localIndex)]
-        guard traitMethod.kind == .rustMethod,
-              let traitFacetIndex = traitMethod.parentFacetIndex,
-              traitIndex.symbols.indices.contains(Int(traitFacetIndex)),
-              traitIndex.symbols[Int(traitFacetIndex)].kind == .rustTrait
-        else { return [] }
-
-        let traitNameID = traitIndex.symbols[Int(traitFacetIndex)].nameID
-        let definitionCount = definitionOccurrences(named: traitNameID).filter {
-            $0.1.kind == .rustTrait
-        }.count
-        let certainty: Certainty = definitionCount == 1 ? .strong : .possible
-        var seen: Set<SymbolOccurrenceID> = []
-        var results: [ResolutionCandidate] = []
-        for (key, implFacetIndex) in implIndex.byTraitName[traitNameID] ?? [] {
-            guard let index = contentIndexes[key] else { continue }
-            for (facetIndex, facet) in index.symbols.enumerated() where
-                facet.kind == .rustMethod
-                    && facet.parentFacetIndex == implFacetIndex
-                    && facet.nameID == traitMethod.nameID
-            {
-                guard let facetIndex = UInt32(exactly: facetIndex) else { continue }
-                for file in occurrences(of: key) {
-                    let target = SymbolOccurrenceID(
-                        snapshotID: snapshotID,
-                        pathID: file.pathID,
-                        localKind: .declarationFacet,
-                        localIndex: facetIndex
-                    )
-                    guard seen.insert(target).inserted else { continue }
-                    results.append(ResolutionCandidate(
-                        target: target,
-                        certainty: certainty,
-                        dispatch: .traitDispatch,
-                        provenance: .languageProof,
-                        completeness: .complete,
-                        evidence: [.methodNameOnly(nameID: traitMethod.nameID)]
-                    ))
-                }
-            }
+        let certainty: Certainty = traitDefinitions(named: trait.nameID).count == 1 ? .strong : .possible
+        let targets = (implIndex.byTraitName[trait.nameID] ?? []).flatMap { key, impl in
+            indices(in: contentIndexes[key]?.symbols ?? []) {
+                $0.kind == .rustMethod && $0.parentFacetIndex == impl && $0.nameID == traitMethod.nameID
+            }.flatMap { index in occurrences(of: key).map { occurrence(.declarationFacet, index, in: $0.pathID) } }
         }
-        return results.sorted {
-            let lhs = paths.resolve($0.target.pathID)
-            let rhs = paths.resolve($1.target.pathID)
-            if lhs != rhs { return lhs < rhs }
-            return $0.target.localIndex < $1.target.localIndex
+        return Set(targets).sorted(by: precedes).map {
+            relatedCandidate($0, certainty, .languageProof, .methodNameOnly(nameID: traitMethod.nameID))
         }
     }
 
@@ -548,13 +371,7 @@ public final class EngineSession: Sendable {
     ) throws -> [SymbolSearchHit] {
         try validate(context)
         guard limit > 0 else { return [] }
-        let index = symbolSearchCache.get {
-            SymbolSearchIndex(
-                nameIDs: searchableDefinitionNameIDs,
-                names: names
-            )
-        }
-
+        let index = symbolSearchCache.get { SymbolSearchIndex(nameIDs: namePosting.definitions.keys, names: names) }
         let recentWeights = Dictionary(
             boost.recentFiles.prefix(20).enumerated().reversed().map {
                 ($0.element, Double(20 - $0.offset))
@@ -603,25 +420,8 @@ public final class EngineSession: Sendable {
         offset: UInt32,
         context: QueryContext
     ) throws -> [ResolutionCandidate] {
-        try resolve(file: file, offset: offset, context: context, memberHops: 0)
-    }
-
-    /// `memberHops` counts the Python attribute hops already on the stack
-    /// (`resolve → typeHop of the receiver → resolve …`), so a receiver
-    /// whose annotation spells the name being resolved (`config:
-    /// config.Config`) stops instead of recursing forever.
-    func resolve(
-        file: PathID,
-        offset: UInt32,
-        context: QueryContext,
-        memberHops: Int
-    ) throws -> [ResolutionCandidate] {
         try validate(context)
-        return Resolver(session: self, memberHops: memberHops).resolve(
-            file: file,
-            offset: offset,
-            context: context
-        )
+        return Resolver(session: self).resolve(file: file, offset: offset)
     }
 
     /// The second hop of the lens type follow (P1): for a value binding or a
@@ -632,96 +432,36 @@ public final class EngineSession: Sendable {
         offset: UInt32,
         context: QueryContext
     ) throws -> TypeHopResult {
-        try typeHop(file: file, offset: offset, context: context, memberHops: 0)
+        try validate(context)
+        return typeHop(file: file, offset: offset, memberHops: 0)
     }
 
-    func typeHop(
-        file: PathID,
-        offset: UInt32,
-        context: QueryContext,
-        memberHops: Int
-    ) throws -> TypeHopResult {
-        try validate(context)
-        guard let candidates = try? resolve(
-            file: file, offset: offset, context: context, memberHops: memberHops
-        ) else { return .none }
-
-        // Only value bindings and rust fields carry a spelled type today.
-        guard let firstHop = try firstTypeHopCandidate(
-            file: file, candidates: candidates
-        ) else { return .none }
-
-        // The typeRef's byte ranges belong to the file that holds the
-        // record: the source file for a lexical binding, the declaring file
-        // for a field or class attribute (which may differ from the file
-        // being read).
-        let typeRef: TypeRef?
-        let typeFile: PathID
-        if let hit = firstHopBinding(firstHop) {
-            typeRef = hit.binding.typeRef
-            typeFile = hit.file
-        } else if firstHop.target.localKind == .declarationFacet,
-                  let index = content(at: firstHop.target.pathID)?.1,
-                  index.symbols.indices.contains(Int(firstHop.target.localIndex))
-        {
-            typeRef = index.symbols[Int(firstHop.target.localIndex)].typeRef
-            typeFile = firstHop.target.pathID
-        } else {
-            typeRef = nil
-            typeFile = file
-        }
-        guard let typeRef else { return .none }
-
-        let sourceName: (ByteRange) -> String = { [weak self] range in
-            guard let self, let bytes = self.sourceBytes(at: typeFile) else { return "" }
-            return Self.spelledRange(range, bytes: bytes)
-        }
-
+    /// `memberHops` counts the Python attribute hops already on the stack
+    /// (`resolve → typeHop of the receiver → resolve …`), so a receiver
+    /// whose annotation spells the name being resolved (`config:
+    /// config.Config`) stops instead of recursing forever.
+    func typeHop(file: PathID, offset: UInt32, memberHops: Int) -> TypeHopResult {
+        let resolver = Resolver(session: self, memberHops: memberHops)
+        guard let name = typedName(at: offset, in: file, resolver), let typeRef = name.typeRef else { return .none }
         switch typeRef {
         case let .primitive(range):
-            return .primitive(name: sourceName(range))
+            return .primitive(name: spelling(of: range, in: name.file))
         case let .genericUnbounded(parameter):
-            return .genericUnbounded(name: sourceName(parameter))
-        case let .named(range), let .selfType(range):
-            return try hopToType(
-                spelling: range,
-                file: typeFile,
-                firstHop: firstHop,
-                context: context,
-                memberHops: memberHops,
-                capAtProbable: false
-            )
+            return .genericUnbounded(name: spelling(of: parameter, in: name.file))
+        case let .named(range), let .selfType(range), let .genericBound(_, range):
+            return typeTargets(spelledAt: range, of: name, resolver)
         case let .constructed(range):
-            return try hopToType(
-                spelling: range,
-                file: typeFile,
-                firstHop: firstHop,
-                context: context,
-                memberHops: memberHops,
-                capAtProbable: true
-            )
-        case let .genericBound(_, bound):
-            return try hopToType(
-                spelling: bound,
-                file: typeFile,
-                firstHop: firstHop,
-                context: context,
-                memberHops: memberHops,
-                capAtProbable: false
-            )
+            // Inferred from `S::new()` / `S { .. }` (R1.2).
+            guard case let .targets(targets, certainty) = typeTargets(spelledAt: range, of: name, resolver)
+            else { return .none }
+            return .targets(targets, certainty: min(certainty, .probable))
         case let .union(members):
             // Every member that resolves; the weakest member's certainty.
             var targets: [ResolutionCandidate] = []
             var certainty = Certainty.exact
             for member in members {
-                guard case let .targets(found, foundCertainty) = try hopToType(
-                    spelling: member,
-                    file: typeFile,
-                    firstHop: firstHop,
-                    context: context,
-                    memberHops: memberHops,
-                    capAtProbable: false
-                ) else { continue }
+                guard case let .targets(found, foundCertainty) = typeTargets(spelledAt: member, of: name, resolver)
+                else { continue }
                 targets += found.filter { candidate in !targets.contains { $0.target == candidate.target } }
                 certainty = min(certainty, foundCertainty)
             }
@@ -729,39 +469,39 @@ public final class EngineSession: Sendable {
         }
     }
 
-    /// The binding a first hop names and the file holding it.
-    private func firstHopBinding(
-        _ firstHop: ResolutionCandidate
-    ) -> (binding: BindingRecord, file: PathID, isMember: Bool)? {
-        guard firstHop.target.localKind == .binding,
-              let index = content(at: firstHop.target.pathID)?.1,
-              index.bindings.indices.contains(Int(firstHop.target.localIndex))
-        else { return nil }
-        let isMember = firstHop.evidence.contains {
-            if case .memberBinding = $0 { return true }
-            return false
-        }
-        return (
-            index.bindings[Int(firstHop.target.localIndex)],
-            firstHop.target.pathID,
-            isMember
-        )
+    /// A name that may carry a spelled type: a lexical binding, a class
+    /// attribute, or a Rust or Go field (P1.3).
+    private struct TypedName {
+        let certainty: Certainty
+        /// The file that holds the record, and so the bytes its ranges are
+        /// in; it may differ from the file being read.
+        let file: PathID
+        let nameRange: ByteRange
+        let typeRef: TypeRef?
+        /// nil for a field declaration.
+        var binding: BindingKind?
+        var isMember = true
     }
 
-    /// The first-hop candidate for a type hop: a lexical binding, a class
-    /// attribute, or a rust field (P1.3).
-    private func firstTypeHopCandidate(
-        file: PathID,
-        candidates: [ResolutionCandidate]
-    ) throws -> ResolutionCandidate? {
-        candidates.first { $0.target.localKind == .binding } ?? candidates.first { candidate in
-            guard candidate.target.localKind == .declarationFacet,
-                  let index = content(at: candidate.target.pathID)?.1,
-                  index.symbols.indices.contains(Int(candidate.target.localIndex))
-            else { return false }
-            let kind = index.symbols[Int(candidate.target.localIndex)].kind
-            return kind == .rustField || kind == .goField
+    private func typedName(at offset: UInt32, in file: PathID, _ resolver: Resolver) -> TypedName? {
+        let candidates = resolver.resolve(file: file, offset: offset)
+        if let found = candidates.first(where: { $0.target.localKind == .binding }) {
+            guard let index = content(at: found.target.pathID)?.1 else { return nil }
+            let binding = index.bindings[Int(found.target.localIndex)]
+            return TypedName(
+                certainty: found.certainty, file: found.target.pathID,
+                nameRange: binding.declarationRange, typeRef: binding.typeRef, binding: binding.kind,
+                isMember: found.evidence.contains { if case .memberBinding = $0 { true } else { false } }
+            )
         }
+        for found in candidates {
+            guard let facet = facet(for: found.target), facet.kind == .rustField || facet.kind == .goField
+            else { continue }
+            return TypedName(
+                certainty: found.certainty, file: found.target.pathID, nameRange: facet.nameRange, typeRef: facet.typeRef
+            )
+        }
+        return nil
     }
 
     /// R7.1: the spelled source text of the binding or field under the first
@@ -772,190 +512,85 @@ public final class EngineSession: Sendable {
         context: QueryContext
     ) throws -> (text: String, kind: TypeHopViaKind, boundNote: String?)? {
         try validate(context)
-        guard let candidates = try? resolve(
-            file: file, offset: offset, context: context
-        ) else { return nil }
-        guard let firstHop = try firstTypeHopCandidate(
-            file: file, candidates: candidates
-        ) else { return nil }
-
-        if let hit = firstHopBinding(firstHop) {
-            let binding = hit.binding
-            guard let bytes = sourceBytes(at: hit.file) else { return nil }
-            let text = Self.bindingSpellingText(
-                bytes: bytes, nameRange: binding.declarationRange
-            )
-            let kind: TypeHopViaKind
-            if hit.isMember {
-                kind = .field
-            } else if binding.kind == .param,
-               text == "self" || text.hasSuffix("self") && text.contains("&")
-            {
-                kind = .receiver
-            } else if binding.kind == .param {
-                kind = .parameter
-            } else {
-                kind = .letBinding
-            }
-            let boundNote: String?
-            if case let .genericBound(parameter, bound) = binding.typeRef {
-                boundNote = Self.spelledRange(
-                    parameter, bytes: bytes
-                ) + ":" + Self.spelledRange(bound, bytes: bytes)
-            } else {
-                boundNote = nil
-            }
-            return (text, kind, boundNote)
-        }
-
-        guard firstHop.target.localKind == .declarationFacet,
-              let index = content(at: firstHop.target.pathID)?.1,
-              index.symbols.indices.contains(Int(firstHop.target.localIndex)),
-              [.rustField, .goField].contains(index.symbols[Int(firstHop.target.localIndex)].kind),
-              let bytes = sourceBytes(at: firstHop.target.pathID)
+        guard let name = typedName(at: offset, in: file, Resolver(session: self)),
+              let bytes = sourceBytes(at: name.file)
         else { return nil }
-        let facet = index.symbols[Int(firstHop.target.localIndex)]
-        return (
-            Self.bindingSpellingText(bytes: bytes, nameRange: facet.nameRange),
-            .field,
-            nil
-        )
+        let text = Self.bindingSpellingText(bytes: bytes, nameRange: name.nameRange)
+        let kind: TypeHopViaKind = if name.isMember {
+            .field
+        } else if name.binding != .param {
+            .letBinding
+        } else {
+            text == "self" || text.hasSuffix("self") && text.contains("&") ? .receiver : .parameter
+        }
+        guard name.binding != nil, case let .genericBound(parameter, bound) = name.typeRef else { return (text, kind, nil) }
+        return (text, kind, spelling(of: parameter, in: name.file) + ":" + spelling(of: bound, in: name.file))
     }
 
-    private static func spelledRange(
-        _ range: ByteRange, bytes: [UInt8]
-    ) -> String {
-        guard Int(range.lowerBound) < bytes.count else { return "" }
-        let upper = min(Int(range.upperBound), bytes.count)
-        return String(
-            decoding: bytes[Int(range.lowerBound)..<upper], as: UTF8.self
-        )
+    private func spelling(of range: ByteRange, in file: PathID) -> String {
+        guard let bytes = sourceBytes(at: file), Int(range.lowerBound) < bytes.count else { return "" }
+        return String(decoding: bytes[Int(range.lowerBound)..<min(Int(range.upperBound), bytes.count)], as: UTF8.self)
     }
 
     /// Expands a declaration name range to the full binding spelling: a
     /// leading `&`/`mut` for receivers and, when a `: type` annotation
     /// follows, the type up to the first top-level separator.
-    private static func bindingSpellingText(
-        bytes: [UInt8], nameRange: ByteRange
-    ) -> String {
+    private static func bindingSpellingText(bytes: [UInt8], nameRange: ByteRange) -> String {
+        func isBlank(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 }
         var start = Int(nameRange.lowerBound)
         while true {
-            var probe = start
-            while probe > 0,
-                  bytes[probe - 1] == UInt8(ascii: " ")
-                  || bytes[probe - 1] == UInt8(ascii: "\t")
-            { probe -= 1 }
-            if probe > 0, bytes[probe - 1] == UInt8(ascii: "&") {
-                start = probe - 1
-                continue
-            }
-            if probe >= 3,
-               bytes[probe - 1] == UInt8(ascii: "t"),
-               bytes[probe - 2] == UInt8(ascii: "u"),
-               bytes[probe - 3] == UInt8(ascii: "m")
-            {
-                start = probe - 3
-                continue
-            }
-            break
+            let before = bytes[..<(bytes[..<start].lastIndex { !isBlank($0) }.map { $0 + 1 } ?? 0)]
+            guard let modifier = ["&", "mut"].first(where: { before.suffix($0.utf8.count).elementsEqual($0.utf8) })
+            else { break }
+            start = before.endIndex - modifier.utf8.count
         }
         var end = Int(nameRange.upperBound)
-        var index = end
-        while index < bytes.count,
-              bytes[index] == UInt8(ascii: " ")
-              || bytes[index] == UInt8(ascii: "\t")
-        { index += 1 }
-        if index + 1 < bytes.count,
-           bytes[index] == UInt8(ascii: ":"),
-           bytes[index + 1] != UInt8(ascii: ":")
-        {
+        let annotation = bytes[end...].drop(while: isBlank)
+        if annotation.count > 1, annotation.starts(with: ":".utf8), !annotation.starts(with: "::".utf8) {
             var depth = 0
-            var scan = index
-            var stop: Int? = nil
-            while scan < bytes.count, stop == nil {
-                let byte = bytes[scan]
-                if byte == UInt8(ascii: "<") || byte == UInt8(ascii: "(") {
+            end = annotation.firstIndex { byte in
+                switch UnicodeScalar(byte) {
+                case "<", "(":
                     depth += 1
-                } else if byte == UInt8(ascii: ">") || byte == UInt8(ascii: ")") {
-                    if depth == 0 {
-                        stop = scan
-                        break
-                    }
+                case ">", ")":
+                    if depth == 0 { return true }
                     depth -= 1
-                } else if depth == 0,
-                          byte == UInt8(ascii: ",")
-                          || byte == UInt8(ascii: "=")
-                          || byte == UInt8(ascii: ";")
-                          || byte == UInt8(ascii: "{")
-                          || byte == UInt8(ascii: "}")
-                {
-                    stop = scan
+                case ",", "=", ";", "{", "}":
+                    return depth == 0
+                default:
                     break
                 }
-                scan += 1
-            }
-            end = stop ?? bytes.count
+                return false
+            } ?? bytes.count
         }
-        let slice = bytes[start..<end]
-        return String(decoding: slice, as: UTF8.self)
-            .trimmingCharacters(in: .whitespaces)
+        return String(decoding: bytes[start..<end], as: UTF8.self).trimmingCharacters(in: .whitespaces)
     }
 
-    /// Resolves the type spelled at `spelling` and keeps type-kind facets.
-    /// The result certainty is the weaker of the two hops; constructed heads
-    /// (inferred from `S::new()` / `S { .. }`) cap at `.probable` (R1.2).
-    private func hopToType(
-        spelling: ByteRange,
-        file: PathID,
-        firstHop: ResolutionCandidate,
-        context: QueryContext,
-        memberHops: Int,
-        capAtProbable: Bool
-    ) throws -> TypeHopResult {
-        var secondHop = try resolve(
-            file: file, offset: spelling.lowerBound, context: context,
-            memberHops: memberHops
-        ).filter { candidate in
-            guard candidate.target.localKind == .declarationFacet,
-                  let index = content(at: candidate.target.pathID)?.1,
-                  index.symbols.indices.contains(Int(candidate.target.localIndex))
-            else { return false }
-            return Self.typeKinds.contains(
-                index.symbols[Int(candidate.target.localIndex)].kind
+    /// Resolves the type spelled at `range` and keeps type-kind facets. The
+    /// result certainty is the weaker of the two hops.
+    private func typeTargets(
+        spelledAt range: ByteRange, of name: TypedName, _ resolver: Resolver
+    ) -> TypeHopResult {
+        let resolved = resolver.resolve(file: name.file, offset: range.lowerBound).filter {
+            facet(for: $0.target).map { Self.typeKinds.contains($0.kind) } ?? false
+        }
+        if let first = resolved.first {
+            return .targets(resolved, certainty: min(name.certainty, first.certainty))
+        }
+        // Some grammars do not index annotation positions (TS type
+        // annotations, quoted Python annotations), so `resolve` answers
+        // nothing there. Fall back to the head name's definition
+        // occurrences at name-only certainty.
+        let head = spelling(of: range, in: name.file)
+        guard !head.isEmpty else { return .none }
+        let nameID = names.intern(head)
+        let named = definitionOccurrences(named: nameID).filter { Self.typeKinds.contains($0.1.kind) }.map {
+            ResolutionCandidate(
+                target: $0.0, certainty: .possible, dispatch: .direct, provenance: .fuzzyResolver,
+                completeness: .complete, evidence: [.nameOnly(nameID: nameID)]
             )
         }
-        var nameOnlyFallback = false
-        if secondHop.isEmpty, let bytes = sourceBytes(at: file) {
-            // Some grammars do not index annotation positions (TS type
-            // annotations, quoted Python annotations), so `resolve` answers
-            // nothing there. Fall back to the head name's definition
-            // occurrences at name-only certainty.
-            let upper = min(Int(spelling.upperBound), bytes.count)
-            guard Int(spelling.lowerBound) < upper else { return .none }
-            let name = String(
-                decoding: bytes[Int(spelling.lowerBound)..<upper], as: UTF8.self
-            )
-            let nameID = names.intern(name)
-            secondHop = definitionOccurrences(named: nameID)
-                .filter { _, facet, _ in Self.typeKinds.contains(facet.kind) }
-                .map { occurrence, _, _ in
-                    ResolutionCandidate(
-                        target: occurrence,
-                        certainty: .possible,
-                        dispatch: .direct,
-                        provenance: .fuzzyResolver,
-                        completeness: .complete,
-                        evidence: [.nameOnly(nameID: nameID)]
-                    )
-                }
-            nameOnlyFallback = !secondHop.isEmpty
-        }
-        guard !secondHop.isEmpty else { return .none }
-        var certainty = nameOnlyFallback
-            ? min(firstHop.certainty, .possible)
-            : min(firstHop.certainty, secondHop[0].certainty)
-        if capAtProbable { certainty = min(certainty, .probable) }
-        return .targets(secondHop, certainty: certainty)
+        return named.isEmpty ? .none : .targets(named, certainty: min(name.certainty, .possible))
     }
 
     static let typeKinds: Set<DeclarationKind> = [
@@ -986,32 +621,24 @@ public final class EngineSession: Sendable {
         content(at: pathID)?.1
     }
 
-    func definitionOccurrences(
-        named nameID: NameID
-    ) -> [(SymbolOccurrenceID, DeclarationFacet, PathID)] {
-        var result: [(SymbolOccurrenceID, DeclarationFacet, PathID)] = []
-        for posting in namePosting.definitions[nameID] ?? [] {
+    func occurrence(_ kind: LocalOccurrenceKind, _ index: UInt32, in file: PathID) -> SymbolOccurrenceID {
+        SymbolOccurrenceID(snapshotID: snapshotID, pathID: file, localKind: kind, localIndex: index)
+    }
+
+    /// By path, then by place in the file.
+    func precedes(_ lhs: SymbolOccurrenceID, _ rhs: SymbolOccurrenceID) -> Bool {
+        guard lhs.pathID != rhs.pathID else { return lhs.localIndex < rhs.localIndex }
+        return paths.resolve(lhs.pathID) < paths.resolve(rhs.pathID)
+    }
+
+    func definitionOccurrences(named nameID: NameID) -> [Definition] {
+        (namePosting.definitions[nameID] ?? []).flatMap { posting -> [Definition] in
             let key = namePosting.keys[Int(posting.content)]
-            guard let index = contentIndexes[key],
-                  index.symbols.indices.contains(Int(posting.facetIndex))
-            else { continue }
-            let facet = index.symbols[Int(posting.facetIndex)]
-            for file in occurrences(of: key) {
-                let occurrence = SymbolOccurrenceID(
-                    snapshotID: snapshotID,
-                    pathID: file.pathID,
-                    localKind: .declarationFacet,
-                    localIndex: posting.facetIndex
-                )
-                result.append((occurrence, facet, file.pathID))
+            guard let facet = contentIndexes[key]?.facet(posting.facetIndex) else { return [] }
+            return occurrences(of: key).map {
+                (occurrence(.declarationFacet, posting.facetIndex, in: $0.pathID), facet, $0.pathID)
             }
-        }
-        return result.sorted {
-            let lhs = paths.resolve($0.2)
-            let rhs = paths.resolve($1.2)
-            if lhs != rhs { return lhs < rhs }
-            return $0.0.localIndex < $1.0.localIndex
-        }
+        }.sorted { precedes($0.0, $1.0) }
     }
 
     func directory(of pathID: PathID) -> String {
@@ -1047,11 +674,8 @@ public final class EngineSession: Sendable {
     }
 
     private func facet(for occurrence: SymbolOccurrenceID) -> DeclarationFacet? {
-        guard let (_, index) = content(at: occurrence.pathID),
-              occurrence.localKind == .declarationFacet,
-              index.symbols.indices.contains(Int(occurrence.localIndex))
-        else { return nil }
-        return index.symbols[Int(occurrence.localIndex)]
+        guard occurrence.snapshotID == snapshotID else { return nil }
+        return content(at: occurrence.pathID)?.1.facet(for: occurrence)
     }
 
     func validate(_ context: QueryContext) throws {
@@ -1070,62 +694,21 @@ public final class EngineSession: Sendable {
         // M0 不校验 generation。
     }
 
-    private func dispatch(for kind: CallKind) -> DispatchKind {
-        switch kind {
-        case .methodCall: .dynamicDispatch
-        case .macroInvocation: .macroGenerated
-        default: .direct
-        }
-    }
-
-    private func fallbackEvidence(
-        for kind: CallKind,
-        nameID: NameID
-    ) -> [ResolutionEvidence] {
-        switch kind {
-        case .methodCall: [.methodNameOnly(nameID: nameID)]
-        default: [.nameOnly(nameID: nameID)]
-        }
-    }
-
-    private func isDefinitionEvidence(_ evidence: [ResolutionEvidence]) -> Bool {
-        evidence.contains {
-            switch $0 {
-            case .sameFile, .uniqueImport, .nameOnly, .methodNameOnly,
-                 .receiverType:
-                true
-            case .lexicalBinding, .memberBinding:
-                false
-            }
-        }
-    }
-
-    private func callerCertainty(
-        from candidate: ResolutionCandidate?,
-        definitionNameID: NameID
-    ) -> Certainty {
-        guard let candidate, candidate.certainty >= .probable else {
-            return .possible
-        }
-        if candidate.evidence.contains(where: {
-            if case .receiverType = $0 { return true }
-            return false
-        }) {
-            return min(candidate.certainty, .strong)
-        }
-        guard candidate.certainty == .strong else { return .possible }
+    private func callerCertainty(from candidate: ResolutionCandidate?, definitionNameID: NameID) -> Certainty {
+        guard let candidate else { return .possible }
         for evidence in candidate.evidence {
             switch evidence {
-            case .uniqueImport:
+            case .receiverType:
+                return candidate.certainty
+            case .uniqueImport where candidate.certainty == .strong:
                 return .strong
-            case let .sameFile(pathID):
-                guard let (_, index) = content(at: pathID) else { continue }
+            case let .sameFile(pathID) where candidate.certainty == .strong:
                 // A Go method has no parent but is not a package-level name.
-                let matches = index.symbols.filter {
+                let named = indices(in: content(at: pathID)?.1.symbols ?? []) {
                     $0.parentFacetIndex == nil && $0.nameID == definitionNameID && $0.kind != .goMethod
                 }
-                if matches.count == 1 { return .strong }
-            case .lexicalBinding, .memberBinding, .nameOnly, .methodNameOnly, .receiverType:
+                if named.count == 1 { return .strong }
+            default:
                 continue
             }
         }
@@ -1134,30 +717,17 @@ public final class EngineSession: Sendable {
 
     private func kindWeight(_ kind: DeclarationKind) -> Double {
         switch kind {
-        case .rustFn: 24
-        case .rustStruct: 22
-        case .rustMethod: 20
-        case .rustEnum, .rustTrait: 18
-        case .rustTypeAlias, .rustMod: 14
+        case .rustFn, .pythonFunction, .typescriptFunction, .goFunction, .swiftFunction: 24
+        case .rustStruct, .pythonClass, .typescriptClass, .goStruct, .swiftStruct, .swiftClass: 22
+        case .rustMethod, .goMethod: 20
+        case .rustEnum, .rustTrait, .typescriptInterface, .typescriptEnum, .goInterface, .swiftEnum,
+             .swiftProtocol: 18
         case .rustMacro: 16
+        case .rustTypeAlias, .rustMod, .typescriptTypeAlias, .goType, .swiftTypeAlias: 14
         case .rustEnumVariant, .typescriptEnumMember: 12
-        case .rustConst, .rustStatic: 10
+        case .rustConst, .rustStatic, .pythonVariable, .goConst, .goVar, .swiftProperty, .swiftEnumCase: 10
         case .rustImpl, .swiftExtension: 8
-        case .rustField: 0
-        case .pythonFunction: 24
-        case .pythonClass: 22
-        case .pythonVariable: 10
-        case .typescriptFunction: 24
-        case .typescriptClass: 22
-        case .typescriptInterface, .typescriptEnum: 18
-        case .typescriptTypeAlias: 14
-        case .goFunction, .swiftFunction: 24
-        case .goStruct, .swiftStruct, .swiftClass: 22
-        case .goMethod: 20
-        case .goInterface, .swiftEnum, .swiftProtocol: 18
-        case .goType, .swiftTypeAlias: 14
-        case .goConst, .goVar, .swiftProperty, .swiftEnumCase: 10
-        case .goField: 0
+        case .rustField, .goField: 0
         }
     }
 }

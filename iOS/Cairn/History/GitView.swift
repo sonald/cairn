@@ -12,7 +12,6 @@ struct GitView: View {
     private var revision: String? { (snapshot as? CommitSnapshot)?.commitOID.hex }
     var currentText: String? = nil
 
-    @Environment(\.locale) private var locale
     @State private var commits: [CommitInfo] = []
     @State private var refs: [(name: String, sha: String, isTag: Bool)] = []
     @State private var branch: String?
@@ -25,7 +24,7 @@ struct GitView: View {
     @State private var hasMore = false
     @State private var problem: String?
 
-    private var zh: Bool { locale.language.languageCode == "zh" }
+    @Environment(\.zh) private var zh
     private var branchLabel: String {
         if start == "HEAD" { return branch ?? "HEAD" }
         return refs.first { $0.sha == start }?.name ?? String(start.prefix(10))
@@ -224,13 +223,12 @@ private struct GitBlameList<Row: View>: View {
     let revision: String?
     let text: String
     let row: (CommitInfo) -> Row
-    @Environment(\.locale) private var locale
+    @Environment(\.zh) private var zh
     @State private var hunks: [BlameHunk]?
     @State private var lines: [Substring] = []
     @State private var problem: String?
 
     var body: some View {
-        let zh = locale.language.languageCode == "zh"
         List {
             if let hunks {
                 if hunks.isEmpty { Text(zh ? "空文件" : "Empty file") }

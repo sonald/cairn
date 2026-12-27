@@ -76,8 +76,8 @@ func bookmarkCommandReportsTheEligibilityReasonOutsideThePrimaryReader() async t
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     let fileA = root.appendingPathComponent("a.rs").standardizedFileURL
     let fileB = root.appendingPathComponent("b.rs").standardizedFileURL
-    controller.openFileInNewTabForSelfTest(fileA)
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(sourceA.utf8)))
+    controller.openInNewTab(fileA)
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(sourceA.utf8)))
     controller.showWindow(nil)
     let window = try #require(controller.window)
     func descendants(_ view: NSView) -> [NSView] {
@@ -142,7 +142,7 @@ func bookmarkCommandReportsTheEligibilityReasonOutsideThePrimaryReader() async t
     #expect(model.bookmarkModel.records.contains { $0.path == "a.rs" && $0.byteOffset == foundA })
 
     let oldNavigationOffset = UInt32(sourceA[..<sourceA.range(of: "first")!.lowerBound].utf8.count)
-    controller.selfTestNavigate(to: fileA, byteOffset: oldNavigationOffset)
+    controller.navigate(to: fileA, byteOffset: oldNavigationOffset)
     let selectedA = try await findByKeyboard("needle", in: sourceA)
     #expect(model.selectedByteOffset == oldNavigationOffset)
     try capture(at: selectedA, file: fileA, source: sourceA)
@@ -162,7 +162,7 @@ func bookmarkCommandReportsTheEligibilityReasonOutsideThePrimaryReader() async t
     #expect(model.readingTrail.nodes.count == trailNodes)
     #expect(model.readingTrail.edges.count == trailEdges)
 
-    controller.openFileInNewTabForSelfTest(fileB)
+    controller.openInNewTab(fileB)
     try #require(await mainWindowWaitUntil(reader.string == sourceB))
     let caretB = try await findByKeyboard("beacon", in: sourceB)
     try capture(at: caretB, file: fileB, source: sourceB)
@@ -172,7 +172,7 @@ func bookmarkCommandReportsTheEligibilityReasonOutsideThePrimaryReader() async t
     ] {
         move()
         try #require(await mainWindowWaitUntil(
-            controller.displayedReaderFile == file && reader.string == source
+            controller.readerController.displayedFile == file && reader.string == source
         ))
         let nativeOffset = try #require(model.tabStrip.activeDocument?.byteUTF16Map.utf16Offset(
             forByte: Int(offset)
@@ -200,7 +200,7 @@ func bookmarkPanelExportsTheOriginalCorruptBytes() throws {
     model.bookmarkModel = BookmarkModel(store: BookmarkStore(fileURL: input))
     let panel = BookmarkPanel(appModel: model, onOpen: { _ in }, onLineOpen: { _, _ in })
 
-    #expect(panel.exportRawCopy(to: output))
+    #expect(panel.export(model.bookmarkModel.rescueBytes, to: output))
     #expect(try Data(contentsOf: output) == bytes)
 }
 
@@ -234,20 +234,20 @@ func bookmarkPanelClearsInvalidFilteredAndDeletedSelectionsBeforeEditingANote() 
     let panel = BookmarkPanel(appModel: model, onOpen: { _ in }, onLineOpen: { _, _ in })
     defer { panel.closePanel() }
     panel.show(relativeTo: nil)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
 
-    panel.selfTestClearSelection()
+    panel.selfTestSelect(row: nil)
     panel.selfTestTypeNote("must not attach to a stale row")
 
     #expect(model.bookmarkModel.records.first(where: { $0.id == record.id })?.note.isEmpty == true)
 
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     panel.selfTestSetFilter("no-bookmark-match")
     panel.selfTestTypeNote("must not attach after filtering")
     #expect(model.bookmarkModel.records.first(where: { $0.id == record.id })?.note.isEmpty == true)
 
     panel.selfTestSetFilter(record.path)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     #expect(model.bookmarkModel.delete(id: record.id))
     panel.refresh()
     panel.selfTestTypeNote("must not attach after deletion")
@@ -302,7 +302,7 @@ func bookmarkPanelSelfTestActionsTargetRowsByUUIDAndExposeTheirStatus() async th
         $0.accessibilityLabel() == "Bookmark note"
     })
     #expect(!note.isEditable)
-    #expect(panel.selfTestSelectFirstRow())
+    #expect(panel.selfTestSelect(row: 0))
     #expect(note.isEditable)
     #expect(note.string == record.note)
 
@@ -322,7 +322,7 @@ func bookmarkPanelSelfTestActionsTargetRowsByUUIDAndExposeTheirStatus() async th
     panel.selfTestSetFilter("")
 
     #expect(panel.selfTestRowToolTip(id: record.id) == "Not evaluated")
-    #expect(panel.selfTestPressOpen(id: record.id))
+    #expect(panel.selfTestPress("Open", id: record.id))
     #expect(opened == record.id)
     #expect(openedLine == nil)
 }
@@ -369,15 +369,15 @@ func projectSearchQueriesAllWorkspaceSessions() async throws {
     )
     defer { controller.close() }
     controller.showProjectSearch()
-    controller.selfTestSetProjectSearchQuery("needle")
+    controller.searchPanel?.selfTestSetQuery("needle")
 
     try #require(await mainWindowWaitUntil(
-        controller.selfTestProjectSearchOutlineState.map {
+        (controller.searchPanel?.selfTestOutlineState).map {
             // All matches can be listed a moment before the search reports done.
             $0.matchRows == 3 && $0.status.contains("3 matches in 3 files") && !$0.searching
         } ?? false
     ))
-    let state = try #require(controller.selfTestProjectSearchOutlineState)
+    let state = try #require(controller.searchPanel?.selfTestOutlineState)
     #expect(state.groupRows == 3)
     #expect(state.matchRows == 3)
 }
@@ -401,7 +401,7 @@ func windowGrowthKeepsSidebarWidthAndGivesSpaceToReader() {
     #expect(after.reader - before.reader >= 399)
     if let directory = ProcessInfo.processInfo.environment[
         "CODEINSIGHT_UI_CAPTURE_DIR"
-    ], let view = fixture.controller.selfTestContentView {
+    ], let view = fixture.controller.window?.contentView {
         try? mainWindowCapturePNG(
             view,
             at: URL(fileURLWithPath: directory)
@@ -446,7 +446,6 @@ func recentOpenWithSavedSnapshotRestoresTabsInsteadOfOpeningFresh() async throws
     let store = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: stateRoot.appendingPathComponent("session.json"),
-        recentProjectsStore: store,
         indexService: ExactSelfTestIndexService()
     )
     // §7.3: the model reports checkpoint writes; the app layer owns the
@@ -464,8 +463,8 @@ func recentOpenWithSavedSnapshotRestoresTabsInsteadOfOpeningFresh() async throws
     // Open, build up a tab strip, and save the reading session.
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileInNewTabForSelfTest(root.appendingPathComponent("main.rs"))
-    controller.openFileInNewTabForSelfTest(root.appendingPathComponent("other.rs"))
+    controller.openInNewTab(root.appendingPathComponent("main.rs"))
+    controller.openInNewTab(root.appendingPathComponent("other.rs"))
     try #require(await mainWindowWaitUntil(model.tabStrip.tabs.count == 2))
     controller.checkpointSessionSynchronously()
     try #require(store.lastSessionProjectPath == root.path)
@@ -515,8 +514,8 @@ func reopeningTheProjectBeingReadFocusesWithoutResetting() async throws {
 
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileInNewTabForSelfTest(root.appendingPathComponent("main.rs"))
-    controller.openFileInNewTabForSelfTest(root.appendingPathComponent("other.rs"))
+    controller.openInNewTab(root.appendingPathComponent("main.rs"))
+    controller.openInNewTab(root.appendingPathComponent("other.rs"))
     try #require(await mainWindowWaitUntil(model.tabStrip.tabs.count == 2))
     let generationBefore = model.generation
 
@@ -802,19 +801,19 @@ func lensSwitchToEnclosingShowsTheCurrentCaretsScope() async throws {
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
     let main = root.appendingPathComponent("src/main.rs")
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL
     ))
 
     let insideMain = UInt32(source.utf8.count - "target();\n}\n".utf8.count)
     controller.selfTestFollowCaret(offset: insideMain)
     #expect(await mainWindowWaitUntil(model.contextWindow.displayedCandidate != nil))
 
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "main")
 
-    controller.selfTestChooseLensTracking(.symbol)
+    controller.contextController.selfTestChooseTracking(.symbol)
     #expect(await mainWindowWaitUntil(model.contextWindow.displayedCandidate != nil))
 
     // The menu command path replays the caret too.
@@ -843,9 +842,9 @@ func plainReaderClickMovesTheEnclosingLens() async throws {
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
     let main = root.appendingPathComponent("src/main.rs")
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL
     ))
     func offset(of needle: String) throws -> UInt32 {
         let range = try #require(source.range(of: needle))
@@ -854,7 +853,7 @@ func plainReaderClickMovesTheEnclosingLens() async throws {
 
     // A click made while tracking symbols is the caret a later switch shows.
     controller.selfTestReaderClick(offset: try offset(of: "target();"), commandClick: false)
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "main")
 
     // A click in another function moves the lens there.
@@ -895,9 +894,9 @@ func enclosingLensFollowsJumps() async throws {
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
     let main = root.appendingPathComponent("src/main.rs")
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL
     ))
     func offset(of needle: String) throws -> UInt32 {
         let range = try #require(source.range(of: needle))
@@ -909,7 +908,7 @@ func enclosingLensFollowsJumps() async throws {
     controller.selfTestReaderClick(offset: try offset(of: "first();"), commandClick: false)
     controller.selfTestReaderClick(offset: try offset(of: "first();"), commandClick: true)
     #expect(await mainWindowWaitUntil(model.selectedByteOffset == (try? offset(of: "first()"))))
-    controller.selfTestChooseLensTracking(.enclosing)
+    controller.contextController.selfTestChooseTracking(.enclosing)
     #expect(model.contextWindow.activeEnclosingScope?.name == "first")
 
     // Tracking the enclosing function: a jump moves the lens with the caret.
@@ -938,20 +937,20 @@ func nonSourceSurfacesRetireSourcePanelsAndRestoreThemOnReturn() async throws {
     controller.openProject(root: root)
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
-    controller.renderForSelfTest()
+    controller.render()
 
     let main = root.appendingPathComponent("src/main.rs")
     let readme = root.appendingPathComponent("README.md")
     controller.applyPanelPreset(.relations)
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     ))
-    controller.renderForSelfTest()
-    #expect(!controller.selfTestRelationsPaneCollapsed)
-    #expect(controller.selfTestContextPaneCollapsed, "No empty definition pane before a symbol is followed")
-    #expect(!controller.selfTestOutlineHidden)
+    controller.render()
+    #expect(controller.isPanelShown(.relations))
+    #expect(!controller.isPanelShown(.context), "No empty definition pane before a symbol is followed")
+    #expect(controller.isPanelShown(.outline))
     // Pin the Context preview on the definition before leaving the source.
     let targetOffset = UInt32(
         "pub fn ".utf8.count
@@ -968,32 +967,32 @@ func nonSourceSurfacesRetireSourcePanelsAndRestoreThemOnReturn() async throws {
     controller.setPanelVisible(.guide, true)
 
     // Non-source surface: file tree, AI and guide stay, source panels retire.
-    controller.openFileForSelfTest(readme)
+    controller.navigate(to: readme)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL
             == readme.standardizedFileURL
     ))
-    controller.renderForSelfTest()
-    #expect(!controller.selfTestSidebarPaneCollapsed, "file tree stays")
+    controller.render()
+    #expect(controller.isPanelShown(.files), "file tree stays")
     #expect((controller.selfTestPanelWidths[.ai] ?? 0) > 0, "an AI answer can open a Markdown file; the panel stays")
     #expect((controller.selfTestPanelWidths[.guide] ?? 0) > 0, "a journey step can open a Markdown file; the panel stays")
-    #expect(controller.selfTestOutlineHidden)
-    #expect(controller.selfTestContextPaneCollapsed)
-    #expect(controller.selfTestRelationsPaneCollapsed)
+    #expect(!controller.isPanelShown(.outline))
+    #expect(!controller.isPanelShown(.context))
+    #expect(!controller.isPanelShown(.relations))
     #expect(model.contextWindow.mode == .pinned, "pin survives the detour")
 
     // Back on source: the user's relations layout and outline return.
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL
             == main.standardizedFileURL
     ))
-    controller.renderForSelfTest()
-    #expect(!controller.selfTestRelationsPaneCollapsed)
-    #expect(!controller.selfTestContextPaneCollapsed)
-    #expect(!controller.selfTestOutlineHidden)
+    controller.render()
+    #expect(controller.isPanelShown(.relations))
+    #expect(controller.isPanelShown(.context))
+    #expect(controller.isPanelShown(.outline))
     #expect(model.contextWindow.mode == .pinned)
-    #expect(controller.selfTestTrailBarVisible == !model.readingTrail.nodes.isEmpty)
+    #expect(controller.trailView.selfTestIsVisibleInWindow == !model.readingTrail.nodes.isEmpty)
 }
 
 @MainActor
@@ -1023,12 +1022,12 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
     defer { controller.close() }
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await mainWindowWaitUntil(controller.selfTestLeftReaderBytes == Array(source.utf8)))
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
+    try #require(await mainWindowWaitUntil(controller.readerController.displayedBytes == Array(source.utf8)))
     controller.showWindow(nil)
     let window = try #require(controller.window)
     window.setContentSize(NSSize(width: 1200, height: 850))
-    controller.renderForSelfTest()
+    controller.render()
     func descendants(_ view: NSView) -> [NSView] {
         [view] + view.subviews.flatMap(descendants)
     }
@@ -1049,16 +1048,16 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
         return reader.convert(window.convertFromScreen(screen), from: nil)
     }
     try await settle()
-    await controller.selfTestWaitForIdentifierPreparation()
-    try #require(controller.selfTestContextPaneCollapsed)
+    await controller.readerController.textView.waitForIdentifierPreparation()
+    try #require(!controller.isPanelShown(.context))
     let firstTarget = "pub fn ".utf16.count
     let lastTarget = (source as NSString).range(of: "target();", options: .backwards).location
     for destination in [lastTarget, firstTarget, target, target - repeatedLine.utf16.count, lastTarget, target] {
-        controller.selfTestNavigate(
+        controller.navigate(
             to: root.appendingPathComponent("main.rs"), byteOffset: UInt32(destination)
         )
         try await settle()
-        #expect(controller.selfTestPrimarySelectionRange?.length == "target".utf16.count)
+        #expect(controller.readerController.textView.primarySelectionRange?.length == "target".utf16.count)
         #expect(scroll.contentView.bounds.contains(sourceRect(destination)),
                 "App navigation must leave destination \(destination) visible after primary selection activation")
         let centeredY = min(max(-scroll.contentView.contentInsets.top,
@@ -1086,7 +1085,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
     window.makeFirstResponder(reader)
     for hasCandidate in [true, false, true, false] {
         let clicked = hasCandidate ? target : empty
-        _ = controller.selfTestActivateReading(at: UInt32(clicked))
+        _ = controller.readerController.textView.activate(atByteOffset: UInt32(clicked))
         controller.selfTestReaderClick(offset: UInt32(clicked), commandClick: false)
         try #require(await mainWindowWaitUntil(
             model.contextWindow.candidateCount > 0
@@ -1095,7 +1094,7 @@ func contextCandidateChangesPreserveTheReadersVisibleSourceAnchor() async throws
         // R4.3 (T4): a click on no symbol KEEPS the previous lens content —
         // the pane stays open and the open-pane reader width persists; the
         // pre-T4 contract cleared the pane on empty clicks.
-        #expect(controller.selfTestContextPaneCollapsed == false)
+        #expect(controller.isPanelShown(.context))
         #expect(model.navigationGeneration == generation)
         if hasCandidate {
             #expect(scroll.contentView.bounds.width < expandedWidth - 50,
@@ -1138,8 +1137,8 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
         controller.window?.setContentSize(NSSize(width: 1600, height: 900))
         controller.openProject(root: root)
         try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-        controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-        controller.renderForSelfTest()
+        controller.navigate(to: root.appendingPathComponent("main.rs"))
+        controller.render()
         return controller
     }
     let first = try await makeController()
@@ -1159,10 +1158,10 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     #expect(window.isVisible)
     for path in longPaths {
         first.model.openInNewTab(root.appendingPathComponent(path))
-        first.renderForSelfTest()
+        first.render()
     }
     first.model.openInNewTab(root.appendingPathComponent("main.rs"))
-    first.renderForSelfTest()
+    first.render()
     await settleWindow()
     #expect(first.model.tabStrip.tabs.count == 7)
     func findTabScroll(_ view: NSView) -> NSScrollView? {
@@ -1190,7 +1189,7 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     }
     let beforeGrowth = first.selfTestUpperPaneWidths
     first.window?.setContentSize(NSSize(width: 2000, height: 900))
-    first.renderForSelfTest()
+    first.render()
     #expect(abs(first.selfTestUpperPaneWidths.sidebar - beforeGrowth.sidebar) <= 2,
             "The file sidebar must not absorb the window's extra width")
     #expect(first.selfTestUpperPaneWidths.reader >= beforeGrowth.reader + 380)
@@ -1200,17 +1199,17 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
             tabScroll.scrollerStyle = style
             window.setContentSize(NSSize(width: 2000, height: 900))
             first.model.activateTab(6)
-            first.renderForSelfTest()
+            first.render()
             await settleWindow()
             try expectActiveTabVisible()
             for width in [900.0, 1280.0, 1600.0] {
                 window.setContentSize(NSSize(width: width, height: 900))
-                first.renderForSelfTest()
+                first.render()
                 await settleWindow()
                 // Resizing must reveal the existing selection without a new activation.
                 try expectActiveTabVisible()
-                let geometry = first.selfTestTabGeometry
-                #expect(abs(geometry.contentFrame.width - width) <= 1)
+                let geometry = first.readerController.selfTestTabGeometry
+                #expect(abs(first.selfTestContentFrame.width - width) <= 1)
                 #expect((tabScroll.documentView?.frame.width ?? 0) > tabScroll.contentSize.width,
                         "Long tabs overflow inside their scroll view, not the window")
                 #expect(first.selfTestUpperPaneWidths.reader >= 480)
@@ -1225,14 +1224,14 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
                     tabScroll.reflectScrolledClipView(tabScroll.contentView)
                     let afterScroll = tabScroll.contentView.bounds.origin.x
                     #expect(abs(afterScroll - 100) <= 1, "The native clip view must support horizontal scrolling")
-                    first.renderForSelfTest()
+                    first.render()
                     await settleWindow()
                     #expect(abs(tabScroll.contentView.bounds.origin.x - afterScroll) <= 1,
                             "Rendering at the same size must not snap horizontal scrolling back to the active tab")
                 }
                 for index in [0, 6] {
                     first.model.activateTab(index)
-                    first.renderForSelfTest()
+                    first.render()
                     await settleWindow()
                     try expectActiveTabVisible()
                 }
@@ -1242,32 +1241,32 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     }
     first.applyReaderSettings(ReaderSettings())
     first.window?.setContentSize(NSSize(width: 1600, height: 900))
-    first.renderForSelfTest()
-    #expect(first.selfTestContextPaneCollapsed)
-    first.toggleRelations()
+    first.render()
+    #expect(!first.isPanelShown(.context))
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     // Dragging the zone dividers records the widths the next window uses.
     let outer = first.selfTestOuterSplit
     outer.setPosition(250, ofDividerAt: 0)
     outer.layoutSubtreeIfNeeded()
     outer.setPosition(outer.bounds.width - 700 - outer.dividerThickness, ofDividerAt: 1)
     first.dividerDragEnded()
-    first.renderForSelfTest()
+    first.render()
     let width = first.selfTestRelationsPaneWidth
     #expect(width > 628, "A wide window must permit the inspector's side-by-side mode")
-    first.toggleRelations()
-    first.toggleRelations()
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     #expect(abs(first.selfTestRelationsPaneWidth - width) <= 1, "Reopening keeps the dragged width")
     #expect(abs((first.selfTestZoneWidths[.left] ?? 0) - 250) <= 1)
     first.model.contextWindow.tokenClicked(file: "main.rs", offset: UInt32("pub fn ".utf8.count))
     try #require(await mainWindowWaitUntil(first.model.contextWindow.displayedCandidate != nil))
     first.model.contextWindow.setMode(.pinned)
-    first.renderForSelfTest()
+    first.render()
     // A user-chosen frame that differs from the test default. Zooming would
     // instead fill the screen, which on a small CI display is too narrow for
     // the dragged layout. AppKit may still clamp the height to that screen.
     window.setFrame(NSRect(x: 0, y: 0, width: 1700, height: 800), display: true)
     await settleWindow()
-    #expect(!first.selfTestContextPaneCollapsed)
+    #expect(first.isPanelShown(.context))
     let sourceFrame = window.frame
     print("POLISH_USER_FRAME screen=\(NSScreen.main?.visibleFrame.size ?? .zero) frame=\(sourceFrame.size) relations=\(first.selfTestRelationsPaneWidth) dragged=\(width)")
     func expectSourceWindowFrame(_ surface: String) async {
@@ -1280,24 +1279,24 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     }
     let storedBeforeOverrides = defaults.data(forKey: "Cairn.panelLayout.v2")
     first.model.openReadingSet(title: "Saved path", excerpts: [])
-    first.renderForSelfTest()
+    first.render()
     await expectSourceWindowFrame("Reading Set")
     #expect(first.selfTestShownPanels.values.flatMap { $0 }.isEmpty, "A Reading Set hides every panel")
     first.checkpointSessionSynchronously()
-    first.openFileForSelfTest(root.appendingPathComponent("README.md"))
-    try #require(await mainWindowWaitUntil(first.displayedReaderFile?.lastPathComponent == "README.md"))
-    first.renderForSelfTest()
+    first.navigate(to: root.appendingPathComponent("README.md"))
+    try #require(await mainWindowWaitUntil(first.readerController.displayedFile?.lastPathComponent == "README.md"))
+    first.render()
     await expectSourceWindowFrame("README")
-    #expect(!first.selfTestSidebarPaneCollapsed, "README keeps the file tree after a Reading Set")
-    #expect(first.selfTestRelationsPaneCollapsed)
+    #expect(first.isPanelShown(.files), "README keeps the file tree after a Reading Set")
+    #expect(!first.isPanelShown(.relations))
     first.checkpointSessionSynchronously()
     #expect(defaults.data(forKey: "Cairn.panelLayout.v2") == storedBeforeOverrides,
             "Temporary overrides are never written back")
-    first.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await mainWindowWaitUntil(first.displayedReaderFile?.lastPathComponent == "main.rs"))
+    first.navigate(to: root.appendingPathComponent("main.rs"))
+    try #require(await mainWindowWaitUntil(first.readerController.displayedFile?.lastPathComponent == "main.rs"))
     await expectSourceWindowFrame("source restored")
-    #expect(!first.selfTestContextPaneCollapsed)
-    #expect(!first.selfTestRelationsPaneCollapsed)
+    #expect(first.isPanelShown(.context))
+    #expect(first.isPanelShown(.relations))
     #expect(abs(first.selfTestRelationsPaneWidth - width) <= 1, "The override detour keeps the width")
     // Narrower than the stored layout: the zones are squeezed in proportion,
     // and a detour must land on the same squeeze, not on a fresh clamp.
@@ -1305,9 +1304,9 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     await settleWindow()
     let squeezed = first.selfTestZoneWidths
     first.model.openReadingSet(title: "Narrow path", excerpts: [])
-    first.renderForSelfTest()
-    first.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    try #require(await mainWindowWaitUntil(first.displayedReaderFile?.lastPathComponent == "main.rs"))
+    first.render()
+    first.navigate(to: root.appendingPathComponent("main.rs"))
+    try #require(await mainWindowWaitUntil(first.readerController.displayedFile?.lastPathComponent == "main.rs"))
     await settleWindow()
     print("POLISH_NARROW before=\(squeezed) after=\(first.selfTestZoneWidths)")
     #expect((squeezed[.right] ?? 0) < width, "A 1024pt window cannot hold the dragged layout")
@@ -1317,7 +1316,7 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     window.setFrame(sourceFrame, display: true)
     await settleWindow()
     first.toggleContext(nil)
-    #expect(first.selfTestContextPaneCollapsed, "Closed Context stays closed despite its content")
+    #expect(!first.isPanelShown(.context), "Closed Context stays closed despite its content")
     first.checkpointSessionSynchronously()
     first.close()
     let saved = PanelLayout.decode(try #require(defaults.data(forKey: "Cairn.panelLayout.v2")))
@@ -1327,19 +1326,19 @@ func productPolishRestoresUserPanelWidthsAcrossWindowRebuild() async throws {
     #expect(abs(saved.width(of: .right) - 700) <= 1)
     let second = try await makeController()
     defer { second.close() }
-    #expect(!second.selfTestRelationsPaneCollapsed)
+    #expect(second.isPanelShown(.relations))
     #expect(abs((second.selfTestZoneWidths[.right] ?? 0) - 700) <= 1)
-    #expect(second.selfTestContextPaneCollapsed)
+    #expect(!second.isPanelShown(.context))
     second.toggleContext(nil)
-    #expect(!second.selfTestContextPaneCollapsed, "Opening Context shows it before it has content")
+    #expect(second.isPanelShown(.context), "Opening Context shows it before it has content")
     second.toggleContext(nil)
-    #expect(second.selfTestContextPaneCollapsed)
+    #expect(!second.isPanelShown(.context))
     // A narrow window squeezes the zones; it never grows and the squeeze
     // is not saved.
     second.window?.setContentSize(NSSize(width: 900, height: 600))
-    second.renderForSelfTest()
+    second.render()
     #expect(abs((second.window?.contentLayoutRect.width ?? 0) - 900) <= 1)
-    #expect(second.selfTestReaderGroupWidth >= 320)
+    #expect(second.selfTestUpperPaneWidths.reader >= 320)
     second.checkpointSessionSynchronously()
     second.close()
     let third = try await makeController()
@@ -1527,9 +1526,9 @@ func lensTypeFollowSurfacesRenderInTheNativeWindow() async throws {
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
     let main = root.appendingPathComponent("src/main.rs")
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL
     ))
     let content = try #require(controller.window?.contentView)
     func offset(of needle: String, plus delta: Int = 0) -> UInt32 {
@@ -1539,43 +1538,43 @@ func lensTypeFollowSurfacesRenderInTheNativeWindow() async throws {
 
     // 1. `ps` in `ps.n`: the lens shows `ps: &S → S`.
     controller.selfTestReaderClick(offset: offset(of: "ps.n"), commandClick: false)
-    #expect(await mainWindowWaitUntil(controller.selfTestTypeHop?.target == "S"))
-    #expect(controller.selfTestTypeHop?.via == "ps: &S")
-    #expect(controller.selfTestTypeHop?.showing == "type")
-    controller.renderForSelfTest()
-    #expect(!controller.selfTestContextPaneCollapsed)
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestTypeHop?.target == "S"))
+    #expect(controller.contextController.selfTestTypeHop?.via == "ps: &S")
+    #expect(controller.contextController.selfTestTypeHop?.showing == "type")
+    controller.render()
+    #expect(controller.isPanelShown(.context))
     // The label must reach the screen, not just the model. The lens renders
     // on its own observation pass, so wait for it rather than racing it.
-    #expect(await mainWindowWaitUntil(controller.selfTestRenderedTypeHop?.target == "S"))
-    let rendered = try #require(controller.selfTestRenderedTypeHop)
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestRenderedTypeHop?.target == "S"))
+    let rendered = try #require(controller.contextController.selfTestRenderedTypeHop)
     #expect(rendered.via == "ps: &S")
     #expect(rendered.target == "S")
     #expect(rendered.viaWidth > 20 && rendered.targetWidth > 5)
-    controller.renderForSelfTest()
+    controller.render()
     try renderEvidence("01-lens-parameter-type-hop", view: content)
 
     // 2. `o.inner` — a field declared in types.rs hops to `Inner`.
     controller.selfTestReaderClick(offset: offset(of: "o.inner", plus: 2), commandClick: false)
-    #expect(await mainWindowWaitUntil(controller.selfTestTypeHop?.target == "Inner"))
-    #expect(controller.selfTestTypeHop?.via.hasPrefix("inner") == true)
-    controller.renderForSelfTest()
+    #expect(await mainWindowWaitUntil(controller.contextController.selfTestTypeHop?.target == "Inner"))
+    #expect(controller.contextController.selfTestTypeHop?.via.hasPrefix("inner") == true)
+    controller.render()
     try renderEvidence("02-lens-cross-file-field", view: content)
 
     // 3. Enclosing mode on the nested `helper` shows `helper`, not `use_it`.
     controller.selfTestFollowCaret(offset: offset(of: "x + 1"))
-    controller.selfTestChooseLensTracking(.enclosing)
-    #expect(controller.selfTestContextEnclosingTitle?.contains("helper") == true)
-    controller.renderForSelfTest()
-    #expect(!controller.selfTestContextPaneCollapsed, "the enclosing mode must stay on screen")
+    controller.contextController.selfTestChooseTracking(.enclosing)
+    #expect(controller.contextController.selfTestEnclosingTitle?.contains("helper") == true)
+    controller.render()
+    #expect(controller.isPanelShown(.context), "the enclosing mode must stay on screen")
     try renderEvidence("03-lens-enclosing-nested-function", view: content)
 
     // 4. The pin: amber header, the scope stays while the caret moves.
-    controller.selfTestSetContextPinned(true)
+    controller.contextController.selfTestSetPinned(true)
     controller.selfTestFollowCaret(offset: offset(of: "fn main"))
     try await Task.sleep(for: .milliseconds(100))
-    #expect(controller.selfTestContextPinned)
-    #expect(controller.selfTestContextEnclosingTitle?.contains("helper") == true)
-    controller.renderForSelfTest()
+    #expect(controller.contextController.selfTestPinned)
+    #expect(controller.contextController.selfTestEnclosingTitle?.contains("helper") == true)
+    controller.render()
     try renderEvidence("04-lens-pinned", view: content)
 }
 
@@ -1597,8 +1596,8 @@ func movedPanelsSurviveWindowRebuildAndPresetsOnlyChangeVisibility() async throw
         controller.window?.setContentSize(NSSize(width: 1600, height: 900))
         controller.openProject(root: root)
         try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-        controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-        controller.renderForSelfTest()
+        controller.navigate(to: root.appendingPathComponent("main.rs"))
+        controller.render()
         return controller
     }
     let first = try await makeController()
@@ -1607,7 +1606,7 @@ func movedPanelsSurviveWindowRebuildAndPresetsOnlyChangeVisibility() async throw
     #expect(first.selfTestShownPanels[.right] == [])
     #expect(first.selfTestZoneWidths[.right] == 0)
     #expect(abs((first.selfTestZoneWidths[.left] ?? 0) - 240) <= 1)
-    first.toggleRelations()
+    first.setPanelVisible(.relations, !first.isPanelShown(.relations))
     #expect(first.selfTestShownPanels[.right] == [.relations])
     first.movePanel(.relations, to: .left)
     #expect(first.selfTestShownPanels[.left] == [.files, .outline, .relations])
@@ -1631,7 +1630,7 @@ func movedPanelsSurviveWindowRebuildAndPresetsOnlyChangeVisibility() async throw
     let center = first.selfTestCenterSplit
     center.setPosition(center.bounds.height - 300 - center.dividerThickness, ofDividerAt: 0)
     first.dividerDragEnded()
-    first.renderForSelfTest()
+    first.render()
     #expect(abs((first.selfTestZoneWidths[.bottom] ?? 0) - 300) <= 1, "The dragged bottom height is kept")
     #expect(abs((first.selfTestPanelWidths[.outline] ?? 0) - 400) <= 1, "The dragged panel width is kept")
     first.movePanel(.outline, to: .left)
@@ -1640,7 +1639,7 @@ func movedPanelsSurviveWindowRebuildAndPresetsOnlyChangeVisibility() async throw
     let split = first.selfTestZoneSplit(.left)
     split.setPosition((split.bounds.height - split.dividerThickness) * 0.5, ofDividerAt: 0)
     first.dividerDragEnded()
-    first.renderForSelfTest()
+    first.render()
     let heights = first.selfTestPanelHeights
     first.close()
 
@@ -1690,11 +1689,11 @@ func firstDocsPanelShowUnhidesItAndRecordsItsHeight() async throws {
     controller.window?.setContentSize(NSSize(width: 1600, height: 900))
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    controller.renderForSelfTest()
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
+    controller.render()
     #expect(controller.panelLayout.hidden.contains(.docs))
     #expect(controller.panelLayout.heights[.docs] == 0)
-    controller.toggleRelations()
+    controller.setPanelVisible(.relations, !controller.isPanelShown(.relations))
     controller.revealDocsPanel()
     #expect(controller.selfTestShownPanels[.right] == [.relations, .docs])
     let shown = controller.selfTestPanelHeights
@@ -1733,8 +1732,8 @@ func panelChangesAfterAClickDoNotRecordGeometry() async throws {
     controller.window?.setContentSize(NSSize(width: 1600, height: 900))
     controller.openProject(root: root)
     try #require(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
-    controller.openFileForSelfTest(root.appendingPathComponent("main.rs"))
-    controller.renderForSelfTest()
+    controller.navigate(to: root.appendingPathComponent("main.rs"))
+    controller.render()
     let window = try #require(controller.window)
     let click = try #require(NSEvent.mouseEvent(
         with: .leftMouseUp, location: NSPoint(x: 600, y: 400), modifierFlags: [], timestamp: 0,
@@ -1744,11 +1743,11 @@ func panelChangesAfterAClickDoNotRecordGeometry() async throws {
     let current = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
     try #require(current != nil && NSApp.currentEvent?.type == .leftMouseUp)
     let before = controller.panelLayout
-    controller.toggleRelations()
+    controller.setPanelVisible(.relations, !controller.isPanelShown(.relations))
     controller.movePanel(.relations, to: .left)
-    controller.renderForSelfTest()
+    controller.render()
     controller.movePanel(.relations, to: .right)
-    controller.renderForSelfTest()
+    controller.render()
     #expect(controller.panelLayout.heights == before.heights)
     #expect(controller.panelLayout.zoneWidths == before.zoneWidths)
 }
@@ -1772,12 +1771,12 @@ func projectSymbolPreviewShowsTheSymbolInTheContext() async throws {
     #expect(await mainWindowWaitUntil(model.snapshotPhase == .fullReady))
     controller.showWindow(nil)
     let main = root.appendingPathComponent("src/main.rs")
-    controller.openFileForSelfTest(main)
+    controller.navigate(to: main)
     #expect(await mainWindowWaitUntil(
-        controller.displayedReaderFile?.standardizedFileURL == main.standardizedFileURL
+        controller.readerController.displayedFile?.standardizedFileURL == main.standardizedFileURL
     ))
-    controller.renderForSelfTest()
-    #expect(controller.selfTestContextPaneCollapsed)
+    controller.render()
+    #expect(!controller.isPanelShown(.context))
 
     let (session, context) = try #require(model.querySessions.first)
     let listing = try session.projectSymbols(context: context)
@@ -1793,12 +1792,12 @@ func projectSymbolPreviewShowsTheSymbolInTheContext() async throws {
     try preview("append")
     #expect(await mainWindowWaitUntil(model.contextWindow.displayedCandidate?.targetByteOffset == 39))
     #expect(await mainWindowWaitUntil({
-        controller.renderForSelfTest()
-        return !controller.selfTestContextPaneCollapsed
+        controller.render()
+        return controller.isPanelShown(.context)
     }()))
     // Negative check below: give a late previous-token flag time to appear.
     try await Task.sleep(for: .milliseconds(300))
-    #expect(!controller.selfTestContextPaneCollapsed, "the Context appears as for a reader click")
+    #expect(controller.isPanelShown(.context), "the Context appears as for a reader click")
     #expect(!model.contextWindow.isShowingPreviousToken)
 
     // A caret on a blank line keeps the symbol and flags it; previewing
@@ -1838,7 +1837,7 @@ func olderWindowSessionSaveKeepsAnotherWindowsLayoutChange() async throws {
     let stale = try await makeController()
     let changed = try await makeController()
     defer { changed.close() }
-    changed.toggleRelations()
+    changed.setPanelVisible(.relations, !changed.isPanelShown(.relations))
     #expect(!PanelLayout.decode(defaults.data(forKey: "Cairn.panelLayout.v2")).hidden.contains(.relations))
     #expect(stale.panelLayout.hidden.contains(.relations), "The older window keeps its own copy")
     stale.scheduleSessionCheckpointForApplicationLifecycle()

@@ -202,21 +202,11 @@ package struct FoldTopology: Sendable {
     }
 
     package func containing(_ byteOffset: UInt32) -> [FoldRegion] {
-        var low = 0, high = preorder.count
-        while low < high {
-            let mid = (low + high) / 2
-            if regions[preorder[mid]].bodyRange.lowerBound <= byteOffset { low = mid + 1 }
-            else { high = mid }
-        }
         if usesCompatibilityRelations {
-            var lower = 0, upper = compatibilityBoundaries.count
-            while lower < upper {
-                let mid = (lower + upper) / 2
-                if compatibilityBoundaries[mid] <= byteOffset { lower = mid + 1 }
-                else { upper = mid }
-            }
-            return lower == 0 ? [] : compatibilityContaining[lower - 1].map { regions[$0] }
+            let next = compatibilityBoundaries.sortedIndex { $0 > byteOffset }
+            return next == 0 ? [] : compatibilityContaining[next - 1].map { regions[$0] }
         }
+        let low = preorder.sortedIndex { regions[$0].bodyRange.lowerBound > byteOffset }
         var found: [Int] = []
         var index: Int? = low > 0 ? preorder[low - 1] : nil
         while let current = index {

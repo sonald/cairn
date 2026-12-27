@@ -208,26 +208,19 @@ public final class SearchPanelModel {
         selectedIndex = flatIndex
     }
 
-    public func openSelection() -> (
-        path: String, byteOffset: UInt32, contentID: ContentID?
-    )? {
-        guard !isStale, let selectedIndex,
-              let selection = selection(at: selectedIndex),
-              selection.group.contentID != nil
-        else { return nil }
+    public func openSelection() -> (path: String, byteOffset: UInt32, contentID: ContentID?)? {
+        guard let (group, match) = openableSelection else { return nil }
         if let displayedQueryState { rememberQuery(displayedQueryState) }
-        return (
-            selection.group.path,
-            selection.match.value.byteRange.lowerBound,
-            selection.group.contentID
-        )
+        return (group.path, match.value.byteRange.lowerBound, group.contentID)
     }
 
-    public var selectedMatch: SearchMatch? {
-        guard !isStale, let selectedIndex,
-              let selection = selection(at: selectedIndex),
-              selection.group.contentID != nil else { return nil }
-        return selection.match.value
+    public var selectedMatch: SearchMatch? { openableSelection?.match.value }
+
+    private var openableSelection: (group: Group, match: Match)? {
+        guard !isStale, let selection = selectedIndex.flatMap(selection(at:)),
+              selection.group.contentID != nil
+        else { return nil }
+        return selection
     }
 
     private func selection(at flatIndex: Int) -> (group: Group, match: Match)? {
@@ -421,21 +414,23 @@ public final class SearchPanelModel {
             selection(at: $0)?.match
         }
         var remainingDisplayCapacity = Self.displayLimit - displayedMatchCount
+        func group(of pathID: PathID) -> Group {
+            let group = groupsByPath[pathID] ?? Group(
+                pathID: pathID,
+                path: source.path(for: pathID) ?? "",
+                contentID: source.manifest.files.first { $0.pathID == pathID }?.contentID,
+                matches: []
+            )
+            groupsByPath[pathID] = group
+            return group
+        }
         for (pathID, matches) in batch.matchesByPath.sorted(by: {
             (source.path(for: $0.key) ?? "") < (source.path(for: $1.key) ?? "")
         }) where !matches.isEmpty {
             totalMatches += matches.count
             matchedPathIDs.insert(pathID)
             guard remainingDisplayCapacity > 0 else { continue }
-            let group = groupsByPath[pathID] ?? Group(
-                pathID: pathID,
-                path: source.path(for: pathID) ?? "",
-                contentID: source.manifest.files.first {
-                    $0.pathID == pathID
-                }?.contentID,
-                matches: []
-            )
-            groupsByPath[pathID] = group
+            let group = group(of: pathID)
             let displayedMatches = matches
                 .sorted {
                     $0.byteRange.lowerBound < $1.byteRange.lowerBound
@@ -448,13 +443,7 @@ public final class SearchPanelModel {
             }
         }
         for pathID in batch.truncatedPathIDs {
-            let group = groupsByPath[pathID] ?? Group(
-                pathID: pathID, path: source.path(for: pathID) ?? "",
-                contentID: source.manifest.files.first { $0.pathID == pathID }?.contentID,
-                matches: []
-            )
-            group.isTruncated = true
-            groupsByPath[pathID] = group
+            group(of: pathID).isTruncated = true
         }
         groups = groupsByPath.values.sorted { $0.path < $1.path }
         fileCount = matchedPathIDs.count
@@ -489,22 +478,11 @@ public final class SearchPanelModel {
             }
             return
         }
-        if let selectedMatch,
-           let index = groups
-               .flatMap(\.matches)
-               .firstIndex(where: { $0 === selectedMatch })
-        {
-            selectedIndex = index
-            return
+        let kept = selectedMatch.flatMap { match in
+            groups.lazy.flatMap(\.matches).enumerated().first { $0.element === match }?.offset
         }
-        selectedIndex = fallbackIndex
-        if fallbackIndex == nil, displayedMatchCount > 0 {
-            selectedIndex = 0
-        } else if let fallbackIndex, fallbackIndex >= displayedMatchCount {
-            self.selectedIndex = displayedMatchCount > 0
-                ? displayedMatchCount - 1
-                : nil
-        }
+        selectedIndex = kept
+            ?? (displayedMatchCount > 0 ? min(fallbackIndex ?? 0, displayedMatchCount - 1) : nil)
     }
 
     public func restoreHistory(_ history: [QueryState], lastQuery: QueryState?) {

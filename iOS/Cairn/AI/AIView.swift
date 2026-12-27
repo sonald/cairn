@@ -1,3 +1,4 @@
+import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightGit
 import CryptoKit
@@ -18,7 +19,7 @@ enum AIGuideModel {
     static let defaultDirectory = URL.applicationSupportDirectory.appending(path: "Guides", directoryHint: .isDirectory)
 
     static func digest(_ text: String) -> String {
-        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: Data(text.utf8)).hex
     }
 }
 

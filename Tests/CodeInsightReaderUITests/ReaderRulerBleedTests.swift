@@ -126,7 +126,7 @@ func rulerShowsLineNumbersWithoutBleedingAboveTheScrollView() async throws {
     #expect(bledColumns.isEmpty, "vertical line bled into header at pixel columns \(bledColumns)")
 
     let lineNumberRGB = ReaderTheme(settings: ReaderSettings(theme: .light))
-        .lineNumberRGB(isDark: false)
+        .palette(isDark: false).lineNumber
     let target = (
         red: CGFloat((lineNumberRGB >> 16) & 0xFF) / 255,
         green: CGFloat((lineNumberRGB >> 8) & 0xFF) / 255,

@@ -940,7 +940,6 @@ func perProjectSnapshotsRestoreIndependentlyAcrossProjectSwitches() async throws
     let store = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: sessionURL,
-        recentProjectsStore: store,
         indexService: SessionRestoreIndexService()
     )
     // §7.3: the model reports checkpoint writes; the app layer owns the
@@ -1012,7 +1011,6 @@ func legacyV1SessionMigratesToPerProjectStoreOnce() async throws {
     let store = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: sessionURL,
-        recentProjectsStore: store,
         indexService: SessionRestoreIndexService()
     )
     // §7.3: the model reports checkpoint writes; the app layer owns the
@@ -1029,7 +1027,7 @@ func legacyV1SessionMigratesToPerProjectStoreOnce() async throws {
 
     let legacy = model.loadLegacySessionSnapshot()
     let snapshot = try #require(legacy.snapshot)
-    #expect(snapshot.language == .rust)
+    #expect(snapshot.languages == [.rust])
     #expect(snapshot.tabs.count == 1)
     #expect(store.lastSessionProjectPath == nil)
 
@@ -1121,7 +1119,6 @@ func clearingTheCurrentProjectSessionDropsStateAndWritesEmptySnapshot() async th
     let store = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: sessionURL,
-        recentProjectsStore: store,
         indexService: SessionRestoreIndexService()
     )
     // §7.3: the model reports checkpoint writes; the app layer owns the
@@ -1358,7 +1355,7 @@ func sessionCheckpointPersistsAndRestoresNavigationHistoryAndTrail() async throw
     let savedHistory = try #require(snapshot.navigationHistory)
     #expect(savedTrail.nodes.count == liveTrailNodes.count)
     #expect(savedTrail.edges.map(\.cause) == ["relation", "search"])
-    #expect(savedTrail.activeNodeID == model.readingTrail.activeNodeID?.rawValue)
+    #expect(savedTrail.activeNodeID == model.readingTrail.activeNodeID)
     #expect(savedHistory.records.count == liveHistory.records.count)
     #expect(savedHistory.cursor == liveHistory.cursor)
 
@@ -1372,7 +1369,7 @@ func sessionCheckpointPersistsAndRestoresNavigationHistoryAndTrail() async throw
     #expect(restored.readingTrail.nodes.count == liveTrailNodes.count)
     #expect(restored.readingTrail.edges.count == 2)
     #expect(restored.readingTrail.edges.map(\.cause) == [.relation, .search])
-    #expect(restored.readingTrail.activeNodeID?.rawValue
+    #expect(restored.readingTrail.activeNodeID
         == savedTrail.activeNodeID)
     #expect(restored.navigationHistory.navigationRecords.count
         == savedHistory.records.count)

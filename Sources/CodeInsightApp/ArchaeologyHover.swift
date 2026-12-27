@@ -19,17 +19,12 @@ final class ArchaeologyHover: NSView {
         super.init(frame: frame)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect,
             .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag], owner: self))
-        clock.image = NSImage(systemSymbolName: "clock.arrow.circlepath", accessibilityDescription: localized("app.menu.archaeology"))
-        clock.isBordered = false
+        clock.configure(symbol: "clock.arrow.circlepath", label: localized("app.menu.archaeology"), bordered: false,
+                        target: self, action: #selector(selectScope(_:)))
         clock.contentTintColor = .white
-        clock.wantsLayer = true
-        clock.layer?.backgroundColor = NSColor.systemTeal.blended(withFraction: 0.45, of: .black)?.cgColor
-        clock.layer?.cornerRadius = 11
-        clock.target = self
-        clock.action = #selector(selectScope(_:))
+        clock.paint(.systemTeal.blended(withFraction: 0.45, of: .black), cornerRadius: 11)
         clock.setAccessibilityIdentifier("arch.hover.clock")
-        choices.wantsLayer = true
-        choices.layer?.cornerRadius = 11
+        choices.paint(nil, cornerRadius: 11)
         choices.layer?.borderWidth = 1
         choices.layer?.shadowOpacity = 0.16
         choices.layer?.shadowRadius = 8
@@ -133,37 +128,33 @@ final class ArchaeologyHover: NSView {
         let width = min(bounds.width - 34, 304)
         choices.frame = NSRect(x: 25, y: max(3, min(bounds.height - height - 3, hit.rect.midY - height + 44)),
                                width: width, height: height)
-        choices.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        choices.paint(.windowBackgroundColor)
         choices.layer?.borderColor = NSColor.separatorColor.cgColor
         choices.subviews.forEach { $0.removeFromSuperview() }
-        let heading = NSTextField(labelWithString: localized("arch.hover.title"))
-        heading.font = .systemFont(ofSize: 12, weight: .semibold)
-        heading.textColor = .secondaryLabelColor
+        let heading = NSTextField.label(
+            localized("arch.hover.title"), size: 12, weight: .semibold, color: .secondaryLabelColor)
         heading.frame = NSRect(x: 14, y: height - 26, width: width - 28, height: 18)
         choices.addSubview(heading)
         for (index, title) in labels.enumerated() {
-            let button = NSButton(title: title, target: self, action: #selector(selectScope(_:)))
-            let symbol = ["line": "text.alignleft", "fn": "function"][ranges[index].key] ?? "doc"
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-            button.imagePosition = .imageLeading
+            let button = NSButton()
+            button.configure(
+                title: title, symbol: ["line": "text.alignleft", "fn": "function"][ranges[index].key] ?? "doc",
+                bordered: false, target: self, action: #selector(selectScope(_:)))
+            button.paint(nil, cornerRadius: 6)
             button.frame = NSRect(x: 7, y: height - 30 - CGFloat(index + 1) * rowHeight,
                                   width: width - 14, height: rowHeight)
             button.contentTintColor = .systemTeal
             if rowHeight >= 46 {
                 let parts = title.components(separatedBy: "   ")
-                let caption = NSMutableAttributedString(string: "   " + parts[0], attributes: [
-                    .font: NSFont.systemFont(ofSize: 14, weight: .semibold), .foregroundColor: NSColor.labelColor
-                ])
-                caption.append(NSAttributedString(string: "\n   " + parts.dropFirst().joined(separator: "   "),
-                    attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: NSColor.secondaryLabelColor]))
+                let caption = NSMutableAttributedString()
+                caption.append("   " + parts[0], .systemFont(ofSize: 14, weight: .semibold), .labelColor)
+                caption.append("\n   " + parts.dropFirst().joined(separator: "   "),
+                               .systemFont(ofSize: 12), .secondaryLabelColor)
                 button.attributedTitle = caption
             }
             button.tag = index
-            button.isBordered = false
             button.alignment = .left
             button.lineBreakMode = .byTruncatingMiddle
-            button.wantsLayer = true
-            button.layer?.cornerRadius = 6
             button.setAccessibilityIdentifier("arch.hover." + ranges[index].key)
             choices.addSubview(button)
         }

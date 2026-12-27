@@ -19,26 +19,10 @@ public struct PythonExtractor: LanguageExtractor, Sendable {
         interner: ExtractionInterners
     ) throws -> (index: ContentIndex, containsErrorNodes: Bool) {
         try requireSupported(key.languageMode)
-        guard
-            let grammar = tree_sitter_python(),
-            let parser = Parser(language: grammar),
-            let tree = parser.parse(bytes)
-        else {
-            throw CocoaError(
-                .featureUnsupported,
-                userInfo: [
-                    NSLocalizedFailureReasonErrorKey:
-                        "Python parser unavailable or parse failed"
-                ]
-            )
+        guard let tree = parse(bytes) else {
+            throw extractionError("Python parser unavailable or parse failed")
         }
-        let index = buildIndex(
-            bytes: bytes,
-            key: key,
-            root: tree.rootNode,
-            names: interner.names,
-            strings: interner.strings
-        )
+        let index = PythonIndexBuilder(bytes: bytes, interner: interner).build(key: key, root: tree.rootNode)
         return (index, tree.rootNode.hasError)
     }
 
@@ -48,22 +32,9 @@ public struct PythonExtractor: LanguageExtractor, Sendable {
         mode: LanguageMode
     ) throws -> [CodeInsightCore.ByteRange] {
         try requireSupported(mode)
-        guard
-            let grammar = tree_sitter_python(),
-            let parser = Parser(language: grammar),
-            let tree = parser.parse(bytes)
-        else { return [] }
-        let name = Array(name.utf8)
-        return tree.rootNode.depthFirst().compactMap { node in
-            guard node.kind.contains("identifier"),
-                  (node.byteRange.upperBound - node.byteRange.lowerBound) == UInt32(name.count),
-                  bytes[Int(node.byteRange.lowerBound)..<Int(node.byteRange.upperBound)]
-                    .elementsEqual(name)
-            else { return nil }
-            return CodeInsightCore.ByteRange(
-                lowerBound: node.byteRange.lowerBound,
-                upperBound: node.byteRange.upperBound
-            )
+        guard let tree = parse(bytes) else { return [] }
+        return TreeSitterKit.identifierRanges(named: name, under: tree.rootNode, in: bytes) {
+            $0.contains("identifier")
         }
     }
 
@@ -78,15 +49,14 @@ public struct PythonExtractor: LanguageExtractor, Sendable {
         )
     }
 
+    private func parse(_ bytes: [UInt8]) -> Tree? {
+        guard let grammar = tree_sitter_python(), let parser = Parser(language: grammar) else { return nil }
+        return parser.parse(bytes)
+    }
+
     private func requireSupported(_ mode: LanguageMode) throws {
         guard mode.language == .python, mode.variant == nil else {
-            throw CocoaError(
-                .featureUnsupported,
-                userInfo: [
-                    NSLocalizedFailureReasonErrorKey:
-                        "PythonExtractor only supports Python; got \(mode.language) \(mode.variant ?? "")"
-                ]
-            )
+            throw extractionError("PythonExtractor only supports Python; got \(mode.language) \(mode.variant ?? "")")
         }
     }
 }
@@ -126,7 +96,7 @@ func pythonTypeHead(_ node: Node, bytes: [UInt8]) -> Node? {
         return members.first.flatMap { pythonTypeHead($0, bytes: bytes) }
     case "attribute":
         // `module.Type` — the last segment.
-        return childField(node, "attribute").flatMap { pythonTypeHead($0, bytes: bytes) }
+        return node.child(namedField: "attribute").flatMap { pythonTypeHead($0, bytes: bytes) }
     default:
         return nil
     }
@@ -137,661 +107,224 @@ let pythonPrimitiveNames: Set<String> = [
     "int", "str", "float", "bool", "bytes", "None", "object",
 ]
 
-private func childField(_ node: Node, _ name: String) -> Node? {
-    node.child(namedField: name)
-}
+private final class PythonIndexBuilder: ContentIndexBuilder {
+    private var moduleVariableNames: Set<String> = []
 
-private func text(_ node: Node, in bytes: [UInt8]) -> String? {
-    let lower = Int(node.byteRange.lowerBound)
-    let upper = Int(node.byteRange.upperBound)
-    guard lower <= upper, upper <= bytes.count else { return nil }
-    return String(bytes: bytes[lower..<upper], encoding: .utf8)
-}
-
-private func coreRange(_ node: Node) -> CodeInsightCore.ByteRange {
-    CodeInsightCore.ByteRange(
-        lowerBound: node.byteRange.lowerBound,
-        upperBound: node.byteRange.upperBound
-    )
-}
-
-private func fingerprint(
-    _ range: CodeInsightCore.ByteRange,
-    bytes: [UInt8]
-) -> ContentID? {
-    guard range.lowerBound <= range.upperBound,
-          range.upperBound <= bytes.count
-    else { return nil }
-    return ContentID.sha256(
-        of: Array(bytes[Int(range.lowerBound)..<Int(range.upperBound)])
-    )
-}
-
-private func buildIndex(
-    bytes: [UInt8],
-    key: ContentIndexKey,
-    root: Node,
-    names: Interner<NameID>,
-    strings: Interner<StringID>
-) -> ContentIndex {
-    var scopes: [ScopeRecord] = []
-    var scopeStack: [ScopeID] = []
-    var bindings: [BindingRecord] = []
-    var regions: [ExecutableRegionRecord] = []
-    var regionStack: [ExecutableRegionID] = []
-    var symbols: [DeclarationFacet] = []
-    var supertypes: [SupertypeRelation] = []
-    var calls: [UnresolvedCall] = []
-    var imports: [ImportBinding] = []
-    var functionScopes: [ScopeID] = []
-    var classScopes: [ScopeID] = []
-    var facetStack: [UInt32] = []
-    var moduleVariableNames: Set<String> = []
-
-    func pushScope(
-        _ node: Node,
-        kind: ScopeKind,
-        parent: ScopeID?
-    ) -> ScopeID {
-        let id = ScopeID(rawValue: UInt32(scopes.count))
-        scopes.append(ScopeRecord(
-            id: id,
-            parent: parent,
-            kind: kind,
-            range: coreRange(node)
-        ))
-        scopeStack.append(id)
-        if kind == .function || kind == .closure {
-            functionScopes.append(id)
-        } else if kind == .class {
-            classScopes.append(id)
-        }
-        return id
-    }
-
-    func popScope(_ id: ScopeID) {
-        _ = scopeStack.popLast()
-        if functionScopes.last == id { functionScopes.removeLast() }
-        if classScopes.last == id { classScopes.removeLast() }
-    }
-
-    func currentScope() -> ScopeID? {
-        scopeStack.last
-    }
-
-    func pushRegion(
-        _ node: Node,
-        kind: ExecutableRegionKind,
-        scopeID: ScopeID,
-        facetIndex: UInt32?
-    ) {
-        let id = ExecutableRegionID(rawValue: UInt32(regions.count))
-        regions.append(ExecutableRegionRecord(
-            id: id,
-            kind: kind,
-            range: coreRange(node),
-            enclosingScopeID: scopeID,
-            associatedFacetIndex: facetIndex
-        ))
-        regionStack.append(id)
-    }
-
-    func popRegion(_ id: ExecutableRegionID) {
-        if regionStack.last == id {
-            regionStack.removeLast()
+    func build(key: ContentIndexKey, root: Node) -> ContentIndex {
+        build(key: key, root: root) {
+            walk(root, directClassMember: false)
+            // A literal `__all__` decides which module-level names are public;
+            // dunders stay public.
+            guard let exported = literalDunderAll(root, bytes: bytes) else { return }
+            for (offset, facet) in symbols.enumerated() where facet.parentFacetIndex == nil {
+                let name = names.resolve(facet.nameID)
+                guard !isDunder(name) else { continue }
+                symbols[offset] = facet.with(visibility: exported.contains(name) ? .public : .private)
+            }
         }
     }
 
-    func currentRegion() -> ExecutableRegionID? {
-        regionStack.last
+    /// The innermost function or lambda scope.
+    private var functionScope: ScopeID? {
+        scopeStack.last { [.function, .closure].contains(kind(of: $0)) }
     }
 
-    func appendBinding(
-        _ nameNode: Node,
-        scopeID: ScopeID,
-        kind: BindingKind,
-        typeRef: TypeRef? = nil
-    ) {
-        guard let name = text(nameNode, in: bytes) else { return }
-        bindings.append(BindingRecord(
-            scopeID: scopeID,
-            localNameID: names.intern(name),
-            space: .value,
-            kind: kind,
-            declarationRange: coreRange(nameNode),
-            targetHint: nil,
-            typeRef: typeRef
-        ))
-    }
-
-    /// R1.2 (P4): a parameter's annotation → TypeRef.
-    func parameterTypeRef(_ parameter: Node) -> TypeRef? {
-        // Annotated parameters parse as `typed_parameter` (name + annotation
-        // children); plain `parameter` exposes the annotation via `type`.
-        let annotation: Node?
-        if parameter.kind == "typed_parameter" {
-            annotation = parameter.namedChildren.count > 1
-                ? parameter.namedChildren.last : nil
-        } else {
-            annotation = childField(parameter, "type")
-                ?? childField(parameter, "annotation")
+    /// R1.2 (P4): a parameter's TypeRef. `self`, `cls` and `Self` mean the
+    /// enclosing class (Q6/Q11).
+    private func parameterTypeRef(_ parameter: Node, name: Node) -> TypeRef? {
+        if isSelf(name, bytes: bytes) { return selfType(.pythonClass) }
+        guard let annotation = pythonAnnotation(of: parameter) else { return nil }
+        if text(annotation) == "Self" || pythonTypeHead(annotation, bytes: bytes).flatMap(text) == "Self" {
+            return selfType(.pythonClass)
         }
-        guard let annotation else { return nil }
-        if let name = text(annotation, in: bytes), name == "Self" {
-            return classTypeRef()
-        }
-        guard let head = pythonTypeHead(annotation, bytes: bytes) else { return nil }
-        if let name = text(head, in: bytes), name == "Self" {
-            return classTypeRef()
-        }
-        if let name = text(head, in: bytes), pythonPrimitiveNames.contains(name) {
-            return .primitive(coreRange(head))
-        }
-        if head.kind == "string" {
-            // Point inside the quote characters.
-            let range = coreRange(head)
-            guard range.upperBound - range.lowerBound > 2 else { return nil }
-            return .named(CodeInsightCore.ByteRange(
-                lowerBound: range.lowerBound + 1,
-                upperBound: range.upperBound - 1
-            ))
-        }
-        return .named(coreRange(head))
-    }
-
-    /// `self` / `cls` → the enclosing class (Q6/Q11).
-    func selfParameterTypeRef() -> TypeRef? {
-        classTypeRef()
-    }
-
-    func classTypeRef() -> TypeRef? {
-        facetStack
-            .compactMap { symbols.indices.contains(Int($0)) ? symbols[Int($0)] : nil }
-            .last { $0.kind == .pythonClass }
-            .map { .selfType($0.nameRange) }
-    }
-
-    func appendImport(
-        specifier: String,
-        imported: String?,
-        local: String?,
-        kind: ImportKind,
-        flags: ImportFlags,
-        scopeID: ScopeID,
-        range: CodeInsightCore.ByteRange
-    ) {
-        imports.append(ImportBinding(
-            moduleSpecifier: strings.intern(specifier),
-            importedName: imported.map(names.intern),
-            localName: local.map(names.intern),
-            kind: kind,
-            flags: flags,
-            scopeID: scopeID,
-            range: range
-        ))
+        return pythonAnnotationTypeRef(annotation, bytes: bytes)
     }
 
     /// `_name` is private by convention, `__name__` is not; anything
     /// declared inside a function is private to it.
-    func visibility(of name: String, parent: UInt32?) -> DeclarationVisibility {
+    private func visibility(of name: String, parent: UInt32?) -> DeclarationVisibility {
         if let parent, symbols[Int(parent)].kind == .pythonFunction { return .private }
-        if name.hasPrefix("__") && name.hasSuffix("__") && name.count > 4 { return .public }
-        return name.hasPrefix("_") ? .private : .public
+        return name.hasPrefix("_") && !isDunder(name) ? .private : .public
     }
 
-    func enterFunction(
-        _ node: Node,
-        wrapper: Node,
-        isMethod: Bool
-    ) -> Bool {
-        guard let name = childField(node, "name"),
-              let nameString = text(name, in: bytes),
-              let body = childField(node, "body")
-        else { return false }
-        let range = coreRange(wrapper)
-        let bodyRange = coreRange(body)
-        let facetIndex = UInt32(symbols.count)
-        let parentFacet: UInt32?
-        if isMethod, !classScopes.isEmpty {
-            parentFacet = facetStack.last
-        } else if functionScopes.isEmpty {
-            parentFacet = nil
-        } else {
-            parentFacet = facetStack.last
+    private func isDunder(_ name: String) -> Bool {
+        name.hasPrefix("__") && name.hasSuffix("__") && name.count > 4
+    }
+
+    /// `wrapper` is the declaration with its decorators.
+    private func walkDefinition(_ node: Node, wrapper: Node, directClassMember: Bool) {
+        let isClass = node.kind == "class_definition"
+        guard let name = node.child(namedField: "name"),
+              let nameString = text(name),
+              let body = node.child(namedField: "body")
+        else { return }
+        let parent = isClass || directClassMember || functionScope != nil ? facetStack.last : nil
+        guard let facet = appendFacet(
+            isClass ? .pythonClass : .pythonFunction, name: name, range: wrapper, body: body, parent: parent,
+            visibility: visibility(of: nameString, parent: parent)
+        ) else { return }
+        if isClass {
+            // `class A(Base, mod.Mixin, Generic[T], metaclass=M)`: keyword
+            // arguments, splats and calls name no base.
+            for var base in node.child(namedField: "superclasses")?.namedChildren ?? [] {
+                if base.kind == "subscript", let value = base.child(namedField: "value") { base = value }
+                if base.kind == "attribute", let attribute = base.child(namedField: "attribute") { base = attribute }
+                if base.kind == "identifier" { appendSupertype(base, facet: facet) }
+            }
         }
-        symbols.append(DeclarationFacet(
-            symbolGroupID: SymbolGroupID(rawValue: facetIndex),
-            space: .value,
-            kind: .pythonFunction,
-            nameID: names.intern(nameString),
-            range: range,
-            nameRange: coreRange(name),
-            parentFacetIndex: parentFacet,
-            signatureFingerprint: fingerprint(
-                CodeInsightCore.ByteRange(
-                    lowerBound: range.lowerBound,
-                    upperBound: bodyRange.lowerBound
-                ),
-                bytes: bytes
-            ),
-            bodyFingerprint: fingerprint(bodyRange, bytes: bytes),
-            visibility: visibility(of: nameString, parent: parentFacet)
-        ))
-        facetStack.append(facetIndex)
-        let parentScope = scopeStack.last(where: {
-            scopes[Int($0.rawValue)].kind != .class
-        })
-        let scopeID = pushScope(body, kind: .function, parent: parentScope)
-        pushRegion(body, kind: isMethod ? .method : .function, scopeID: scopeID, facetIndex: facetIndex)
-        return true
+        facetStack.append(facet)
+        let bodyScope = pushScope(
+            body, kind: isClass ? .class : .function,
+            parent: isClass ? scope : scopeStack.last { kind(of: $0) != .class }
+        )
+        pushRegion(
+            body, kind: isClass ? .classBody : directClassMember ? .method : .function, scope: bodyScope, facet: facet
+        )
+        for child in node.namedChildren { walk(child, directClassMember: isClass) }
+        popRegion()
+        popScope()
+        facetStack.removeLast()
     }
 
-    func enterClass(_ node: Node, wrapper: Node?) -> Bool {
-        guard let name = childField(node, "name"),
-              let nameString = text(name, in: bytes),
-              let body = childField(node, "body")
-        else { return false }
-        let range = coreRange(wrapper ?? node)
-        let bodyRange = coreRange(body)
-        let facetIndex = UInt32(symbols.count)
-        symbols.append(DeclarationFacet(
-            symbolGroupID: SymbolGroupID(rawValue: facetIndex),
-            space: .value,
-            kind: .pythonClass,
-            nameID: names.intern(nameString),
-            range: range,
-            nameRange: coreRange(name),
-            parentFacetIndex: facetStack.last,
-            signatureFingerprint: fingerprint(
-                CodeInsightCore.ByteRange(
-                    lowerBound: range.lowerBound,
-                    upperBound: bodyRange.lowerBound
-                ),
-                bytes: bytes
-            ),
-            bodyFingerprint: fingerprint(bodyRange, bytes: bytes),
-            visibility: visibility(of: nameString, parent: facetStack.last)
-        ))
-        // `class A(Base, mod.Mixin, Generic[T], metaclass=M)`: keyword
-        // arguments, splats and calls name no base.
-        for base in childField(node, "superclasses")?.namedChildren ?? [] {
-            var base = base
-            if base.kind == "subscript", let value = childField(base, "value") { base = value }
-            if base.kind == "attribute", let attribute = childField(base, "attribute") { base = attribute }
-            guard base.kind == "identifier", let baseName = text(base, in: bytes) else { continue }
-            supertypes.append(SupertypeRelation(
-                facetIndex: facetIndex,
-                nameID: names.intern(baseName),
-                nameRange: coreRange(base)
-            ))
-        }
-        facetStack.append(facetIndex)
-        let scopeID = pushScope(body, kind: .class, parent: currentScope())
-        pushRegion(body, kind: .classBody, scopeID: scopeID, facetIndex: facetIndex)
-        return true
-    }
-
-    func walk(
-        _ node: Node,
-        directClassMember: Bool,
-        moduleScope: ScopeID,
-        parentIsClassBody: Bool = false
-    ) {
+    private func walk(_ node: Node, directClassMember: Bool) {
         switch node.kind {
         case "decorated_definition":
-            guard let definition = childField(node, "definition") else { return }
+            guard let definition = node.child(namedField: "definition") else { return }
             // Decorators run in the enclosing scope, before the definition.
             for child in node.namedChildren where child.kind == "decorator" {
-                walk(child, directClassMember: false, moduleScope: moduleScope)
+                walk(child, directClassMember: false)
             }
-            if definition.kind == "function_definition" {
-                if enterFunction(definition, wrapper: node, isMethod: directClassMember) {
-                    let scopeID = scopeStack.last
-                    walkChildren(definition, directClassMember: false, moduleScope: moduleScope)
-                    if let regionID = regionStack.last { popRegion(regionID) }
-                    if let scopeID { popScope(scopeID) }
-                    _ = facetStack.popLast()
-                }
-            } else {
-                if enterClass(definition, wrapper: node) {
-                    let scopeID = scopeStack.last
-                    walkChildren(definition, directClassMember: true, moduleScope: moduleScope, parentClassBody: true)
-                    if let regionID = regionStack.last { popRegion(regionID) }
-                    if let scopeID { popScope(scopeID) }
-                    _ = facetStack.popLast()
-                }
-            }
+            walkDefinition(definition, wrapper: node, directClassMember: directClassMember)
             return
-        case "function_definition":
-            if enterFunction(node, wrapper: node, isMethod: directClassMember) {
-                let scopeID = scopeStack.last
-                walkChildren(node, directClassMember: false, moduleScope: moduleScope)
-                if let regionID = regionStack.last { popRegion(regionID) }
-                if let scopeID { popScope(scopeID) }
-                _ = facetStack.popLast()
-            }
-            return
-        case "class_definition":
-            if enterClass(node, wrapper: nil) {
-                let scopeID = scopeStack.last
-                walkChildren(node, directClassMember: true, moduleScope: moduleScope, parentClassBody: true)
-                if let regionID = regionStack.last { popRegion(regionID) }
-                if let scopeID { popScope(scopeID) }
-                _ = facetStack.popLast()
-            }
+        case "function_definition", "class_definition":
+            walkDefinition(node, wrapper: node, directClassMember: directClassMember)
             return
         case "lambda":
-            enterLambda(node)
+            let closure = pushScope(node, kind: .closure, parent: scope)
+            pushRegion(node, kind: .closure, scope: closure, facet: nil)
+            if let parameters = node.child(namedField: "parameters") {
+                bindParameters(parameters, scope: closure)
+            }
+            if let body = node.child(namedField: "body") {
+                walk(body, directClassMember: false)
+            }
+            popRegion()
+            popScope()
             return
         case "parameters", "lambda_parameters":
-            if let scopeID = functionScopes.last {
-                for child in node.namedChildren {
-                    // `self` / `cls` map to the enclosing class (Q6/Q11);
-                    // annotated parameters carry their TypeRef (P4).
-                    // A bare `*` or `/` separator names nothing.
-                    guard let nameNode = parameterName(child) else { continue }
-                    let typeRef: TypeRef?
-                    if let name = text(nameNode, in: bytes),
-                       name == "self" || name == "cls"
-                    {
-                        typeRef = selfParameterTypeRef()
-                    } else {
-                        typeRef = parameterTypeRef(child)
-                    }
-                    appendBinding(
-                        nameNode,
-                        scopeID: scopeID,
-                        kind: .param,
-                        typeRef: typeRef
-                    )
-                }
-            } else if let scopeID = currentScope() {
-                for child in node.namedChildren {
-                    guard let nameNode = parameterName(child) else { continue }
-                    let typeRef: TypeRef? = (text(child, in: bytes) == "self"
-                        || text(nameNode, in: bytes) == "cls")
-                        ? selfParameterTypeRef()
-                        : parameterTypeRef(child)
-                    appendBinding(
-                        nameNode,
-                        scopeID: scopeID,
-                        kind: .param,
-                        typeRef: typeRef
-                    )
-                }
-            }
+            bindParameters(node, scope: functionScope ?? scope)
+        case "assignment":
+            walkAssignment(node)
+            return
+        case "call":
+            recordCall(node)
+        case "import_statement":
+            node.namedChildren.forEach(recordModuleImport)
+        case "import_from_statement":
+            recordFromImport(node)
         default:
             break
         }
+        for child in node.namedChildren {
+            walk(child, directClassMember: directClassMember && node.kind == "block")
+        }
+    }
 
-        if node.kind == "assignment" {
-            if let right = childField(node, "right") {
-                walk(right, directClassMember: false, moduleScope: moduleScope)
-            }
+    private func bindParameters(_ parameters: Node, scope: ScopeID) {
+        for child in parameters.namedChildren {
+            // A bare `*` or `/` separator names nothing.
+            guard let name = parameterName(child) else { continue }
+            appendBinding(name, scope: scope, kind: .param, typeRef: parameterTypeRef(child, name: name))
+        }
+    }
+
+    private func walkAssignment(_ node: Node) {
+        if let right = node.child(namedField: "right") {
+            walk(right, directClassMember: false)
+        }
+        guard let left = node.child(namedField: "left") else { return }
+        guard let name = simpleIdentifier(left) else {
             // `obj.attr[f()] = …`: a target that is not a plain name can
             // hold calls.
-            if let left = childField(node, "left"), simpleIdentifier(left) == nil {
-                walk(left, directClassMember: false, moduleScope: moduleScope)
-            }
-            if let currentScopeID = currentScope(),
-               let left = childField(node, "left"),
-               let name = simpleIdentifier(left)
-            {
-                appendBinding(
-                    name,
-                    scopeID: currentScopeID,
-                    kind: .assignment,
-                    typeRef: pythonAssignmentTypeRef(node, bytes: bytes)
-                )
-                if currentScopeID == moduleScope,
-                   let nameString = text(name, in: bytes),
-                   moduleVariableNames.insert(nameString).inserted
-                {
-                    symbols.append(DeclarationFacet(
-                        symbolGroupID: SymbolGroupID(rawValue: UInt32(symbols.count)),
-                        space: .value,
-                        kind: .pythonVariable,
-                        nameID: names.intern(nameString),
-                        range: coreRange(node),
-                        nameRange: coreRange(name),
-                        parentFacetIndex: nil,
-                        signatureFingerprint: nil,
-                        bodyFingerprint: nil,
-                        visibility: visibility(of: nameString, parent: nil)
-                    ))
-                }
-            }
+            walk(left, directClassMember: false)
             return
         }
-
-        if node.kind == "call" {
-            if let function = childField(node, "function"),
-               let regionID = currentRegion(),
-               let info = callInfo(function),
-               info.computed == false,
-               let nameNode = info.name,
-               let callName = text(nameNode, in: bytes)
-            {
-                calls.append(UnresolvedCall(
-                    regionID: regionID,
-                    nameID: names.intern(callName),
-                    range: coreRange(node),
-                    nameRange: coreRange(nameNode),
-                    syntacticKind: info.kind,
-                    qualifierRange: info.qualifier.map(coreRange),
-                    receiverRange: info.receiver.map(coreRange),
-                    argumentCount: childField(node, "arguments").flatMap {
-                        UInt16(exactly: $0.namedChildren.count)
-                    }
-                ))
-            }
-        } else if node.kind == "import_statement" {
-            enterImport(node, moduleScope: moduleScope)
-        } else if node.kind == "import_from_statement" {
-            enterFromImport(node, moduleScope: moduleScope)
-        }
-
-        walkChildren(
-            node,
-            directClassMember: directClassMember,
-            moduleScope: moduleScope,
-            parentClassBody: node.kind == "block"
+        appendBinding(
+            name, scope: scope, kind: .assignment, typeRef: pythonAssignmentTypeRef(node, bytes: bytes)
         )
-    }
-
-    func enterLambda(_ node: Node) {
-        let scopeID = pushScope(node, kind: .closure, parent: currentScope())
-        let regionID = ExecutableRegionID(rawValue: UInt32(regions.count))
-        regions.append(ExecutableRegionRecord(
-            id: regionID,
-            kind: .closure,
-            range: coreRange(node),
-            enclosingScopeID: scopeID,
-            associatedFacetIndex: nil
-        ))
-        regionStack.append(regionID)
-        if let parameters = childField(node, "parameters") {
-            bindParameters(parameters, scopeID: scopeID)
-        }
-        if let body = childField(node, "body") {
-            walk(body, directClassMember: false, moduleScope: moduleScope)
-        }
-        popRegion(regionID)
-        popScope(scopeID)
-    }
-
-    func bindParameters(_ parameters: Node, scopeID: ScopeID) {
-        for child in parameters.namedChildren {
-            if let name = parameterName(child) {
-                // `self`/`cls` → the enclosing class; annotations carry
-                // their TypeRef (P4).
-                let typeRef: TypeRef? = (text(name, in: bytes) == "self"
-                    || text(name, in: bytes) == "cls")
-                    ? selfParameterTypeRef()
-                    : parameterTypeRef(child)
-                appendBinding(name, scopeID: scopeID, kind: .param, typeRef: typeRef)
-            }
+        if isAtModuleLevel, let nameString = text(name), moduleVariableNames.insert(nameString).inserted {
+            appendFacet(
+                .pythonVariable, name: name, range: node, parent: nil, hasFingerprint: false,
+                visibility: visibility(of: nameString, parent: nil)
+            )
         }
     }
 
-    func enterImport(_ node: Node, moduleScope: ScopeID) {
-        let scopeID = currentScope() ?? moduleScope
-        for child in node.namedChildren {
-            recordModuleImport(child, scopeID: scopeID)
+    private func recordCall(_ node: Node) {
+        guard let function = node.child(namedField: "function") else { return }
+        switch function.kind {
+        case "identifier":
+            appendCall(node, name: function, kind: .directCall)
+        case "attribute":
+            guard let name = function.child(namedField: "attribute") else { return }
+            appendCall(node, name: name, kind: .methodCall, receiver: function.child(namedField: "object"))
+        case "dotted_name":
+            guard let name = function.namedChildren.last else { return }
+            appendCall(node, name: name, kind: .methodCall, receiver: function.namedChildren.dropLast().last)
+        default:
+            break
         }
     }
 
-    func recordModuleImport(_ child: Node, scopeID: ScopeID) {
+    private func recordModuleImport(_ child: Node) {
         if child.kind == "dotted_name" {
-            appendImport(
-                specifier: text(child, in: bytes) ?? "",
-                imported: nil,
-                local: dottedPath(text(child, in: bytes) ?? ""),
-                kind: .module,
-                flags: [],
-                scopeID: scopeID,
-                range: coreRange(child)
-            )
-        } else if child.kind == "aliased_import" {
-            guard let name = childField(child, "name"),
-                  let local = childField(child, "alias").flatMap({ text($0, in: bytes) })
-            else { return }
-            let specifier = text(name, in: bytes) ?? ""
-            appendImport(
-                specifier: specifier,
-                imported: nil,
-                local: local,
-                kind: .module,
-                flags: [],
-                scopeID: scopeID,
-                range: coreRange(child)
-            )
+            let path = text(child) ?? ""
+            appendImport(child, from: path, local: path.split(separator: ".").first.map(String.init), kind: .module)
+        } else if child.kind == "aliased_import",
+                  let name = child.child(namedField: "name"),
+                  let local = child.child(namedField: "alias").flatMap(text)
+        {
+            appendImport(child, from: text(name) ?? "", local: local, kind: .module)
         }
     }
 
-    func enterFromImport(_ node: Node, moduleScope: ScopeID) {
-        guard let module = childField(node, "module_name"),
-              let specifier = text(module, in: bytes)
-        else { return }
-        let scopeID = currentScope() ?? moduleScope
-        for child in node.namedChildren {
-            if child.byteRange == module.byteRange
-                || child.kind == "relative_import"
-                || child.kind == "import_prefix"
-            {
+    private func recordFromImport(_ node: Node) {
+        guard let module = node.child(namedField: "module_name"), let specifier = text(module) else { return }
+        for child in node.namedChildren where child.byteRange != module.byteRange {
+            switch child.kind {
+            case "wildcard_import":
+                appendImport(child, from: specifier, kind: .namespace, flags: [.wildcard])
+            case "aliased_import":
+                guard let imported = child.child(namedField: "name").flatMap(text) else { continue }
+                let alias = child.child(namedField: "alias").flatMap(text)
+                appendImport(child, from: specifier, imported: imported, local: alias ?? imported, kind: .named)
+            case "dotted_name":
+                let imported = text(child) ?? ""
+                appendImport(child, from: specifier, imported: imported, local: imported, kind: .named)
+            default:
                 continue
             }
-            if child.kind == "wildcard_import" {
-                appendImport(
-                    specifier: specifier,
-                    imported: nil,
-                    local: nil,
-                    kind: .namespace,
-                    flags: [.wildcard],
-                    scopeID: scopeID,
-                    range: coreRange(child)
-                )
-            } else if child.kind == "aliased_import" {
-                guard let name = childField(child, "name"),
-                      let imported = text(name, in: bytes)
-                else { continue }
-                let alias = (childField(child, "alias")).flatMap { text($0, in: bytes) }
-                appendImport(
-                    specifier: specifier,
-                    imported: imported,
-                    local: alias ?? imported,
-                    kind: .named,
-                    flags: [],
-                    scopeID: scopeID,
-                    range: coreRange(child)
-                )
-            } else if child.kind == "dotted_name" {
-                let imported = text(child, in: bytes) ?? ""
-                appendImport(
-                    specifier: specifier,
-                    imported: imported,
-                    local: imported,
-                    kind: .named,
-                    flags: [],
-                    scopeID: scopeID,
-                    range: coreRange(child)
-                )
-            }
         }
     }
-
-    func walkChildren(
-        _ node: Node,
-        directClassMember: Bool,
-        moduleScope: ScopeID,
-        parentClassBody: Bool = false
-    ) {
-        for child in node.namedChildren {
-            walk(
-                child,
-                directClassMember: directClassMember && parentClassBody,
-                moduleScope: moduleScope
-            )
-        }
-    }
-
-    let moduleScope = pushScope(root, kind: .module, parent: nil)
-    let moduleRegionID = ExecutableRegionID(rawValue: UInt32(regions.count))
-    regions.append(ExecutableRegionRecord(
-        id: moduleRegionID,
-        kind: .moduleInitializer,
-        range: coreRange(root),
-        enclosingScopeID: moduleScope,
-        associatedFacetIndex: nil
-    ))
-    regionStack.append(moduleRegionID)
-    walk(root, directClassMember: false, moduleScope: moduleScope)
-    popRegion(moduleRegionID)
-    popScope(moduleScope)
-    // A literal `__all__` decides which module-level names are public;
-    // dunders stay public.
-    if let exported = literalDunderAll(root, bytes: bytes) {
-        for (offset, facet) in symbols.enumerated() where facet.parentFacetIndex == nil {
-            let name = names.resolve(facet.nameID)
-            guard !(name.hasPrefix("__") && name.hasSuffix("__") && name.count > 4) else { continue }
-            symbols[offset] = facet.with(visibility: exported.contains(name) ? .public : .private)
-        }
-    }
-
-    return ContentIndex(
-        key: key,
-        scopes: scopes,
-        bindings: bindings,
-        executableRegions: regions,
-        symbols: symbols,
-        supertypes: supertypes,
-        calls: calls,
-        imports: imports,
-        exports: [],
-        lineTable: LineTable(bytes: bytes),
-        regions: contentRegions(in: root, language: .python)
-    )
 }
 
-/// Annotated-parameter TypeRef for the reference walker (no class context:
-/// `Self` yields nil there; the index layer handles it with the facet).
-func pythonParameterTypeRef(_ parameter: Node, bytes: [UInt8]) -> TypeRef? {
-    let annotation: Node?
+private func isSelf(_ name: Node, bytes: [UInt8]) -> Bool {
+    ["self", "cls"].contains(text(name, in: bytes))
+}
+
+private func pythonAnnotation(of parameter: Node) -> Node? {
+    // Annotated parameters parse as `typed_parameter` (name + annotation
+    // children); plain `parameter` exposes the annotation via `type`.
     if parameter.kind == "typed_parameter" {
-        annotation = parameter.namedChildren.count > 1
-            ? parameter.namedChildren.last : nil
-    } else {
-        annotation = childField(parameter, "type")
-            ?? childField(parameter, "annotation")
+        return parameter.namedChildren.count > 1 ? parameter.namedChildren.last : nil
     }
-    guard let annotation else { return nil }
-    return pythonAnnotationTypeRef(annotation, bytes: bytes)
+    return parameter.child(namedField: "type") ?? parameter.child(namedField: "annotation")
 }
 
 /// `x: S` / `x: S = …` (R1.2): tree-sitter-python keeps the annotation in
 /// the assignment's own `type` field, not on its left side.
 func pythonAssignmentTypeRef(_ assignment: Node, bytes: [UInt8]) -> TypeRef? {
-    childField(assignment, "type").flatMap {
+    assignment.child(namedField: "type").flatMap {
         pythonAnnotationTypeRef($0, bytes: bytes)
     }
 }
@@ -801,17 +334,17 @@ func pythonAssignmentTypeRef(_ assignment: Node, bytes: [UInt8]) -> TypeRef? {
 func pythonAnnotationTypeRef(_ annotation: Node, bytes: [UInt8]) -> TypeRef? {
     guard let head = pythonTypeHead(annotation, bytes: bytes) else { return nil }
     if let name = text(head, in: bytes), pythonPrimitiveNames.contains(name) {
-        return .primitive(coreRangeOf(head))
+        return .primitive(coreRange(head))
     }
     if head.kind == "string" {
-        let range = coreRangeOf(head)
+        let range = coreRange(head)
         guard range.upperBound - range.lowerBound > 2 else { return nil }
         return .named(CodeInsightCore.ByteRange(
             lowerBound: range.lowerBound + 1,
             upperBound: range.upperBound - 1
         ))
     }
-    return .named(coreRangeOf(head))
+    return .named(coreRange(head))
 }
 
 /// The names of a module-level `__all__ = [...]` (plus `+=` additions)
@@ -821,10 +354,10 @@ private func literalDunderAll(_ root: Node, bytes: [UInt8]) -> Set<String>? {
     for statement in root.namedChildren where statement.kind == "expression_statement" {
         guard let assignment = statement.namedChildren.first,
               ["assignment", "augmented_assignment"].contains(assignment.kind),
-              let left = childField(assignment, "left"),
+              let left = assignment.child(namedField: "left"),
               text(left, in: bytes) == "__all__"
         else { continue }
-        guard let right = childField(assignment, "right"),
+        guard let right = assignment.child(namedField: "right"),
               ["list", "tuple"].contains(right.kind)
         else { return nil }
         var listed = assignment.kind == "assignment" ? Set<String>() : names ?? []
@@ -840,20 +373,13 @@ private func literalDunderAll(_ root: Node, bytes: [UInt8]) -> Set<String>? {
     return names
 }
 
-private func coreRangeOf(_ node: Node) -> CodeInsightCore.ByteRange {
-    CodeInsightCore.ByteRange(
-        lowerBound: node.byteRange.lowerBound,
-        upperBound: node.byteRange.upperBound
-    )
-}
-
 private func parameterName(_ node: Node) -> Node? {
     if node.kind == "identifier" { return node }
     if node.kind == "list_splat_pattern" || node.kind == "dictionary_splat_pattern" {
         return node.namedChildren.first
     }
-    if let name = childField(node, "name") { return name }
-    if let pattern = childField(node, "pattern") { return parameterName(pattern) }
+    if let name = node.child(namedField: "name") { return name }
+    if let pattern = node.child(namedField: "pattern") { return parameterName(pattern) }
     let child = node.namedChildren.first
     return child.flatMap { parameterName($0) } ?? child
 }
@@ -864,41 +390,6 @@ private func simpleIdentifier(_ node: Node) -> Node? {
         return node.namedChildren.first.flatMap(simpleIdentifier)
     }
     return nil
-}
-
-private func callInfo(_ node: Node) -> (
-    name: Node?,
-    kind: CallKind,
-    qualifier: Node?,
-    receiver: Node?,
-    computed: Bool
-)? {
-    switch node.kind {
-    case "identifier":
-        return (node, .directCall, nil, nil, false)
-    case "attribute":
-        return (
-            childField(node, "attribute"),
-            .methodCall,
-            nil,
-            childField(node, "object"),
-            false
-        )
-    case "dotted_name":
-        guard let last = node.namedChildren.last else {
-            return (nil, .methodCall, nil, nil, true)
-        }
-        let receiver = node.namedChildren.count > 1
-            ? node.namedChildren[node.namedChildren.count - 2]
-            : nil
-        return (last, .methodCall, nil, receiver, false)
-    default:
-        return nil
-    }
-}
-
-private func dottedPath(_ value: String) -> String? {
-    value.split(separator: ".").first.map(String.init)
 }
 
 package func pythonLocalReferences(
@@ -977,23 +468,20 @@ package func pythonLocalReferences(
     }
 
     func walkParameter(_ node: Node) {
-        if let type = childField(node, "type") {
+        if let type = node.child(namedField: "type") {
             walk(type)
         }
-        if let value = childField(node, "value") {
+        if let value = node.child(namedField: "value") {
             walk(value)
         }
         if let nameNode = parameterName(node)
             ?? (node.kind == "identifier" ? node : nil)
         {
             // `self`/`cls` → the enclosing class; annotated params carry
-            // their TypeRef (P4).
-            let typeRef: TypeRef?
-            if let name = text(nameNode, in: bytes), name == "self" || name == "cls" {
-                typeRef = classStack.last.map(TypeRef.selfType)
-            } else {
-                typeRef = pythonParameterTypeRef(node, bytes: bytes)
-            }
+            // their TypeRef (P4). `Self` stays a plain name here.
+            let typeRef = isSelf(nameNode, bytes: bytes)
+                ? classStack.last.map(TypeRef.selfType)
+                : pythonAnnotation(of: node).flatMap { pythonAnnotationTypeRef($0, bytes: bytes) }
             appendBinding(nameNode, kind: .param, typeRef: typeRef)
         }
     }
@@ -1001,7 +489,7 @@ package func pythonLocalReferences(
     func walk(_ node: Node) {
         switch node.kind {
         case "decorated_definition":
-            if let definition = childField(node, "definition") {
+            if let definition = node.child(namedField: "definition") {
                 for child in node.namedChildren where child.byteRange != definition.byteRange {
                     walk(child)
                 }
@@ -1009,9 +497,9 @@ package func pythonLocalReferences(
             }
             return
         case "function_definition":
-            guard let name = childField(node, "name"),
-                  let parameters = childField(node, "parameters"),
-                  let body = childField(node, "body")
+            guard let name = node.child(namedField: "name"),
+                  let parameters = node.child(namedField: "parameters"),
+                  let body = node.child(namedField: "body")
             else { return }
             appendBinding(name, kind: .letBinding)
             let scopeID = enterScope(.function)
@@ -1028,8 +516,8 @@ package func pythonLocalReferences(
             leaveScope(scopeID)
             return
         case "class_definition":
-            guard let name = childField(node, "name"),
-                  let body = childField(node, "body")
+            guard let name = node.child(namedField: "name"),
+                  let body = node.child(namedField: "body")
             else { return }
             appendBinding(name, kind: .letBinding)
             let scopeID = enterScope(.class)
@@ -1045,21 +533,21 @@ package func pythonLocalReferences(
             return
         case "lambda":
             let scopeID = enterScope(.closure)
-            if let parameters = childField(node, "parameters") {
+            if let parameters = node.child(namedField: "parameters") {
                 for parameter in parameters.namedChildren {
                     walkParameter(parameter)
                 }
             }
-            if let body = childField(node, "body") {
+            if let body = node.child(namedField: "body") {
                 walk(body)
             }
             leaveScope(scopeID)
             return
         case "assignment":
-            if let right = childField(node, "right") {
+            if let right = node.child(namedField: "right") {
                 walk(right)
             }
-            if let left = childField(node, "left"),
+            if let left = node.child(namedField: "left"),
                let name = simpleIdentifier(left)
             {
                 appendBinding(
@@ -1074,12 +562,12 @@ package func pythonLocalReferences(
              "string", "concatenated_string", "comment":
             return
         case "attribute":
-            if let object = childField(node, "object") {
+            if let object = node.child(namedField: "object") {
                 walk(object)
             }
             return
         case "keyword_argument":
-            if let value = childField(node, "value") {
+            if let value = node.child(namedField: "value") {
                 walk(value)
             }
             return

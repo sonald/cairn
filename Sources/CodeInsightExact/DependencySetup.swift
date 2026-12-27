@@ -199,7 +199,7 @@ public struct DependencySetup: Equatable, Sendable {
                 )
             } catch ExactError.unavailable(let detail) {
                 // go names the copy; say which of the unit's files it means.
-                let relative = projectRelativePath(of: module, projectURL: unitRoot) ?? module.path
+                let relative = module.path(under: unitRoot) ?? module.path
                 throw ExactError.unavailable(detail.replacingOccurrences(
                     of: copy.path + "/",
                     with: relative.isEmpty ? "" : relative + "/"

@@ -68,33 +68,18 @@ final class IndexCache: @unchecked Sendable {
                 var payloads: [String: Data] = [:]
                 for start in stride(from: 0, to: keys.count, by: 500) {
                     let chunk = keys[start..<min(start + 500, keys.count)]
-                    let placeholders = chunk.indices.map { "?\($0 - chunk.startIndex + 1)" }
-                        .joined(separator: ",")
-                    let statement = try prepare(
-                        "SELECT contentKey, payload, lastAccess FROM contents "
-                            + "WHERE contentKey IN (\(placeholders))"
-                    )
-                    defer { sqlite3_finalize(statement) }
-                    for (offset, key) in chunk.enumerated() {
-                        try bind(key, at: Int32(offset + 1), to: statement)
+                    let places = Array(repeating: "?", count: chunk.count).joined(separator: ",")
+                    try run(
+                        "SELECT contentKey, payload, lastAccess FROM contents WHERE contentKey IN (\(places))",
+                        [chunk.map(Value.text)]
+                    ) { row in
+                        let key = try text(row, 0)
+                        payloads[key] = sqlite3_column_blob(row, 1).map {
+                            Data(bytes: $0, count: Int(sqlite3_column_bytes(row, 1)))
+                        } ?? Data()
+                        if sqlite3_column_int64(row, 2) < staleBefore { staleKeys.append(key) }
+                        return true
                     }
-                    var code = sqlite3_step(statement)
-                    while code == SQLITE_ROW {
-                        guard let keyBytes = sqlite3_column_text(statement, 0) else {
-                            throw IndexCacheError.sqlite(SQLITE_CORRUPT)
-                        }
-                        let count = Int(sqlite3_column_bytes(statement, 1))
-                        let key = String(cString: keyBytes)
-                        payloads[key] = sqlite3_column_blob(
-                            statement,
-                            1
-                        ).map { Data(bytes: $0, count: count) } ?? Data()
-                        if sqlite3_column_int64(statement, 2) < staleBefore {
-                            staleKeys.append(key)
-                        }
-                        code = sqlite3_step(statement)
-                    }
-                    guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
                 }
                 return payloads
             } catch {
@@ -105,11 +90,14 @@ final class IndexCache: @unchecked Sendable {
         }
         let touchedKeys = staleKeys
         if !touchedKeys.isEmpty {
-            queue.async {
-                do {
-                    try self.touch(touchedKeys, at: Self.now)
-                } catch {
-                    self.recover(from: error)
+            later {
+                // An unchanging project never stores again after an upgrade, so
+                // this write, every day or two, is what retires its old rows.
+                try self.commit(touchedKeys) {
+                    let now = Value.integer(Self.now)
+                    try self.run(
+                        "UPDATE contents SET lastAccess = ?2 WHERE contentKey = ?1", touchedKeys.map { [.text($0), now] }
+                    )
                 }
             }
         }
@@ -117,51 +105,38 @@ final class IndexCache: @unchecked Sendable {
     }
 
     func removePayload(for key: String) {
-        queue.async {
-            do {
-                let statement = try self.prepare(
-                    "DELETE FROM contents WHERE contentKey = ?1"
-                )
-                defer { sqlite3_finalize(statement) }
-                try self.bind(key, at: 1, to: statement)
-                try self.stepDone(statement)
-            } catch {
-                self.recover(from: error)
-            }
-        }
+        later { try self.delete([key]) }
     }
 
     func store(_ drafts: [ExtractionDraft]) {
         guard !drafts.isEmpty else { return }
         let lastAccess = Self.now
-        queue.async {
-            let entries = drafts.map { draft in
+        later {
+            try self.write(drafts.map { draft in
                 (cacheKey(for: draft.index.key), ContentIndexDraftCodec.encode(draft), lastAccess)
-            }
-            self.storeSynchronously(entries)
+            })
         }
     }
 
     func storeSynchronously(_ entries: [(String, Data, Int64)]) {
-        let work = {
-            do {
-                try self.write(entries)
-            } catch {
-                self.recover(from: error)
-            }
-        }
-        if DispatchQueue.getSpecific(key: queueKey) != nil {
-            work()
-        } else {
-            queue.sync(execute: work)
-        }
+        later { try self.write(entries) }
+        flush()
     }
 
     func flush() {
         queue.sync {}
     }
 
-    private let queueKey = DispatchSpecificKey<UInt8>()
+    /// Writes from the cache's queue; a failure costs only this write.
+    private func later(_ work: @escaping @Sendable () throws -> Void) {
+        queue.async {
+            do {
+                try work()
+            } catch {
+                self.recover(from: error)
+            }
+        }
+    }
 
     private func openAndPrepare() throws {
         var opened: OpaquePointer?
@@ -178,75 +153,63 @@ final class IndexCache: @unchecked Sendable {
             throw IndexCacheError.sqlite(code)
         }
         database = opened
-        queue.setSpecific(key: queueKey, value: 1)
         sqlite3_busy_timeout(opened, 5_000)
-        try execute("PRAGMA journal_mode=WAL")
-        try execute("PRAGMA synchronous=NORMAL")
-        try execute("""
+        try run("PRAGMA journal_mode=WAL")
+        try run("PRAGMA synchronous=NORMAL")
+        try run("""
             CREATE TABLE IF NOT EXISTS meta(
                 schemaVersion INTEGER NOT NULL
             )
             """)
-        try execute("""
+        try run("""
             CREATE TABLE IF NOT EXISTS contents(
                 contentKey TEXT PRIMARY KEY,
                 payload BLOB NOT NULL,
                 lastAccess INTEGER NOT NULL
             ) WITHOUT ROWID
             """)
-        let rows = try metadataRows()
-        if rows.isEmpty {
-            let statement = try prepare(
-                "INSERT INTO meta(schemaVersion) VALUES(?1)"
-            )
-            defer { sqlite3_finalize(statement) }
-            sqlite3_bind_int64(statement, 1, Int64(metadata.schemaVersion))
-            try stepDone(statement)
-        } else if rows != [metadata] {
+        var versions: [UInt32] = []
+        try run("SELECT schemaVersion FROM meta") { row in
+            guard let version = UInt32(exactly: sqlite3_column_int64(row, 0)) else {
+                throw IndexCacheError.invalidMetadata
+            }
+            versions.append(version)
+            return true
+        }
+        if versions.isEmpty {
+            try run("INSERT INTO meta(schemaVersion) VALUES(?1)", [[.integer(Int64(metadata.schemaVersion))]])
+        } else if versions != [metadata.schemaVersion] {
             throw IndexCacheError.metadataMismatch
         }
     }
 
-    private func metadataRows() throws -> [Metadata] {
-        let statement = try prepare(
-            "SELECT schemaVersion FROM meta"
-        )
-        defer { sqlite3_finalize(statement) }
-        var rows: [Metadata] = []
-        var code = sqlite3_step(statement)
-        while code == SQLITE_ROW {
-            guard let schema = UInt32(exactly: sqlite3_column_int64(statement, 0))
-            else { throw IndexCacheError.invalidMetadata }
-            rows.append(Metadata(schemaVersion: schema))
-            code = sqlite3_step(statement)
-        }
-        guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
-        return rows
-    }
-
     private func write(_ entries: [(String, Data, Int64)]) throws {
         guard !entries.isEmpty else { return }
-        try execute("BEGIN IMMEDIATE")
-        do {
-            for (key, payload, lastAccess) in entries {
-                let statement = try prepare("""
-                    INSERT INTO contents(contentKey, payload, lastAccess)
-                    VALUES(?1, ?2, ?3)
-                    ON CONFLICT(contentKey) DO UPDATE SET
-                        payload = excluded.payload,
-                        lastAccess = excluded.lastAccess
-                    """)
-                defer { sqlite3_finalize(statement) }
-                try bind(key, at: 1, to: statement)
-                try bind(payload, at: 2, to: statement)
-                sqlite3_bind_int64(statement, 3, lastAccess)
-                try stepDone(statement)
-            }
-            try pruneSuperseded(by: entries.map(\.0))
+        try commit(entries.map(\.0)) {
+            try run("""
+                INSERT INTO contents(contentKey, payload, lastAccess)
+                VALUES(?1, ?2, ?3)
+                ON CONFLICT(contentKey) DO UPDATE SET
+                    payload = excluded.payload,
+                    lastAccess = excluded.lastAccess
+                """, entries.map { [.text($0), .blob($1), .integer($2)] })
+        } evicting: {
             try evictIfNeeded()
-            try execute("COMMIT")
+        }
+    }
+
+    /// One transaction that writes `keys` and drops the rows they supersede.
+    private func commit(
+        _ keys: [String], _ change: () throws -> Void, evicting evict: () throws -> Void = {}
+    ) throws {
+        try run("BEGIN IMMEDIATE")
+        do {
+            try change()
+            try pruneSuperseded(by: keys)
+            try evict()
+            try run("COMMIT")
         } catch {
-            try? execute("ROLLBACK")
+            try? run("ROLLBACK")
             throw error
         }
         try reclaim()
@@ -257,9 +220,9 @@ final class IndexCache: @unchecked Sendable {
     /// The rebuilt file sits in the WAL until a checkpoint, which a small
     /// one never reaches by itself.
     private func reclaim() throws {
-        if try pragma("freelist_count") * 2 > pragma("page_count") {
-            try execute("VACUUM")
-            try execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        if try integer("PRAGMA freelist_count") * 2 > integer("PRAGMA page_count") {
+            try run("VACUUM")
+            try run("PRAGMA wal_checkpoint(TRUNCATE)")
         }
         if sweepsSiblings, !sweptSiblings {
             sweptSiblings = true
@@ -282,22 +245,13 @@ final class IndexCache: @unchecked Sendable {
         }
         guard !current.isEmpty else { return }
         var victims: [String] = []
-        let statement = try prepare("SELECT contentKey FROM contents WHERE lastAccess < ?1")
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_int64(statement, 1, Self.now - 7 * 86_400)
-        var code = sqlite3_step(statement)
-        while code == SQLITE_ROW {
-            guard let keyBytes = sqlite3_column_text(statement, 0) else {
-                throw IndexCacheError.sqlite(SQLITE_CORRUPT)
-            }
-            let key = String(cString: keyBytes)
-            if let parsed = versions(key), let kept = current[parsed.language],
-               kept != parsed.versions {
+        try run("SELECT contentKey FROM contents WHERE lastAccess < ?1", [[.integer(Self.now - 7 * 86_400)]]) { row in
+            let key = try text(row, 0)
+            if let parsed = versions(key), let kept = current[parsed.language], kept != parsed.versions {
                 victims.append(key)
             }
-            code = sqlite3_step(statement)
+            return true
         }
-        guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
         try delete(victims)
     }
 
@@ -324,132 +278,77 @@ final class IndexCache: @unchecked Sendable {
     }
 
     private func evictIfNeeded() throws {
-        var total = try payloadBytes()
+        var total = try integer("SELECT COALESCE(SUM(length(payload)), 0) FROM contents")
         guard total > quotaBytes else { return }
         // One ordered pass picks every victim; a query per victim rescanned
         // the whole table each time (seconds per batch near quota).
         var victims: [String] = []
-        let statement = try prepare("""
+        try run("""
             SELECT contentKey, length(payload)
             FROM contents
             ORDER BY lastAccess ASC, contentKey ASC
-            """)
-        defer { sqlite3_finalize(statement) }
-        while total > quotaBytes {
-            let code = sqlite3_step(statement)
-            if code == SQLITE_DONE { break }
-            guard code == SQLITE_ROW,
-                  let keyBytes = sqlite3_column_text(statement, 0)
-            else { throw IndexCacheError.sqlite(code) }
-            victims.append(String(cString: keyBytes))
-            total -= sqlite3_column_int64(statement, 1)
+            """) { row in
+            victims.append(try text(row, 0))
+            total -= sqlite3_column_int64(row, 1)
+            return total > quotaBytes
         }
-        sqlite3_reset(statement)
         try delete(victims)
     }
 
     private func delete(_ keys: [String]) throws {
-        let deletion = try prepare(
-            "DELETE FROM contents WHERE contentKey = ?1"
-        )
-        defer { sqlite3_finalize(deletion) }
-        for key in keys {
-            sqlite3_reset(deletion)
-            try bind(key, at: 1, to: deletion)
-            try stepDone(deletion)
-        }
+        try run("DELETE FROM contents WHERE contentKey = ?1", keys.map { [.text($0)] })
     }
 
-    private func pragma(_ name: String) throws -> Int64 {
-        let statement = try prepare("PRAGMA \(name)")
-        defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW else {
-            throw IndexCacheError.sqlite(sqlite3_errcode(database))
-        }
-        return sqlite3_column_int64(statement, 0)
+    private enum Value {
+        case text(String)
+        case blob(Data)
+        case integer(Int64)
     }
 
-    private func payloadBytes() throws -> Int64 {
-        let statement = try prepare(
-            "SELECT COALESCE(SUM(length(payload)), 0) FROM contents"
-        )
-        defer { sqlite3_finalize(statement) }
-        guard sqlite3_step(statement) == SQLITE_ROW else {
-            throw IndexCacheError.sqlite(sqlite3_errcode(database))
-        }
-        return sqlite3_column_int64(statement, 0)
-    }
-
-    private func touch(_ keys: [String], at lastAccess: Int64) throws {
-        try execute("BEGIN IMMEDIATE")
-        do {
-            let statement = try prepare(
-                "UPDATE contents SET lastAccess = ?2 WHERE contentKey = ?1"
-            )
-            defer { sqlite3_finalize(statement) }
-            for key in keys {
-                sqlite3_reset(statement)
-                sqlite3_clear_bindings(statement)
-                try bind(key, at: 1, to: statement)
-                sqlite3_bind_int64(statement, 2, lastAccess)
-                try stepDone(statement)
-            }
-            // An unchanging project never stores again after an upgrade, so
-            // this write, every day or two, is what retires its old rows.
-            try pruneSuperseded(by: keys)
-            try execute("COMMIT")
-        } catch {
-            try? execute("ROLLBACK")
-            throw error
-        }
-        try reclaim()
-    }
-
-    private func prepare(_ sql: String) throws -> OpaquePointer {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(database, sql, -1, &statement, nil) == SQLITE_OK,
-              let statement
+    /// Runs `sql` once for each list of `parameters` and hands `row` every row
+    /// it returns, until `row` answers false.
+    private func run(
+        _ sql: String,
+        _ parameters: [[Value]] = [[]],
+        row: (OpaquePointer) throws -> Bool = { _ in true }
+    ) throws {
+        var prepared: OpaquePointer?
+        guard sqlite3_prepare_v2(database, sql, -1, &prepared, nil) == SQLITE_OK, let statement = prepared
         else { throw IndexCacheError.sqlite(sqlite3_errcode(database)) }
-        return statement
-    }
-
-    private func execute(_ sql: String) throws {
-        guard sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK else {
-            throw IndexCacheError.sqlite(sqlite3_errcode(database))
-        }
-    }
-
-    private func bind(_ value: String, at index: Int32, to statement: OpaquePointer) throws {
-        let code = value.withCString {
-            sqlite3_bind_text(
-                statement,
-                index,
-                $0,
-                -1,
-                unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-            )
-        }
-        guard code == SQLITE_OK else { throw IndexCacheError.sqlite(code) }
-    }
-
-    private func bind(_ value: Data, at index: Int32, to statement: OpaquePointer) throws {
-        let code = value.isEmpty
-            ? sqlite3_bind_zeroblob(statement, index, 0)
-            : value.withUnsafeBytes {
-                sqlite3_bind_blob(
-                    statement,
-                    index,
-                    $0.baseAddress,
-                    Int32($0.count),
-                    unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-                )
+        defer { sqlite3_finalize(statement) }
+        let copied = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for values in parameters {
+            sqlite3_reset(statement)
+            for (index, value) in zip(Int32(1)..., values) {
+                let code = switch value {
+                case let .text(text): sqlite3_bind_text(statement, index, text, -1, copied)
+                case let .integer(number): sqlite3_bind_int64(statement, index, number)
+                case let .blob(data) where data.isEmpty: sqlite3_bind_zeroblob(statement, index, 0)
+                case let .blob(data):
+                    data.withUnsafeBytes {
+                        sqlite3_bind_blob(statement, index, $0.baseAddress, Int32($0.count), copied)
+                    }
+                }
+                guard code == SQLITE_OK else { throw IndexCacheError.sqlite(code) }
             }
-        guard code == SQLITE_OK else { throw IndexCacheError.sqlite(code) }
+            var code = sqlite3_step(statement)
+            while code == SQLITE_ROW, try row(statement) { code = sqlite3_step(statement) }
+            guard code == SQLITE_DONE || code == SQLITE_ROW else { throw IndexCacheError.sqlite(code) }
+        }
     }
 
-    private func stepDone(_ statement: OpaquePointer) throws {
-        let code = sqlite3_step(statement)
-        guard code == SQLITE_DONE else { throw IndexCacheError.sqlite(code) }
+    private func text(_ row: OpaquePointer, _ column: Int32) throws -> String {
+        guard let bytes = sqlite3_column_text(row, column) else { throw IndexCacheError.sqlite(SQLITE_CORRUPT) }
+        return String(cString: bytes)
+    }
+
+    private func integer(_ sql: String) throws -> Int64 {
+        var result: Int64 = 0
+        try run(sql) { row in
+            result = sqlite3_column_int64(row, 0)
+            return false
+        }
+        return result
     }
 
     /// Only a damaged or foreign database is deleted. Anything else, notably
@@ -515,38 +414,21 @@ final class IndexCache: @unchecked Sendable {
 
     static func fileURL(for projectURL: URL) -> URL {
         let path = projectURL.resolvingSymlinksInPath().standardizedFileURL.path
-        let digest = SHA256.hash(data: Data(path.utf8))
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let digest = SHA256.hash(data: Data(path.utf8)).hex
         let root = ProcessInfo.processInfo.environment["CODEINSIGHT_INDEX_CACHE_ROOT"]
             .flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
             ?? testProcessRoot
-            ?? FileManager.default.urls(
-                for: .applicationSupportDirectory,
-                in: .userDomainMask
-            ).first?.appendingPathComponent("CodeInsight/index-cache", isDirectory: true)
-            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-                .appendingPathComponent(
-                    "Library/Application Support/CodeInsight/index-cache",
-                    isDirectory: true
-                )
-        return root
-            .appendingPathComponent("\(digest).sqlite3")
+            ?? URL.applicationSupportDirectory.appendingPathComponent("CodeInsight/index-cache", isDirectory: true)
+        return root.appendingPathComponent("\(digest).sqlite3")
     }
 }
 
 func cacheKey(for key: ContentIndexKey) -> String {
-    func hex(_ bytes: [UInt8]) -> String {
-        let digits = Array("0123456789abcdef".utf8)
-        return String(decoding: bytes.flatMap { [digits[Int($0 >> 4)], digits[Int($0 & 15)]] }, as: UTF8.self)
-    }
-    let content = hex(key.contentID.bytes)
     let variant = key.languageMode.variant.map {
-        let normalized = $0.precomposedStringWithCanonicalMapping
-        let bytes = Array(normalized.utf8)
-        return "v\(bytes.count)#" + hex(bytes)
+        let bytes = Array($0.precomposedStringWithCanonicalMapping.utf8)
+        return "v\(bytes.count)#" + bytes.hex
     } ?? "n"
-    return "\(key.contentID.algorithm):\(key.contentID.bytes.count)#\(content):"
+    return "\(key.contentID.algorithm):\(key.contentID.bytes.count)#\(key.contentID.bytes.hex):"
         + "\(key.languageMode.language.rawValue):"
         + "\(variant):\(key.grammarVersion):\(key.extractorVersion)"
 }

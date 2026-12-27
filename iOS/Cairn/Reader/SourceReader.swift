@@ -144,7 +144,7 @@ struct SourceReader: View {
                         }
                         let theme = ReaderTheme(settings: settings)
                         for (slot, lines) in colorRows {
-                            let rgb = theme.overviewHighlightRGB(slot: UInt8(clamping: slot), isDark: appearance == .dark)
+                            let rgb = theme.palette(isDark: appearance == .dark).overviewHighlight(slot: UInt8(clamping: slot))
                             mark(lines, Color(uiColor: UIColor(rgb: rgb)))
                         }
                         mark(Array(bookmarks), .accentColor)
@@ -201,7 +201,7 @@ struct SourceReader: View {
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 ForEach(colors.keys.sorted(), id: \.self) { name in
-                    let rgb = theme.highlightRGB(slot: UInt8(clamping: colors[name] ?? 0), isDark: appearance == .dark)
+                    let rgb = theme.palette(isDark: appearance == .dark).highlight(slot: UInt8(clamping: colors[name] ?? 0))
                     Button { controls.view?.nextOccurrence(of: name) } label: {
                         HStack {
                             Circle().fill(Color(uiColor: UIColor(rgb: rgb))).frame(width: 12, height: 12)
@@ -276,7 +276,7 @@ struct SourceReader: View {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .alert(message ?? "", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {}
+        .alert(message ?? "", isPresented: $message.isPresent()) {}
         .onChange(of: jumpID) {
             internalLine = nil
             if skeleton != nil { level = .full; focusRestore = nil; folds = [] }
@@ -291,7 +291,7 @@ struct SourceReader: View {
             source = nil
             overview = nil
             folds = []
-            let worker = Task.detached(priority: .userInitiated) { [path, text] in
+            let document = try? await detachedValue { [path, text] in
                 let bytes = Array(text.utf8)
                 let format = TextFormat.detect(fileName: (path as NSString).lastPathComponent,
                                                firstLine: String(text.prefix(256).prefix { !$0.isNewline }))
@@ -303,16 +303,14 @@ struct SourceReader: View {
                 }
                 return TextFormat.previewDocument(bytes: bytes, format: format)
             }
-            let document = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-            guard !Task.isCancelled else { return }
+            guard let document, !Task.isCancelled else { return }
             source = document
             // The loader intentionally returns plain text for large files. Install it before parsing.
             guard document.analysisKey.phase == .plain,
                   FileTier(lineCount: document.lineTable.lineStarts.count) == .large else { return }
-            let parser = Task.detached(priority: .utility) {
-                try? DocumentLoader().loadSyntax(for: document, shouldCancel: { Task.isCancelled })
+            let styled = try? await detachedValue(priority: .utility) {
+                try DocumentLoader().loadSyntax(for: document, shouldCancel: { Task.isCancelled })
             }
-            let styled = await withTaskCancellationHandler { await parser.value } onCancel: { parser.cancel() }
             if !Task.isCancelled, let styled {
                 source = styled
                 folds = ReadingPlan.baselineFoldIDs(for: level, in: styled.foldRegions)

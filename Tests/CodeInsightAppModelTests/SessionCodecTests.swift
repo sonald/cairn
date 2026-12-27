@@ -72,7 +72,7 @@ func sessionCodecRoundTripsCanonicalLanguageArrayWithSortedKeys() throws {
         dependencyAllowed: { _ in false }
     )
     #expect(decoded.languages == [.rust, .python, .typescript])
-    #expect(decoded.language == .rust)
+    #expect(decoded.languages.first == .rust)
 
     let json = try #require(String(data: data, encoding: .utf8))
     #expect(json == "{\"languages\":[0,1,2],\"panelPreset\":\"reading\",\"projectRoot\":\"\\/tmp\\/project\",\"schemaVersion\":5,\"tabs\":[]}")
@@ -672,7 +672,7 @@ func sessionCodecRoundTripsNavigationHistoryAndTrail() throws {
     let nodeA = UUID()
     let nodeB = UUID()
     let nodeC = UUID()
-    let jumpA = SessionCodec.Jump(
+    let jumpA = JumpRecord(
         path: "a.rs",
         contentID: ContentID.sha256(of: [1]),
         byteOffset: 4,
@@ -681,7 +681,7 @@ func sessionCodecRoundTripsNavigationHistoryAndTrail() throws {
         symbolAnchor: "alpha",
         revision: "abc123"
     )
-    let jumpB = SessionCodec.Jump(
+    let jumpB = JumpRecord(
         path: "b.rs",
         contentID: nil,
         byteOffset: 9,
@@ -697,7 +697,7 @@ func sessionCodecRoundTripsNavigationHistoryAndTrail() throws {
         activeTabOrdinal: 0,
         panelPreset: PanelPresetModel.reading.rawValue,
         tabs: [],
-        navigationHistory: SessionCodec.NavigationState(
+        navigationHistory: NavigationHistory.State(
             records: [
                 .init(jump: jumpA, trailNodeID: nodeA),
                 .init(jump: jumpB, trailNodeID: nodeB),
@@ -760,7 +760,7 @@ func sessionCodecSanitizesInvalidTrailEdgesAndHistoryReferences() throws {
     let nodeA = UUID()
     let nodeB = UUID()
     let nodeC = UUID()
-    let jump = SessionCodec.Jump(
+    let jump = JumpRecord(
         path: "a.rs",
         contentID: nil,
         byteOffset: 0,
@@ -776,7 +776,7 @@ func sessionCodecSanitizesInvalidTrailEdgesAndHistoryReferences() throws {
         activeTabOrdinal: nil,
         panelPreset: PanelPresetModel.reading.rawValue,
         tabs: [],
-        navigationHistory: SessionCodec.NavigationState(
+        navigationHistory: NavigationHistory.State(
             records: [
                 // Dangling trail reference must be nulled, jump kept.
                 .init(jump: jump, trailNodeID: UUID()),
@@ -872,9 +872,9 @@ func sessionCodecSanitizesInvalidTrailEdgesAndHistoryReferences() throws {
 @Test
 func sessionCodecClampsHistoryCursorAndCapsTrailNodes() throws {
     let nodes = (0..<520).map { index in
-        SessionCodec.TrailState.Node(
+        TrailNode(
             id: UUID(),
-            jump: SessionCodec.Jump(
+            jump: JumpRecord(
                 path: "f\(index).rs",
                 contentID: nil,
                 byteOffset: 0,
@@ -901,7 +901,7 @@ func sessionCodecClampsHistoryCursorAndCapsTrailNodes() throws {
         activeTabOrdinal: nil,
         panelPreset: PanelPresetModel.reading.rawValue,
         tabs: [],
-        navigationHistory: SessionCodec.NavigationState(
+        navigationHistory: NavigationHistory.State(
             records: [],
             cursor: 99,
             forwardRecord: nil
@@ -932,7 +932,7 @@ func sessionCodecClampsHistoryCursorAndCapsTrailNodes() throws {
 
 @Test
 func sessionCodecClampsExtremeCursorBeforeTrimmingHistory() throws {
-    let record = SessionCodec.NavigationState.Record(
+    let record = NavigationRecord(
         jump: .init(path: "main.rs", contentID: nil, byteOffset: 0,
                     line: 1, column: 1, symbolAnchor: nil, revision: nil),
         trailNodeID: nil
@@ -1122,7 +1122,7 @@ func sessionCodecDecodesV2WithoutPreviewOrRankAsPinnedInSavedOrder() throws {
 @Test
 func sessionRestoresTrackingButNotPin() throws {
     let nodeA = UUID()
-    let jump = SessionCodec.Jump(
+    let jump = JumpRecord(
         path: "a.rs",
         contentID: nil,
         byteOffset: 0,
@@ -1138,7 +1138,7 @@ func sessionRestoresTrackingButNotPin() throws {
         activeTabOrdinal: 0,
         panelPreset: PanelPresetModel.reading.rawValue,
         tabs: [],
-        navigationHistory: SessionCodec.NavigationState(
+        navigationHistory: NavigationHistory.State(
             records: [.init(jump: jump, trailNodeID: nodeA)],
             cursor: 0,
             forwardRecord: nil

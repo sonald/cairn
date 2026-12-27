@@ -52,7 +52,7 @@ func appCacheClearResumesExactAfterSuccessOrFailure(retainedDirectory: Bool) asy
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let store = CheckoutStore(parentURL: cache)
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry,
         checkoutStore: store
@@ -135,7 +135,7 @@ func anotherProcessesRevokeRestartsTheOpenProjectInSafeMode() async throws {
     let registry = TrustRegistry(fileURL: trustFile)
     let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in InProcessExactProvider(location: nil) },
+        providerFactory: { _, _ in InProcessExactProvider(location: nil) },
         sandboxAvailable: { true },
         trustRegistry: registry,
         checkoutStore: store
@@ -181,7 +181,7 @@ func appTrustGrantRefreshesExistingSettingsAndOtherWindows() async throws {
     )
     let coordinators = (0..<2).map { _ in
         ExactCoordinator(
-            providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+            providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
             sandboxAvailable: { false },
             trustRegistry: registry,
             checkoutStore: store
@@ -224,17 +224,17 @@ func productionFirstAndLaterWindowsShareBookmarksTrustAndCache() async throws {
     }
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let store = CheckoutStore(parentURL: root.appendingPathComponent("cache"))
-    let delegate = AppDelegate.production(
+    let delegate = AppDelegate(
         startedAt: .now,
-        sessionURL: root.appendingPathComponent("session.json"),
         recentProjectsStore: RecentProjectsStore(defaults: defaults),
+        windowSessionURL: root.appendingPathComponent("session.json"),
         sharedTrustRegistry: registry,
         sharedCheckoutStore: store
     )
-    delegate.selfTestLaunchOffscreen()
+    delegate.launch(offscreen: true)
     #expect(NSApplication.shared.sendAction(NSSelectorFromString("newWindow:"), to: delegate, from: nil))
-    let first = try #require(delegate.selfTestProjectWindow(0))
-    let second = try #require(delegate.selfTestProjectWindow(1))
+    let first = try #require(delegate.projectWindows.first)
+    let second = try #require(delegate.projectWindows.dropFirst().first)
     defer { first.close(); second.close() }
     for (index, controller) in [first, second].enumerated() {
         let record = BookmarkRecord(
@@ -256,7 +256,11 @@ func productionFirstAndLaterWindowsShareBookmarksTrustAndCache() async throws {
     defer { store.endMaintenance() }
     for controller in [first, second] {
         let coordinator = controller.model.exactCoordinator
-        coordinator.prepare(projectURL: root, revision: nil, generation: 1)
+        try coordinator.prepare(projectURL: root, revision: nil, analysisProfile: AnalysisProfile(
+            language: .rust, projectRoot: PathID(rawValue: 0), projectUnitName: ".",
+            configFingerprint: "", environmentFingerprint: "", featureSelection: .defaultFeatures,
+            featureNames: [], edition: nil, trustMode: .safe
+        ), generation: 1)
         #expect(coordinator.readiness == .off("cache maintenance"))
         await coordinator.shutdownAndWait()
     }
@@ -277,7 +281,7 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
     try appServicesMakeGitProject(at: project)
     let registry = TrustRegistry(fileURL: root.appendingPathComponent("trust.json"))
     let coordinator = ExactCoordinator(
-        providerFactory: { _ in throw CocoaError(.featureUnsupported) },
+        providerFactory: { _, _ in throw CocoaError(.featureUnsupported) },
         sandboxAvailable: { false },
         trustRegistry: registry,
         checkoutStore: CheckoutStore(parentURL: root.appendingPathComponent("cache"))
@@ -285,20 +289,19 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
     let recent = RecentProjectsStore(defaults: defaults)
     let model = AppModel(
         sessionURL: root.appendingPathComponent("session.json"),
-        recentProjectsStore: recent,
         exactCoordinator: coordinator
     )
     let delegate = AppDelegate(
         startedAt: .now, model: model, recentProjectsStore: recent,
         sharedTrustRegistry: registry
     )
-    delegate.selfTestLaunchOffscreen()
-    let controller = try #require(delegate.selfTestProjectWindow(0))
+    delegate.launch(offscreen: true)
+    let controller = try #require(delegate.projectWindows.first)
     let window = try #require(controller.window)
     defer { controller.close(); coordinator.shutdown() }
-    delegate.selfTestEnqueueOpenRequest(root: project)
+    delegate.enqueueOpenRequest(root: project)
     try #require(await appServicesEventually {
-        if case .ready = model.projectState { return !delegate.selfTestIsDrainingOpenRequests }
+        if case .ready = model.projectState { return !delegate.isDrainingOpenRequests }
         return false
     })
     window.makeKeyAndOrderFront(nil)
@@ -313,9 +316,9 @@ func closedWindowIgnoresLateTrustSheetConfirmation() async throws {
         window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
     }
     try #require(await appServicesEventually {
-        delegate.selfTestProjectWindowCount == 0 && sheet.sheetParent == nil
+        delegate.projectWindows.count == 0 && sheet.sheetParent == nil
     })
-    await controller.teardownCompletion()
+    await controller.teardownTask?.value
     await Task.yield()
     #expect(await registry.trustedRepositories().isEmpty)
     #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("trust.json").path))

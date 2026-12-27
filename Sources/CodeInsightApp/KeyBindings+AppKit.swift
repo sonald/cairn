@@ -27,59 +27,23 @@ extension KeyChord {
     /// Reads back the chord an `NSMenuItem` carries — the inverse of
     /// `applyKeyChord`. Used by the menu wiring tests (K0a).
     init?(keyEquivalent: String, modifierMask: NSEvent.ModifierFlags) {
-        guard !keyEquivalent.isEmpty else { return nil }
-        if let special = Self.special(forEquivalent: keyEquivalent) {
-            self.init(
-                modifiers: Set<KeyChord.Modifier>(modifierMask),
-                key: .special(special)
-            )
-        } else if keyEquivalent.count == 1 {
-            self.init(
-                modifiers: Set<KeyChord.Modifier>(modifierMask),
-                key: .character(keyEquivalent)
-            )
-        } else {
-            return nil
-        }
+        let special = KeyChord.Special.allCases.first { $0.keyEquivalent == keyEquivalent }
+        guard special != nil || keyEquivalent.count == 1 else { return nil }
+        self.init(modifiers: Set<KeyChord.Modifier>(modifierMask), key: special.map(Key.special) ?? .character(keyEquivalent))
     }
 
-    /// The `NSMenuItem.keyEquivalent` character for this chord: function-key
-    /// Unicode scalars for arrows, `"\r"` for return, `" "` for space.
+    /// The `NSMenuItem.keyEquivalent` character for this chord.
     var keyEquivalent: String {
         switch key {
         case let .character(character): character
-        case let .special(special):
-            switch special {
-            case .left: String(UnicodeScalar(NSLeftArrowFunctionKey)!)
-            case .right: String(UnicodeScalar(NSRightArrowFunctionKey)!)
-            case .up: String(UnicodeScalar(NSUpArrowFunctionKey)!)
-            case .down: String(UnicodeScalar(NSDownArrowFunctionKey)!)
-            case .return: "\r"
-            case .escape: "\u{1B}"
-            case .space: " "
-            case .delete: "\u{7F}"
-            case .tab: "\t"
-            }
+        case let .special(special): special.keyEquivalent
         }
-    }
-
-    var keyEquivalentModifierMask: NSEvent.ModifierFlags {
-        modifiers.eventFlags
     }
 
     /// Builds the chord typed into an event; nil when the event carries no
     /// recognizable key. Used by the option-only key monitor.
     init?(event: NSEvent) {
-        guard let characters = event.charactersIgnoringModifiers, !characters.isEmpty else {
-            return nil
-        }
-        if let special = Self.special(forEquivalent: characters) {
-            self.init(modifiers: Set<KeyChord.Modifier>(event.modifierFlags), key: .special(special))
-        } else if characters.count == 1 {
-            self.init(modifiers: Set<KeyChord.Modifier>(event.modifierFlags), key: .character(characters))
-        } else {
-            return nil
-        }
+        self.init(keyEquivalent: event.charactersIgnoringModifiers ?? "", modifierMask: event.modifierFlags)
     }
 
     /// Key-monitor matcher (K0a): compares `charactersIgnoringModifiers` so
@@ -96,18 +60,21 @@ extension KeyChord {
         }
     }
 
-    private static func special(forEquivalent equivalent: String) -> KeyChord.Special? {
-        switch equivalent {
-        case String(UnicodeScalar(NSLeftArrowFunctionKey)!): .left
-        case String(UnicodeScalar(NSRightArrowFunctionKey)!): .right
-        case String(UnicodeScalar(NSUpArrowFunctionKey)!): .up
-        case String(UnicodeScalar(NSDownArrowFunctionKey)!): .down
-        case "\r": .return
-        case "\u{1B}": .escape
-        case " ": .space
-        case "\u{7F}": .delete
-        case "\t": .tab
-        default: nil
+}
+
+extension KeyChord.Special {
+    /// Function-key Unicode scalars for the arrows, `"\r"` for return.
+    fileprivate var keyEquivalent: String {
+        switch self {
+        case .left: String(UnicodeScalar(NSLeftArrowFunctionKey)!)
+        case .right: String(UnicodeScalar(NSRightArrowFunctionKey)!)
+        case .up: String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        case .down: String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        case .return: "\r"
+        case .escape: "\u{1B}"
+        case .space: " "
+        case .delete: "\u{7F}"
+        case .tab: "\t"
         }
     }
 }
@@ -117,7 +84,7 @@ extension NSMenuItem {
     /// initializer that may write key-equivalent state (CI gate K0a).
     func applyKeyChord(_ chord: KeyChord) {
         keyEquivalent = chord.keyEquivalent
-        keyEquivalentModifierMask = chord.keyEquivalentModifierMask
+        keyEquivalentModifierMask = chord.modifiers.eventFlags
     }
 }
 
@@ -126,6 +93,6 @@ extension NSButton {
     /// welcome screen's open button.
     func applyKeyChord(_ chord: KeyChord) {
         keyEquivalent = chord.keyEquivalent
-        keyEquivalentModifierMask = chord.keyEquivalentModifierMask
+        keyEquivalentModifierMask = chord.modifiers.eventFlags
     }
 }

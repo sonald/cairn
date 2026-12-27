@@ -896,12 +896,12 @@ func relationRootResetRetainsTrailMaterializationsWithoutLiveReferences()
     }
     let conflict = MaterializedResolutionExplanation(trace: .conflict(
         candidate: candidate,
-        reconciliation: ReconciliationSnapshot(CallSiteReconciliation(
+        reconciliation: CallSiteReconciliation(
             querySite: SourceLocation(path: "main.rs", byteOffset: 18),
             candidates: [candidate],
             providerTargets: [],
             roles: [.correctedCandidate(candidateIndex: 0)]
-        ))
+        )
     ))
     let conflictID = model.resolutionExplanations.create(conflict)
     _ = model.readingTrail.recordNavigation(

@@ -29,8 +29,8 @@ public enum AIAnswerCheck {
             }
             let count: Int
             if let known = counts[path] { count = known } else {
-                guard let bytes = try? snapshot.bytes(of: path) else { continue }
-                count = AITools.lineCount(bytes, LineTable(bytes: bytes))
+                guard let text = try? snapshot.text(of: path) else { continue }
+                count = text.count
                 counts[path] = count
             }
             let start = Int(text.substring(with: match.range(at: 2))) ?? .max

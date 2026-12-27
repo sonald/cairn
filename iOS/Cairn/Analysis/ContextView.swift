@@ -203,7 +203,7 @@ struct ContextView: View {
 
 struct Relation: Sendable, Codable, Hashable {
     let snapshot: UUID
-    let name: String
+    var name: String
     let path: String
     let line: Int
     let detail: String
@@ -236,37 +236,31 @@ private func relations(session: EngineSession, path: String, text: String, line:
           let row = UInt32(exactly: line), let col = UInt32(exactly: column),
           let offset = index.lineTable.byteOffset(line: row, column: col) else { return [] }
     var groups: [(String, [Relation])] = []
-    func add(_ title: String, _ items: [Relation]) {
+    func add(_ title: String, _ items: [Relation], first: Bool = false) {
+        if !items.isEmpty { groups.insert((title, distinct(items)), at: first ? 0 : groups.count) }
+    }
+    func distinct(_ items: [Relation]) -> [Relation] {
         var seen = Set<Relation>()
-        if !items.isEmpty { groups.append((title, items.filter { seen.insert($0).inserted })) }
+        return items.filter { seen.insert($0).inserted }
+    }
+    func named(_ id: SymbolOccurrenceID, in file: ContentIndex) -> (name: String, range: ByteRange) {
+        let i = Int(id.localIndex)
+        switch id.localKind {
+        case .declarationFacet: return (session.names.resolve(file.symbols[i].nameID), file.symbols[i].nameRange)
+        case .binding: return (session.names.resolve(file.bindings[i].localNameID), file.bindings[i].declarationRange)
+        case .callSite: return (session.names.resolve(file.calls[i].nameID), file.calls[i].nameRange)
+        case .importBinding:
+            let item = file.imports[i]
+            return ((item.localName ?? item.importedName).map(session.names.resolve)
+                        ?? session.strings.resolve(item.moduleSpecifier), item.range)
+        }
     }
 
     func location(_ id: SymbolOccurrenceID, detail: String = "", title: String? = nil,
                   preview: Bool = false) -> Relation? {
         guard let file = session.searchIndex(for: id.pathID) else { return nil }
-        let i = Int(id.localIndex)
-        let name: String
-        let start: UInt32
-        switch id.localKind {
-        case .declarationFacet:
-            let facet = file.symbols[i]
-            name = session.names.resolve(facet.nameID)
-            start = facet.nameRange.lowerBound
-        case .binding:
-            let binding = file.bindings[i]
-            name = session.names.resolve(binding.localNameID)
-            start = binding.declarationRange.lowerBound
-        case .importBinding:
-            let item = file.imports[i]
-            name = (item.localName ?? item.importedName).map(session.names.resolve)
-                ?? session.strings.resolve(item.moduleSpecifier)
-            start = item.range.lowerBound
-        case .callSite:
-            let call = file.calls[i]
-            name = session.names.resolve(call.nameID)
-            start = call.nameRange.lowerBound
-        }
-        guard let position = file.lineTable.lineColumn(at: start) else { return nil }
+        let (name, range) = named(id, in: file)
+        guard let position = file.lineTable.lineColumn(at: range.lowerBound) else { return nil }
         let line = position.line
         var excerpt = ""
         if preview, let bytes = session.bytes(for: file.key.contentID) {
@@ -274,7 +268,7 @@ private func relations(session: EngineSession, path: String, text: String, line:
             let lower = Int(starts[Int(line) - 1])
             let endLine = Int(line) + 4
             let end = endLine < starts.count ? Int(starts[endLine]) : bytes.count
-            let declarationEnd = id.localKind == .declarationFacet ? Int(file.symbols[i].range.upperBound) : end
+            let declarationEnd = file.facet(for: id).map { Int($0.range.upperBound) } ?? end
             let upper = min(lower + 900, end, max(lower, declarationEnd))
             excerpt = String(decoding: bytes[lower..<upper], as: UTF8.self).trimmingCharacters(in: .newlines)
         }
@@ -293,44 +287,25 @@ private func relations(session: EngineSession, path: String, text: String, line:
         switch try session.typeHop(file: pid, offset: offset, context: context) {
         case .targets(let targets, _):
             let spelling = try session.bindingSpelling(file: pid, offset: offset, context: context)
-            let rows = targets.compactMap(candidate).map { item in
-                guard let spelling else { return item }
-                return Relation(snapshot: item.snapshot, name: spelling.text + " → " + item.name,
-                                path: item.path, line: item.line, detail: item.detail, excerpt: item.excerpt,
-                                column: item.column)
-            }
-            var seen = Set<Relation>()
-            if !rows.isEmpty { groups.insert(("Type", rows.filter { seen.insert($0).inserted }), at: 0) }
+            var rows = targets.compactMap(candidate)
+            if let spelling { for i in rows.indices { rows[i].name = spelling.text + " → " + rows[i].name } }
+            add("Type", rows, first: true)
         case .primitive(let name), .genericUnbounded(let name):
             add("Type", [Relation(snapshot: session.snapshotID.rawValue, name: name,
                                   path: path, line: line, detail: "", excerpt: "")])
         case .none: break
         }
     }
-    if target == nil {
-        if let local = enclosingDeclaration(index, offset: offset) {
-            let id = SymbolOccurrenceID(snapshotID: session.snapshotID, pathID: pid,
-                                        localKind: .declarationFacet, localIndex: UInt32(local))
-            target = id
-            if let item = location(id, preview: true) { add("Enclosing declaration", [item]) }
-        }
+    if target == nil, let local = enclosingDeclaration(index, offset: offset) {
+        let id = SymbolOccurrenceID(snapshotID: session.snapshotID, pathID: pid,
+                                    localKind: .declarationFacet, localIndex: UInt32(local))
+        target = id
+        add("Enclosing declaration", [location(id, preview: true)].compactMap { $0 })
     }
     guard let target, let file = session.searchIndex(for: target.pathID) else { return groups }
     if references {
-        let name: String
-        let range: ByteRange
-        switch target.localKind {
-        case .declarationFacet:
-            let symbol = file.symbols[Int(target.localIndex)]
-            name = session.names.resolve(symbol.nameID)
-            range = symbol.nameRange
-        case .binding:
-            let binding = file.bindings[Int(target.localIndex)]
-            name = session.names.resolve(binding.localNameID)
-            range = binding.declarationRange
-        default: return groups
-        }
-        guard !name.isEmpty else { return groups }
+        let (name, range) = named(target, in: file)
+        guard [.declarationFacet, .binding].contains(target.localKind), !name.isEmpty else { return groups }
         var matches: [Relation] = []
         var partial = false
         let batches = try session.searchReferences(ContentSearchQuery(pattern: name, caseSensitive: true),
@@ -352,13 +327,10 @@ private func relations(session: EngineSession, path: String, text: String, line:
                 }
             }
         }
-        var seen = Set<Relation>()
-        groups.append((partial ? "References (partial)" : "References", matches.filter { seen.insert($0).inserted }))
+        groups.append((partial ? "References (partial)" : "References", distinct(matches)))
         return groups
     }
-    guard target.localKind == .declarationFacet else { return groups }
-    let facet = file.symbols[Int(target.localIndex)]
-    let name = session.names.resolve(facet.nameID)
+    guard let facet = file.facet(for: target) else { return groups }
     try Task.checkCancellation()
     let callers = try session.callers(of: target, context: context)
     add("Callers", callers.compactMap { caller in
@@ -374,7 +346,7 @@ private func relations(session: EngineSession, path: String, text: String, line:
     })
     try Task.checkCancellation()
     if facet.kind == .rustTrait {
-        add("Implementations", try session.implementations(ofTrait: name, context: context).compactMap {
+        add("Implementations", try session.implementations(ofTrait: session.names.resolve(facet.nameID), context: context).compactMap {
             location($0.implementation, detail: evidence($0.certainty, []), title: $0.typeName)
         })
     }
@@ -382,7 +354,6 @@ private func relations(session: EngineSession, path: String, text: String, line:
     add("Overrides", try session.overrides(ofTraitMethod: target, context: context).compactMap(candidate))
     return groups
 }
-
 
 private func enclosingDeclaration(_ index: ContentIndex, offset: UInt32) -> Int? {
     let containing = index.symbols.enumerated().filter { $0.element.range.contains(offset) }

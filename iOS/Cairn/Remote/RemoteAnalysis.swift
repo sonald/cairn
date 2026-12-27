@@ -25,8 +25,7 @@ final class RemoteAnalysis {
         let root = prefix.isEmpty ? base : base.appendingPathComponent(prefix, isDirectory: true)
         let paths = Set(snapshot.listFiles().map(\.path))
         let setup = DependencySetup.suggestion(language: unit.analysisProfile.language, unitRoot: root) { url, directory in
-            guard url.pathComponents.starts(with: base.pathComponents) else { return false }
-            let relative = url.pathComponents.dropFirst(base.pathComponents.count).joined(separator: "/")
+            guard let relative = url.path(under: base) else { return false }
             return directory ? paths.contains { $0.hasPrefix(relative + "/") } : paths.contains(relative)
         }
         guard let setup else { return nil }
@@ -100,7 +99,7 @@ final class RemoteAnalysis {
         let prefix = unit.paths.resolve(unit.analysisProfile.projectRoot)
         if prefix.isEmpty || prefix == "." { return "" }
         guard path.hasPrefix(prefix + "/"),
-              prefix.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+              prefix.isPlainRelativePath
         else { throw ExactError.invalidPath(path) }
         return prefix
     }

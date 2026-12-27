@@ -29,6 +29,13 @@ public final class RenderingAttributesCoordinator {
         styledFragments.removeAllObjects()
     }
 
+    private func resetCounts() {
+        styledFragmentCount = 0
+        referenceStyledFragmentCount = 0
+        referenceAttributeRunCount = 0
+        referenceScannedCount = 0
+    }
+
     func needsStyle(_ fragment: NSTextLayoutFragment) -> Bool {
         !styledFragments.contains(fragment)
     }
@@ -42,26 +49,19 @@ public final class RenderingAttributesCoordinator {
     /// The clicked token; the background pass draws it, so no layer may fill it.
     private var primaryDisplayRange: NSRange?
     private var document: ReaderDocument?
-    private var map: DisplayMap?
+    private var map: ReaderProjection?
     private var theme = ReaderTheme(settings: ReaderSettings())
 
     public init() {}
 
-    func update(document: ReaderDocument, map: DisplayMap, theme: ReaderTheme) {
+    func update(document: ReaderDocument, map: ReaderProjection, theme: ReaderTheme) {
         clearRangeCache()
-        if highlightContentID != document.contentID {
-            highlightRanges = []
-            highlightSlots = []
-            highlightContentID = nil
-        }
+        if highlightContentID != document.contentID { setHighlights([], contentID: nil) }
         spans = document.highlightSpans
         self.document = document
         self.map = map
         self.theme = theme
-        styledFragmentCount = 0
-        referenceStyledFragmentCount = 0
-        referenceAttributeRunCount = 0
-        referenceScannedCount = 0
+        resetCounts()
     }
 
     var hasRenderingAttributes: Bool { document != nil }
@@ -81,25 +81,15 @@ public final class RenderingAttributesCoordinator {
         clearRangeCache()
         occurrenceRanges = ranges
         primaryDisplayRange = primary
-        styledFragmentCount = 0
-        referenceStyledFragmentCount = 0
-        referenceAttributeRunCount = 0
-        referenceScannedCount = 0
+        resetCounts()
     }
 
     func clear() {
-        clearRangeCache()
+        setHighlights([], contentID: nil)
+        setOccurrences([])
         spans = []
-        occurrenceRanges = []
-        highlightRanges = []
-        highlightSlots = []
-        highlightContentID = nil
         document = nil
         map = nil
-        styledFragmentCount = 0
-        referenceStyledFragmentCount = 0
-        referenceAttributeRunCount = 0
-        referenceScannedCount = 0
     }
 
     public func style(
@@ -108,28 +98,20 @@ public final class RenderingAttributesCoordinator {
     ) {
         let bounds = manager.textViewportLayoutController.viewportBounds
         let bufferedViewport = bounds.insetBy(dx: 0, dy: -bounds.height * 2)
-        guard fragment.layoutFragmentFrame.intersects(bufferedViewport) else { return }
-        guard let map, let content = manager.textContentManager else { return }
-
-        let fragmentRange = fragment.rangeInElement
-        let start = content.offset(
-            from: content.documentRange.location,
-            to: fragmentRange.location
-        )
-        let end = content.offset(
-            from: content.documentRange.location,
-            to: fragmentRange.endLocation
-        )
-        guard
-            start != NSNotFound,
-            end != NSNotFound,
-            start <= end,
-            let sourceRanges = map.visibleSourceRanges(
-                forDisplay: NSRange(location: start, length: end - start)
-            )
+        guard fragment.layoutFragmentFrame.intersects(bufferedViewport),
+              let map, let content = manager.textContentManager,
+              let fragmentNSRange = content.displayRange(of: fragment.rangeInElement),
+              let sourceRanges = map.visibleSourceRanges(forDisplay: fragmentNSRange)
         else { return }
+        /// The parts of a source range that show inside this fragment.
+        func shown(_ range: ByteRange, except hidden: NSRange? = nil) -> [NSRange] {
+            (map.project(byteRange: range)?.visible ?? []).compactMap {
+                guard $0 != hidden else { return nil }
+                let part = NSIntersectionRange($0, fragmentNSRange)
+                return part.length > 0 ? part : nil
+            }
+        }
 
-        let fragmentNSRange = NSRange(location: start, length: end - start)
         if let runs = cachedRuns[fragmentNSRange] {
             rangeCacheHitCount += 1
             submit(runs, for: fragmentNSRange, in: manager, content: content)
@@ -137,23 +119,10 @@ public final class RenderingAttributesCoordinator {
             return
         }
         rangeCalculationCount += 1
-        var visibleSpans: [HighlightSpan] = []
-        for sourceRange in sourceRanges {
-            visibleSpans.append(contentsOf: ViewportGating.spans(
-                spans,
-                intersectingBytes: sourceRange.lowerBound..<sourceRange.upperBound,
-                buffer: 0
-            ))
-        }
-        var syntaxRanges: [(range: NSRange, kind: HighlightKind)] = []
-        syntaxRanges.reserveCapacity(visibleSpans.count)
-        for span in visibleSpans {
-            guard let projected = map.project(byteRange: span.range) else { continue }
-            for globalRange in projected.visible {
-                let intersection = NSIntersectionRange(globalRange, fragmentNSRange)
-                guard intersection.length > 0 else { continue }
-                syntaxRanges.append((intersection, span.kind))
-            }
+        let syntaxRanges = sourceRanges.flatMap { sourceRange in
+            ViewportGating.spans(
+                spans, intersectingBytes: sourceRange.lowerBound..<sourceRange.upperBound, buffer: 0
+            ).flatMap { span in shown(span.range).map { (range: $0, kind: span.kind) } }
         }
         var referenceRanges: [(range: NSRange, isParameter: Bool)] = []
         if theme.syntaxFormatting, let document {
@@ -162,69 +131,24 @@ public final class RenderingAttributesCoordinator {
                     intersectingBytes: sourceRange.lowerBound..<sourceRange.upperBound
                 )
                 referenceScannedCount += references.count
-                referenceRanges.reserveCapacity(referenceRanges.count + references.count)
-                for reference in references {
-                    let isParameter: Bool
-                    switch reference.kind {
-                    case .param:
-                        isParameter = true
-                    case .letBinding:
-                        isParameter = false
-                    default:
-                        continue
-                    }
-                    guard let projected = map.project(byteRange: reference.range)
-                    else { continue }
-                    for globalRange in projected.visible {
-                        let intersection = NSIntersectionRange(
-                            globalRange,
-                            fragmentNSRange
-                        )
-                        guard intersection.length > 0 else { continue }
-                        referenceRanges.append((intersection, isParameter))
-                    }
+                for reference in references where reference.kind == .param || reference.kind == .letBinding {
+                    referenceRanges += shown(reference.range).map { ($0, reference.kind == .param) }
                 }
             }
         }
-        var low = 0
-        var high = occurrenceRanges.count
-        while low < high {
-            let middle = low + (high - low) / 2
-            if NSMaxRange(occurrenceRanges[middle]) <= fragmentNSRange.location {
-                low = middle + 1
-            } else {
-                high = middle
-            }
-        }
-        var visibleOccurrences: [NSRange] = []
-        for range in occurrenceRanges[low...] {
-            guard range.location < NSMaxRange(fragmentNSRange) else { break }
-            let intersection = NSIntersectionRange(range, fragmentNSRange)
-            guard intersection.length > 0 else { continue }
-            visibleOccurrences.append(intersection)
-        }
+        let firstOccurrence = occurrenceRanges.sortedIndex { NSMaxRange($0) > fragmentNSRange.location }
+        let visibleOccurrences = occurrenceRanges[firstOccurrence...]
+            .prefix { $0.location < NSMaxRange(fragmentNSRange) }
+            .map { NSIntersectionRange($0, fragmentNSRange) }
+            .filter { $0.length > 0 }
 
         var visibleHighlights: [(range: NSRange, slot: UInt8)] = []
-        for sourceRange in sourceRanges where !highlightRanges.isEmpty {
-            var first = 0
-            var last = highlightRanges.count
-            while first < last {
-                let middle = first + (last - first) / 2
-                if highlightRanges[middle].upperBound <= sourceRange.lowerBound {
-                    first = middle + 1
-                } else {
-                    last = middle
-                }
-            }
+        for sourceRange in sourceRanges {
+            let first = highlightRanges.sortedIndex { $0.upperBound > sourceRange.lowerBound }
             for index in first..<highlightRanges.count {
                 let range = highlightRanges[index]
                 guard range.lowerBound < sourceRange.upperBound else { break }
-                guard let projected = map.project(byteRange: range) else { continue }
-                for globalRange in projected.visible where globalRange != primaryDisplayRange {
-                    let intersection = NSIntersectionRange(globalRange, fragmentNSRange)
-                    guard intersection.length > 0 else { continue }
-                    visibleHighlights.append((intersection, highlightSlots[index]))
-                }
+                visibleHighlights += shown(range, except: primaryDisplayRange).map { ($0, highlightSlots[index]) }
             }
         }
         visibleHighlights.sort { $0.range.location < $1.range.location }
@@ -263,16 +187,14 @@ public final class RenderingAttributesCoordinator {
     ) {
         // Validator callbacks must always republish: TextKit may have discarded
         // its attributes even when our pure range calculations are unchanged.
-        if let textRange = textRange(fragmentRange, in: content) {
+        if let textRange = content.textRange(of: fragmentRange) {
             ReaderWorkCounters.record(\.renderingAttributeUpdatedUTF16Units, fragmentRange.length)
             manager.setRenderingAttributes([.foregroundColor: theme.foregroundColor], for: textRange)
         }
         var wroteAttributes = false
         var wroteReferenceAttributes = false
         for styled in styledRanges {
-            guard let textRange = textRange(styled.range, in: content) else {
-                continue
-            }
+            guard let textRange = content.textRange(of: styled.range) else { continue }
             var foregroundColor = styled.syntax.map {
                 theme.color(for: $0)
             } ?? theme.foregroundColor
@@ -301,19 +223,5 @@ public final class RenderingAttributesCoordinator {
         }
         if wroteAttributes { styledFragmentCount += 1 }
         if wroteReferenceAttributes { referenceStyledFragmentCount += 1 }
-    }
-
-    private func textRange(
-        _ range: NSRange,
-        in content: NSTextContentManager
-    ) -> NSTextRange? {
-        guard
-            let lower = content.location(
-                content.documentRange.location,
-                offsetBy: range.location
-            ),
-            let upper = content.location(lower, offsetBy: range.length)
-        else { return nil }
-        return NSTextRange(location: lower, end: upper)
     }
 }

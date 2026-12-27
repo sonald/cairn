@@ -158,9 +158,8 @@ public struct SymbolNameMatcher: Sendable {
 
     public init(names: some Sequence<String>) {
         let interner = Interner<NameID>()
-        let ids = Set(names.map(interner.intern))
         self.names = interner
-        index = SymbolSearchIndex(nameIDs: Array(ids), names: interner)
+        index = SymbolSearchIndex(nameIDs: Set(names.map(interner.intern)), names: interner)
     }
 
     public func matches(_ query: String) -> [String: Match] {

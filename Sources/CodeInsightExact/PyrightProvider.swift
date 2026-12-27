@@ -16,11 +16,8 @@ public final class PyrightProvider: @unchecked Sendable {
     public let capabilities: ExactCapabilities = PyrightProvider.supportedCapabilities
     public let toolVersion: String
 
-    private let projectURL: URL
+    private let server: LocalLanguageServer
     private let executableURL: URL
-    private let cacheURL: URL
-    private let requestTimeout: TimeInterval
-    private let closeGrace: TimeInterval
     private let pythonPath: URL?
     private let borrowedFromWorkspace: Bool
 
@@ -37,72 +34,36 @@ public final class PyrightProvider: @unchecked Sendable {
         pythonPath: URL? = nil,
         borrowedFromWorkspace: Bool = false
     ) throws {
-        let project = projectURL.standardizedFileURL
-        self.projectURL = project
         self.pythonPath = pythonPath?.standardizedFileURL
         self.borrowedFromWorkspace = borrowedFromWorkspace
         self.executableURL = executableURL.standardizedFileURL
-        self.cacheURL = cacheURL ?? Self.defaultCacheURL
-        self.requestTimeout = requestTimeout
-        self.closeGrace = closeGrace
-
-        let canonicalProject = project.resolvingSymlinksInPath()
-        try Self.requireOutsideProject(
-            self.executableURL,
-            projectURL: canonicalProject
+        server = LocalLanguageServer(
+            projectURL: projectURL, cacheURL: cacheURL, requestTimeout: requestTimeout, closeGrace: closeGrace
         )
-        let companion = self.executableURL
-            .deletingLastPathComponent()
-            .appendingPathComponent("pyright")
-        try Self.requireOutsideProject(
-            companion,
-            projectURL: canonicalProject
-        )
+        let companion = self.executableURL.deletingLastPathComponent().appendingPathComponent("pyright")
+        for tool in [self.executableURL, companion] {
+            try Self.requireOutsideProject(tool, projectURL: server.projectURL)
+        }
         guard FileManager.default.isExecutableFile(atPath: companion.path) else {
             throw ExactError.unavailable(
                 "pyright companion CLI is missing next to pyright-langserver"
             )
         }
-        let version = try Self.readCompilerVersion(
-            projectURL: project,
-            cacheURL: self.cacheURL,
-            executableURL: companion
-        )
-        let interpreter = Self.interpreterIdentity(
-            projectURL: project,
-            cacheURL: self.cacheURL,
-            environment: ProcessInfo.processInfo.environment,
-            pythonPath: self.pythonPath
-        )
-        toolVersion = [
-            version.isEmpty ? "pyright unknown" : version,
-            interpreter,
-        ].joined(separator: " | ")
+        let version = try server.version(of: companion, name: "pyright")
+        let interpreter = Self.interpreterIdentity(projectURL: server.projectURL, pythonPath: self.pythonPath)
+        toolVersion = "\(version.isEmpty ? "pyright unknown" : version) | \(interpreter)"
     }
 
     public static func findExecutable(
         projectURL: URL,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> URL? {
-        guard let found = CodeInsightExact.findExecutable(
-            named: "pyright-langserver",
-            environment: environment,
-            projectRoot: projectURL
-        ) else { return nil }
-        do {
-            try requireOutsideProject(
-                found,
-                projectURL: projectURL
-            )
-            return found
-        } catch {
-            return nil
-        }
+        findOutsideProject("pyright-langserver", projectURL: projectURL, environment: environment)
     }
 
     public var dependencyRoots: [URL] {
         let interpreter = pythonPath
-            ?? CodeInsightExact.findExecutable(named: "python3", projectRoot: projectURL)
+            ?? CodeInsightExact.findExecutable(named: "python3", projectRoot: server.projectURL)
         return Self.dependencyRoots(executableURL: executableURL, interpreter: interpreter)
     }
 
@@ -117,76 +78,13 @@ public final class PyrightProvider: @unchecked Sendable {
         return [stubs] + versions.filter { $0.hasPrefix("python3") }.map { library.appendingPathComponent($0) }
     }
 
-    static func requireOutsideProject(
-        _ candidateURL: URL,
-        projectURL: URL
-    ) throws {
-        // The directory resolves even when the file is missing; the file
-        // itself then resolves too, since an outside link into the project
-        // would still run project code.
-        let candidate = candidateURL
-            .deletingLastPathComponent()
-            .resolvingSymlinksInPath()
-            .appendingPathComponent(
-                candidateURL.lastPathComponent
-            )
-            .resolvingSymlinksInPath()
-            .standardizedFileURL.path
-        let project = projectURL.resolvingSymlinksInPath()
-            .standardizedFileURL.path
-        guard candidate != project,
-              candidate != project + "/",
-              project != "/",
-              !candidate.hasPrefix(project + "/")
-        else {
-            throw ExactError.unavailable(
-                "pyright executable is inside the project root"
-            )
-        }
-    }
-
-    private static func readCompilerVersion(
-        projectURL: URL,
-        cacheURL: URL,
-        executableURL: URL
-    ) throws -> String {
-        let launch = try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: .safe,
-            helperURL: executableURL,
-            helperArguments: ["--version"]
-        )
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = launch.executableURL
-        process.arguments = launch.arguments
-        process.currentDirectoryURL = launch.workingDirectoryURL
-        process.environment = sanitizedChildEnvironment(
-            launch.environment,
-            projectRoot: projectURL
-        )
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw ExactError.unavailable(
-                "pyright --version exited \(process.terminationStatus)"
-            )
-        }
-        return String(data: output, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
-
     /// Names the interpreter the server analyses with. An answered
     /// `pythonPath` lives in the user's project, so it is identified by its
     /// path, link target and `pyvenv.cfg` version without being run outside
     /// the sandbox; a PATH interpreter reports `--version`.
     static func interpreterIdentity(
         projectURL: URL,
-        cacheURL: URL,
+        cacheURL _: URL? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pythonPath: URL? = nil
     ) -> String {
@@ -206,66 +104,17 @@ public final class PyrightProvider: @unchecked Sendable {
             environment: environment,
             projectRoot: projectURL
         )
-        for name in ["python3", "python"] {
-            for directory in directories {
-                let candidate = directory.appendingPathComponent(name)
-                    .standardizedFileURL
-                guard FileManager.default.isExecutableFile(
-                    atPath: candidate.path
-                ) else { continue }
-                let process = Process()
-                let pipe = Pipe()
-                process.executableURL = candidate.resolvingSymlinksInPath()
-                process.arguments = ["--version"]
-                process.currentDirectoryURL = projectURL
-                process.environment = sanitizedChildEnvironment(
-                    environment,
-                    projectRoot: projectURL
-                )
-                process.standardOutput = pipe
-                process.standardError = pipe
-                do {
-                    try process.run()
-                    let output = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    guard process.terminationStatus == 0 else {
-                        return "interpreter=unavailable"
-                    }
-                    let version = String(data: output, encoding: .utf8)?
-                        .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    return "interpreter=\(candidate.resolvingSymlinksInPath().path)"
-                        + (version.isEmpty ? "" : " \(version)")
-                } catch {
-                    return "interpreter=unavailable"
-                }
-            }
+        let candidates = ["python3", "python"].flatMap { name in
+            directories.map { $0.appendingPathComponent(name).standardizedFileURL }
         }
-        return "interpreter=unavailable"
-    }
-
-    private func safeLaunch(
-        helperURL: URL,
-        helperArguments: [String]
-    ) throws -> Sandbox {
-        try Sandbox(
-            projectURL: projectURL,
-            cacheURL: cacheURL,
-            trustMode: .safe,
-            helperURL: helperURL,
-            helperArguments: helperArguments
-        )
-    }
-
-    private static var defaultCacheURL: URL {
-        let root = FileManager.default.urls(
-            for: .cachesDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Caches", isDirectory: true)
-        return root.appendingPathComponent(
-            "CodeInsight/Exact",
-            isDirectory: true
-        )
+        guard let candidate = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }),
+              case let interpreter = candidate.resolvingSymlinksInPath(),
+              let result = try? runTool(
+                  interpreter, ["--version"], in: projectURL,
+                  environment: sanitizedChildEnvironment(environment, projectRoot: projectURL)
+              ), result.status == 0
+        else { return "interpreter=unavailable" }
+        return "interpreter=\(interpreter.path)" + (result.output.isEmpty ? "" : " \(result.output)")
     }
     #endif
 
@@ -285,80 +134,24 @@ public final class PyrightProvider: @unchecked Sendable {
     }
 
     #if os(macOS)
-    private var serverConfiguration: [String: Any] {
-        pythonPath.map { ["python": ["pythonPath": $0.path]] } ?? [:]
-    }
-
     public func prepare(
         snapshot: any Snapshot,
         profile: ExactProfileKey,
         trustMode: TrustMode
     ) throws -> any ExactSession {
-        guard profile.language == language else {
-            throw ExactError.unavailable(
-                "provider language \(String(describing: language)) does not match "
-                    + "profile language \(String(describing: profile.language))"
+        try requireLanguage(of: profile)
+        return try server.startSession(
+            executableURL, ["--stdio"],
+            configuration: { [pythonPath] in pythonPath.map { ["python": ["pythonPath": $0.path]] } ?? [:] },
+            language: .pyright,
+            snapshot: snapshot,
+            profile: profile,
+            toolVersion: toolVersion,
+            analysis: Self.baseEnvironment(
+                trustMode: trustMode, pythonPath: pythonPath, borrowedFromWorkspace: borrowedFromWorkspace
             )
-        }
-        let environment = Self.baseEnvironment(
-            trustMode: trustMode,
-            pythonPath: pythonPath,
-            borrowedFromWorkspace: borrowedFromWorkspace
         )
-        let launch = try safeLaunch(
-            helperURL: executableURL,
-            helperArguments: ["--stdio"]
-        )
-        let client = try LSPClient(
-            executableURL: launch.executableURL,
-            arguments: launch.arguments,
-            workingDirectory: launch.workingDirectoryURL,
-            environment: sanitizedChildEnvironment(
-                launch.environment,
-                projectRoot: projectURL
-            ),
-            configuration: serverConfiguration
-        )
-        do {
-            return try LSPLanguageSession.start(
-                client: client,
-                restartClient: {
-                    let restart = try self.safeLaunch(
-                        helperURL: self.executableURL,
-                        helperArguments: ["--stdio"]
-                    )
-                    return try LSPClient(
-                        executableURL: restart.executableURL,
-                        arguments: restart.arguments,
-                        workingDirectory: restart.workingDirectoryURL,
-                        environment: sanitizedChildEnvironment(
-                            restart.environment,
-                            projectRoot: self.projectURL
-                        ),
-                        configuration: self.serverConfiguration
-                    )
-                },
-                projectURL: projectURL,
-                snapshot: snapshot,
-                language: .pyright,
-                requestTimeout: requestTimeout,
-                closeGrace: closeGrace,
-                attribution: ExactAttribution(
-                    provider: "pyright",
-                    toolVersion: toolVersion,
-                    configFingerprint: profile.configFingerprint,
-                    environmentFingerprint: profile.environmentFingerprint,
-                    featureSelection: profile.featureSelection,
-                    environment: environment,
-                    generatedAt: Date()
-                )
-            )
-        } catch {
-            client.close(grace: closeGrace)
-            throw error
-        }
     }
-
     #endif
 }
 
@@ -382,5 +175,5 @@ extension LSPLanguageSpec {
 }
 
 #if os(macOS)
-extension PyrightProvider: ExactProvider {}
+extension PyrightProvider: LocalExactProvider {}
 #endif

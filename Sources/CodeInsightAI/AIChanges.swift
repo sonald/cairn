@@ -17,21 +17,12 @@ enum AIChanges {
 
     /// The tool as the helper sends it to the model.
     static var spec: [String: Any] {
-        func text(_ description: String) -> [String: Any] { ["type": "string", "description": description] }
-        return [
-            "name": "changes",
-            "description": "What changed, and when. Without commit or base: the newest commits, up to \(maxCommits), only those that changed path or whose message contains query where given; deleted files are found too. With commit: its message and the files it changed, with the diff of a small change or of the files under path; \"\(uncommitted)\" stands for the changes not committed yet. With base as well: everything that differs from base to commit; without commit, to the snapshot. Use history instead for why particular lines are as they are.",
-            "schema": [
-                "type": "object",
-                "properties": [
-                    "commit": text("A commit, tag or branch, or \"\(uncommitted)\"."),
-                    "base": text("The older version to compare with; by default the commit's parent."),
-                    "path": text("Only this project-relative file or directory."),
-                    "query": text("Text in the commit messages to list, case-insensitive."),
-                ],
-                "additionalProperties": false,
-            ] as [String: Any],
-        ]
+        AITools.spec("changes", "What changed, and when. Without commit or base: the newest commits, up to \(maxCommits), only those that changed path or whose message contains query where given; deleted files are found too. With commit: its message and the files it changed, with the diff of a small change or of the files under path; \"\(uncommitted)\" stands for the changes not committed yet. With base as well: everything that differs from base to commit; without commit, to the snapshot. Use history instead for why particular lines are as they are.", [
+            "commit": AITools.text("A commit, tag or branch, or \"\(uncommitted)\"."),
+            "base": AITools.text("The older version to compare with; by default the commit's parent."),
+            "path": AITools.text("Only this project-relative file or directory."),
+            "query": AITools.text("Text in the commit messages to list, case-insensitive."),
+        ])
     }
 
     static func run(_ arguments: AITools.Arguments, in snapshot: AISnapshot) async throws -> AITools.Outcome {
@@ -60,19 +51,12 @@ enum AIChanges {
         if commit == uncommitted, snapshot.revision != nil {
             throw AIToolError("this snapshot is a commit; it has no uncommitted changes")
         }
-        let ran = await AITools.withTimeout(AITools.historyTimeout) { () -> Result<T, Error>? in
-            await Task.detached(priority: .userInitiated) {
-                Result {
-                    commit == nil && base == nil
-                        ? try log(path, query, snapshot) : try compare(base, commit, path, snapshot)
-                }
-            }.value
-        }
-        switch ran {
-        case .some(.some(.success(let outcome))): return outcome
-        case .some(.some(.failure(let error))):
+        do {
+            return try await AITools.git(
+                orLate: "Git did not finish within \(Int(AITools.historyTimeout)) s; ask about fewer commits or a path"
+            ) { commit == nil && base == nil ? try log(path, query, snapshot) : try compare(base, commit, path, snapshot) }
+        } catch {
             throw error as? AIToolError ?? AIToolError((error as? GitError)?.errorDescription ?? "\(error)")
-        default: throw AIToolError("Git did not finish within \(Int(AITools.historyTimeout)) s; ask about fewer commits or a path")
         }
     }
 
@@ -122,28 +106,19 @@ enum AIChanges {
     }
 
     private static func comparisonJSON(_ base: String?, _ commit: String?, _ path: String?, in snapshot: AISnapshot) throws -> Data {
-        func compared(lineLimit: Int) throws -> GitChanges.Comparison {
-            try GitChanges.compare(
-                repositoryURL: snapshot.root, base: base, target: target(commit, in: snapshot),
-                fileLimit: maxScriptFiles, lineLimit: lineLimit
-            ) { file, old in
-                !snapshot.withholds(file) && old.map(snapshot.withholds) != true
-                    && (path.map { isUnder($0, file) || old.map { isUnder(path!, $0) } == true } ?? true)
-            }
-        }
-        var found = try compared(lineLimit: maxScriptLines + 1)
+        let target = target(commit, in: snapshot)
+        var found = try compared(base, target, path, files: maxScriptFiles, lines: maxScriptLines + 1, in: snapshot)
         guard found.files.count == found.fileCount else {
             throw AIToolError("\(found.fileCount) files differ, more than \(maxScriptFiles); compare versions closer together")
         }
         let isWhole = found.files.reduce(0) { $0 + $1.hunks.reduce(0) { $0 + $1.count } } <= maxScriptLines
-        if !isWhole { found = try compared(lineLimit: 0) }
-        let files = shown(found.files, in: snapshot)
-            .filter { file in path.map { isUnder($0, file.path) || file.oldPath.map { isUnder(path!, $0) } == true } ?? true }
+        if !isWhole { found = try compared(base, target, path, files: maxScriptFiles, lines: 0, in: snapshot) }
+        let files = found.files.filter { isShown($0.path, $0.oldPath, in: snapshot) && isUnder(path, $0.path, $0.oldPath) }
         return try AIScript.json([
             "commit": found.target?.shortSHA ?? uncommitted, "base": found.base?.shortSHA ?? NSNull(),
             "date": found.target.map(date) ?? NSNull(),
             "message": found.message.map { AITools.messageBody($0).joined(separator: "\n") } ?? NSNull(),
-            "withheld": found.files.count { snapshot.withholds($0.path) || $0.oldPath.map(snapshot.withholds) == true },
+            "withheld": found.files.count { !isShown($0.path, $0.oldPath, in: snapshot) },
             "files": files.map { file -> [String: Any] in
                 let diff = file.hunks.map { hunk in
                     (["@@ line \(hunk.lazy.compactMap(\.number).first ?? 0)"] + hunk.map { "\($0.sign)\($0.text)" }).joined(separator: "\n")
@@ -156,22 +131,14 @@ enum AIChanges {
 
     private static func compare(_ base: String?, _ commit: String?, _ path: String?, in snapshot: AISnapshot) throws -> AITools.Outcome {
         let target = target(commit, in: snapshot)
-        func compared(withText: Bool) throws -> GitChanges.Comparison {
-            // With a path every file is listed first, to find those under it.
-            try GitChanges.compare(
-                repositoryURL: snapshot.root, base: base, target: target,
-                fileLimit: path == nil ? maxFiles * 5 : 5_000, lineLimit: withText ? maxLines : 0
-            ) { file, old in
-                !snapshot.withholds(file) && old.map(snapshot.withholds) != true
-                    && (path.map { isUnder($0, file) || old.map { isUnder(path!, $0) } == true } ?? true)
-            }
-        }
-        var found = try compared(withText: path != nil)
-        var files = shown(found.files, in: snapshot)
+        // With a path every file is listed first, to find those under it.
+        let limit = path == nil ? maxFiles * 5 : 5_000
+        var found = try compared(base, target, path, files: limit, lines: path == nil ? 0 : maxLines, in: snapshot)
+        var files = found.files.filter { isShown($0.path, $0.oldPath, in: snapshot) }
         let withheld = found.files.count - files.count
         if path == nil, found.files.count == found.fileCount, files.reduce(0, { $0 + $1.added + $1.removed }) <= smallChange {
-            found = try compared(withText: true)
-            files = shown(found.files, in: snapshot)
+            found = try compared(base, target, path, files: limit, lines: maxLines, in: snapshot)
+            files = found.files.filter { isShown($0.path, $0.oldPath, in: snapshot) }
         }
 
         let to = found.target.map(line) ?? "the working tree"
@@ -180,14 +147,14 @@ enum AIChanges {
                 ?? " — the first commit")]
         if base == nil, let message = found.message { lines += AITools.messageLines(message) }
         if let path {
-            files = files.filter { isUnder(path, $0.path) || $0.oldPath.map { isUnder(path, $0) } == true }
+            files = files.filter { isUnder(path, $0.path, $0.oldPath) }
             lines.append("\(files.count) of them under \(path) (\(found.fileCount) in all)")
         } else {
             lines.append("\(found.fileCount) files differ")
         }
-        for file in files.prefix(maxFiles) {
+        lines += files.prefix(maxFiles).map { file in
             let name = file.oldPath.map { "\($0) → \(file.path)" } ?? file.path
-            lines.append("  \(file.status.rawValue)  \(name)  " + (file.isBinary ? "binary" : "+\(file.added) -\(file.removed)"))
+            return "  \(file.status.rawValue)  \(name)  " + (file.isBinary ? "binary" : "+\(file.added) -\(file.removed)")
         }
         let left = (path == nil ? found.fileCount - withheld : files.count) - min(files.count, maxFiles)
         if left > 0 { lines.append("  … \(left) more files; give a path to see those under it") }
@@ -204,10 +171,7 @@ enum AIChanges {
             lines.append("\(file.path)")
             for hunk in file.hunks {
                 lines.append("  @@")
-                for line in hunk {
-                    let text = line.text.count > AITools.maxLineLength ? String(line.text.prefix(AITools.maxLineLength)) + "…" : line.text
-                    lines.append("  \(line.number.map(String.init) ?? "")\t\(line.sign)\(text)")
-                }
+                lines += hunk.map { "  \($0.number.map(String.init) ?? "")\t\($0.sign)\($0.text.cut(to: AITools.maxLineLength))" }
             }
         }
         if written.reduce(0, { $0 + $1.hunks.reduce(0) { $0 + $1.count } }) >= maxLines {
@@ -218,11 +182,21 @@ enum AIChanges {
         return AITools.Outcome(output: lines.joined(separator: "\n"), count: path == nil ? found.fileCount : files.count, kind: .changes)
     }
 
-    private static func shown(_ files: [GitChanges.File], in snapshot: AISnapshot) -> [GitChanges.File] {
-        files.filter { !snapshot.withholds($0.path) && $0.oldPath.map(snapshot.withholds) != true }
+    /// The files that differ, with the text of those that may be shown and are under `path`.
+    private static func compared(
+        _ base: String?, _ target: GitChanges.Target, _ path: String?, files: Int, lines: Int, in snapshot: AISnapshot
+    ) throws -> GitChanges.Comparison {
+        try GitChanges.compare(repositoryURL: snapshot.root, base: base, target: target, fileLimit: files, lineLimit: lines) {
+            isShown($0, $1, in: snapshot) && isUnder(path, $0, $1)
+        }
     }
 
-    private static func isUnder(_ directory: String, _ path: String) -> Bool {
-        path == directory || path.hasPrefix(directory + "/")
+    private static func isShown(_ file: String, _ old: String?, in snapshot: AISnapshot) -> Bool {
+        !snapshot.withholds(file) && old.map(snapshot.withholds) != true
+    }
+
+    private static func isUnder(_ directory: String?, _ file: String, _ old: String?) -> Bool {
+        guard let directory else { return true }
+        return [file, old].contains { $0 == directory || $0?.hasPrefix(directory + "/") == true }
     }
 }
