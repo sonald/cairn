@@ -70,10 +70,11 @@ def traces_in(path):
             one_run = True
             continue
         if what == "request":
-            owners = asked.get(question(data["messages"]), set())
-            if len(owners) != 1:
-                sys.exit(f"FAIL: {path.name}: a provider request belongs to {len(owners)} conversations")
-            found["run" if one_run else next(iter(owners))].append({"ev": what, "kinds": history(data["messages"])})
+            # A request does not name its conversation: it is the last one that asked this question.
+            owner = asked.get(question(data["messages"]))
+            if owner is None:
+                sys.exit(f"FAIL: {path.name}: nobody asked what a provider request says")
+            found["run" if one_run else owner].append({"ev": what, "kinds": history(data["messages"])})
             continue
         conversation, name = data["conversation"], data["type"]
         # The list of models has no history and no rounds.
@@ -85,7 +86,7 @@ def traces_in(path):
             if name not in SENT:
                 sys.exit(f"FAIL: {path.name}: the model has no line {name!r}")
             if name == "ask":
-                asked.setdefault(data["text"], set()).add(conversation)
+                asked[data["text"]] = conversation
         elif name not in ENDS_ROUND:
             continue
         found.setdefault("run" if one_run else conversation, []).append({"ev": what, "type": name, "r": data.get("round", 0)})

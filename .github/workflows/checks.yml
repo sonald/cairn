@@ -18,7 +18,8 @@ concurrency:
 jobs:
   checks:
     runs-on: xcode-27
-    timeout-minutes: 30
+    # Every domain together takes 27 to 30 minutes.
+    timeout-minutes: 45
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer

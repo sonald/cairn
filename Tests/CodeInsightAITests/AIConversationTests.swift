@@ -40,7 +40,8 @@ struct AIConversationTests {
         try "alpha\n".write(to: root.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
         try "beta\n".write(to: root.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
         let base = wire == .openAI ? "http://127.0.0.1:\(provider.port)/v1" : "http://127.0.0.1:\(provider.port)"
-        let trace = try AITrace()
+        // One provider, one recording, also when a test makes two fixtures.
+        let trace = try provider.trace ?? AITrace()
         provider.trace = trace
         let helpers = Helpers(trace: trace)
         let model = AIConversationModel(
