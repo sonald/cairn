@@ -44,6 +44,8 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 窗口显示哪个版本也这样核对：[WorkspaceTraceTests](../Tests/CodeInsightAppModelTests/WorkspaceTraceTests.swift) 随机打开、切换、刷新、关闭、后退到别的版本、打开别的版本里的书签，用真实的索引服务，但每次捕获和每段索引由测试决定何时返回、是否失败；四次里有一次是远端项目。每一步之后把 `AppModel` 的完整可见状态记进 `.build/workspace-traces`，TLC 判断 [WorkspacePublication.tla](../specs/tla/WorkspacePublication.tla) 是否允许。没有覆盖：换项目根目录、比较窗格、会话恢复。
 
+多个 Cairn 进程共用的检出目录也这样核对：[CheckoutTraceTests](../Tests/CodeInsightGitTests/CheckoutTraceTests.swift) 用两个 `CheckoutStore` 当两个进程，随机领取、检出、释放、清理同两个目录，常常同时进行，中间有进程死掉、删不掉的文件和已经失效的使用者；每次调用的结果，以及停下来时磁盘上的样子，记进 `.build/checkout-traces`，TLC 判断 [CheckoutStore.tla](../specs/tla/CheckoutStore.tla) 是否允许。文件锁按打开的文件区分，不按进程，所以同一进程里的两个 store 也互相排斥。删除时忘了加锁这类错误要撞上几毫秒的空档才录得到，主要靠模型的 `FixManagementLock` 开关把关。没有覆盖：在创建目录的中途被杀（由 `checkoutConstructionAndCleanupInSeparateProcesses` 用真实进程测），以及换一个目标的依赖链接。
+
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 
 远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成把参数交给本机 zsh 的命令，对临时目录跑同一段远端脚本；`RemoteSnapshotTests`（`engine` 域）核对各脚本路径与本地 `WorktreeSnapshot` 一致，`RemoteProjectTests`（`app` 域）走打开到断线重连与会话恢复的完整旅程。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
