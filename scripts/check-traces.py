@@ -4,10 +4,10 @@
 usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 
 The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla), lsp-traces
-(LSPTraceTests.swift, LSPPipeTrace.tla) or workspace-traces (WorkspaceTraceTests.swift,
-WorkspaceTrace.tla). Every recorded run must be a behaviour of the model. To
-show that the check can fail, each one is also changed in ways the code never behaves, and TLC
-must refuse every one.
+(LSPTraceTests.swift, LSPPipeTrace.tla), workspace-traces (WorkspaceTraceTests.swift,
+WorkspaceTrace.tla) or checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla). Every
+recorded run must be a behaviour of the model. To show that the check can fail, each one is also
+changed in ways the code never behaves, and TLC must refuse every one.
 """
 import json
 import re
@@ -175,6 +175,48 @@ def workspace_data(traces, recordings):
     return {"Remote": [remote[name] for name in traces]}, {"MaxOps": max(ops)}
 
 
+def checkout_traces(path):
+    """The events of a run; what a call returned is with the call."""
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    results = {event["id"]: event for event in events if event["ev"] == "ret"}
+    trace = []
+    for event in events:
+        if event["ev"] == "call":
+            event = event | {k: v for k, v in results[event["id"]].items() if k != "ev"}
+        elif event["ev"] == "ret":
+            event = {"ev": "ret", "id": event["id"]}
+        trace.append({k: v for k, v in event.items() if k != "shown"} | event.get("shown", {}))
+    return [trace]
+
+
+def tampered_checkout(trace):
+    for n, event in enumerate(trace):
+        # The next look at the disk tells; what follows only costs memory.
+        looks = [m for m in range(n + 1, len(trace)) if trace[m]["ev"] == "show"]
+        before, after = trace[:n], trace[n + 1:looks[0] + 1] if looks else []
+        if event["ev"] == "show":
+            if event["held"]:
+                yield "a held directory that is gone", before + [event | {"exists": []}] + after
+                yield "a lease nobody has", before + [event | {"held": []}] + after
+            if event["linked"]:
+                yield "a link nobody made", [e | {"links": False} if e.get("op") == "checkout" else e
+                                             for e in before] + [event] + after
+            yield "a write into the workspace", before + [event | {"intact": False}] + after
+        # Of calls at the same time, one may explain what another returned.
+        if event["ev"] == "call" and before[-1:] and before[-1]["ev"] == "show" and trace[n + 1]["ev"] == "ret":
+            if event["how"] == "stale":
+                yield "a checkout by a root that let go", before + [event | {"how": "ok"}] + after
+            if event["how"] == "inUse" and event["op"] == "clear":
+                yield "a clear of held directories", before + [event | {"how": "ok"}] + after
+            if event["how"] == "maintenance":
+                yield "a refusal without maintenance", [e for e in before if e.get("op") != "begin"
+                                                        and e["ev"] != "show"] + [event] + after
+
+
+def checkout_data(traces, recordings):
+    return {}, {}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -211,6 +253,7 @@ def reached(jar, model, trace_spec, traces, definitions, constants):
 KINDS = {
     "ai-traces": ("AIRunProtocol", "AIRunTrace", ai_traces, tampered_ai, ai_data),
     "workspace-traces": ("WorkspacePublication", "WorkspaceTrace", workspace_traces, tampered_workspace, workspace_data),
+    "checkout-traces": ("CheckoutStore", "CheckoutTrace", checkout_traces, tampered_checkout, checkout_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 

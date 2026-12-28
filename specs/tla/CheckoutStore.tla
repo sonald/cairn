@@ -1,258 +1,327 @@
 ---------------------------- MODULE CheckoutStore ----------------------------
 (*
- * Formal TLA+ model of Cairn's cross-process CheckoutStore & CheckoutRoot:
- *   Sources/CodeInsightGit/CheckoutRoot.swift
+ * Cairn's own checkout directories: CheckoutRoot and CheckoutStore in
+ * Sources/CodeInsightGit/CheckoutRoot.swift.
  *
  * Models:
- *   - Two OS processes (P1, P2) sharing one checkout parent directory on disk,
- *     synchronized by `siblingFileLock` (flock on parent) and per-root
- *     `cairn.lock` (flock held by live CheckoutRoot, auto-released by OS on crash).
- *   - Borrowed dependency symlinks (`node_modules -> UserWorkspace`), in-memory
- *     `installedLinks`, `git_checkout_tree(FORCE)`, crash recovery, `remove()`,
- *     `removeAll()`, `removeUnowned()`, and `beginMaintenance()`/`endMaintenance()`.
+ *   - Cairn processes that share one checkout parent. Each has a CheckoutStore with one
+ *     directory per window owner; nothing keeps two of them from naming the same directory.
+ *   - The management lock (`siblingFileLock`, a flock beside the parent) under which every
+ *     directory is claimed and deleted. Looking who holds a directory and acting on it are two
+ *     steps here, so only the lock keeps others out in between.
+ *   - The lease (flock on .git/cairn.lock) that a live CheckoutRoot has on its directory. The
+ *     system drops it when the process dies.
+ *   - Roots that outlive their lease: a window may still use a root that was removed or replaced
+ *     when somebody else has the directory.
+ *   - Links into the user's workspace (`node_modules`), what the root remembers of them, and
+ *     checkouts of commits that track files at the same path.
+ *   - Maintenance, which each store counts in memory: it holds off its own process only.
  *
- * Toggle the four Fix* constants in the .cfg file:
- *   - All FALSE : faithful to the current Swift implementation
- *   - All TRUE  : verifies the proposed fixes eliminate all counterexamples
+ * Left out: more than one link, a link whose target changes, and what is in the files.
+ *
+ * Each Fix* constant is a protection in the code. All are TRUE in CheckoutStore_Fixed.cfg, which
+ * is the code as it is; without any one of them a property below breaks.
+ * CheckoutTrace.tla checks recorded runs of the real classes against this module.
  *)
 EXTENDS Naturals, FiniteSets
 
 CONSTANTS
-    Procs,                      \* {"P1", "P2"}
-    FixRootChecksMaintenance,   \* CheckoutStore.root() refuses when maintenanceDepth > 0
-    FixInitCleansOrScansLinks,  \* CheckoutRoot(directory:source:) cleans dir / removes surviving symlinks
-    FixUnlinkOrder,             \* unlinkBorrowed clears installedLinks ONLY AFTER unlink() succeeds
-    FixStoreTracksDirectRemove  \* liveDirectories() filters holdsDirectory (or remove() only via store)
-
-ASSUME Procs = {"P1", "P2"}
+    Procs,                      \* the processes
+    Dirs,                       \* the directories under the parent
+    MaxDepth,                   \* how many maintenances of one store may overlap
+    FixManagementLock,          \* claiming and deleting wait for the management lock
+    FixCleanupSparesHeld,       \* removeAll() and removeUnowned() look who holds a directory
+    FixRootChecksMaintenance,   \* CheckoutStore.root() refuses during maintenance
+    FixInitCleansOrScansLinks,  \* claiming a directory deletes what was left in it
+    FixUnlinkOrder,             \* unlinkBorrowed() forgets a link only after unlink() succeeds
+    FixStoreTracksDirectRemove, \* liveDirectories() leaves out roots that let go
+    FixRetiredRootsLetGo        \* a root without its lease neither checks out nor deletes
 
 VARIABLES
-    \* --- Filesystem state on disk (shared across all processes) ---
-    dirExists,          \* BOOLEAN: checkout directory D exists on disk
-    dirLockHolder,      \* "none" \cup Procs: kernel flock owner of D/.git/cairn.lock
-    symlinkOnDisk,      \* BOOLEAN: borrowed symlink D/dep -> UserWorkspace exists on disk
-    workspaceCorrupted, \* BOOLEAN: git_checkout_tree wrote through symlink into UserWorkspace!
-    deletedWhileHeld,   \* BOOLEAN: D was deleted while a live process held D/.git/cairn.lock!
+    \* --- On disk ---
+    exists,     \* [Dirs -> BOOLEAN]
+    link,       \* [Dirs -> BOOLEAN]: the directory has a link into the user's workspace
+    owner,      \* [Dirs -> Procs \cup {"none"}]: whose live root has the lease
+    corrupted,  \* BOOLEAN: a checkout wrote through a link into the user's workspace
+    lost,       \* BOOLEAN: a directory was deleted while a live root had its lease
 
-    \* --- Per-process CheckoutRoot / CheckoutStore state ---
-    procAlive,          \* [Procs -> BOOLEAN]
-    hasRootObj,         \* [Procs -> BOOLEAN]: process holds a CheckoutRoot instance for D
-    holdsDirFlag,       \* [Procs -> BOOLEAN]: CheckoutRoot.lockDescriptor >= 0
-    inStoreMap,         \* [Procs -> BOOLEAN]: CheckoutStore.roots[owner] contains the root
-    installedLinkMem,   \* [Procs -> BOOLEAN]: CheckoutRoot.installedLinks["dep"] in RAM
+    \* --- In the processes ---
+    direct,     \* [Dirs -> BOOLEAN]: the live root was made without a store
+    known,      \* [Dirs -> BOOLEAN]: installedLinks of the live root has the link
+    entries,    \* [Procs -> SUBSET Dirs]: CheckoutStore.roots
+    retired,    \* [Procs -> SUBSET Dirs]: the process has a root that let go of this directory
+    depth,      \* [Procs -> Nat]: maintenanceDepth
+    busy        \* [Procs -> what the process does under the management lock]
 
-    \* --- Maintenance mode on P1's CheckoutStore ---
-    maintenance,        \* BOOLEAN: maintenanceDepth > 0
-    claimedInMaint      \* BOOLEAN: witness that root() claimed D while maintenance = TRUE
+disk == <<exists, link, owner, corrupted, lost>>
+memory == <<direct, known, entries, retired, depth, busy>>
+vars == <<disk, memory>>
 
-vars == <<
-    dirExists, dirLockHolder, symlinkOnDisk, workspaceCorrupted, deletedWhileHeld,
-    procAlive, hasRootObj, holdsDirFlag, inStoreMap, installedLinkMem,
-    maintenance, claimedInMaint
->>
+Idle == [op |-> "none", dirs |-> {}]
+StoreOps == {"claim", "release", "sweep", "clear"}
 
------------------------------------------------------------------------------
 Init ==
-    /\ dirExists = FALSE
-    /\ dirLockHolder = "none"
-    /\ symlinkOnDisk = FALSE
-    /\ workspaceCorrupted = FALSE
-    /\ deletedWhileHeld = FALSE
-    /\ procAlive = [p \in Procs |-> TRUE]
-    /\ hasRootObj = [p \in Procs |-> FALSE]
-    /\ holdsDirFlag = [p \in Procs |-> FALSE]
-    /\ inStoreMap = [p \in Procs |-> FALSE]
-    /\ installedLinkMem = [p \in Procs |-> FALSE]
-    /\ maintenance = FALSE
-    /\ claimedInMaint = FALSE
+    /\ exists = [d \in Dirs |-> FALSE]
+    /\ link = [d \in Dirs |-> FALSE]
+    /\ owner = [d \in Dirs |-> "none"]
+    /\ corrupted = FALSE
+    /\ lost = FALSE
+    /\ direct = [d \in Dirs |-> FALSE]
+    /\ known = [d \in Dirs |-> FALSE]
+    /\ entries = [p \in Procs |-> {}]
+    /\ retired = [p \in Procs |-> {}]
+    /\ depth = [p \in Procs |-> 0]
+    /\ busy = [p \in Procs |-> Idle]
 
 -----------------------------------------------------------------------------
-(* 1. CheckoutStore.root(owner:, source:) — L440-458 *)
-(* Acquires management lock; if not held by any process, cleans D and creates
-   a fresh CheckoutRoot locked via flock.
-   BUG (L440-458): CURRENT CODE does NOT check `maintenanceDepth > 0`! *)
-StoreAcquireRoot(p) ==
-    /\ procAlive[p]
-    /\ ~hasRootObj[p]
-    /\ dirLockHolder = "none"
-    /\ (~FixRootChecksMaintenance \/ ~maintenance)
-    /\ dirExists' = TRUE
-    /\ dirLockHolder' = p
-    /\ symlinkOnDisk' = FALSE   \* L454 removeCheckoutIfPresent(directory) wipes old dir
-    /\ hasRootObj' = [hasRootObj EXCEPT ![p] = TRUE]
-    /\ holdsDirFlag' = [holdsDirFlag EXCEPT ![p] = TRUE]
-    /\ inStoreMap' = [inStoreMap EXCEPT ![p] = TRUE]
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-    /\ claimedInMaint' = (claimedInMaint \/ maintenance)
-    /\ UNCHANGED <<workspaceCorrupted, deletedWhileHeld, procAlive, maintenance>>
 
-(* 2. Public CheckoutRoot(directory:source:) — L89-95 *)
-(* Acquires management lock, checks !isHeld(D), then calls init(lockedDirectory:)
-   WITHOUT calling removeCheckoutIfPresent(D)!
-   BUG: After another process crashed leaving a borrowed symlink on disk,
-   installedLinks starts EMPTY in RAM while symlinkOnDisk is still TRUE! *)
-DirectInitRoot(p) ==
-    /\ procAlive[p]
-    /\ ~hasRootObj[p]
-    /\ dirLockHolder = "none"
-    /\ dirExists' = TRUE
-    /\ dirLockHolder' = p
-    /\ symlinkOnDisk' = IF FixInitCleansOrScansLinks THEN FALSE ELSE symlinkOnDisk
-    /\ hasRootObj' = [hasRootObj EXCEPT ![p] = TRUE]
-    /\ holdsDirFlag' = [holdsDirFlag EXCEPT ![p] = TRUE]
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-    /\ UNCHANGED <<workspaceCorrupted, deletedWhileHeld, procAlive, inStoreMap, maintenance, claimedInMaint>>
+(* p gets the management lock. *)
+Starts(p, op, dirs) ==
+    /\ busy[p] = Idle
+    /\ FixManagementLock => \A q \in Procs : busy[q] = Idle
+    /\ busy' = [busy EXCEPT ![p] = [op |-> op, dirs |-> dirs]]
 
-(* 3. CheckoutRoot.checkout(commit1, links: ["dep": ws]) — L223-328 *)
-(* Commit 1 does NOT track "dep": installs borrowed symlink D/dep -> UserWorkspace *)
-CheckoutInstallLink(p) ==
-    /\ procAlive[p]
-    /\ hasRootObj[p]
-    /\ holdsDirFlag[p]
-    /\ ~symlinkOnDisk
-    /\ symlinkOnDisk' = TRUE
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = TRUE]
-    /\ UNCHANGED <<
-        dirExists, dirLockHolder, workspaceCorrupted, deletedWhileHeld,
-        procAlive, hasRootObj, holdsDirFlag, inStoreMap, maintenance, claimedInMaint
-       >>
+Does(p, op) == busy[p].op = op /\ busy' = [busy EXCEPT ![p] = Idle]
 
-(* 4. CheckoutRoot.checkout(commit2, links: [:]) where commit2 TRACKS "dep/file" — L287-301 *)
-(* Unlinks borrowed symlink ONLY if present in RAM `installedLinks`, then runs
-   `git_checkout_tree(GIT_CHECKOUT_FORCE)`.
-   If symlinkOnDisk is STILL TRUE when git_checkout_tree runs -> writes through
-   symlink directly into UserWorkspace! *)
-CheckoutTrackedOverDep(p, unlinkFails) ==
-    /\ procAlive[p]
-    /\ hasRootObj[p]
-    /\ holdsDirFlag[p]
-    /\ IF installedLinkMem[p]
-       THEN IF unlinkFails
-            THEN \* L338-349: unlink() throws!
-                 \* CURRENT CODE cleared installedLinks[path] = nil BEFORE unlink()!
-                 /\ installedLinkMem' =
-                      IF FixUnlinkOrder THEN installedLinkMem
-                      ELSE [installedLinkMem EXCEPT ![p] = FALSE]
-                 /\ UNCHANGED <<symlinkOnDisk, workspaceCorrupted>>
-            ELSE \* Normal unlink succeeds before git_checkout_tree
-                 /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-                 /\ symlinkOnDisk' = FALSE
-                 /\ UNCHANGED workspaceCorrupted
-       ELSE \* installedLinks does not know about any symlink -> runs git_checkout_tree directly!
-            /\ workspaceCorrupted' = (workspaceCorrupted \/ symlinkOnDisk)
-            /\ UNCHANGED <<installedLinkMem, symlinkOnDisk>>
-    /\ UNCHANGED <<
-        dirExists, dirLockHolder, deletedWhileHeld,
-        procAlive, hasRootObj, holdsDirFlag, inStoreMap, maintenance, claimedInMaint
-       >>
+StoreRootOf(p, d) == owner[d] = p /\ ~direct[d]
 
-(* 5. Public CheckoutRoot.remove() — L382-403 *)
-(* Deletes D and closes lockDescriptor, WITHOUT removing entry from CheckoutStore.roots! *)
-DirectRemoveRoot(p) ==
-    /\ procAlive[p]
-    /\ hasRootObj[p]
-    /\ holdsDirFlag[p]
-    /\ dirExists' = FALSE
-    /\ dirLockHolder' = IF dirLockHolder = p THEN "none" ELSE dirLockHolder
-    /\ symlinkOnDisk' = FALSE
-    /\ holdsDirFlag' = [holdsDirFlag EXCEPT ![p] = FALSE]
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-    /\ inStoreMap' = IF FixStoreTracksDirectRemove
-                     THEN [inStoreMap EXCEPT ![p] = FALSE]
-                     ELSE inStoreMap
-    /\ UNCHANGED <<workspaceCorrupted, deletedWhileHeld, procAlive, hasRootObj, maintenance, claimedInMaint>>
+(* The root that has the lease of d gives it up. *)
+LetsGo(p, d) ==
+    /\ owner' = [owner EXCEPT ![d] = "none"]
+    /\ direct' = [direct EXCEPT ![d] = FALSE]
+    /\ known' = [known EXCEPT ![d] = FALSE]
+    /\ retired' = [retired EXCEPT ![p] = @ \cup {d}]
 
-(* 6. CheckoutStore.release(owner:) — L461-470 *)
-StoreReleaseRoot(p) ==
-    /\ procAlive[p]
-    /\ inStoreMap[p]
-    /\ IF holdsDirFlag[p]
-       THEN /\ dirExists' = FALSE
-            /\ dirLockHolder' = IF dirLockHolder = p THEN "none" ELSE dirLockHolder
-            /\ symlinkOnDisk' = FALSE
-            /\ holdsDirFlag' = [holdsDirFlag EXCEPT ![p] = FALSE]
-       ELSE UNCHANGED <<dirExists, dirLockHolder, symlinkOnDisk, holdsDirFlag>>
-    /\ inStoreMap' = [inStoreMap EXCEPT ![p] = FALSE]
-    /\ hasRootObj' = [hasRootObj EXCEPT ![p] = FALSE]
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-    /\ UNCHANGED <<workspaceCorrupted, deletedWhileHeld, procAlive, maintenance, claimedInMaint>>
+(* Deletes directories; the deletion of those in `left` failed, perhaps halfway. *)
+Deletes(dirs, left) ==
+    /\ exists' = [d \in Dirs |-> exists[d] /\ (d \in dirs => d \in left)]
+    /\ \E unlinked \in SUBSET left :
+        link' = [d \in Dirs |-> link[d] /\ (d \in dirs => d \in left \ unlinked)]
+    /\ lost' = (lost \/ \E d \in dirs : owner[d] /= "none")
 
-(* 7. CheckoutStore.removeAll() / removeUnowned() — L487-507 *)
-(* Under management lock: checks isHeld(D); deletes D ONLY if flock is free. *)
-StoreRemoveAllOrUnowned(p) ==
-    /\ procAlive[p]
-    /\ dirExists
-    /\ dirLockHolder = "none"
-    /\ dirExists' = FALSE
-    /\ symlinkOnDisk' = FALSE
-    /\ deletedWhileHeld' = (deletedWhileHeld \/ (dirLockHolder /= "none"))
-    /\ UNCHANGED <<
-        dirLockHolder, workspaceCorrupted,
-        procAlive, hasRootObj, holdsDirFlag, inStoreMap, installedLinkMem,
-        maintenance, claimedInMaint
-       >>
+-----------------------------------------------------------------------------
 
-(* 8. beginMaintenance() / endMaintenance() — L548-558 *)
-ToggleMaintenance ==
-    /\ maintenance' = ~maintenance
-    /\ UNCHANGED <<
-        dirExists, dirLockHolder, symlinkOnDisk, workspaceCorrupted, deletedWhileHeld,
-        procAlive, hasRootObj, holdsDirFlag, inStoreMap, installedLinkMem, claimedInMaint
-       >>
+(* CheckoutStore.root(owner:source:): nobody has the directory, or the store's own root there is
+   for another repository, and is given up first. *)
+ClaimBegins(p, d) ==
+    /\ FixRootChecksMaintenance => depth[p] = 0
+    /\ Starts(p, "claim", {d})
+    /\ \/ owner[d] = "none" /\ UNCHANGED <<owner, direct, known, retired>>
+       \/ StoreRootOf(p, d) /\ LetsGo(p, d)
+    /\ entries' = [entries EXCEPT ![p] = @ \ {d}]
+    /\ UNCHANGED <<exists, link, corrupted, lost, depth>>
 
-(* 9. Process Crash (SIGKILL / power loss) *)
-(* Kernel automatically closes all fds -> releases flock on D/.git/cairn.lock,
-   leaving directory D and any borrowed symlinks intact on disk! *)
-ProcessCrash(p) ==
-    /\ procAlive[p]
-    /\ procAlive' = [procAlive EXCEPT ![p] = FALSE]
-    /\ dirLockHolder' = IF dirLockHolder = p THEN "none" ELSE dirLockHolder
-    /\ hasRootObj' = [hasRootObj EXCEPT ![p] = FALSE]
-    /\ holdsDirFlag' = [holdsDirFlag EXCEPT ![p] = FALSE]
-    /\ inStoreMap' = [inStoreMap EXCEPT ![p] = FALSE]
-    /\ installedLinkMem' = [installedLinkMem EXCEPT ![p] = FALSE]
-    /\ UNCHANGED <<dirExists, symlinkOnDisk, workspaceCorrupted, deletedWhileHeld, maintenance, claimedInMaint>>
+(* root(owner:source:) when somebody else has the directory: only an old entry goes. *)
+ClaimRefused(p, d) ==
+    /\ FixRootChecksMaintenance => depth[p] = 0
+    /\ owner[d] /= "none" /\ ~StoreRootOf(p, d)
+    /\ FixManagementLock => \A q \in Procs : busy[q] = Idle
+    /\ entries' = [entries EXCEPT ![p] = @ \ {d}]
+    /\ UNCHANGED <<disk, direct, known, retired, depth, busy>>
+
+(* CheckoutRoot(directory:source:) *)
+DirectClaimBegins(p, d) ==
+    /\ Starts(p, "claimDirect", {d})
+    /\ owner[d] = "none"
+    /\ UNCHANGED <<disk, direct, known, entries, retired, depth>>
+
+(* What was there is deleted, a new repository is made, and its lease taken. *)
+ClaimEnds(p, d) ==
+    /\ busy[p].dirs = {d}
+    /\ Does(p, "claim") \/ Does(p, "claimDirect")
+    /\ owner[d] = "none"
+    /\ owner' = [owner EXCEPT ![d] = p]
+    /\ exists' = [exists EXCEPT ![d] = TRUE]
+    /\ link' = [link EXCEPT ![d] = @ /\ ~FixInitCleansOrScansLinks]
+    /\ direct' = [direct EXCEPT ![d] = busy[p].op = "claimDirect"]
+    /\ known' = [known EXCEPT ![d] = FALSE]
+    /\ entries' = [entries EXCEPT ![p] = IF busy[p].op = "claim" THEN @ \cup {d} ELSE @]
+    /\ UNCHANGED <<corrupted, lost, retired, depth>>
+
+(* The old contents could not be deleted, or the repository not be made. *)
+ClaimFails(p, d) ==
+    /\ busy[p].dirs = {d}
+    /\ Does(p, "claim") \/ Does(p, "claimDirect")
+    /\ \E there, linked \in BOOLEAN :
+        /\ linked => there /\ link[d]
+        /\ exists' = [exists EXCEPT ![d] = there]
+        /\ link' = [link EXCEPT ![d] = linked]
+    /\ UNCHANGED <<owner, corrupted, lost, direct, known, entries, retired, depth>>
+
+-----------------------------------------------------------------------------
+
+(* CheckoutRoot.checkout(commit:links:). `tracks`: the commit has files where the link would be;
+   `links`: the link is wanted; `blocked`: something else is in its place. *)
+Checkout(p, d, tracks, links, blocked) ==
+    LET wanted == links /\ ~tracks
+        stays == link[d] /\ ~(known[d] /\ ~wanted)
+        installs == wanted /\ ~stays /\ ~blocked
+    IN  /\ owner[d] = p
+        /\ corrupted' = (corrupted \/ (tracks /\ stays))
+        /\ link' = [link EXCEPT ![d] = stays \/ installs]
+        /\ known' = [known EXCEPT ![d] = (known[d] /\ wanted) \/ installs]
+        /\ UNCHANGED <<exists, owner, lost, direct, entries, retired, depth, busy>>
+
+(* unlink() or a later step fails: what is on disk stays. *)
+CheckoutFails(p, d) ==
+    /\ owner[d] = p
+    /\ known' = [known EXCEPT ![d] = @ /\ FixUnlinkOrder]
+    /\ UNCHANGED <<disk, direct, entries, retired, depth, busy>>
+
+(* A root that let go still checks out a commit that tracks files where the link is. *)
+RetiredCheckout(p, d) ==
+    /\ ~FixRetiredRootsLetGo
+    /\ d \in retired[p]
+    /\ corrupted' = (corrupted \/ link[d])
+    /\ UNCHANGED <<exists, link, owner, lost, memory>>
+
+-----------------------------------------------------------------------------
+
+(* CheckoutRoot.remove() and CheckoutStore.release(owner:). The deletion may take .git/cairn.lock
+   first; from then on nobody sees the lease. *)
+RemoveBegins(p, d) ==
+    /\ owner[d] = p
+    /\ Starts(p, "remove", {d})
+    /\ LetsGo(p, d)
+    /\ UNCHANGED <<exists, link, corrupted, lost, entries, depth>>
+
+ReleaseBegins(p, d) ==
+    /\ StoreRootOf(p, d)
+    /\ Starts(p, "release", {d})
+    /\ LetsGo(p, d)
+    /\ entries' = [entries EXCEPT ![p] = @ \ {d}]
+    /\ UNCHANGED <<exists, link, corrupted, lost, depth>>
+
+(* release(owner:) of a root that let go before *)
+ReleaseForgets(p, d) ==
+    /\ d \in entries[p] /\ ~StoreRootOf(p, d)
+    /\ entries' = [entries EXCEPT ![p] = @ \ {d}]
+    /\ UNCHANGED <<disk, direct, known, retired, depth, busy>>
+
+RemoveEnds(p, left) ==
+    /\ Does(p, "remove") \/ Does(p, "release")
+    /\ left \subseteq busy[p].dirs
+    /\ Deletes(busy[p].dirs, left)
+    /\ UNCHANGED <<owner, corrupted, direct, known, entries, retired, depth>>
+
+(* A root that let go deletes the directory anyway, whoever has it now. *)
+RetiredRemove(p, d) ==
+    /\ ~FixRetiredRootsLetGo
+    /\ d \in retired[p]
+    /\ Deletes({d}, {})
+    /\ UNCHANGED <<owner, corrupted, memory>>
+
+(* The last reference to a root that no store has goes away: the lease ends, the files stay. *)
+Drop(p, d) ==
+    /\ owner[d] = p /\ direct[d]
+    /\ owner' = [owner EXCEPT ![d] = "none"]
+    /\ direct' = [direct EXCEPT ![d] = FALSE]
+    /\ known' = [known EXCEPT ![d] = FALSE]
+    /\ UNCHANGED <<exists, link, corrupted, lost, entries, retired, depth, busy>>
+
+-----------------------------------------------------------------------------
+
+Unheld == {d \in Dirs : exists[d] /\ (FixCleanupSparesHeld => owner[d] = "none")}
+
+(* CheckoutStore.removeUnowned() *)
+SweepBegins(p) ==
+    /\ Starts(p, "sweep", Unheld)
+    /\ UNCHANGED <<disk, direct, known, entries, retired, depth>>
+
+(* CheckoutStore.removeAll(): refused when anybody has a directory. *)
+ClearBegins(p) ==
+    /\ \A d \in Dirs : exists[d] => d \in Unheld
+    /\ Starts(p, "clear", Unheld)
+    /\ UNCHANGED <<disk, direct, known, entries, retired, depth>>
+
+CleanupEnds(p, left) ==
+    /\ Does(p, "sweep") \/ Does(p, "clear")
+    /\ left \subseteq busy[p].dirs
+    /\ Deletes(busy[p].dirs, left)
+    /\ UNCHANGED <<owner, corrupted, direct, known, entries, retired, depth>>
+
+-----------------------------------------------------------------------------
+
+(* Both wait for the store's lock, which the store's other operations hold to their end. *)
+BeginMaintenance(p) ==
+    /\ busy[p].op \notin StoreOps
+    /\ depth[p] < MaxDepth
+    /\ depth' = [depth EXCEPT ![p] = @ + 1]
+    /\ UNCHANGED <<disk, direct, known, entries, retired, busy>>
+
+EndMaintenance(p) ==
+    /\ busy[p].op \notin StoreOps
+    /\ depth[p] > 0
+    /\ depth' = [depth EXCEPT ![p] = @ - 1]
+    /\ UNCHANGED <<disk, direct, known, entries, retired, busy>>
+
+(* The process dies at any moment, and starts again: its locks are gone, its files are not. *)
+Crash(p) ==
+    /\ owner' = [d \in Dirs |-> IF owner[d] = p THEN "none" ELSE owner[d]]
+    /\ direct' = [d \in Dirs |-> direct[d] /\ owner[d] /= p]
+    /\ known' = [d \in Dirs |-> known[d] /\ owner[d] /= p]
+    /\ entries' = [entries EXCEPT ![p] = {}]
+    /\ retired' = [retired EXCEPT ![p] = {}]
+    /\ depth' = [depth EXCEPT ![p] = 0]
+    /\ busy' = [busy EXCEPT ![p] = Idle]
+    /\ UNCHANGED <<exists, link, corrupted, lost>>
 
 -----------------------------------------------------------------------------
 Next ==
-    \/ \E p \in Procs : StoreAcquireRoot(p)
-    \/ \E p \in Procs : DirectInitRoot(p)
-    \/ \E p \in Procs : CheckoutInstallLink(p)
-    \/ \E p \in Procs, fail \in BOOLEAN : CheckoutTrackedOverDep(p, fail)
-    \/ \E p \in Procs : DirectRemoveRoot(p)
-    \/ \E p \in Procs : StoreReleaseRoot(p)
-    \/ \E p \in Procs : StoreRemoveAllOrUnowned(p)
-    \/ ToggleMaintenance
-    \/ \E p \in Procs : ProcessCrash(p)
+    \E p \in Procs :
+        \/ \E d \in Dirs :
+            \/ ClaimBegins(p, d)
+            \/ ClaimRefused(p, d)
+            \/ DirectClaimBegins(p, d)
+            \/ ClaimEnds(p, d)
+            \/ ClaimFails(p, d)
+            \/ \E tracks, links, blocked \in BOOLEAN : Checkout(p, d, tracks, links, blocked)
+            \/ CheckoutFails(p, d)
+            \/ RetiredCheckout(p, d)
+            \/ RemoveBegins(p, d)
+            \/ ReleaseBegins(p, d)
+            \/ ReleaseForgets(p, d)
+            \/ RetiredRemove(p, d)
+            \/ Drop(p, d)
+        \/ \E left \in SUBSET Dirs : RemoveEnds(p, left)
+        \/ SweepBegins(p)
+        \/ ClearBegins(p)
+        \/ \E left \in SUBSET Dirs : CleanupEnds(p, left)
+        \/ BeginMaintenance(p)
+        \/ EndMaintenance(p)
+        \/ Crash(p)
 
 Spec == Init /\ [][Next]_vars
 
 -----------------------------------------------------------------------------
-(* Safety Invariants *)
+(* A checkout never writes through a link into the user's workspace. *)
+NoWorkspaceWriteThrough == ~corrupted
 
-(* INV 1 (CheckoutRoot.swift:219): Checkout must NEVER write through a borrowed
-   symlink into the user's workspace! *)
-NoWorkspaceWriteThrough == ~workspaceCorrupted
+(* No directory is deleted while a live root has it. *)
+NoDeleteWhileHeld == ~lost
 
-(* INV 2 (CheckoutRoot.swift:484): Directory must NEVER be deleted while a live
-   process holds its flock. *)
-NoDeleteWhileHeld == ~deletedWhileHeld
+(* No directory is claimed through a store that is under maintenance. *)
+NoClaimDuringMaintenance == \A p \in Procs : busy[p].op = "claim" => depth[p] = 0
 
-(* INV 3 (CheckoutRoot.swift:539-541): No fresh root may be claimed while
-   maintenance mode is active. *)
-NoClaimDuringMaintenance == ~claimedInMaint
+(* What CheckoutStore.liveDirectories() reports is there, and is the store's. *)
+Live(p) == {d \in entries[p] : FixStoreTracksDirectRemove => StoreRootOf(p, d)}
+StoreLiveMapAccurate == \A p \in Procs : \A d \in Live(p) : exists[d] /\ StoreRootOf(p, d)
 
-(* INV 4 (CheckoutRoot.swift:472-482): Every entry reported by
-   CheckoutStore.liveDirectories() must actually hold an existing directory. *)
-StoreLiveMapAccurate ==
-    \A p \in Procs : inStoreMap[p] => (holdsDirFlag[p] /\ dirExists)
+(* A live root remembers every link in its directory. *)
+LinksAreKnown == \A d \in Dirs : owner[d] /= "none" => known[d] = link[d]
 
 -----------------------------------------------------------------------------
 (* States that must be reachable: the properties above say something only if these occur.
    scripts/check-tla.sh looks for each Can* one. *)
 
-CanInheritALink == symlinkOnDisk /\ dirLockHolder = "none"
-CanMaintainWhileHeld == maintenance /\ dirLockHolder /= "none"
-CanOutliveTheOther == \E p, q \in Procs : ~procAlive[p] /\ dirLockHolder = q /\ symlinkOnDisk
+CanInheritALink == \E d \in Dirs : link[d] /\ owner[d] = "none"
+CanMaintainWhileHeld == \E p \in Procs, d \in Dirs : depth[p] > 0 /\ owner[d] /= "none"
+CanClaimDuringAnothersMaintenance ==
+    \E p, q \in Procs : busy[p].op = "claim" /\ depth[q] > 0
+CanOutliveTheLease ==
+    \E p, q \in Procs, d \in Dirs : p /= q /\ d \in retired[p] /\ owner[d] = q /\ link[d]
+CanClaimAgain == \E p \in Procs, d \in Dirs : d \in retired[p] /\ StoreRootOf(p, d)
+CanCleanBesideALiveRoot ==
+    \E p \in Procs, d \in Dirs : busy[p].op = "sweep" /\ busy[p].dirs /= {} /\ owner[d] /= "none"
 
 =============================================================================
