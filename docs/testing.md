@@ -50,6 +50,8 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 一个窗口怎么启动、停放、重启和关闭语言服务器，也这样核对：[ExactTraceTests](../Tests/CodeInsightAppModelTests/ExactTraceTests.swift) 对一个 `ExactCoordinator` 随机切换版本、作废、清掉停放的服务器、向已崩溃的服务器提问（触发重启）、授予和撤销信任、清理检出目录、关闭，常常同时进行；检出目录和信任文件是真的，服务器是只记下何时启动、何时退出的替身，有时启动失败或拒绝切换。每个操作、每次启动和退出，以及每一步之后协调者手里有什么，记进 `.build/exact-traces`，TLC 判断 [ExactCoordinator.tla](../specs/tla/ExactCoordinator.tla) 是否允许。没有覆盖：几种语言或几个分析单元、远端项目，以及按内存占用清掉停放的服务器。
 
+单个语言服务器会话的提问、切换版本、取消、关闭和崩溃后重启，也这样核对：[LSPSessionTraceTests](../Tests/CodeInsightExactTests/LSPSessionTraceTests.swift) 让几个线程对一个真实的会话随机做这些事，常常同时进行，对面是随机变慢、崩溃、回答“内容已变”的 [fragile_server.py](../Tests/CodeInsightExactTests/Fixtures/fragile_server.py)，重启有时失败。调用的开始和结果、服务器读到的每条消息和它那时手里的文件版本，以及停下来时的会话状态，记进 `.build/session-traces`，TLC 判断 [LSPSessionClient.tla](../specs/tla/LSPSessionClient.tla) 是否允许。没有覆盖：Pyright 和 TypeScript 等待切换完成的办法、服务器自己报告不可用，以及服务器卡住不答直到超时。
+
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 
 远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成把参数交给本机 zsh 的命令，对临时目录跑同一段远端脚本；`RemoteSnapshotTests`（`engine` 域）核对各脚本路径与本地 `WorktreeSnapshot` 一致，`RemoteProjectTests`（`app` 域）走打开到断线重连与会话恢复的完整旅程。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
