@@ -72,10 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     /// into every window's model (§8.2/§8.3).
     private let sharedTrustRegistry: TrustRegistry
     private let sharedCheckoutStore: CheckoutStore
-    private var trustFileFollower: Task<Void, Never>?
-    /// The latest revoke or trust file change; each waits for the one before,
-    /// so the change this app's own revoke made finds its servers stopped.
-    private var trustWork: Task<Void, Never>?
+    private lazy var sharedTrust = SharedTrust(
+        registry: sharedTrustRegistry,
+        windows: { [weak self] in self?.projectWindows ?? [] },
+        refreshList: { [weak self] in
+            guard let self else { return }
+            await trustListModel.refresh(from: sharedTrustRegistry)
+        }
+    )
     // Launch Services open requests (§5.2): queued until launch finished;
     // processed strictly serially afterwards.
     private(set) var pendingOpenURLs: [URL] = []
@@ -188,7 +192,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }
 
     deinit {
-        trustFileFollower?.cancel()
         NotificationCenter.default.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
         if let wrapKeyMonitor { NSEvent.removeMonitor(wrapKeyMonitor) }
@@ -719,73 +722,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         NSApplication.shared.activate(ignoringOtherApps: true)
     }
 
-    /// Application-level trust revoke (§8.2): writes the registry, stops
-    /// every window whose project matches, waits for the providers to exit
-    /// and refreshes all surfaces. The registry goes first: a window that
-    /// opens the project after the loop below then reads it as untrusted.
     private func revokeRepositoryTrustAppLevel(_ repositoryURL: URL) async {
-        await enqueueTrustWork { [weak self] in
-            await self?.performTrustRevoke(repositoryURL)
-        }.value
-    }
-
-    private func enqueueTrustWork(_ work: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
-        let previous = trustWork
-        let task = Task { @MainActor in
-            await previous?.value
-            await work()
-        }
-        trustWork = task
-        return task
-    }
-
-    /// Applies what other Cairn processes write to the shared trust file. A watch
-    /// that could not start is tried again when the app becomes active.
-    func followTrustFile() {
-        guard trustFileFollower == nil else { return }
-        let changes = sharedTrustRegistry.changes()
-        trustFileFollower = Task { @MainActor [weak self] in
-            // The file may have changed before this watch started.
-            await self?.enqueueTrustFile().value
-            for await _ in changes { await self?.enqueueTrustFile().value }
-            self?.trustFileFollower = nil
-        }
-    }
-
-    private func enqueueTrustFile() -> Task<Void, Never> {
-        enqueueTrustWork { [weak self] in await self?.applyTrustFile() }
-    }
-
-    /// Restarts in Safe mode what still runs with trust the file no longer
-    /// grants, and refreshes every trust list.
-    private func applyTrustFile() async {
-        for controller in projectWindows where !controller.isClosing {
-            if await controller.model.exactCoordinator.stopRevokedWork(),
-               !controller.isClosing {
-                controller.model.restartExactAnalysis()
-            }
-        }
-        await trustListModel.refresh(from: sharedTrustRegistry)
-    }
-
-    private func performTrustRevoke(_ repositoryURL: URL) async {
         do {
-            let canonical = repositoryURL.resolvingSymlinksInPath().standardizedFileURL.path
-            try await sharedTrustRegistry.revoke(repositoryURL)
-            for controller in projectWindows where controller.projectURL?.path == canonical {
-                try await controller.model.revokeRepositoryTrust(repositoryURL)
-            }
-            await refreshTrustEverywhere()
+            try await sharedTrust.revoke(repositoryURL)
         } catch {
-            await trustListModel.refresh(from: sharedTrustRegistry)
             presentTrustError(error)
         }
     }
 
-    private func refreshTrustEverywhere() async {
-        for controller in projectWindows { await controller.model.exactCoordinator.refreshTrust() }
-        await trustListModel.refresh(from: sharedTrustRegistry)
-    }
+    func followTrustFile() { sharedTrust.followFile() }
 
     /// Application-level checkout clear (§8.4): stops all projects' Exact
     /// work, which deletes each window's checkout directory, then removes
@@ -826,8 +771,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     }
 
     func grantCurrentRepositoryTrustAppLevel(_ targetModel: AppModel) async throws {
-        try await targetModel.grantCurrentRepositoryTrust()
-        await refreshTrustEverywhere()
+        try await sharedTrust.grantCurrentRepository(of: targetModel)
     }
 
     @objc private func trustThisRepository(_ sender: Any?) {

@@ -55,7 +55,7 @@ extension NSToolbarItem.Identifier {
 
 @MainActor
 final class MainWindowController: NSWindowController, NSToolbarDelegate,
-    NSToolbarItemValidation, NSWindowDelegate
+    NSToolbarItemValidation, NSWindowDelegate, TrustingWindow
 {
     let model: AppModel
     let sidebarController = SidebarViewController()

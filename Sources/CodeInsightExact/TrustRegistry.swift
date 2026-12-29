@@ -115,12 +115,27 @@ public actor TrustRegistry {
 }
 
 /// Watches the directory, because each write replaces the file itself. Other files
-/// there change more often, so only new content counts.
+/// there change more often, so only a new file counts. Its content does not tell:
+/// after a grant and a revoke it is what it was, but a server may have started
+/// between the two.
 private final class TrustFileWatch: @unchecked Sendable {
+    private struct Version: Equatable {
+        let file: UInt64
+        let seconds, nanoseconds: Int
+
+        init?(of url: URL) {
+            var info = stat()
+            guard stat(url.path, &info) == 0 else { return nil }
+            file = UInt64(info.st_ino)
+            seconds = info.st_mtimespec.tv_sec
+            nanoseconds = info.st_mtimespec.tv_nsec
+        }
+    }
+
     private let fileURL: URL
     private let source: any DispatchSourceFileSystemObject
     /// Used on the source's queue once it is active.
-    private var seen: Data?
+    private var seen: Version?
 
     init?(fileURL: URL, onChange: @escaping @Sendable () -> Void) {
         let directory = fileURL.deletingLastPathComponent()
@@ -133,12 +148,12 @@ private final class TrustFileWatch: @unchecked Sendable {
             eventMask: .write,
             queue: DispatchQueue(label: "CodeInsight.TrustFileWatch")
         )
-        seen = try? Data(contentsOf: fileURL)
+        seen = Version(of: fileURL)
         let check: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
-            let data = try? Data(contentsOf: self.fileURL)
-            guard data != self.seen else { return }
-            self.seen = data
+            let version = Version(of: self.fileURL)
+            guard version != self.seen else { return }
+            self.seen = version
             onChange()
         }
         // Registration is asynchronous: a write before it completes raises no event.

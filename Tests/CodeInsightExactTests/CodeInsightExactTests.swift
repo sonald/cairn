@@ -4259,6 +4259,14 @@ func trustRegistryReportsAnotherProcessesChanges() async throws {
     let revoked: Void? = await changes.next()
     try #require(revoked != nil)
     #expect(await watching.query(repository) == nil)
+
+    // Trust that is taken back at once leaves the file as it was, but a server may have started.
+    for _ in 0..<20 {
+        try await other.grant(repository, mode: .trusted)
+        try await other.revoke(repository)
+        let changed: Void? = await changes.next()
+        try #require(changed != nil)
+    }
 }
 
 @Test
