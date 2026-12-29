@@ -6,16 +6,19 @@ usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla), lsp-traces
 (LSPTraceTests.swift, LSPPipeTrace.tla), workspace-traces (WorkspaceTraceTests.swift,
 WorkspaceTrace.tla), checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla),
-trust-traces (TrustTraceTests.swift, TrustTrace.tla) or exact-traces (ExactTraceTests.swift,
-ExactTrace.tla). Every recorded run must be a behaviour of the model. To show that the check can
-fail, each one is also changed in ways the code never behaves, and TLC must refuse every one.
+trust-traces (TrustTraceTests.swift, TrustTrace.tla), exact-traces (ExactTraceTests.swift,
+ExactTrace.tla) or session-traces (LSPSessionTraceTests.swift, LSPSessionTrace.tla). Every recorded
+run must be a behaviour of the model. To show that the check can fail, each one is also changed in
+ways the code never behaves, and TLC must refuse every one.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SPECS = Path(__file__).resolve().parent.parent / "specs/tla"
@@ -369,6 +372,60 @@ def exact_data(traces, recordings):
     return {}, {}
 
 
+def session_traces(path):
+    trace = []
+    for line in path.read_text().splitlines()[1:]:
+        event = json.loads(line)
+        for key in ("n", "version", "server", "running"):
+            if key in event:
+                event[key] = 999 if event[key] == "none" else int(event[key])
+        if "changed" in event:
+            event["changed"] = event["changed"] == "yes"
+        trace.append(event)
+    return [trace]
+
+
+def tampered_session(trace):
+    for n, event in enumerate(trace):
+        # What does not fit shows by the time that the session is idle again. TLC would need minutes
+        # for all that comes after.
+        idle = next((m for m in range(n + 1, len(trace)) if trace[m]["ev"] == "idle"), n)
+        before, after = trace[:n], trace[n + 1:idle + 1]
+        what = event["ev"]
+        same = [e for e in after if e.get("server") == event.get("server") and e["ev"] in ("open", "shut", "changed", "read")]
+        if what in ("open", "shut", "changed") and same:
+            yield "a message that was never sent", before + after
+        if what == "read":
+            yield "a question about another version", before + [event | {"version": event["version"] + 1}] + after
+        if what == "ready":
+            yield "a server that starts while the files change", before + [event | {"version": event["version"] + 1}] + after
+        if what == "switched" and event["how"] == "ok" and not {
+                "crash", "cancel", "close", "no files"} & {e["ev"] for e in before}:
+            yield "a switch that fails for no reason", before + [event | {"how": "failed"}] + after
+        if what == "spawn":
+            yield "a second restart", before + [event, event] + after
+        if what == "idle":
+            if event["state"] == "unavailable":
+                yield "a crash that the session does not know of", before + [event | {"state": "ready"}] + after
+            yield "a server that nobody closes", before + [event | {"running": event["running"] + 1}] + after
+        if what == "ret" and event["how"] == "ok":
+            mine = {"id": event["id"], "n": event["n"]}
+            unanswered = [e for e in before if not (e["ev"] == "answer" and mine.items() <= e.items())]
+            yield "an answer that nobody gave", unanswered + [event] + after
+            seen = {e["ev"] for e in before}
+            if seen & {"cancel", "close", "switch"}:
+                continue
+            if {"ev": "drop"} | mine not in before:
+                yield "a cancel that nobody asked for", before + [event | {"how": "nil"}] + after
+            if "crash" not in seen:
+                yield "an error without a crash", before + [event | {"how": "failed"}] + after
+
+
+def session_data(traces, recordings):
+    settles = {path.stem: '"settles":"yes"' in path.read_text().splitlines()[0] for path in recordings}
+    return {"Settles": [settles[name] for name in traces]}, {}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -391,7 +448,7 @@ def reached(jar, model, trace_spec, traces, definitions, constants):
         Path(work, f"{trace_spec}Data.tla").write_text(
             f"---- MODULE {trace_spec}Data ----\n{defined}Traces == <<\n{body}\n>>\n====\n")
         run = subprocess.run(
-            ["java", "-XX:+UseParallelGC", f"-Djava.io.tmpdir={work}", "-cp", str(Path(jar).resolve()), "tlc2.TLC",
+            ["java", "-XX:+UseParallelGC", "-Xmx3g", f"-Djava.io.tmpdir={work}", "-cp", str(Path(jar).resolve()), "tlc2.TLC",
              "-workers", "1", "-deadlock", trace_spec],
             cwd=work, capture_output=True, text=True, timeout=600)
     if run.returncode != 0:
@@ -408,6 +465,7 @@ KINDS = {
     "checkout-traces": ("CheckoutStore", "CheckoutTrace", checkout_traces, tampered_checkout, checkout_data),
     "trust-traces": ("TrustRevocation", "TrustTrace", trust_traces, tampered_trust, trust_data),
     "exact-traces": ("ExactCoordinator", "ExactTrace", exact_traces, tampered_exact, exact_data),
+    "session-traces": ("LSPSessionClient", "LSPSessionTrace", session_traces, tampered_session, session_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 
@@ -426,8 +484,18 @@ def main():
         every = list(tampered(original))
         # Long runs can be changed in very many places; some of them, all along the run, will do.
         changed += [(name, what, trace) for what, trace in every[::len(every) // 20 + 1]]
-    furthest = reached(jar, model, trace_spec, [trace for _, trace in real] + [trace for _, _, trace in changed],
-                       *data([name for name, *_ in real + changed], recordings))
+    # Counting how far each trace got needs a TLC with one worker, so a few of them share the traces.
+    every = [(name, trace) for name, *_, trace in real + changed]
+    shares = min(4, os.cpu_count() or 1, len(every))
+
+    def check(share):
+        names, traces = zip(*every[share::shares])
+        return reached(jar, model, trace_spec, traces, *data(names, recordings))
+
+    furthest = [0] * len(every)
+    with ThreadPoolExecutor(shares) as pool:
+        for share, counts in enumerate(pool.map(check, range(shares))):
+            furthest[share::shares] = counts
     failed = False
     for (name, trace), count in zip(real, furthest):
         if count < len(trace):

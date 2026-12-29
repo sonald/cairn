@@ -13,11 +13,11 @@ struct LSPTraceTests {
         let url: URL
         private let descriptor: Int32
 
-        init(name: String) throws {
+        init(name: String, directory: String = "lsp-traces") throws {
             // scripts/ci.sh empties it before a run.
             let directory = URL(fileURLWithPath: #filePath)
                 .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent(".build/lsp-traces")
+                .appendingPathComponent(".build/\(directory)")
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             url = directory.appendingPathComponent("\(name).jsonl")
             try Data().write(to: url)

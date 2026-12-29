@@ -678,7 +678,13 @@ final class LSPLanguageSession: ExactSession, @unchecked Sendable {
                 }], timeout: requestTimeout)
                 try awaitSwitchReadiness(client, after: mark, configChanged: configChanged)
             }
-            stateLock.withLock { if state == .preparing { state = .ready } }
+            // The server may have exited, or a restart before this switch may have failed, and with
+            // nothing to send nothing else would tell.
+            let isReady = stateLock.withLock {
+                if state == .preparing { state = .ready }
+                return state == .ready
+            }
+            guard isReady else { throw ExactError.unavailable("\(language.serverName) is not running") }
         } catch {
             // Half switched: the old answers are wrong and a restart would
             // reopen the same directory, so stay unavailable until the
