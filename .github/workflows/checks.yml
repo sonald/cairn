@@ -2,7 +2,7 @@ name: Affected checks
 
 on:
   pull_request:
-    paths: &paths ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', 'specs/tla/AIRunProtocol.tla', 'specs/tla/AIRunTrace.*', 'specs/tla/LSPPipe.tla', 'specs/tla/LSPPipeTrace.*', 'specs/tla/WorkspacePublication.tla', 'specs/tla/WorkspaceTrace.*', 'specs/tla/CheckoutStore.tla', 'specs/tla/CheckoutTrace.*', 'specs/tla/TrustRevocation.tla', 'specs/tla/TrustTrace.*', 'specs/tla/ExactCoordinator.tla', 'specs/tla/ExactTrace.*', 'specs/tla/LSPSessionClient.tla', 'specs/tla/LSPSessionTrace.*', '.github/workflows/checks.yml']
+    paths: &paths ['Sources/**', 'Tests/**', 'Helpers/cairn-ai/**', 'Package.*', 'scripts/**', 'fixtures/**', 'goldset/**', 'specs/tla/AIRunProtocol.tla', 'specs/tla/AIRunTrace.*', 'specs/tla/LSPPipe.tla', 'specs/tla/LSPPipeTrace.*', 'specs/tla/WorkspacePublication.tla', 'specs/tla/WorkspaceTrace.*', 'specs/tla/CheckoutStore.tla', 'specs/tla/CheckoutTrace.*', 'specs/tla/TrustRevocation.tla', 'specs/tla/TrustTrace.*', 'specs/tla/ExactCoordinator.tla', 'specs/tla/ExactTrace.*', 'specs/tla/LSPSessionClient.tla', 'specs/tla/LSPSessionTrace.*', 'specs/tla/AIRunBudget.tla', 'specs/tla/AIRunBudgetTrace.*', 'specs/tla/AIRetry.tla', 'specs/tla/AIRetryTrace.*', '.github/workflows/checks.yml']
   push:
     branches: [main]
     paths: *paths
@@ -15,6 +15,9 @@ concurrency:
   group: affected-checks-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  RUSTUP_TOOLCHAIN: 1.98.0
+
 jobs:
   checks:
     runs-on: xcode-27
@@ -23,7 +26,6 @@ jobs:
     env:
       HOMEBREW_NO_AUTO_UPDATE: 1
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
-      RUSTUP_TOOLCHAIN: 1.98.0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -47,7 +49,8 @@ jobs:
           domains = {'static'}
           all_domains = {'core', 'reader', 'engine', 'exact', 'app'}
           for path in paths:
-              if path.endswith('.md'):
+              # The helper job has the tests for AIRetry.tla.
+              if path.endswith('.md') or path.startswith('specs/tla/AIRetry'):
                   continue
               if path.startswith(('Sources/', 'Tests/')):
                   module = path.split('/')[1]
@@ -133,10 +136,28 @@ jobs:
             .build/trust-traces/
             .build/exact-traces/
             .build/session-traces/
+            .build/budget-traces/
+
+  # The tests inside the AI helper, and the rounds that they recorded against AIRetry.tla.
+  helper:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test the AI helper
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+          cargo test --locked --manifest-path Helpers/cairn-ai/Cargo.toml --target-dir .build/cairn-ai
+      - name: Check the recorded rounds
+        run: |
+          curl -fsSL --retry 3 -o .build/tla2tools.jar \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+          echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  .build/tla2tools.jar" | sha256sum -c
+          python3 scripts/check-traces.py .build/tla2tools.jar .build/retry-traces
 
   # What the tests recorded of real runs has to be possible in AIRunProtocol.tla, LSPPipe.tla,
-  # WorkspacePublication.tla, CheckoutStore.tla, TrustRevocation.tla, ExactCoordinator.tla and
-  # LSPSessionClient.tla. The Mac has no Java, so TLC runs here.
+  # WorkspacePublication.tla, CheckoutStore.tla, TrustRevocation.tla, ExactCoordinator.tla,
+  # LSPSessionClient.tla and AIRunBudget.tla. The Mac has no Java, so TLC runs here.
   traces:
     needs: checks
     runs-on: ubuntu-latest
@@ -152,7 +173,7 @@ jobs:
           curl -fsSL --retry 3 -o .build/tla2tools.jar \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
           echo "936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88  .build/tla2tools.jar" | sha256sum -c
-          for pair in app:ai-traces app:workspace-traces app:trust-traces app:exact-traces exact:lsp-traces exact:session-traces core:checkout-traces; do
+          for pair in app:ai-traces app:budget-traces app:workspace-traces app:trust-traces app:exact-traces exact:lsp-traces exact:session-traces core:checkout-traces; do
             if grep -qw "${pair%:*}" .build/check-domains.txt; then
               python3 scripts/check-traces.py .build/tla2tools.jar ".build/${pair#*:}"
             else

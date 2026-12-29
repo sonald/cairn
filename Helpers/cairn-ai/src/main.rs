@@ -609,6 +609,9 @@ async fn main() {
 }
 
 #[cfg(test)]
+mod retry_trace;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use genai::chat::ToolCall;

@@ -1,167 +1,212 @@
 ------------------------------- MODULE AIRetry -------------------------------
 (*
  * How the AI helper sends a round again:
- *   Helpers/cairn-ai/src/main.rs run_round, stream_round, resend_wait
+ *   Helpers/cairn-ai/src/main.rs handle, run_round, stream_round
  *
  * AIRunProtocol.tla has the pipes and the history; there a round goes out in one step.
  * Here that step is taken apart, with what may happen in between:
- *   - A round's task waits for its turn, checks that it is still the conversation's running
+ *   - A round's task waits for the lock, checks that it is still the conversation's running
  *     round, copies the history and starts the request.
  *   - While a request is in flight the service may stream part of a reply, which the reader
  *     sees at once, and may still fail after that.
- *   - An ask, a cancel or a close (Replace, Cancel) may come at any moment. abort() stops a
- *     task only where it yields: while it waits or reads, not between the check and the start.
+ *   - A failure that may pass is worth a wait and another try, twice at most, if the question
+ *     asked for it. A question that was too long is cut down and sent again, once.
+ *   - An ask, a cancel or a close may come at any moment. abort() stops a task only where it
+ *     yields: while it waits or reads, not between two such places.
  *
- * Not here: which failures are worth another try and how long to wait (Rust tests). Cutting
- * down a question that was too long goes the same way as a wait of no length.
+ * Not here: which failures are worth another try and how long to wait (Rust tests).
  *
- * Toggle the Fix* constants in the .cfg file; all TRUE is the current helper.
+ * Each Fix* constant is a protection in the code. All are TRUE in AIRetry_Fixed.cfg, which is the
+ * code as it is; without any one of them a property below breaks.
+ * AIRetryTrace.tla checks recorded runs of the real code against this module.
  *)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals
 
 CONSTANTS
-    MaxRound,           \* rounds asked for in one conversation (e.g. 3)
+    MaxRound,           \* Rounds in one conversation
     MaxResends,         \* RESEND_WAITS has this many
-    FixShown,           \* a round that has shown something is not sent again
-    FixStartUnderLock,  \* the check and the start of the request share one hold of the lock
-    FixBudget           \* a round is sent again at most MaxResends times
+    FixShown,           \* A round that has shown something is not sent again
+    FixStartUnderLock,  \* The check and the start of the request share one hold of the lock
+    FixBudget,          \* A round is sent again after a wait at most MaxResends times
+    FixTrimOnce,        \* A question is cut down once
+    FixOwned            \* A task that ends leaves the conversation alone if it is not its running round
 
 Rounds == 1..MaxRound
 
 VARIABLES
-    asked,          \* 0..MaxRound: rounds started so far
-    tracked,        \* 0..MaxRound: Conversation.round, the one that may run (0 = none)
-    aborted,        \* SUBSET Rounds: abort() was called on the task
-    phase,          \* what each round's task is doing
-    shown,          \* the attempt in flight has streamed something to the reader
-    resends,        \* times each round was sent again
-    staleStart,     \* witness: a request started for a round that was replaced or cancelled
-    shownTwice      \* witness: a round was sent again after the reader saw part of its reply
+    asked,      \* The rounds so far
+    tracked,    \* Conversation.round, the one that may run; 0 for none
+    lookups,    \* BOOLEAN: the last round asked for tool calls, whose results may come
+    aborted,    \* SUBSET Rounds: abort() was called on the task
+    task        \* [Rounds -> the round's task, see NoTask]
 
-vars == <<asked, tracked, aborted, phase, shown, resends, staleStart, shownTwice>>
+vars == <<asked, tracked, lookups, aborted, task>>
+
+(* pc  "none"
+       "ready"      wants the lock, to start its request
+       "checked"    only without FixStartUnderLock: has looked, and gave the lock back
+       "inflight", "waiting"
+       "trimming"   wants the lock, to cut down the question
+       "told"       has ended, and said how
+       "gone"       has ended and said nothing
+   left is how often it may still wait, sent how often its request was started. *)
+NoTask == [pc |-> "none", question |-> FALSE, left |-> 0, trimmed |-> FALSE, shown |-> FALSE, sent |-> 0]
+
+(* The first time, after each wait, and cut down *)
+MostSent == 1 + MaxResends + 1
 
 Init ==
     /\ asked = 0
     /\ tracked = 0
+    /\ lookups = FALSE
     /\ aborted = {}
-    /\ phase = [r \in Rounds |-> "none"]
-    /\ shown = [r \in Rounds |-> FALSE]
-    /\ resends = [r \in Rounds |-> 0]
-    /\ staleStart = FALSE
-    /\ shownTwice = FALSE
+    /\ task = [r \in Rounds |-> NoTask]
 
-(* handle() takes the lock: a new round replaces the running one *)
-Replace ==
+Goes(r, pc) == task' = [task EXCEPT ![r].pc = pc]
+Finishes(r, pc) == task' = [task EXCEPT ![r] = [NoTask EXCEPT !.pc = pc]]
+
+-----------------------------------------------------------------------------
+(* handle(), with the lock *)
+
+Begins(question, resends) ==
     /\ asked < MaxRound
     /\ asked' = asked + 1
     /\ tracked' = asked + 1
+    /\ lookups' = FALSE
+    /\ task' = [task EXCEPT ![asked + 1] =
+                    [NoTask EXCEPT !.pc = "ready", !.question = question, !.left = resends]]
+
+(* A question replaces the running round. *)
+Asks(resends) ==
+    /\ Begins(TRUE, resends)
     /\ aborted' = aborted \cup ({tracked} \ {0})
-    /\ phase' = [phase EXCEPT ![asked + 1] = "ready"]
-    /\ UNCHANGED <<shown, resends, staleStart, shownTwice>>
 
-Cancel ==
-    /\ tracked /= 0
+(* The conversation keeps what its question said about sending again. *)
+Results ==
+    /\ tracked = 0 /\ lookups
+    /\ \E resends \in {0, MaxResends} : Begins(FALSE, resends)
+    /\ UNCHANGED aborted
+
+(* A cancel or a close *)
+Stops ==
+    /\ tracked /= 0 \/ lookups
     /\ tracked' = 0
-    /\ aborted' = aborted \cup {tracked}
-    /\ UNCHANGED <<asked, phase, shown, resends, staleStart, shownTwice>>
+    /\ lookups' = FALSE
+    /\ aborted' = aborted \cup ({tracked} \ {0})
+    /\ UNCHANGED <<asked, task>>
 
-(* The task is dropped at a yield. "checked" is not one. *)
+-----------------------------------------------------------------------------
+(* run_round() *)
+
 AbortLands(r) ==
     /\ r \in aborted
-    /\ phase[r] \in {"ready", "inflight", "waiting"}
-    /\ phase' = [phase EXCEPT ![r] = "ended"]
-    /\ UNCHANGED <<asked, tracked, aborted, shown, resends, staleStart, shownTwice>>
+    /\ task[r].pc \in {"ready", "inflight", "waiting", "trimming"}
+    /\ Finishes(r, "gone")
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
 
-Start(r) ==
-    /\ staleStart' = (staleStart \/ tracked /= r)
-    /\ shown' = [shown EXCEPT ![r] = FALSE]
+Sends(r) ==
+    [task EXCEPT ![r].pc = "inflight", ![r].sent = IF @ > MostSent THEN @ ELSE @ + 1]
 
-(* stream_round takes the lock *)
-Check(r) ==
-    /\ phase[r] = "ready"
-    /\ IF tracked /= r
-       THEN /\ phase' = [phase EXCEPT ![r] = "ended"]
-            /\ UNCHANGED <<shown, staleStart>>
-       ELSE IF FixStartUnderLock
-       THEN /\ phase' = [phase EXCEPT ![r] = "inflight"]
-            /\ Start(r)
-       ELSE /\ phase' = [phase EXCEPT ![r] = "checked"]
-            /\ UNCHANGED <<shown, staleStart>>
-    /\ UNCHANGED <<asked, tracked, aborted, resends, shownTwice>>
+Starts(r) ==
+    /\ task[r].pc = "ready"
+    /\ IF tracked /= r THEN Finishes(r, "gone")
+       ELSE IF FixStartUnderLock THEN task' = Sends(r)
+       ELSE Goes(r, "checked")
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
 
-(* Only without FixStartUnderLock: the lock is free again before the stream is first read *)
-StartLater(r) ==
-    /\ phase[r] = "checked"
-    /\ phase' = [phase EXCEPT ![r] = "inflight"]
-    /\ Start(r)
-    /\ UNCHANGED <<asked, tracked, aborted, resends, shownTwice>>
+StartsLater(r) ==
+    /\ task[r].pc = "checked"
+    /\ task' = Sends(r)
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
 
-Show(r) ==
-    /\ phase[r] = "inflight"
-    /\ ~shown[r]
-    /\ shown' = [shown EXCEPT ![r] = TRUE]
-    /\ UNCHANGED <<asked, tracked, aborted, phase, resends, staleStart, shownTwice>>
+Shows(r) ==
+    /\ task[r].pc = "inflight" /\ ~task[r].shown
+    /\ task' = [task EXCEPT ![r].shown = TRUE]
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
 
-(* The task ends and, if it is still the running round, gives the place back *)
-End(r) ==
-    /\ phase' = [phase EXCEPT ![r] = "ended"]
-    /\ tracked' = IF tracked = r THEN 0 ELSE tracked
-    /\ UNCHANGED <<asked, aborted, shown, resends, staleStart, shownTwice>>
+(* It gives its place back and says how it ended, with calls or not. *)
+Ends(r, calls) ==
+    /\ IF tracked = r \/ ~FixOwned
+       THEN tracked' = 0 /\ lookups' = calls /\ Finishes(r, "told")
+       ELSE UNCHANGED <<tracked, lookups>> /\ Finishes(r, "gone")
+    /\ UNCHANGED <<asked, aborted>>
 
-(* A failure that may pass. resends stops counting past the limit, to keep the model finite. *)
-Fail(r) ==
-    /\ phase[r] = "inflight"
-    /\ IF (FixShown => ~shown[r]) /\ (FixBudget => resends[r] < MaxResends)
-       THEN /\ phase' = [phase EXCEPT ![r] = "waiting"]
-            /\ resends' = [resends EXCEPT ![r] = IF @ > MaxResends THEN @ ELSE @ + 1]
-            /\ shownTwice' = (shownTwice \/ shown[r])
-            /\ UNCHANGED <<asked, tracked, aborted, shown, staleStart>>
-       ELSE End(r)
+Answered(r, calls) == task[r].pc = "inflight" /\ Ends(r, calls)
 
-Succeed(r) == phase[r] = "inflight" /\ End(r)
+(* how: "passing", "long" or "other" *)
+Fails(r, how) ==
+    /\ task[r].pc = "inflight"
+    /\ IF task[r].shown /\ FixShown THEN Ends(r, FALSE)
+       ELSE IF how = "long" /\ task[r].question /\ (~task[r].trimmed \/ ~FixTrimOnce)
+       THEN Goes(r, "trimming") /\ UNCHANGED <<asked, tracked, lookups, aborted>>
+       ELSE IF how = "passing" /\ (task[r].left > 0 \/ ~FixBudget)
+       THEN /\ task' = [task EXCEPT ![r].pc = "waiting", ![r].left = IF @ = 0 THEN 0 ELSE @ - 1]
+            /\ UNCHANGED <<asked, tracked, lookups, aborted>>
+       ELSE Ends(r, FALSE)
 
 WaitOver(r) ==
-    /\ phase[r] = "waiting"
-    /\ phase' = [phase EXCEPT ![r] = "ready"]
-    /\ UNCHANGED <<asked, tracked, aborted, shown, resends, staleStart, shownTwice>>
+    /\ task[r].pc = "waiting"
+    /\ Goes(r, "ready")
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
+
+Trims(r) ==
+    /\ task[r].pc = "trimming"
+    /\ IF tracked = r \/ ~FixOwned THEN task' = [task EXCEPT ![r].pc = "ready", ![r].trimmed = TRUE]
+       ELSE Finishes(r, "gone")
+    /\ UNCHANGED <<asked, tracked, lookups, aborted>>
+
+Replies(r) ==
+    \/ \E calls \in BOOLEAN : Answered(r, calls)
+    \/ \E how \in {"passing", "long", "other"} : Fails(r, how)
 
 Next ==
-    \/ Replace
-    \/ Cancel
+    \/ \E resends \in {0, MaxResends} : Asks(resends)
+    \/ Results \/ Stops
     \/ \E r \in Rounds :
-        AbortLands(r) \/ Check(r) \/ StartLater(r) \/ Show(r) \/ Fail(r) \/ Succeed(r) \/ WaitOver(r)
+        \/ AbortLands(r) \/ Starts(r) \/ StartsLater(r) \/ Shows(r) \/ Replies(r) \/ WaitOver(r) \/ Trims(r)
 
 (* The scheduler runs a ready task, a wait ends and a request is answered at some point. How it is
    answered is open: a service may fail every time. *)
 Fairness ==
-    \A r \in Rounds :
-        WF_vars(Check(r)) /\ WF_vars(StartLater(r)) /\ WF_vars(WaitOver(r)) /\ WF_vars(Fail(r) \/ Succeed(r))
+    \A r \in Rounds : WF_vars(Starts(r) \/ StartsLater(r) \/ WaitOver(r) \/ Trims(r) \/ Replies(r))
 
 Spec == Init /\ [][Next]_vars /\ Fairness
 
 -----------------------------------------------------------------------------
-(* INV 1: once an ask, a cancel or a close is handled, the old round sends nothing more *)
-NoStaleStart == ~staleStart
+IsSent(r) == task'[r].sent > task[r].sent
+Live(r) == task[r].pc \in {"ready", "checked", "inflight", "waiting", "trimming"}
 
-(* INV 2: the reader never sees a round's reply begin twice *)
-NothingShownTwice == ~shownTwice
+(* PROP 1: once an ask, a cancel or a close is handled, the old round sends nothing more *)
+NoStaleStart == [][\A r \in Rounds : IsSent(r) => tracked = r]_vars
 
-(* INV 3 *)
-ResendsAreBounded == \A r \in Rounds : resends[r] <= MaxResends
+(* PROP 2: the reader never sees a round's reply begin twice *)
+NothingShownTwice == [][\A r \in Rounds : IsSent(r) => ~task[r].shown]_vars
 
-(* INV 4: a round that waits or reads and was not stopped is the tracked one, so cancel reaches it *)
-LiveRoundIsCancellable ==
-    \A r \in Rounds : phase[r] \in {"ready", "inflight", "waiting"} /\ r \notin aborted => tracked = r
+(* PROP 3: only the running round says how it ended *)
+OnlyTheRunningRoundTells ==
+    [][\A r \in Rounds : task[r].pc /= "told" /\ task'[r].pc = "told" => tracked = r]_vars
 
-(* A service that is down for good does not keep the question running *)
-EveryRoundEnds == \A r \in Rounds : phase[r] = "ready" ~> phase[r] = "ended"
+(* INV 1 *)
+SentIsBounded == \A r \in Rounds : task[r].sent <= MostSent
+
+(* INV 2: a round that was not stopped is the tracked one, so a cancel reaches it *)
+LiveRoundIsCancellable == \A r \in Rounds : Live(r) /\ r \notin aborted => tracked = r
+
+(* INV 3: a round ends without a word only if it was stopped *)
+SilentOnlyIfStopped == \A r \in Rounds : task[r].pc = "gone" => r \in aborted
+
+(* LIVE: a service that is down for good does not keep the question running *)
+EveryRoundEnds == \A r \in Rounds : task[r].pc = "ready" ~> ~Live(r)
 
 -----------------------------------------------------------------------------
 (* States that must be reachable: the properties above say something only if these occur.
    scripts/check-tla.sh looks for each Can* one. *)
 
-CanStopAWaitingRound == \E r \in Rounds : phase[r] = "waiting" /\ r \in aborted
-CanUseUpResends == \E r \in Rounds : resends[r] = MaxResends /\ phase[r] = "ended"
-CanFailAfterShowing == \E r \in Rounds : shown[r] /\ phase[r] = "ended" /\ r \notin aborted
+CanStopAWaitingRound == \E r \in Rounds : task[r].pc = "waiting" /\ r \in aborted
+CanReplaceARoundBeforeItStarts == \E r \in Rounds : task[r].pc = "ready" /\ tracked > r
+CanUseUpEveryTry == \E r \in Rounds : task[r].sent = MostSent
+CanStopAfterShowing == \E r \in Rounds : task[r].shown /\ r \in aborted
+CanWaitAfterTrimming == \E r \in Rounds : task[r].trimmed /\ task[r].pc = "waiting"
+CanSendResultsAgain == \E r \in Rounds : ~task[r].question /\ task[r].sent = 2
 
 =============================================================================

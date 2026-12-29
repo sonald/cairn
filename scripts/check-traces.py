@@ -7,9 +7,10 @@ The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla)
 (LSPTraceTests.swift, LSPPipeTrace.tla), workspace-traces (WorkspaceTraceTests.swift,
 WorkspaceTrace.tla), checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla),
 trust-traces (TrustTraceTests.swift, TrustTrace.tla), exact-traces (ExactTraceTests.swift,
-ExactTrace.tla) or session-traces (LSPSessionTraceTests.swift, LSPSessionTrace.tla). Every recorded
-run must be a behaviour of the model. To show that the check can fail, each one is also changed in
-ways the code never behaves, and TLC must refuse every one.
+ExactTrace.tla), session-traces (LSPSessionTraceTests.swift, LSPSessionTrace.tla), budget-traces
+(AIRunBudgetTests.swift, AIRunBudgetTrace.tla) or retry-traces (retry_trace.rs, AIRetryTrace.tla).
+Every recorded run must be a behaviour of the model. To show that the check can fail, each one is
+also changed in ways the code never behaves, and TLC must refuse every one.
 """
 import json
 import os
@@ -426,6 +427,59 @@ def session_data(traces, recordings):
     return {"Settles": [settles[name] for name in traces]}, {}
 
 
+def retry_traces(path):
+    return [[json.loads(line) for line in path.read_text().splitlines()]]
+
+
+def tampered_retry(trace):
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        what = event["ev"]
+        if what == "request":
+            yield "a request sent twice", before + [event, event] + after
+        if what == "told" and event["how"] != "text":
+            yield "a round that ends twice", before + [event, event] + after
+            other = "done" if event["how"] == "error" else "error"
+            yield "a round that ends otherwise", before + [event | {"how": other}] + after
+        if what == "told" and event["how"] == "text":
+            silent = [e for e in before if not (e["ev"] in ("show", "answer") and e["r"] == event["r"])]
+            yield "a text nobody sent", silent + [event] + after
+
+
+def retry_data(traces, recordings):
+    rounds = [event["r"] for path in recordings for event in retry_traces(path)[0] if "r" in event]
+    return {}, {"MaxRound": max(rounds)}
+
+
+def budget_traces(path):
+    return [[json.loads(line) for line in path.read_text().splitlines()[1:]]]
+
+
+def tampered_budget(trace):
+    for n, event in enumerate(trace):
+        before, after = trace[:n], trace[n + 1:]
+        what = event["ev"]
+        if what == "results":
+            yield "rounds that are not counted", before + [event | {"round": event["round"] + 1}] + after
+            left = 4 if event["left"] == 99 else 99 if event["left"] == 4 else event["left"] + 1
+            yield "a wrong number of rounds left", before + [event | {"left": left}] + after
+            if event["ran"] or event["refused"]:
+                swapped = {"ran": event["refused"], "refused": event["ran"]}
+                yield "lookups that ran past the limit, or did not before it", before + [event | swapped] + after
+        if what == "end":
+            other = "contextLimit" if event["how"] == "roundLimit" else "roundLimit"
+            yield "a run that ends otherwise", before + [event | {"how": other}] + after
+            if after:
+                yield "a run that ends without a word", before + after
+        if what == "ask" and event["continuing"] and after[:1] != [{"ev": "stop"}]:
+            yield "a second reminder", before + [event, {"ev": "done", "over": False, "calls": []}, event] + after
+
+
+def budget_data(traces, recordings):
+    terminal = {path.stem: '"terminal":true' in path.read_text().splitlines()[0] for path in recordings}
+    return {"Terminal": [terminal[name] for name in traces]}, {}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -466,6 +520,8 @@ KINDS = {
     "trust-traces": ("TrustRevocation", "TrustTrace", trust_traces, tampered_trust, trust_data),
     "exact-traces": ("ExactCoordinator", "ExactTrace", exact_traces, tampered_exact, exact_data),
     "session-traces": ("LSPSessionClient", "LSPSessionTrace", session_traces, tampered_session, session_data),
+    "retry-traces": ("AIRetry", "AIRetryTrace", retry_traces, tampered_retry, retry_data),
+    "budget-traces": ("AIRunBudget", "AIRunBudgetTrace", budget_traces, tampered_budget, budget_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 
