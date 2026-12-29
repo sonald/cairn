@@ -190,10 +190,10 @@ private final class SessionRun: @unchecked Sendable {
         switch part == .together ? 0 : part == .meddled ? pick(1...2) : pick(0...6) {
         case 0: return
         case 1, 2:
-            start(within: 0) { self.switchVersion() }
+            start(within: 15) { self.switchVersion() }
             // The switch waits for the restart, and is not wanted any more then.
             start(within: 20) { self.chance(0.3) ? self.close() : self.cancel() }
-        case 3, 4: start(within: 0) { self.switchVersion() }
+        case 3, 4: start(within: 15) { self.switchVersion() }
         case 5: start(within: 5) { self.cancel() }
         default: start(within: 5) { self.close() }
         }
