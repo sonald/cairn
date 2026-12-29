@@ -181,6 +181,7 @@ private final class ExactRun {
     private var calls: [String: Int] = [:]
     /// Nothing tells when a prepare ends that was overtaken by no other prepare or stop.
     private var mayStillBuild = false
+    private var invalidations = 0
 
     init(seed: Int, scratch: URL) throws {
         random = Random(state: UInt64(seed))
@@ -244,6 +245,7 @@ private final class ExactRun {
             prepare(Bool.random(using: &random) ? "checkout" : "worktree")
         case 9:
             generation += 1
+            invalidations += 1
             record.add(.init(ev: "invalidate"))
             coordinator.invalidate(generation: generation)
             mayStillBuild = true
@@ -295,10 +297,12 @@ private final class ExactRun {
         calls[op, default: 0] += 1
         Task {
             let id = record.call(op)
+            let before = invalidations
             do { try await body() } catch { Issue.record(error) }
             record.add(.init(ev: "ret", id: id))
             calls[op] = calls[op] == 1 ? nil : calls[op]! - 1
-            if op == "shutdown" || op == "clear" { mayStillBuild = false }
+            // One that came meanwhile leaves the coordinator preparing until the next prepare.
+            if op == "shutdown" || op == "clear", invalidations == before { mayStillBuild = false }
             look()
         }
     }
