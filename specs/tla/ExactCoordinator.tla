@@ -1,740 +1,468 @@
 --------------------------- MODULE ExactCoordinator ---------------------------
 (*
- * Formal TLA+ model of Cairn's ExactCoordinator session lifecycle:
+ * The language servers of one window:
  *   Sources/CodeInsightAppModel/ExactCoordinator.swift
- *   Sources/CodeInsightExact/TrustRegistry.swift
  *
- * Models the two-slot (@MainActor) coordinator ("worktree" and "checkout"),
- * detached prepare work, invalidate, standby eviction, crash restartSession,
- * trust revocation (revokeTrust / stopWorkspaces), clearCheckouts, and
- * shutdown / shutdownAndWait.
+ * A window has at most one server for its workspace and one for the commit it looks at, whose files
+ * are in a checkout directory. One of them answers (`active`), the other is parked. Models how
+ * they are started, switched, parked, started again after a crash and stopped: by a new prepare, a
+ * revoke of trust, a clear of the checkouts and a shutdown. The window may prepare again after
+ * each of these.
  *
- * Toggle the four Fix* constants in the .cfg file:
- *   - All FALSE : faithful to the current Swift implementation
- *   - All TRUE  : verifies the proposed fixes eliminate all counterexamples
+ * All state here belongs to the main actor. What takes long runs elsewhere, and a step here comes
+ * between two waits there: a prepare asks for trust, builds and ends; `chain` is closeTask, whose
+ * items end one after the other.
+ *
+ * Every wait is for what was under way when it began, so new work does not hold it up.
+ *
+ * Left out: projects other than the window's one, languages, several analysis units, a project on
+ * a remote host. CheckoutStore.tla has the directories of several windows, TrustRevocation.tla the
+ * trust file and several processes.
+ *
+ * Each Fix* constant is a protection in the code. All are TRUE in ExactCoordinator_Fixed.cfg,
+ * which is the code as it is; without any one of them a property below breaks.
+ * ExactTrace.tla checks recorded runs of the real class against this module.
  *)
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, Sequences, FiniteSets
 
 CONSTANTS
-    Slots,                      \* {"worktree", "checkout"}
-    MaxSessions,                \* Small bound on total created sessions (e.g. 3)
-    MaxEpoch,                   \* Small bound on epoch / slotEpoch bumps (e.g. 4)
-    FixRevokeStopWorkspaces,    \* Check taken/in-flight prepare in stopWorkspaces
-    FixStandbyCloseChain,       \* Chain releaseStandby close into closeTask
-    FixRestartTracking,         \* Track restartSession spawn & close in closeTask
-    FixClearCheckoutsChain      \* Guard clearCheckouts with maintenance + closeTask
+    Servers,                    \* 1..n: names for servers that run at the same time
+    Restarts,                   \* names for restarts under way at the same time
+    MaxChain,                   \* the user waits when so many items are in the chain
+    FixRevokeStopWorkspaces,    \* A revoke also stops what only a prepare or the chain still has
+    FixStandbyCloseChain,       \* The chain closes a parked server that is evicted
+    FixRestartTracking,         \* A stop waits for restarts under way
+    FixClearCheckoutsChain,     \* No prepare during a clear, and a later stop or prepare waits for it
+    FixSlotEpoch,               \* A prepare that a stop overtook closes its server
+    FixRestartRecheck           \* A restart that was overtaken closes its server
 
-ASSUME Slots = {"worktree", "checkout"}
-ASSUME MaxSessions \in Nat /\ MaxSessions >= 1
-ASSUME MaxEpoch \in Nat /\ MaxEpoch >= 2
-
-SessionIDs == 1..MaxSessions
-OptSession == 0..MaxSessions
-TrustModes == {"safe", "trusted"}
-SessStates == {"none", "live", "closing", "closed"}
+Slots == {"worktree", "checkout"}
+None == 0
 
 VARIABLES
-    \* Session pool & checkout directory on disk
-    nextSid,            \* 1..(MaxSessions + 1)
-    sessions,           \* [SessionIDs -> [state, slot, trust]]
-    checkoutDir,        \* "absent" | "present"
+    server,     \* [Servers -> [run, slot, trusted]]
+    checkout,   \* BOOLEAN: the checkout directory exists
+    trust,      \* BOOLEAN: the registry trusts the project
+    slots,      \* [Slots -> Servers or None]
+    active,     \* "none" or the slot whose server answers
+    queued,     \* The latest prepare, until it has its slot's server, see NotQueued
+    work,       \* The prepare that builds, see NoWork
+    restart,    \* [Restarts -> a restart after a crash, see NoRestart]
+    chain,      \* Seq of items, see Item
+    sync,       \* SUBSET Servers: closed at once, not in turn (shutdown)
+    revoke,     \* [pc, ahead, restarts]: "idle", "stop", "early" or "wait"
+    clear,      \* [pc, ahead, alone]: a clear: "idle", "wait" or, until the next prepare,
+                \* "returned"; alone if no prepare came since it began
+    stop        \* The same for a shutdown
 
-    \* ExactCoordinator @MainActor state
-    slots,              \* [Slots -> OptSession]
-    active,             \* OptSession
-    taken,              \* OptSession (mirrors takenSessions)
-    epoch,              \* 0..MaxEpoch
-    slotEpoch,          \* 0..MaxEpoch
-    prepareRootSet,     \* BOOLEAN (mirrors prepareRoot != nil)
-    trustReg,           \* "safe" | "trusted" (starts "trusted" to exercise revoke)
-    suspended,          \* BOOLEAN (mirrors suspendedPrepares)
-    maintenance,        \* BOOLEAN (mirrors checkoutStore.isUnderMaintenance)
-    shutdownDone,       \* BOOLEAN (true once shutdownAndWait() has returned)
+vars == <<server, checkout, trust, slots, active, queued, work, restart, chain, sync, revoke, clear, stop>>
 
-    \* Tracked closeTask chain
-    closeQueue,         \* SUBSET SessionIDs whose close() is awaited by closeTask
-    closeWaitsPrepare,  \* BOOLEAN: closeTask awaits the detached prepare task
-    closeWaitsRestart,  \* BOOLEAN: (FixRestartTracking) closeTask awaits restartSession
-    closeWaitsClear,    \* BOOLEAN: (FixClearCheckoutsChain) closeTask awaits clearCheckouts
+(* `ahead` is always how many items of the chain are still to end.
+   ans is "none" before the registry has answered. *)
+NotQueued == [on |-> FALSE, slot |-> "worktree", ahead |-> 0, ans |-> "none"]
 
-    \* In-flight prepare task
-    prepPC,             \* "idle" | "awaitTrust" | "detached" | "commit"
-    prepSlot,           \* Slots
-    prepEpoch,          \* 0..MaxEpoch
-    prepSlotEpoch,      \* 0..MaxEpoch
-    prepTrust,          \* TrustModes
-    prepCancelled,      \* BOOLEAN
-    prepSid,            \* OptSession (created or warm-switched session)
+(* pc       "none", "building", "built", or "dropping": its server has to go
+   took     the slot had a server
+   old      that server, until it is closed; it may follow to the new version
+   new      the server that will take the slot
+   retired  the other slot's server, if its trust differs
+   latest   no other prepare or stop came since
+   mayPark  the slots were not emptied since *)
+NoWork == [pc |-> "none", slot |-> "worktree", trusted |-> FALSE, took |-> FALSE, old |-> None,
+           new |-> None, retired |-> {}, latest |-> FALSE, mayPark |-> FALSE]
 
-    \* In-flight revokeTrust task
-    revokePC,           \* "idle" | "stopping" | "awaitClose"
+(* pc  "none", "pausing", "starting", "started", or "dropping" as above
+   prev is the crashed server; current as long as that is still the active one *)
+NoRestart == [pc |-> "none", prev |-> None, new |-> None, slot |-> "worktree", trusted |-> FALSE,
+              current |-> FALSE]
 
-    \* In-flight restartSession task
-    restartPC,          \* "idle" | "detached" | "commit"
-    restartPrevSid,     \* OptSession
-    restartNewSid,      \* OptSession
-    restartSlot,        \* Slots
-    restartTrust,       \* TrustModes
+(* What one item does, in this order: waits for the prepare that builds, closes servers, waits for
+   restarts, and deletes the checkout directory *)
+Item == [prepare |-> FALSE, close |-> {}, restarts |-> {}, delete |-> FALSE]
 
-    \* In-flight clearCheckouts task
-    clearPC,            \* "idle" | "awaitPrior" | "executing"
-    clearSessions,      \* SUBSET SessionIDs
-
-    \* In-flight shutdown / shutdownAndWait task
-    shutdownPC          \* "idle" | "closing" | "done"
-
-vars == <<
-    nextSid, sessions, checkoutDir,
-    slots, active, taken, epoch, slotEpoch, prepareRootSet,
-    trustReg, suspended, maintenance, shutdownDone,
-    closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-    prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-    revokePC,
-    restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-    clearPC, clearSessions,
-    shutdownPC
->>
-
------------------------------------------------------------------------------
-(* Helpers *)
-
-SlotSessionSet == {slots[s] : s \in Slots} \ {0}
-TakenSet       == IF taken = 0 THEN {} ELSE {taken}
-AllTrackedNow  == SlotSessionSet \cup TakenSet
-
-CloseQueueDrained == \A id \in closeQueue : sessions[id].state = "closed"
-
-MarkClosing(S) ==
-    [id \in SessionIDs |->
-        IF id \in S /\ sessions[id].state = "live"
-        THEN [sessions[id] EXCEPT !.state = "closing"]
-        ELSE sessions[id]]
-
-EmptySession == [state |-> "none", slot |-> "worktree", trust |-> "safe"]
-
------------------------------------------------------------------------------
-(* Initial State *)
+NoServer == [run |-> FALSE, slot |-> "worktree", trusted |-> FALSE]
 
 Init ==
-    /\ nextSid = 1
-    /\ sessions = [id \in SessionIDs |-> EmptySession]
-    /\ checkoutDir = "absent"
-    /\ slots = [s \in Slots |-> 0]
-    /\ active = 0
-    /\ taken = 0
-    /\ epoch = 0
-    /\ slotEpoch = 0
-    /\ prepareRootSet = FALSE
-    /\ trustReg = "trusted"
-    /\ suspended = FALSE
-    /\ maintenance = FALSE
-    /\ shutdownDone = FALSE
-    /\ closeQueue = {}
-    /\ closeWaitsPrepare = FALSE
-    /\ closeWaitsRestart = FALSE
-    /\ closeWaitsClear = FALSE
-    /\ prepPC = "idle"
-    /\ prepSlot = "worktree"
-    /\ prepEpoch = 0
-    /\ prepSlotEpoch = 0
-    /\ prepTrust = "safe"
-    /\ prepCancelled = FALSE
-    /\ prepSid = 0
-    /\ revokePC = "idle"
-    /\ restartPC = "idle"
-    /\ restartPrevSid = 0
-    /\ restartNewSid = 0
-    /\ restartSlot = "worktree"
-    /\ restartTrust = "safe"
-    /\ clearPC = "idle"
-    /\ clearSessions = {}
-    /\ shutdownPC = "idle"
+    /\ server = [s \in Servers |-> NoServer]
+    /\ checkout = FALSE
+    /\ trust = TRUE
+    /\ slots = [x \in Slots |-> None]
+    /\ active = "none"
+    /\ queued = NotQueued
+    /\ work = NoWork
+    /\ restart = [r \in Restarts |-> NoRestart]
+    /\ chain = <<>>
+    /\ sync = {}
+    /\ revoke = [pc |-> "idle", ahead |-> 0, restarts |-> {}]
+    /\ clear = [pc |-> "idle", ahead |-> 0, alone |-> FALSE]
+    /\ stop = [pc |-> "idle", ahead |-> 0, alone |-> FALSE]
 
 -----------------------------------------------------------------------------
-(* 1. invalidate(generation:) — ExactCoordinator.swift *)
-(* Parks active in its slot, cancels prepareTask, clears prepareRoot,
-   chains previous prepare into closeTask. Does NOT bump slotEpoch. *)
+Free == {s \in Servers : ~server[s].run}
+Room == Len(chain) < MaxChain
+Suspended == revoke.pc \in {"early", "wait"}
+Maintained == FixClearCheckoutsChain /\ clear.pc = "wait"
+RestartsUnderWay == {r \in Restarts : restart[r].pc /= "none"}
+InSlots == {slots[x] : x \in Slots} \ {None}
+
+(* A process ends; nobody has it any more. *)
+Exits(s) ==
+    /\ server' = [server EXCEPT ![s] = NoServer]
+    /\ slots' = [x \in Slots |-> IF slots[x] = s THEN None ELSE slots[x]]
+    /\ sync' = sync \ {s}
+    /\ chain' = [n \in DOMAIN chain |-> [chain[n] EXCEPT !.close = @ \ {s}]]
+
+Starts(s, slot, trusted) == server' = [server EXCEPT ![s] = [run |-> TRUE, slot |-> slot, trusted |-> trusted]]
+
+(* invalidate(): parks the active server; the chain waits for a prepare that builds, and one that
+   does not yet comes to nothing. *)
+Overtaken == [r \in Restarts |-> [restart[r] EXCEPT !.current = FALSE, !.prev = None]]
+WaitsForWork == IF work.latest THEN <<[Item EXCEPT !.prepare = TRUE]>> ELSE <<>>
+
+-----------------------------------------------------------------------------
+(* prepare() *)
 
 Invalidate ==
-    /\ shutdownPC = "idle"
-    /\ epoch < MaxEpoch
-    /\ (active /= 0 \/ prepPC /= "idle")
-    /\ epoch' = epoch + 1
-    /\ active' = 0
-    /\ prepareRootSet' = FALSE
-    /\ IF prepPC /= "idle"
-       THEN /\ prepCancelled' = TRUE
-            /\ closeWaitsPrepare' = (prepPC \in {"detached", "commit"})
-       ELSE UNCHANGED <<prepCancelled, closeWaitsPrepare>>
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, taken, slotEpoch, trustReg, suspended, maintenance, shutdownDone,
-        closeQueue, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
+    /\ Room
+    /\ active' = "none"
+    /\ queued' = NotQueued
+    /\ work' = [work EXCEPT !.latest = FALSE]
+    /\ restart' = Overtaken
+    /\ chain' = chain \o WaitsForWork
+    /\ UNCHANGED <<server, checkout, trust, slots, sync, revoke, clear, stop>>
+
+NotAlone(call) == [call EXCEPT !.pc = IF @ = "returned" THEN "idle" ELSE @, !.alone = FALSE]
+
+Prepare(slot) ==
+    IF Suspended \/ Maintained THEN Invalidate ELSE
+    /\ Room
+    /\ active' = "none"
+    /\ queued' = [on |-> TRUE, slot |-> slot, ahead |-> Len(chain) + Len(WaitsForWork), ans |-> "none"]
+    /\ work' = [work EXCEPT !.latest = FALSE]
+    /\ restart' = Overtaken
+    /\ chain' = chain \o WaitsForWork
+    /\ clear' = NotAlone(clear)
+    /\ stop' = NotAlone(stop)
+    /\ UNCHANGED <<server, checkout, trust, slots, sync, revoke>>
+
+AskTrust ==
+    /\ queued.on /\ queued.ahead = 0 /\ queued.ans = "none"
+    /\ queued' = [queued EXCEPT !.ans = IF trust THEN "trusted" ELSE "safe"]
+    /\ UNCHANGED <<server, checkout, trust, slots, active, work, restart, chain, sync, revoke, clear, stop>>
+
+(* Takes the slot's server *)
+Take ==
+    /\ queued.on /\ queued.ans /= "none"
+    /\ LET trusted == queued.ans = "trusted"
+           other == CHOOSE x \in Slots : x /= queued.slot
+           retires == slots[other] /= None /\ server[slots[other]].trusted /= trusted
+       IN /\ work' = [pc |-> "building", slot |-> queued.slot, trusted |-> trusted,
+                      took |-> slots[queued.slot] /= None, old |-> slots[queued.slot], new |-> None,
+                      retired |-> IF retires THEN {slots[other]} ELSE {},
+                      latest |-> TRUE, mayPark |-> TRUE]
+          /\ slots' = [slots EXCEPT ![queued.slot] = None, ![other] = IF retires THEN None ELSE @]
+    /\ queued' = NotQueued
+    /\ UNCHANGED <<server, checkout, trust, active, restart, chain, sync, revoke, clear, stop>>
+
+(* The retired server goes first, then one that cannot follow. *)
+WorkCloses(s) ==
+    /\ work.pc = "building"
+    /\ s \in work.retired \/ (work.retired = {} /\ s = work.old)
+    /\ Exits(s)
+    /\ work' = [work EXCEPT !.retired = @ \ {s}, !.old = IF @ = s THEN None ELSE @]
+    /\ UNCHANGED <<checkout, trust, active, queued, restart, revoke, clear, stop>>
+
+MakesCheckout ==
+    /\ work.pc = "building" /\ work.slot = "checkout" /\ work.retired = {}
+    /\ ~checkout /\ ~Maintained
+    /\ checkout' = TRUE
+    /\ UNCHANGED <<server, trust, slots, active, queued, work, restart, chain, sync, revoke, clear, stop>>
+
+Ready == work.pc = "building" /\ work.retired = {} /\ (work.slot = "checkout" => checkout)
+
+Follows ==
+    /\ Ready
+    /\ work.old /= None /\ server[work.old].trusted = work.trusted
+    /\ work' = [work EXCEPT !.pc = "built", !.new = work.old]
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, restart, chain, sync, revoke, clear, stop>>
+
+WorkStarts(s) ==
+    /\ Ready /\ work.old = None
+    /\ s \in Free
+    /\ Starts(s, work.slot, work.trusted)
+    /\ work' = [work EXCEPT !.pc = "built", !.new = s]
+    /\ UNCHANGED <<checkout, trust, slots, active, queued, restart, chain, sync, revoke, clear, stop>>
+
+(* No server for this version *)
+WorkFails ==
+    /\ work.pc = "building" /\ work.retired = {} /\ work.old = None
+    /\ work' = NoWork
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, restart, chain, sync, revoke, clear, stop>>
+
+(* Of an overtaken prepare the server is parked, unless the slots were emptied. *)
+WorkEnds ==
+    /\ work.pc = "built"
+    /\ IF work.mayPark \/ ~FixSlotEpoch
+       THEN /\ slots' = [slots EXCEPT ![work.slot] = work.new]
+            /\ active' = IF work.latest THEN work.slot ELSE active
+            /\ work' = NoWork
+       ELSE work' = [work EXCEPT !.pc = "dropping"] /\ UNCHANGED <<slots, active>>
+    /\ UNCHANGED <<server, checkout, trust, queued, restart, chain, sync, revoke, clear, stop>>
+
+WorkDrops(s) ==
+    /\ work.pc = "dropping" /\ s = work.new
+    /\ Exits(s)
+    /\ work' = NoWork
+    /\ UNCHANGED <<checkout, trust, active, queued, restart, revoke, clear, stop>>
 
 -----------------------------------------------------------------------------
-(* 2. prepare — ExactCoordinator.swift *)
-
-(* Refused when suspended or under maintenance; invalidates prior
-   generation and awaits priorClose before querying trustRegistry. *)
-PrepareStart(s) ==
-    /\ shutdownPC = "idle"
-    /\ ~suspended
-    /\ ~maintenance
-    /\ prepPC = "idle"
-    /\ ~closeWaitsPrepare
-    /\ CloseQueueDrained
-    /\ (~FixClearCheckoutsChain \/ ~closeWaitsClear)
-    /\ (~FixRestartTracking \/ ~closeWaitsRestart)
-    /\ epoch < MaxEpoch
-    /\ epoch' = epoch + 1
-    /\ active' = 0
-    /\ prepareRootSet' = TRUE
-    /\ prepPC' = "awaitTrust"
-    /\ prepSlot' = s
-    /\ prepEpoch' = epoch + 1
-    /\ prepCancelled' = FALSE
-    /\ prepSid' = 0
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, taken, slotEpoch, trustReg, suspended, maintenance, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepSlotEpoch, prepTrust,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
-
-(* Reads trustRegistry, checks epoch/cancel, takes slot candidate
-   into takenSessions, records takenEpoch = slotEpoch, enters Task.detached. *)
-PrepareQueryTrustAndTake ==
-    /\ prepPC = "awaitTrust"
-    /\ IF epoch /= prepEpoch \/ prepCancelled
-       THEN \* Cancelled/superseded before taking slot
-            /\ prepPC' = "idle"
-            /\ UNCHANGED <<
-                nextSid, sessions, checkoutDir,
-                slots, active, taken, epoch, slotEpoch, prepareRootSet,
-                trustReg, suspended, maintenance, shutdownDone,
-                closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-                prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-                revokePC,
-                restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                clearPC, clearSessions, shutdownPC
-               >>
-       ELSE LET cand == slots[prepSlot]
-                other == IF prepSlot = "worktree" THEN "checkout" ELSE "worktree"
-                otherSid == slots[other]
-                retireOther == otherSid /= 0 /\ sessions[otherSid].trust /= trustReg
-                retiredSet == IF retireOther THEN {otherSid} ELSE {}
-            IN /\ prepTrust' = trustReg
-               /\ prepSlotEpoch' = slotEpoch
-               /\ taken' = cand
-               /\ slots' = [x \in Slots |->
-                             IF x = prepSlot THEN 0
-                             ELSE IF retireOther /\ x = other THEN 0
-                             ELSE slots[x]]
-               /\ sessions' = MarkClosing(retiredSet)
-               /\ closeQueue' = closeQueue \cup retiredSet
-               /\ prepPC' = "detached"
-               /\ UNCHANGED <<
-                    nextSid, checkoutDir,
-                    active, epoch, slotEpoch, prepareRootSet,
-                    trustReg, suspended, maintenance, shutdownDone,
-                    closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-                    prepSlot, prepEpoch, prepCancelled, prepSid,
-                    revokePC,
-                    restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                    clearPC, clearSessions, shutdownPC
-                   >>
-
-(* Detached utility work — warm-switches candidate if trust matches,
-   otherwise closes candidate and cold-starts a new session (creating checkout
-   dir if prepSlot = "checkout"). Note: detached work is non-cancellable. *)
-PrepareDetachedWork ==
-    /\ prepPC = "detached"
-    /\ LET canWarm == taken /= 0
-                      /\ sessions[taken].state = "live"
-                      /\ sessions[taken].trust = prepTrust
-                      /\ sessions[taken].slot = prepSlot
-       IN IF canWarm
-          THEN /\ prepSid' = taken
-               /\ prepPC' = "commit"
-               /\ checkoutDir' = IF prepSlot = "checkout" THEN "present" ELSE checkoutDir
-               /\ UNCHANGED <<
-                    nextSid, sessions,
-                    slots, active, taken, epoch, slotEpoch, prepareRootSet,
-                    trustReg, suspended, maintenance, shutdownDone,
-                    closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-                    prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled,
-                    revokePC,
-                    restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                    clearPC, clearSessions, shutdownPC
-                   >>
-          ELSE /\ nextSid <= MaxSessions
-               /\ LET nid == nextSid
-                      dropCand == IF taken /= 0 /\ sessions[taken].state = "live"
-                                  THEN {taken} ELSE {}
-                      s1 == MarkClosing(dropCand)
-                  IN /\ nextSid' = nextSid + 1
-                     /\ sessions' = [s1 EXCEPT ![nid] =
-                                      [state |-> "live", slot |-> prepSlot, trust |-> prepTrust]]
-                     /\ closeQueue' = closeQueue \cup dropCand
-                     /\ checkoutDir' = IF prepSlot = "checkout" THEN "present" ELSE checkoutDir
-                     /\ prepSid' = nid
-                     /\ prepPC' = "commit"
-                     /\ UNCHANGED <<
-                          slots, active, taken, epoch, slotEpoch, prepareRootSet,
-                          trustReg, suspended, maintenance, shutdownDone,
-                          closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-                          prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled,
-                          revokePC,
-                          restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                          clearPC, clearSessions, shutdownPC
-                         >>
-
-(* Back on @MainActor.
-   Checks slotEpoch == prepSlotEpoch; if equal, stores session into slots[prepSlot]
-   even when superseded (parks it!). If slotEpoch changed, closes session. *)
-PrepareCommit ==
-    /\ prepPC = "commit"
-    /\ taken' = 0
-    /\ closeWaitsPrepare' = FALSE
-    /\ prepPC' = "idle"
-    /\ IF slotEpoch /= prepSlotEpoch
-       THEN \* Every slot closed meanwhile: close prepared session
-            /\ sessions' = MarkClosing({prepSid})
-            /\ closeQueue' = closeQueue \cup {prepSid}
-            /\ UNCHANGED <<slots, active, prepareRootSet>>
-       ELSE /\ slots' = [slots EXCEPT ![prepSlot] = prepSid]
-            /\ IF epoch = prepEpoch /\ ~prepCancelled
-               THEN /\ active' = prepSid
-                    /\ prepareRootSet' = FALSE
-               ELSE \* Superseded: session waits in its slot
-                    UNCHANGED <<active, prepareRootSet>>
-            /\ UNCHANGED <<sessions, closeQueue>>
-    /\ UNCHANGED <<
-        nextSid, checkoutDir, epoch, slotEpoch,
-        trustReg, suspended, maintenance, shutdownDone,
-        closeWaitsRestart, closeWaitsClear,
-        prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
+(* releaseStandby(): a parked server was idle for long, or is too large. *)
+Evict(slot) ==
+    /\ Room
+    /\ slots[slot] /= None /\ active /= slot
+    /\ slots' = [slots EXCEPT ![slot] = None]
+    /\ IF FixStandbyCloseChain
+       THEN chain' = Append(chain, [Item EXCEPT !.close = {slots[slot]}]) /\ UNCHANGED sync
+       ELSE sync' = sync \cup {slots[slot]} /\ UNCHANGED chain
+    /\ UNCHANGED <<server, checkout, trust, active, queued, work, restart, revoke, clear, stop>>
 
 -----------------------------------------------------------------------------
-(* 3. releaseStandby — ExactCoordinator.swift *)
-(* Evicts a parked (non-active) slot and closes it in an UNTRACKED detached task
-   unless FixStandbyCloseChain is enabled. *)
+(* restartSession(): a request finds that the active server has crashed. It counts as running until
+   it is closed. *)
 
-ReleaseStandby(s) ==
-    /\ slots[s] /= 0
-    /\ active /= slots[s]
-    /\ LET sid == slots[s]
-       IN /\ slots' = [slots EXCEPT ![s] = 0]
-          /\ sessions' = MarkClosing({sid})
-          /\ closeQueue' = IF FixStandbyCloseChain THEN closeQueue \cup {sid} ELSE closeQueue
-          /\ UNCHANGED <<
-               nextSid, checkoutDir,
-               active, taken, epoch, slotEpoch, prepareRootSet,
-               trustReg, suspended, maintenance, shutdownDone,
-               closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-               prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-               revokePC,
-               restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-               clearPC, clearSessions, shutdownPC
-              >>
+RestartBegins(r) ==
+    /\ restart[r].pc = "none"
+    /\ active /= "none"
+    /\ restart' = [restart EXCEPT ![r] =
+                    [pc |-> "pausing", prev |-> slots[active], new |-> None, slot |-> active,
+                     trusted |-> server[slots[active]].trusted, current |-> TRUE]]
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, work, chain, sync, revoke, clear, stop>>
 
------------------------------------------------------------------------------
-(* 4. revokeTrust / stopWorkspaces — ExactCoordinator.swift *)
+(* Nobody waits for a restart that is over. *)
+RestartIsOver(r) ==
+    /\ restart' = [restart EXCEPT ![r] = NoRestart]
+    /\ chain' = [n \in DOMAIN chain |-> [chain[n] EXCEPT !.restarts = @ \ {r}]]
+    /\ revoke' = [revoke EXCEPT !.restarts = @ \ {r}]
 
-(* Suspend new prepares and write the registry before stopping anything.
-   TrustRevocation.tla covers why the write goes first. *)
-RevokeBegin ==
-    /\ shutdownPC = "idle"
-    /\ trustReg = "trusted"
-    /\ revokePC = "idle"
-    /\ suspended' = TRUE
-    /\ trustReg' = "safe"
-    /\ revokePC' = "stopping"
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        maintenance, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
+RestartGoesOn(r) ==
+    /\ restart[r].pc = "pausing"
+    /\ IF restart[r].current
+       THEN restart' = [restart EXCEPT ![r].pc = "starting"] /\ UNCHANGED <<chain, revoke>>
+       ELSE RestartIsOver(r)
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, work, sync, clear, stop>>
 
-(* stopWorkspaces.
-   In CURRENT code: only checks `slots.values` and `prepareRoot`!
-   If `invalidate()` cleared `prepareRoot` while a detached prepare held a
-   session outside `slots`, `stopWorkspaces` returns early without bumping
-   `slotEpoch` or awaiting `closeTask`! *)
-RevokeStopWorkspaces ==
-    /\ revokePC = "stopping"
-    /\ LET affectsCurrent == (SlotSessionSet /= {}) \/ prepareRootSet
-           affectsFixed   == affectsCurrent \/ (taken /= 0) \/ closeWaitsPrepare
-                             \/ (closeQueue /= {}) \/ (restartPC /= "idle")
-                             \/ closeWaitsClear
-           affects        == IF FixRevokeStopWorkspaces THEN affectsFixed ELSE affectsCurrent
-       IN IF ~affects
-          THEN \* Returns early from stopWorkspaces -> the revoke is over
-               /\ suspended' = FALSE
-               /\ revokePC' = "idle"
-               /\ UNCHANGED <<
-                    nextSid, sessions, checkoutDir,
-                    slots, active, taken, epoch, slotEpoch, prepareRootSet,
-                    trustReg, maintenance, shutdownDone,
-                    closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-                    prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-                    restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                    clearPC, clearSessions, shutdownPC
-                   >>
-          ELSE /\ epoch < MaxEpoch
-               /\ slotEpoch < MaxEpoch
-               /\ epoch' = epoch + 1
-               /\ slotEpoch' = slotEpoch + 1
-               /\ active' = 0
-               /\ slots' = [s \in Slots |-> 0]
-               /\ taken' = 0
-               /\ prepareRootSet' = FALSE
-               /\ sessions' = MarkClosing(AllTrackedNow)
-               /\ closeQueue' = closeQueue \cup AllTrackedNow
-               /\ IF prepPC /= "idle"
-                  THEN /\ prepCancelled' = TRUE
-                       /\ closeWaitsPrepare' = (prepPC \in {"detached", "commit"})
-                  ELSE UNCHANGED <<prepCancelled, closeWaitsPrepare>>
-               /\ revokePC' = "awaitClose"
-               /\ UNCHANGED <<
-                    nextSid, checkoutDir, trustReg, suspended, maintenance, shutdownDone,
-                    closeWaitsRestart, closeWaitsClear,
-                    prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepSid,
-                    restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-                    clearPC, clearSessions, shutdownPC
-                   >>
+RestartStarts(r, s) ==
+    /\ restart[r].pc = "starting"
+    /\ s \in Free
+    /\ Starts(s, restart[r].slot, restart[r].trusted)
+    /\ restart' = [restart EXCEPT ![r].pc = "started", ![r].new = s]
+    /\ UNCHANGED <<checkout, trust, slots, active, queued, work, chain, sync, revoke, clear, stop>>
 
-(* Once closeTask finishes, unsuspend *)
-RevokeFinish ==
-    /\ revokePC = "awaitClose"
-    /\ CloseQueueDrained
-    /\ ~closeWaitsPrepare
-    /\ (~FixRestartTracking \/ ~closeWaitsRestart)
-    /\ (~FixClearCheckoutsChain \/ ~closeWaitsClear)
-    /\ suspended' = FALSE
-    /\ revokePC' = "idle"
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, maintenance, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
+RestartFails(r) ==
+    /\ restart[r].pc = "starting"
+    /\ RestartIsOver(r)
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, work, sync, clear, stop>>
+
+RestartEnds(r) ==
+    /\ restart[r].pc = "started"
+    /\ LET prev == restart[r].prev
+           replaced == [slots EXCEPT ![restart[r].slot] = restart[r].new]
+       IN IF restart[r].current
+          THEN /\ slots' = replaced
+               \* Another restart of the same server comes too late.
+               /\ restart' = [q \in Restarts |->
+                               IF q = r THEN NoRestart
+                               ELSE IF restart[q].prev = prev THEN Overtaken[q] ELSE restart[q]]
+               /\ chain' = Append([n \in DOMAIN chain |-> [chain[n] EXCEPT !.restarts = @ \ {r}]],
+                                  [Item EXCEPT !.close = {prev}])
+               /\ revoke' = [revoke EXCEPT !.restarts = @ \ {r}]
+          ELSE IF FixRestartRecheck
+          THEN restart' = [restart EXCEPT ![r].pc = "dropping"] /\ UNCHANGED <<slots, chain, revoke>>
+          ELSE RestartIsOver(r) /\ slots' = replaced
+    /\ UNCHANGED <<server, checkout, trust, active, queued, work, sync, clear, stop>>
+
+RestartDrops(r, s) ==
+    /\ restart[r].pc = "dropping" /\ s = restart[r].new
+    /\ server' = [server EXCEPT ![s] = NoServer]
+    /\ RestartIsOver(r)
+    /\ UNCHANGED <<checkout, trust, slots, active, queued, work, sync, clear, stop>>
 
 -----------------------------------------------------------------------------
-(* 5. restartSession — ExactCoordinator.swift *)
-(* Triggered when an in-flight definition/relations query hits a helper crash.
-   In CURRENT code: NOT tracked in prepareTask or closeTask! *)
+(* stopEverything(): the slots are emptied, and the chain closes what was in them or was taken from
+   them. *)
 
-RestartStart ==
-    /\ shutdownPC = "idle"
-    /\ restartPC = "idle"
-    /\ active /= 0
-    /\ sessions[active].state = "live"
-    /\ (~FixRestartTracking \/ (~suspended /\ ~maintenance))
-    /\ restartPC' = "detached"
-    /\ restartPrevSid' = active
-    /\ restartSlot' = sessions[active].slot
-    /\ restartTrust' = sessions[active].trust
-    /\ restartNewSid' = 0
-    /\ closeWaitsRestart' = IF FixRestartTracking THEN TRUE ELSE closeWaitsRestart
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, maintenance, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC, clearPC, clearSessions, shutdownPC
-       >>
+Stops(deletes) ==
+    LET taken == IF work.mayPark THEN {work.old} \ {None} ELSE {}
+    IN /\ active' = "none"
+       /\ queued' = NotQueued
+       /\ work' = [work EXCEPT !.latest = FALSE, !.mayPark = FALSE, !.took = FALSE]
+       /\ restart' = Overtaken
+       /\ slots' = [x \in Slots |-> None]
+       /\ chain' = chain \o WaitsForWork \o
+                    <<[prepare |-> FALSE, close |-> InSlots \cup taken, delete |-> deletes,
+                       restarts |-> IF FixRestartTracking THEN RestartsUnderWay ELSE {}]>>
 
-RestartDetachedSpawn ==
-    /\ restartPC = "detached"
-    /\ nextSid <= MaxSessions
-    /\ LET nid == nextSid
-       IN /\ nextSid' = nextSid + 1
-          /\ sessions' = [sessions EXCEPT ![nid] =
-                           [state |-> "live", slot |-> restartSlot, trust |-> restartTrust]]
-          /\ checkoutDir' = IF restartSlot = "checkout" THEN "present" ELSE checkoutDir
-          /\ restartNewSid' = nid
-          /\ restartPC' = "commit"
-          /\ UNCHANGED <<
-               slots, active, taken, epoch, slotEpoch, prepareRootSet,
-               trustReg, suspended, maintenance, shutdownDone,
-               closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-               prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-               revokePC,
-               restartPrevSid, restartSlot, restartTrust,
-               clearPC, clearSessions, shutdownPC
-              >>
+(* The registry is written; then the coordinator stops. *)
+RevokeBegins ==
+    /\ revoke.pc = "idle"
+    /\ trust' = FALSE
+    /\ revoke' = [revoke EXCEPT !.pc = "stop"]
+    /\ UNCHANGED <<server, checkout, slots, active, queued, work, restart, chain, sync, clear, stop>>
 
-RestartCommit ==
-    /\ restartPC = "commit"
-    /\ restartPC' = "idle"
-    /\ closeWaitsRestart' = FALSE
-    /\ IF active = restartPrevSid
-       THEN \* Still current: swap in restarted session, close old one in detached task
-            /\ active' = restartNewSid
-            /\ slots' = [slots EXCEPT ![restartSlot] = restartNewSid]
-            /\ sessions' = MarkClosing({restartPrevSid})
-            /\ closeQueue' = IF FixRestartTracking THEN closeQueue \cup {restartPrevSid} ELSE closeQueue
-       ELSE \* Superseded: close the newly created session
-            /\ sessions' = MarkClosing({restartNewSid})
-            /\ closeQueue' = IF FixRestartTracking THEN closeQueue \cup {restartNewSid} ELSE closeQueue
-            /\ UNCHANGED <<active, slots>>
-    /\ UNCHANGED <<
-        nextSid, checkoutDir, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, maintenance, shutdownDone,
-        closeWaitsPrepare, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions, shutdownPC
-       >>
+(* stopWorkspaces(). If neither a slot nor the latest prepare has work of the project, the chain or
+   a restart may still have some. *)
+RevokeStops ==
+    /\ revoke.pc = "stop" /\ Room
+    /\ IF InSlots /= {} \/ queued.on \/ work.latest \/ (FixRevokeStopWorkspaces /\ work.mayPark /\ work.took)
+       THEN /\ Stops(FALSE)
+            /\ revoke' = [pc |-> "wait", ahead |-> Len(chain'), restarts |-> {}]
+       ELSE /\ IF FixRevokeStopWorkspaces
+               THEN /\ revoke' = [pc |-> "early", ahead |-> Len(chain), restarts |-> RestartsUnderWay]
+                    /\ work' = [work EXCEPT !.mayPark = FALSE, !.took = FALSE]
+               ELSE revoke' = [revoke EXCEPT !.pc = "idle"] /\ UNCHANGED work
+            /\ UNCHANGED <<slots, active, queued, restart, chain>>
+    /\ UNCHANGED <<server, checkout, trust, sync, clear, stop>>
 
------------------------------------------------------------------------------
-(* 6. clearCheckouts — ExactCoordinator.swift *)
-(* In CURRENT code: awaits prior close/prepare, then runs detached close +
-   checkoutStore.release/removeAll WITHOUT updating closeTask or maintenance! *)
+RevokeLooksAgain ==
+    /\ revoke.pc = "early" /\ revoke.ahead = 0 /\ revoke.restarts = {}
+    /\ IF InSlots = {}
+       THEN /\ revoke' = [revoke EXCEPT !.pc = "idle"]
+            /\ UNCHANGED <<slots, active, queued, work, restart, chain>>
+       ELSE /\ Stops(FALSE)
+            /\ revoke' = [pc |-> "wait", ahead |-> Len(chain'), restarts |-> {}]
+    /\ UNCHANGED <<server, checkout, trust, sync, clear, stop>>
 
-ClearBegin ==
-    /\ shutdownPC = "idle"
-    /\ clearPC = "idle"
-    /\ epoch < MaxEpoch
-    /\ slotEpoch < MaxEpoch
-    /\ epoch' = epoch + 1
-    /\ slotEpoch' = slotEpoch + 1
-    /\ active' = 0
-    /\ slots' = [s \in Slots |-> 0]
-    /\ taken' = 0
-    /\ prepareRootSet' = FALSE
-    /\ clearSessions' = AllTrackedNow
-    /\ sessions' = MarkClosing(AllTrackedNow)
-    /\ closeQueue' = IF FixClearCheckoutsChain THEN closeQueue \cup AllTrackedNow ELSE closeQueue
-    /\ IF prepPC /= "idle"
-       THEN /\ prepCancelled' = TRUE
-            /\ closeWaitsPrepare' = (prepPC \in {"detached", "commit"})
-       ELSE UNCHANGED <<prepCancelled, closeWaitsPrepare>>
-    /\ clearPC' = "awaitPrior"
-    /\ maintenance' = IF FixClearCheckoutsChain THEN TRUE ELSE maintenance
-    /\ closeWaitsClear' = IF FixClearCheckoutsChain THEN TRUE ELSE closeWaitsClear
-    /\ UNCHANGED <<
-        nextSid, checkoutDir, trustReg, suspended, shutdownDone,
-        closeWaitsRestart,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        shutdownPC
-       >>
+RevokeReturns ==
+    /\ revoke.pc = "wait" /\ revoke.ahead = 0
+    /\ revoke' = [revoke EXCEPT !.pc = "idle"]
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, work, restart, chain, sync, clear, stop>>
 
-ClearAwaitPrior ==
-    /\ clearPC = "awaitPrior"
-    /\ CloseQueueDrained
-    /\ ~closeWaitsPrepare
-    /\ (~FixRestartTracking \/ ~closeWaitsRestart)
-    /\ clearPC' = "executing"
-    /\ UNCHANGED <<
-        nextSid, sessions, checkoutDir,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, maintenance, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearSessions, shutdownPC
-       >>
+Grant ==
+    /\ ~trust /\ revoke.pc = "idle"
+    /\ trust' = TRUE
+    /\ UNCHANGED <<server, checkout, slots, active, queued, work, restart, chain, sync, revoke, clear, stop>>
 
-ClearExecute ==
-    /\ clearPC = "executing"
-    /\ \A id \in clearSessions : sessions[id].state = "closed"
-    /\ checkoutDir' = "absent"
-    /\ clearSessions' = {}
-    /\ clearPC' = "idle"
-    /\ maintenance' = IF FixClearCheckoutsChain THEN FALSE ELSE maintenance
-    /\ closeWaitsClear' = FALSE
-    /\ UNCHANGED <<
-        nextSid, sessions,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, shutdownDone,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        shutdownPC
-       >>
+(* clearCheckouts(), and stopAllWorkForCacheClear() with the app's maintenance around it *)
+ClearBegins ==
+    /\ clear.pc /= "wait" /\ Room
+    /\ Stops(FixClearCheckoutsChain)
+    /\ clear' = [pc |-> "wait", ahead |-> Len(chain'), alone |-> TRUE]
+    /\ UNCHANGED <<server, checkout, trust, sync, revoke, stop>>
+
+ClearReturns ==
+    /\ clear.pc = "wait" /\ clear.ahead = 0
+    /\ clear' = [clear EXCEPT !.pc = IF clear.alone THEN "returned" ELSE "idle", !.alone = FALSE]
+    /\ checkout' = IF FixClearCheckoutsChain THEN checkout ELSE FALSE
+    /\ UNCHANGED <<server, trust, slots, active, queued, work, restart, chain, sync, revoke, stop>>
+
+(* shutdownAndWait(). The active server is closed before the call goes on. *)
+ShutdownBegins ==
+    /\ stop.pc /= "wait" /\ Room
+    /\ sync' = sync \cup (IF active = "none" THEN {} ELSE {slots[active]})
+    /\ Stops(TRUE)
+    /\ stop' = [pc |-> "wait", ahead |-> Len(chain'), alone |-> TRUE]
+    /\ UNCHANGED <<server, checkout, trust, revoke, clear>>
+
+ShutdownReturns ==
+    /\ stop.pc = "wait" /\ stop.ahead = 0
+    /\ stop' = [stop EXCEPT !.pc = IF stop.alone THEN "returned" ELSE "idle", !.alone = FALSE]
+    /\ UNCHANGED <<server, checkout, trust, slots, active, queued, work, restart, chain, sync, revoke, clear>>
 
 -----------------------------------------------------------------------------
-(* 7. shutdown / shutdownAndWait — ExactCoordinator.swift *)
+(* The chain *)
 
-ShutdownBegin ==
-    /\ shutdownPC = "idle"
-    /\ epoch < MaxEpoch
-    /\ slotEpoch < MaxEpoch
-    /\ epoch' = epoch + 1
-    /\ slotEpoch' = slotEpoch + 1
-    /\ LET syncClose == IF active /= 0 THEN {active} ELSE {}
-           parkedSet == AllTrackedNow \ syncClose
-           s1 == [id \in SessionIDs |->
-                   IF id \in syncClose THEN [sessions[id] EXCEPT !.state = "closed"]
-                   ELSE IF id \in parkedSet /\ sessions[id].state = "live"
-                   THEN [sessions[id] EXCEPT !.state = "closing"]
-                   ELSE sessions[id]]
-       IN /\ sessions' = s1
-          /\ closeQueue' = closeQueue \cup parkedSet
-    /\ active' = 0
-    /\ slots' = [s \in Slots |-> 0]
-    /\ taken' = 0
-    /\ prepareRootSet' = FALSE
-    /\ IF prepPC /= "idle"
-       THEN /\ prepCancelled' = TRUE
-            /\ closeWaitsPrepare' = (prepPC \in {"detached", "commit"})
-       ELSE UNCHANGED <<prepCancelled, closeWaitsPrepare>>
-    /\ shutdownPC' = "closing"
-    /\ UNCHANGED <<
-        nextSid, checkoutDir, trustReg, suspended, maintenance, shutdownDone,
-        closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions
-       >>
+ChainCloses(s) ==
+    /\ \/ s \in sync
+       \/ chain /= <<>> /\ (chain[1].prepare => work.pc = "none") /\ s \in chain[1].close
+    /\ Exits(s)
+    /\ UNCHANGED <<checkout, trust, active, queued, work, restart, revoke, clear, stop>>
 
-ShutdownComplete ==
-    /\ shutdownPC = "closing"
-    /\ CloseQueueDrained
-    /\ ~closeWaitsPrepare
-    /\ (~FixRestartTracking \/ ~closeWaitsRestart)
-    /\ (~FixClearCheckoutsChain \/ ~closeWaitsClear)
-    /\ checkoutDir' = "absent"
-    /\ shutdownPC' = "done"
-    /\ shutdownDone' = TRUE
-    /\ UNCHANGED <<
-        nextSid, sessions,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, maintenance,
-        closeQueue, closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, clearSessions
-       >>
+Less(n) == IF n = 0 THEN 0 ELSE n - 1
+
+ItemEnds ==
+    /\ chain /= <<>>
+    /\ chain[1].prepare => work.pc = "none"
+    /\ chain[1].close = {} /\ chain[1].restarts = {}
+    /\ checkout' = (checkout /\ ~chain[1].delete)
+    /\ chain' = Tail(chain)
+    /\ queued' = [queued EXCEPT !.ahead = Less(@)]
+    /\ revoke' = [revoke EXCEPT !.ahead = Less(@)]
+    /\ clear' = [clear EXCEPT !.ahead = Less(@)]
+    /\ stop' = [stop EXCEPT !.ahead = Less(@)]
+    /\ UNCHANGED <<server, trust, slots, active, work, restart, sync>>
 
 -----------------------------------------------------------------------------
-(* 8. Background detached session.close() finishes *)
+(* Any free name will do: the model takes the first. *)
+First == CHOOSE s \in Free : \A q \in Free : s <= q
 
-FinishClosingSession(id) ==
-    /\ sessions[id].state = "closing"
-    /\ sessions' = [sessions EXCEPT ![id].state = "closed"]
-    /\ closeQueue' = closeQueue \ {id}
-    /\ clearSessions' = clearSessions \ {id}
-    /\ UNCHANGED <<
-        nextSid, checkoutDir,
-        slots, active, taken, epoch, slotEpoch, prepareRootSet,
-        trustReg, suspended, maintenance, shutdownDone,
-        closeWaitsPrepare, closeWaitsRestart, closeWaitsClear,
-        prepPC, prepSlot, prepEpoch, prepSlotEpoch, prepTrust, prepCancelled, prepSid,
-        revokePC,
-        restartPC, restartPrevSid, restartNewSid, restartSlot, restartTrust,
-        clearPC, shutdownPC
-       >>
-
------------------------------------------------------------------------------
-(* Next-state relation *)
+Own ==
+    \/ AskTrust \/ Take \/ MakesCheckout \/ Follows \/ WorkFails \/ WorkEnds
+    \/ Free /= {} /\ WorkStarts(First)
+    \/ \E s \in Servers : WorkCloses(s) \/ WorkDrops(s) \/ ChainCloses(s)
+    \/ \E r \in Restarts :
+        \/ RestartGoesOn(r) \/ RestartFails(r) \/ RestartEnds(r)
+        \/ Free /= {} /\ RestartStarts(r, First)
+        \/ \E s \in Servers : RestartDrops(r, s)
+    \/ RevokeStops \/ RevokeLooksAgain \/ RevokeReturns \/ ClearReturns \/ ShutdownReturns
+    \/ ItemEnds
 
 Next ==
     \/ Invalidate
-    \/ \E s \in Slots : PrepareStart(s)
-    \/ PrepareQueryTrustAndTake
-    \/ PrepareDetachedWork
-    \/ PrepareCommit
-    \/ \E s \in Slots : ReleaseStandby(s)
-    \/ RevokeBegin
-    \/ RevokeStopWorkspaces
-    \/ RevokeFinish
-    \/ RestartStart
-    \/ RestartDetachedSpawn
-    \/ RestartCommit
-    \/ ClearBegin
-    \/ ClearAwaitPrior
-    \/ ClearExecute
-    \/ ShutdownBegin
-    \/ ShutdownComplete
-    \/ \E id \in SessionIDs : FinishClosingSession(id)
+    \/ \E x \in Slots : Prepare(x) \/ Evict(x)
+    \/ \E r \in Restarts : RestartBegins(r)
+    \/ RevokeBegins \/ Grant \/ ClearBegins \/ ShutdownBegins
+    \/ Own
 
-Spec == Init /\ [][Next]_vars
+Spec == Init /\ [][Next]_vars /\ WF_vars(Own)
 
 -----------------------------------------------------------------------------
-(* Safety Invariants *)
+(* INV 1: once a revoke has returned, no trusted server runs until trust is granted again *)
+NoTrustedServerAfterRevoke ==
+    ~trust /\ revoke.pc = "idle" => \A s \in Servers : ~server[s].trusted
 
-TypeOK ==
-    /\ nextSid \in 1..(MaxSessions + 1)
-    /\ checkoutDir \in {"absent", "present"}
-    /\ active \in OptSession
-    /\ taken \in OptSession
-    /\ epoch \in 0..MaxEpoch
-    /\ slotEpoch \in 0..MaxEpoch
-    /\ trustReg \in TrustModes
-    /\ suspended \in BOOLEAN
-    /\ maintenance \in BOOLEAN
-    /\ shutdownDone \in BOOLEAN
-
-(* INV 1 (§8.2): After trust revocation finishes, no trusted LSP server may
-   still be live or shutting down. *)
-NoTrustedSessionAfterRevoke ==
-    (trustReg = "safe" /\ ~suspended) =>
-        \A id \in SessionIDs :
-            sessions[id].state \in {"live", "closing"} => sessions[id].trust = "safe"
-
-(* INV 2 (§7.1 / §8.4): Whenever the checkout directory is deleted, no
-   checkout-slot LSP server may still be live or shutting down. *)
+(* INV 2: the checkout directory is never deleted under a server that reads it *)
 NoReaderOnDeletedCheckout ==
-    checkoutDir = "absent" =>
-        \A id \in SessionIDs :
-            sessions[id].slot = "checkout" => sessions[id].state \notin {"live", "closing"}
+    \A s \in Servers : server[s].run /\ server[s].slot = "checkout" => checkout
 
-(* INV 3 (§7.1): Once shutdownAndWait() returns, no LSP server process may
-   remain live or shutting down. *)
-NoLiveSessionAfterShutdown ==
-    shutdownDone =>
-        \A id \in SessionIDs :
-            sessions[id].state \notin {"live", "closing"}
+(* INV 3: once a clear or a shutdown has returned, nothing is left, unless the window prepared again *)
+NothingLeftAfterClear == clear.pc = "returned" => ~checkout
+NothingLeftAfterShutdown ==
+    stop.pc = "returned" => ~checkout /\ \A s \in Servers : ~server[s].run
 
-(* INV 4 (Decision 7): Every live session has a unique tracked owner — no
-   leaked orphan servers. *)
-NoOrphanLiveSession ==
-    \A id \in SessionIDs :
-        sessions[id].state = "live" =>
-            \/ id = active
-            \/ \E s \in Slots : slots[s] = id
-            \/ id = taken
-            \/ (prepPC = "commit" /\ prepSid = id)
-            \/ (restartPC = "commit" /\ restartNewSid = id)
+(* INV 4: every server that runs has one place in the books, so somebody will close it *)
+Places(s) ==
+    {<<"slot", x>> : x \in {x \in Slots : slots[x] = s}}
+    \cup {<<"work", s>> : x \in {x \in {1} : s \in {work.old, work.new} \cup work.retired}}
+    \cup {<<"restart", r>> : r \in {r \in Restarts : restart[r].new = s}}
+    \cup {<<"chain", s>> : n \in {n \in DOMAIN chain : s \in chain[n].close}}
+    \cup {<<"chain", s>> : x \in {x \in {1} : s \in sync}}
+NoOrphan == \A s \in Servers : server[s].run => Places(s) /= {}
+
+(* INV 5: requests go to a server that runs *)
+ActiveServerRuns == active /= "none" => slots[active] /= None /\ server[slots[active]].run
+
+(* INV 6: a prepare starts its server only after the one before it has ended *)
+OnePrepareBuilds == queued.on /\ queued.ahead = 0 => work.pc = "none"
+
+(* INV 7: no waits in a circle. Without the user every step brings some work nearer to its end, so
+   all of it ends if there is always a next step. *)
+Settled ==
+    /\ ~queued.on /\ work.pc = "none" /\ chain = <<>> /\ sync = {} /\ RestartsUnderWay = {}
+    /\ revoke.pc = "idle" /\ clear.pc /= "wait" /\ stop.pc /= "wait"
+NothingHangs == Settled \/ ENABLED Own
 
 -----------------------------------------------------------------------------
 (* States that must be reachable: the properties above say something only if these occur.
    scripts/check-tla.sh looks for each Can* one. *)
 
-CanRevokeDuringPrepare == revokePC = "awaitClose" /\ prepPC = "detached" /\ prepTrust = "trusted"
-CanWorkAfterRevoke == trustReg = "safe" /\ ~suspended /\ \E id \in SessionIDs : sessions[id].state = "live"
-CanClearDuringRestart == clearPC = "awaitPrior" /\ restartPC = "commit"
-CanShutDownDuringPrepare == shutdownPC = "closing" /\ prepPC = "commit"
-CanReadACheckout == checkoutDir = "present" /\ active /= 0 /\ sessions[active].slot = "checkout"
+CanRevokeWhileAServerStarts == revoke.pc = "wait" /\ work.pc = "building" /\ work.trusted
+CanRevokeAnOvertakenPrepare == revoke.pc = "early" /\ work.pc = "built" /\ work.trusted
+CanRevokeDuringARestart == revoke.pc = "wait" /\ \E r \in Restarts : restart[r].pc = "started" /\ restart[r].trusted
+CanParkAnOvertakenPrepare == work.pc = "built" /\ work.mayPark /\ ~work.latest
+CanFollowAnotherVersion == work.pc = "built" /\ work.new = work.old
+CanClearDuringAPrepare == clear.pc = "wait" /\ work.pc = "building" /\ work.slot = "checkout"
+CanPrepareDuringAShutdown == stop.pc = "wait" /\ queued.on
+CanServeBothVersions == \A x \in Slots : slots[x] /= None
+CanWorkAfterRevoke == ~trust /\ revoke.pc = "idle" /\ active /= "none"
 
 =============================================================================
