@@ -5,9 +5,10 @@ usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 
 The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla), lsp-traces
 (LSPTraceTests.swift, LSPPipeTrace.tla), workspace-traces (WorkspaceTraceTests.swift,
-WorkspaceTrace.tla) or checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla). Every
-recorded run must be a behaviour of the model. To show that the check can fail, each one is also
-changed in ways the code never behaves, and TLC must refuse every one.
+WorkspaceTrace.tla), checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla) or
+trust-traces (TrustTraceTests.swift, TrustTrace.tla). Every recorded run must be a behaviour of
+the model. To show that the check can fail, each one is also changed in ways the code never
+behaves, and TLC must refuse every one.
 """
 import json
 import re
@@ -217,6 +218,73 @@ def checkout_data(traces, recordings):
     return {}, {}
 
 
+def trust_traces(path):
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    # The windows of two processes meet only in the file. TLC looks at one at a time, or there would
+    # be too many orders to try: in each of these traces the other process never opens a window.
+    traces = []
+    for seen, other in (("P1", "P2"), ("P2", "P1")):
+        trace = []
+        for event in events:
+            if event["ev"] == "show":
+                shown = event["shown"]
+                event = {"ev": "show", "file": shown["file"], "life": shown["life"] | {other: "closed"},
+                         "mode": shown["mode"] | {other: "none"}}
+            elif event["ev"] not in ("call", "ret") and event["p"] == other:
+                continue
+            trace.append(event)
+        traces.append(trace)
+    return traces
+
+
+def tampered_trust(trace):
+    """Changes between one look at what is there and the next; TLC starts from the first look."""
+    look = {"file": ["A"], "life": {"P1": "closed", "P2": "closed"}, "mode": {"P1": "none", "P2": "none"}}
+    start, live = 0, {"P1": [], "P2": []}
+    for end, show in enumerate(trace):
+        if show["ev"] != "show":
+            continue
+        before, part = [{"ev": "from"} | look | {"live": live}], trace[start:end]
+        calls = [event for event in part if event["ev"] == "call"]
+        changes = {(call["op"], call["repo"]) for call in calls}
+        revokes = {call["id"] for call in calls if (call["op"], call["repo"]) == ("revoke", "A")}
+        for n, event in enumerate(part):
+            rest = part[:n] + part[n + 1:]
+            if event["ev"] == "exit":
+                if show["mode"][event["p"]] != "trusted":
+                    yield "a trusted server that never exits", before + rest + [show]
+                # Later than it may be: after the window is gone, or after a revoke has returned
+                own = {call["id"] for call in calls if call["p"] == event["p"]} & revokes
+                for m in range(n, len(rest)):
+                    if rest[m]["ev"] == "closed" or rest[m]["ev"] == "ret" and rest[m]["id"] in own and (
+                            ("grant", "A") not in changes):
+                        yield "a trusted server that outlives its window or a revoke", (
+                            before + rest[:m + 1] + [event] + rest[m + 1:] + [show])
+                        break
+            if event["ev"] == "call" and [call["repo"] for call in calls].count(event["repo"]) == 1:
+                if (event["repo"] in show["file"]) != (event["repo"] in look["file"]):
+                    yield "a change nobody made", before + [e for e in part if e.get("id") != event["id"]] + [show]
+        if "A" not in show["file"]:
+            for p, mode in show["mode"].items():
+                if mode == "safe":
+                    yield "trust that the file does not grant", (
+                        before + part + [show | {"mode": show["mode"] | {p: "trusted"}}])
+                    if "A" not in look["file"] and ("grant", "A") not in changes:
+                        server = {"id": 0, "p": p}
+                        yield "a trusted server without trust", (
+                            before + part + [{"ev": "start"} | server, {"ev": "exit"} | server, show])
+        if not any(call["repo"] == "B" for call in calls):
+            yield "a lost change", before + part + [show | {"file": sorted({"B"} ^ set(show["file"]))}]
+        exited = {event["id"] for event in part if event["ev"] == "exit"}
+        live = {p: [id for id in ids + [e["id"] for e in part if e["ev"] == "start" and e["p"] == p]
+                    if id not in exited] for p, ids in live.items()}
+        start, look = end + 1, {key: show[key] for key in look}
+
+
+def trust_data(traces, recordings):
+    return {}, {}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -254,6 +322,7 @@ KINDS = {
     "ai-traces": ("AIRunProtocol", "AIRunTrace", ai_traces, tampered_ai, ai_data),
     "workspace-traces": ("WorkspacePublication", "WorkspaceTrace", workspace_traces, tampered_workspace, workspace_data),
     "checkout-traces": ("CheckoutStore", "CheckoutTrace", checkout_traces, tampered_checkout, checkout_data),
+    "trust-traces": ("TrustRevocation", "TrustTrace", trust_traces, tampered_trust, trust_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 

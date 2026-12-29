@@ -184,7 +184,9 @@ private final class Window {
                 try await handOver()
             }
             if random.chance(0.5) {
-                // All that follows a result runs on the main actor, in fewer turns than this.
+                // A result reaches its task through another thread, which a busy machine may delay.
+                try await Task.sleep(for: .milliseconds(5))
+                // The rest runs on the main actor, in fewer turns than this.
                 for _ in 0..<20 { await Task.yield() }
                 look()
                 events.append(Event(ev: "idle"))

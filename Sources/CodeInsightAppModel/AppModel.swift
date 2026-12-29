@@ -1244,7 +1244,13 @@ public final class AppModel {
     }
 
     public func revokeRepositoryTrust(_ repositoryURL: URL) async throws {
-        try await exactCoordinator.revokeTrust(repositoryURL)
+        try await exactCoordinator.trustRegistry.revoke(repositoryURL)
+        await stopAfterRevoke(of: repositoryURL)
+    }
+
+    /// Stops what runs for a repository whose trust the registry has just taken away.
+    func stopAfterRevoke(of repositoryURL: URL) async {
+        await exactCoordinator.stopAfterRevoke(of: repositoryURL)
         guard projectRoot?.resolvingSymlinksInPath().standardizedFileURL
             == repositoryURL.resolvingSymlinksInPath().standardizedFileURL,
               case .ready = projectState

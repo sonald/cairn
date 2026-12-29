@@ -14,6 +14,7 @@ on:
       - 'Sources/CodeInsightAI/AIRun.swift'
       - 'Sources/CodeInsightAppModel/AppModel.swift'
       - 'Sources/CodeInsightAppModel/ExactCoordinator.swift'
+      - 'Sources/CodeInsightAppModel/SharedTrust.swift'
       - 'Sources/CodeInsightExact/LSP.swift'
       - 'Sources/CodeInsightExact/LSPLanguageSession.swift'
       - 'Sources/CodeInsightExact/TrustRegistry.swift'
