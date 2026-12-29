@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>uv 第二次装同一个包为什么这么快 · Cairn 阅读路线</title>
+<meta name="description" content="沿着 uv 0.14.0 的源码走七步，看第二次安装省掉了什么。每步有代码、解释和出处。">
+<meta name="theme-color" content="#ece6da">
+<link rel="canonical" href="https://cairn.sonald.me/zh/routes/uv-second-install/">
+<meta property="og:title" content="uv 第二次装同一个包，为什么几乎不花时间">
+<meta property="og:description" content="沿着 uv 0.14.0 的源码走七步，看第二次安装省掉了什么。每步有代码、解释和出处。">
+<meta property="og:url" content="https://cairn.sonald.me/zh/routes/uv-second-install/">
+<meta property="og:type" content="article">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://cairn.sonald.me/zh/routes/uv-second-install/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="flask/app.py 在缓存和两个环境里有四个名字，磁盘上只有一份；RECORD 各存各的。">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="../../../favicon.svg" type="image/svg+xml">
+<style>
+:root{color-scheme:light dark;
+--paper:light-dark(#ece6da,#1b1d19);--paper2:light-dark(#e3dccd,#23261f);--card:light-dark(#f6f2ea,#262921);--ink:light-dark(#1f211d,#ece6da);--muted:light-dark(#5f5e50,#aba793);
+--moss:light-dark(#33503c,#8fbf9b);--ochre:light-dark(#a0570f,#e0a05a);--line:light-dark(#cbc2ae,#3d4036);--hot:light-dark(#eadfc0,#3b3522);
+--kw:light-dark(#7a3f86,#cfa0da);--st:light-dark(#9a4b22,#e8a37c);--cm:light-dark(#6b6858,#9c9885);
+--serif:"Iowan Old Style","Palatino Linotype",Palatino,"Songti SC","Noto Serif CJK SC","Source Han Serif SC",Georgia,serif;
+--sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+--mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,"PingFang SC","Microsoft YaHei",monospace}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.7 var(--sans);overflow-x:clip;-webkit-font-smoothing:antialiased}
+.in{max-width:1180px;margin-inline:auto;padding-inline:max(16px,3vw)}
+a{color:inherit;text-decoration-color:var(--ochre);text-underline-offset:3px}
+:focus-visible{outline:3px solid var(--ochre);outline-offset:3px}
+h1,h2{font-family:var(--serif);font-weight:500;line-height:1.2;margin:0;text-wrap:balance;letter-spacing:-.01em}
+code,pre{font-family:var(--mono)}p code,td code{font-size:.92em}
+p{margin:0 0 12px}ol,ul{margin:0}
+header .in{display:flex;justify-content:space-between;align-items:center;gap:16px;padding-block:18px;font-size:14px;color:var(--muted)}
+.mark{display:flex;align-items:center;gap:9px;font:600 21px var(--serif);color:var(--ink);text-decoration:none}
+.mark svg{width:18px;height:22px;fill:currentColor}.cap{fill:var(--ochre)}
+.top{padding-block:clamp(10px,2.4vw,30px) clamp(26px,3.4vw,44px);display:grid;grid-template-columns:minmax(0,6fr) minmax(0,6fr);gap:clamp(24px,4vw,56px);align-items:end}
+h1{font-size:clamp(32px,4.6vw,54px)}
+.top p{margin:16px 0 0;color:var(--muted);max-width:32em}
+.runs{display:grid;gap:12px}
+.run{background:light-dark(#1f211d,#11120f);color:#ece6da;border-radius:12px;padding:12px 18px 14px;font:14px/1.75 var(--mono)}
+.run b{display:block;font:500 13px var(--sans);color:#b9b39f;margin-bottom:4px}
+.run div{white-space:pre-wrap}.run .hi{color:#e0a05a}.run .no-line{border:1px dashed #6f6b5b;border-radius:6px;color:#b9b39f;padding:0 8px;margin:2px -9px;font-family:var(--sans);font-size:13px}
+.runs small{font-size:13px;color:var(--muted);line-height:1.6}
+.rail{position:sticky;top:0;z-index:2;background:var(--paper2);border-block:1px solid var(--line)}
+.rail ol{list-style:none;padding:0;display:grid;grid-template-columns:repeat(7,1fr)}
+.rail a{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;font-size:14px;color:var(--muted);text-decoration:none;border-bottom:3px solid transparent}
+.rail i{font-style:normal;display:grid;place-items:center;width:26px;height:20px;border-radius:50%;background:var(--muted);color:var(--paper2);font-size:12px;font-weight:600}
+.rail a:hover{color:var(--ink)}.rail .on{color:var(--ink);font-weight:600;border-color:var(--ochre)}.rail .on i{background:var(--ochre)}
+.route{list-style:none}
+.step{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,7fr);gap:clamp(20px,3.6vw,48px);padding-block:clamp(28px,4vw,52px);border-bottom:1px solid var(--line);align-items:start}
+.say{display:grid;grid-template-columns:44px minmax(0,1fr);gap:18px}
+.stones{width:44px;height:auto;margin-top:8px;fill:var(--ink)}
+.step h2{font-size:clamp(23px,2.5vw,31px);margin-bottom:12px}.no{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+.ran{border-left:3px solid var(--ochre);padding-left:12px;color:var(--muted);font-size:15px}
+.say p:last-child{margin-bottom:0}
+figure{margin:0}.code{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.code figcaption{padding:9px 16px;border-bottom:1px solid var(--line);font:13px/1.5 var(--mono);overflow-wrap:anywhere}.code figcaption b{font-weight:400;color:var(--muted)}
+.scroll{overflow-x:auto}.lines{font:13px/1.65 var(--mono);padding-block:10px;min-width:100%;width:max-content}
+.lines div{display:grid;grid-template-columns:3.9em auto;white-space:pre;padding-right:18px}
+.lines em{font-style:normal;color:var(--cm);text-align:right;padding-right:1.2em;user-select:none;-webkit-user-select:none}
+.lines .hot{background:var(--hot);box-shadow:inset 3px 0 var(--ochre)}.lines .gap{color:var(--cm)}
+.k{color:var(--kw)}.s{color:var(--st)}.c{color:var(--cm)}
+.proof{padding-block:clamp(32px,4.6vw,64px)}
+.proof h2,.use h2{font-size:clamp(25px,3vw,38px);margin-bottom:10px}.proof>.in>p{max-width:44em;color:var(--muted);margin-bottom:22px}
+.names{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,4fr) minmax(0,4fr);gap:8px 14px}
+.names>*{border-radius:10px;padding:12px 16px}
+.names .hd{font:600 14px var(--mono);padding-bottom:0;align-self:end}
+.names .w{background:var(--paper2)}.names .w small{display:block;font:13px/1.5 var(--mono);color:var(--muted);overflow-wrap:anywhere}
+.names .one{grid-row:2/span 4;grid-column:2;background:var(--moss);color:var(--paper);display:flex;flex-direction:column;justify-content:center;text-align:center}
+.one b{font:500 clamp(26px,3.6vw,46px)/1.1 var(--serif)}.names .own{border:2px solid var(--ochre);text-align:center;display:grid;place-content:center}.names .none{color:var(--muted);text-align:center;display:grid;place-content:center;border:1px dashed var(--line)}
+.num{font-variant-numeric:tabular-nums}
+.use{background:var(--paper2);border-block:1px solid var(--line);padding-block:clamp(30px,4.4vw,60px)}
+.use .in{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(24px,4vw,56px)}
+.use h3{font-size:17px;margin:20px 0 6px}.use pre{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;font-size:13px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere;margin:14px 0}
+footer{font-size:14px;color:var(--muted)}footer .in{padding-block:24px 36px}footer p{margin:0 0 6px;max-width:62em}
+@media(max-width:820px){.top,.step,.use .in{grid-template-columns:minmax(0,1fr)}.top{align-items:start}
+.rail span{display:none}.rail a{min-height:48px}.say{grid-template-columns:34px minmax(0,1fr);gap:14px}.stones{width:34px}
+.names{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) minmax(0,1fr);gap:8px}.names>*{padding:10px}.names .hd{font-size:12px;overflow-wrap:anywhere}.names .w small{font-size:12px}.names .own,.names .none,.one{font-size:14px}}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<header><div class="in">
+<a class="mark" href="../../../"><svg viewBox="0 0 22 26" aria-hidden="true"><ellipse cx="11" cy="22" rx="10" ry="4"/><ellipse cx="11" cy="14.5" rx="7.5" ry="3.5"/><ellipse cx="11" cy="8" rx="5.5" ry="3"/><ellipse class="cap" cx="11" cy="3" rx="3.5" ry="2.4"/></svg>Cairn</a>
+<span>阅读路线</span></div></header>
+<main>
+<div class="in top">
+<div><h1>uv 第二次装同一个包，为什么几乎不花时间</h1>
+<p>第一次安装时，uv 已经把包解压进了缓存。第二次它不下载、不解压，通常连文件内容也不复制，新环境直接共用磁盘上的同一份数据。下面沿着源码走七步。</p></div>
+<div class="runs">
+<div class="run"><b>第一次，缓存是空的</b><div>$ uv pip install flask==3.1.2</div><div>Resolved 7 packages in 254ms</div><div class="hi">Prepared 7 packages in 99ms</div><div>Installed 7 packages in 3ms</div></div>
+<div class="run"><b>第二次，换一个全新的环境</b><div>$ uv pip install flask==3.1.2</div><div>Resolved 7 packages in 3ms</div><div class="no-line">没有 Prepared 这一行</div><div>Installed 7 packages in 4ms</div></div>
+<small>节选自一次真实运行。重复测量的中位数：首次 5 遍，解析 244、准备 77、安装 3 毫秒；再次 15 遍，解析 4、安装 4 毫秒。首次的时间受网络影响。解析变快是因为索引信息也有缓存，这条路线只讲后两行。</small>
+</div></div>
+<nav class="rail" aria-label="七个步骤"><div class="in"><ol><li><a href="#s1"><i>1</i><span>归类</span></a></li><li><a href="#s2"><i>2</i><span>查缓存</span></a></li><li><a href="#s3"><i>3</i><span>找目录</span></a></li><li><a href="#s4"><i>4</i><span>跳过准备</span></a></li><li><a href="#s5"><i>5</i><span>并行</span></a></li><li><a href="#s6"><i>6</i><span>链接</span></a></li><li><a href="#s7"><i>7</i><span>例外</span></a></li></ol></div></nav>
+<ol class="in route"><li id="s1" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 12" aria-hidden="true"><ellipse cx="22" cy="6" rx="20" ry="4.6" class='cap'/></svg><div><h2><span class="no">1</span>先列清单，再动手</h2><p>uv 先把要装的包归类。缓存里有的放进 <code>cached</code>，没有的放进 <code>remote</code>，还有要重装的和要删掉的。</p><p>后面每一步都照着这张清单做。第二次安装快不快，就看有多少包能进 <code>cached</code>。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-installer/src/plan.rs#L972-L976">uv-installer/<wbr>src/plan.rs<b>:972</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-installer/src/plan.rs 的代码"><div class="lines"><div><em>969</em><span><span class="k">pub</span> <span class="k">struct</span> PackageChanges {</span></div><div><em>970</em><span>    <span class="c">/// The distributions that are not already installed in the current environment, but are</span></span></div><div><em>971</em><span>    <span class="c">/// available in the local cache.</span></span></div><div class=hot><em>972</em><span>    <span class="k">pub</span> cached: Vec&lt;CachedDist&gt;,</span></div><div><em>973</em><span> </span></div><div><em>974</em><span>    <span class="c">/// The distributions that are not already installed in the current environment, and are</span></span></div><div><em>975</em><span>    <span class="c">/// not available in the local cache.</span></span></div><div class=hot><em>976</em><span>    <span class="k">pub</span> remote: Vec&lt;Arc&lt;Dist&gt;&gt;,</span></div><div><em>977</em><span> </span></div><div><em>978</em><span>    <span class="c">/// Any distributions that are already installed in the current environment, but will be</span></span></div><div><em>979</em><span>    <span class="c">/// re-installed (including upgraded) to satisfy the requirements.</span></span></div><div><em>980</em><span>    <span class="k">pub</span> reinstalls: Vec&lt;InstalledDist&gt;,</span></div><div><em>981</em><span> </span></div><div><em>982</em><span>    <span class="c">/// Any distributions that are already installed in the current environment, and are</span></span></div><div><em>983</em><span>    <span class="c">/// _not_ necessary to satisfy the requirements.</span></span></div><div><em>984</em><span>    <span class="k">pub</span> extraneous: Vec&lt;InstalledDist&gt;,</span></div><div><em>985</em><span>}</span></div></div></div></figure></li><li id="s2" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 22" aria-hidden="true"><ellipse cx="22" cy="16" rx="20" ry="4.6"/><ellipse cx="22" cy="6" rx="18" ry="4.6" class='cap'/></svg><div><h2><span class="no">2</span>每个包先问缓存</h2><p>从 PyPI 这类索引来的 wheel 会走这个分支。缓存里查到了，就记进 <code>cached</code>，接着看下一个包。查不到，才在循环末尾进 <code>remote</code>。</p><p class="ran">第二次运行的调试日志里，七个包都打印了 “Registry requirement already cached”。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-installer/src/plan.rs#L498">uv-installer/<wbr>src/plan.rs<b>:498</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-installer/src/plan.rs 的代码"><div class="lines"><div><em>495</em><span><span class="c">// Identify any cached distributions that satisfy the requirement.</span></span></div><div><em>496</em><span><span class="k">match</span> dist.as_ref() {</span></div><div><em>497</em><span>    Dist::Built(BuiltDist::Registry(wheel)) =&gt; {</span></div><div class=hot><em>498</em><span>        <span class="k">if</span> <span class="k">let</span> <span class="k">Some</span>(distribution) = registry_index.wheel(wheel, no_build, no_binary) {</span></div><div class=hot><em>499</em><span>            debug!(<span class="s">&quot;Registry requirement already cached: {distribution}&quot;</span>);</span></div><div class=hot><em>500</em><span>            cached.push(CachedDist::Registry(distribution.clone()));</span></div><div><em>501</em><span>            <span class="k">continue</span>;</span></div><div><em>502</em><span>        }</span></div><div><em>503</em><span>    }</span></div><div class="gap"><em></em><span>⋯</span></div><div><em>842</em><span>debug!(<span class="s">&quot;Identified uncached distribution: {dist}&quot;</span>);</span></div><div class=hot><em>843</em><span>remote.push(dist.clone());</span></div></div></div></figure></li><li id="s3" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 32" aria-hidden="true"><ellipse cx="22" cy="26" rx="20" ry="4.6"/><ellipse cx="22" cy="16" rx="18" ry="4.6"/><ellipse cx="22" cy="6" rx="16" ry="4.6" class='cap'/></svg><div><h2><span class="no">3</span>缓存里放的是解压好的目录</h2><p>缓存给每个 wheel 留了一个很小的 <code>.http</code> 文件，里面记着解压后的目录编号。uv 读出编号，确认目录还在，就把它当成可以直接安装的包。</p><p class="ran">Flask 的这个文件只有 548 字节，指向 <code>archive-v0</code> 下的一个目录，里面就是 <code>flask/</code> 和它的元数据。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-distribution/src/index/cached_wheel.rs#L80-L91">uv-distribution/<wbr>src/index/cached_wheel.rs<b>:80</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-distribution/src/index/cached_wheel.rs 的代码"><div class="lines"><div><em>76</em><span><span class="k">pub</span>(<span class="k">crate</span>) <span class="k">fn</span> from_http_pointer(path: <span class="k">impl</span> AsRef&lt;Path&gt;, cache: &amp;Cache) -&gt; Option&lt;<span class="k">Self</span>&gt; {</span></div><div><em>77</em><span>    <span class="k">let</span> path = path.as_ref();</span></div><div><em>78</em><span> </span></div><div><em>79</em><span>    <span class="c">// Read the pointer.</span></span></div><div class=hot><em>80</em><span>    <span class="k">let</span> pointer = HttpArchivePointer::read_from(path).ok()??;</span></div><div><em>81</em><span>    <span class="k">let</span> cache_info = pointer.to_cache_info();</span></div><div><em>82</em><span>    <span class="k">let</span> build_info = pointer.to_build_info();</span></div><div><em>83</em><span>    <span class="k">let</span> archive = pointer.into_archive();</span></div><div><em>84</em><span> </span></div><div><em>85</em><span>    <span class="c">// Ignore stale pointers.</span></span></div><div class=hot><em>86</em><span>    <span class="k">if</span> !archive.exists(cache) {</span></div><div class=hot><em>87</em><span>        <span class="k">return</span> <span class="k">None</span>;</span></div><div><em>88</em><span>    }</span></div><div><em>89</em><span> </span></div><div class=hot><em>90</em><span>    <span class="k">let</span> Archive { id, hashes, .. } = archive;</span></div><div class=hot><em>91</em><span>    <span class="k">let</span> entry = cache.entry(CacheBucket::Archive, <span class="s">&quot;&quot;</span>, id);</span></div></div></div></figure></li><li id="s4" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 42" aria-hidden="true"><ellipse cx="22" cy="36" rx="20" ry="4.6"/><ellipse cx="22" cy="26" rx="18" ry="4.6"/><ellipse cx="22" cy="16" rx="16" ry="4.6"/><ellipse cx="22" cy="6" rx="14" ry="4.6" class='cap'/></svg><div><h2><span class="no">4</span>没有要下载的，整段准备跳过</h2><p>下载、构建和解压都在 <code>else</code> 里。七个包全在缓存，<code>remote</code> 是空的，这一整段就不执行。</p><p class="ran">终端里少掉的 <code>Prepared</code> 那一行，正是从这段代码里打印的。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-install-operations/src/lib.rs#L757-L759">uv-install-operations/<wbr>src/lib.rs<b>:757</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-install-operations/src/lib.rs 的代码"><div class="lines"><div><em>756</em><span><span class="c">// Download, build, and unzip any missing distributions.</span></span></div><div class=hot><em>757</em><span><span class="k">let</span> wheels = <span class="k">if</span> remote.is_empty() {</span></div><div class=hot><em>758</em><span>    vec![]</span></div><div class=hot><em>759</em><span>} <span class="k">else</span> {</span></div><div><em>760</em><span>    <span class="k">let</span> start = std::time::Instant::now();</span></div><div><em>761</em><span> </span></div><div><em>762</em><span>    <span class="k">let</span> preparer = Preparer::new(</span></div><div class="gap"><em></em><span>⋯</span></div><div><em>777</em><span>    <span class="k">let</span> wheels = preparer.prepare(remote, in_flight, resolution).<span class="k">await</span>?;</span></div><div><em>778</em><span> </span></div><div><em>779</em><span>    logger.on_prepare(</span></div><div><em>780</em><span>        wheels.len(),</span></div><div><em>781</em><span>        phase.map(InstallPhase::label),</span></div><div><em>782</em><span>        start,</span></div><div><em>783</em><span>        printer,</span></div><div><em>784</em><span>        DryRun::Disabled,</span></div><div><em>785</em><span>    )?;</span></div><div><em>786</em><span> </span></div><div><em>787</em><span>    wheels</span></div><div><em>788</em><span>};</span></div></div></div></figure></li><li id="s5" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 52" aria-hidden="true"><ellipse cx="22" cy="46" rx="20" ry="4.6"/><ellipse cx="22" cy="36" rx="18" ry="4.6"/><ellipse cx="22" cy="26" rx="16" ry="4.6"/><ellipse cx="22" cy="16" rx="14" ry="4.6"/><ellipse cx="22" cy="6" rx="12" ry="4.6" class='cap'/></svg><div><h2><span class="no">5</span>几个包同时往环境里放</h2><p>到了安装这一步，新下载的包和缓存里的包走同一条路。<code>wheel.path()</code> 就是缓存里那个解压好的目录，<code>par_iter</code> 让多个包同时处理。</p><p class="ran">这一步两次都只要几毫秒，省下来的时间不在这里。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-installer/src/installer.rs#L222-L226">uv-installer/<wbr>src/installer.rs<b>:222</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-installer/src/installer.rs 的代码"><div class="lines"><div class=hot><em>222</em><span>wheels.par_iter().try_for_each(|wheel| {</span></div><div><em>223</em><span>    uv_install_wheel::install_wheel(</span></div><div><em>224</em><span>        layout,</span></div><div><em>225</em><span>        relocatable,</span></div><div class=hot><em>226</em><span>        wheel.path(),</span></div><div><em>227</em><span>        wheel.filename(),</span></div><div class="gap"><em></em><span>⋯</span></div><div><em>239</em><span>        requested.metadata_for(wheel.name()),</span></div><div><em>240</em><span>        link_mode,</span></div><div><em>241</em><span>        &amp;state,</span></div><div><em>242</em><span>    )</span></div></div></div></figure></li><li id="s6" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 62" aria-hidden="true"><ellipse cx="22" cy="56" rx="20" ry="4.6"/><ellipse cx="22" cy="46" rx="18" ry="4.6"/><ellipse cx="22" cy="36" rx="16" ry="4.6"/><ellipse cx="22" cy="26" rx="14" ry="4.6"/><ellipse cx="22" cy="16" rx="12" ry="4.6"/><ellipse cx="22" cy="6" rx="10" ry="4.6" class='cap'/></svg><div><h2><span class="no">6</span>放进去，但不复制内容</h2><p>在 macOS 和 Linux 上，uv 先试克隆：新文件和原文件共用磁盘上的数据，谁被改动，谁才另存一份。文件系统不支持，就退到硬链接，也就是给同一份文件再起一个名字。再不行，才逐个复制。</p><p class="ran">测试机用的 ext4 不支持克隆，所以每个环境的 187 个文件里，有 172 个是硬链接。</p><p>在 macOS 上，uv 还会<a class="ref" href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-fs/src/link.rs#L332">先试着一次克隆整个目录</a>。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-fs/src/link.rs#L46">uv-fs/<wbr>src/link.rs<b>:46</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-fs/src/link.rs 的代码"><div class="lines"><div><em>39</em><span><span class="k">impl</span> Default <span class="k">for</span> LinkMode {</span></div><div><em>40</em><span>    <span class="k">fn</span> default() -&gt; <span class="k">Self</span> {</span></div><div><em>41</em><span>        <span class="k">if</span> cfg!(any(</span></div><div><em>42</em><span>            target_os = <span class="s">&quot;macos&quot;</span>,</span></div><div><em>43</em><span>            target_os = <span class="s">&quot;ios&quot;</span>,</span></div><div><em>44</em><span>            target_os = <span class="s">&quot;linux&quot;</span></span></div><div><em>45</em><span>        )) {</span></div><div class=hot><em>46</em><span>            <span class="k">Self</span>::Clone</span></div><div><em>47</em><span>        } <span class="k">else</span> {</span></div><div><em>48</em><span>            <span class="k">Self</span>::Hardlink</span></div><div><em>49</em><span>        }</span></div><div><em>50</em><span>    }</span></div><div><em>51</em><span>}</span></div><div class="gap"><em></em><span>⋯</span></div><div><em>277</em><span>        <span class="k">Self</span>::new(<span class="k">match</span> <span class="k">self</span>.mode {</span></div><div class=hot><em>278</em><span>            LinkMode::Clone =&gt; LinkMode::Hardlink,</span></div><div class=hot><em>279</em><span>            LinkMode::Hardlink | LinkMode::Symlink | LinkMode::Copy =&gt; LinkMode::Copy,</span></div><div><em>280</em><span>        })</span></div></div></div></figure></li><li id="s7" class="step"><div class="say"><svg class="stones" viewBox="0 0 44 72" aria-hidden="true"><ellipse cx="22" cy="66" rx="20" ry="4.6"/><ellipse cx="22" cy="56" rx="18" ry="4.6"/><ellipse cx="22" cy="46" rx="16" ry="4.6"/><ellipse cx="22" cy="36" rx="14" ry="4.6"/><ellipse cx="22" cy="26" rx="12" ry="4.6"/><ellipse cx="22" cy="16" rx="10" ry="4.6"/><ellipse cx="22" cy="6" rx="8" ry="4.6" class='cap'/></svg><div><h2><span class="no">7</span>只有 RECORD 必须另存一份</h2><p><code>RECORD</code> 记着这个包装了哪些文件，安装收尾时 uv 会<a class="ref" href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-install-wheel/src/install.rs#L172">重新写它</a>。它要是也链回缓存，环境里的改动就可能碰到缓存里的原件，所以这里单独挑出来复制。</p><p class="ran">187 个文件里没有链接的是 15 个：7 个 <code>RECORD</code>，另外 8 个是 uv 装包时新写的 <code>INSTALLER</code> 和 <code>REQUESTED</code>。</p></div></div><figure class="code"><figcaption><a href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-install-wheel/src/linker.rs#L262-L265">uv-install-wheel/<wbr>src/linker.rs<b>:262</b></a></figcaption><div class="scroll" tabindex="0" role="region" aria-label="uv-install-wheel/src/linker.rs 的代码"><div class="lines"><div class=hot><em>262</em><span><span class="c">// The `RECORD` file is modified during installation, so it needs a real</span></span></div><div class=hot><em>263</em><span><span class="c">// copy rather than a link back to the cache.</span></span></div><div><em>264</em><span><span class="k">let</span> options = LinkOptions::new(link_mode)</span></div><div class=hot><em>265</em><span>    .with_mutable_copy_filter(|p: &amp;Path| p.ends_with(<span class="s">&quot;RECORD&quot;</span>))</span></div><div><em>266</em><span>    .with_copy_locks(state.copy_locks())</span></div><div><em>267</em><span>    .with_on_existing_directory(OnExistingDirectory::Merge);</span></div><div><em>268</em><span><span class="k">let</span> used_link_mode = link_dir(wheel, site_packages, &amp;options)?;</span></div></div></div></figure></li></ol>
+<section class="proof"><div class="in"><h2>一份文件，四个名字</h2>
+<p>两个环境都装完以后，查看文件在磁盘上的编号。编号相同，就是同一份数据。</p>
+<div class="names">
+<div class="hd" style="grid-column:2">flask/app.py</div><div class="hd">RECORD</div>
+<div class="w" style="grid-area:2/1">缓存的内容库<small>files-v0/54/54fbd591…</small></div>
+<div class="w" style="grid-area:3/1">缓存的解压目录<small>archive-v0/jfcn1kz7…</small></div>
+<div class="w" style="grid-area:4/1">环境 a<small>site-packages</small></div>
+<div class="w" style="grid-area:5/1">环境 b<small>site-packages</small></div>
+<div class="one num"><b>745930</b>磁盘上只有一份</div>
+<div class="none" style="grid-area:2/3">不放进内容库</div>
+<div class="own num" style="grid-area:3/3">746073</div><div class="own num" style="grid-area:4/3">746174</div><div class="own num" style="grid-area:5/3">746261</div>
+</div></div></section>
+<section class="use"><div class="in">
+<div><h2>知道这些，能避开两个坑</h2>
+<h3>别直接改环境里的包文件</h3>
+<p>在硬链接下，我们往环境 a 的 <code>flask/app.py</code> 末尾加了一行，环境 b、缓存和之后新建的环境都跟着变了。</p>
+<p>只清 Flask 的缓存再重装，改动还在，因为内容库里的文件只要还有别的硬链接就<a class="ref" href="https://github.com/astral-sh/uv/blob/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6/crates/uv-cache/src/lib.rs#L694-L696">不会被删</a>。运行 <code>uv cache clean</code> 清空全部缓存后重装，才恢复原样。</p>
+<h3>让缓存和项目待在同一个文件系统</h3>
+<p>硬链接不能跨文件系统。把环境建到另一个文件系统上，uv 会给出警告，并改成完整复制。</p></div>
+<div><h2>自己跑一遍</h2>
+<p>在空目录里运行。它用单独的缓存，不影响你现有的环境。</p>
+<pre>export UV_CACHE_DIR=$PWD/cache
+uv venv -q a &amp;&amp; VIRTUAL_ENV=$PWD/a uv pip install flask==3.1.2
+uv venv -q b &amp;&amp; VIRTUAL_ENV=$PWD/b uv pip install flask==3.1.2
+find cache a b -path '*/flask/app.py' -exec ls -i {} +
+find cache a b -path '*flask-3.1.2*' -name RECORD -exec ls -i {} +</pre>
+<p>Linux 的 ext4 上，第一条 <code>find</code> 会列出三个相同的编号，内容库里那份以哈希命名，不在其中。Mac 默认用克隆，编号应该各不相同，这一点我们没有在 Mac 上试。</p></div>
+</div></section>
+</main>
+<footer><div class="in">
+<p>代码取自 uv 0.14.0，提交 <a href="https://github.com/astral-sh/uv/tree/5fa93ac02c84eea0a6dd6eb672562b94d79a75a6">5fa93ac02c</a>。© Astral Software Inc. 与 OpenAI，MIT 或 Apache-2.0 许可。省略的行用 ⋯ 标出。</p>
+<p>由 Claude 对照源码编写，并在 Linux（ext4，Python 3.13.18）上实际运行核对。macOS 的行为只读了源码，没有运行。没有经过 uv 维护者审阅。发现讲错的地方，请<a href="https://github.com/sonald/cairn/issues">在 GitHub 上告诉我们</a>。</p>
+<p>想在自己的 Mac 上顺着读，可以用 <a href="../../../download/">Cairn</a> 打开 uv 的源码。这一页是手工写的，不是 Cairn 导出的。</p>
+</div></footer>
+<script>
+{
+const a=[...document.querySelectorAll('.rail a')],s=[...document.querySelectorAll('.step')];let at=-1;
+const mark=()=>{let n=-1;s.forEach((e,i)=>{if(e.getBoundingClientRect().top<innerHeight*.4)n=i});if(s.at(-1).getBoundingClientRect().bottom<innerHeight*.25)n=-1;
+ if(n!==at){at=n;a.forEach((e,i)=>{e.classList.toggle('on',i===n);i===n?e.setAttribute('aria-current','step'):e.removeAttribute('aria-current')})}};
+addEventListener('scroll',mark,{passive:true});addEventListener('resize',mark);mark();
+addEventListener('keydown',e=>{if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.target.closest?.('.scroll'))return;
+ const d={ArrowRight:1,ArrowLeft:-1}[e.key];if(!d)return;const n=Math.max(0,Math.min(s.length-1,at+d));e.preventDefault();s[n].scrollIntoView()});
+}
+</script>
+</body>
+</html>

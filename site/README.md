@@ -22,6 +22,10 @@ Workflow configuration follows [GitHub's Pages documentation](https://docs.githu
 
 `download/index.html` is its own page so that Cloudflare Web Analytics, which counts page views but not clicks, can show how many people go on to download. For each release, update its version, file link, size and SHA-256, and the two “0.8.0 preview” links on the homepage.
 
+## Reading routes
+
+`zh/routes/<name>/index.html` is a self-contained page that answers one question about another project's source, in Chinese, readable without Cairn. `uv-second-install` quotes uv 0.14.0 at commit `5fa93ac02c84`; its timings, inode numbers and cache behavior come from running that release on Linux (ext4, Python 3.13.18), and its macOS notes only from the source. Quoted lines and links are pinned to that commit, so a new uv release does not change them; to cover a newer version, check every step again.
+
 ## Demo data
 
 The interactive reader and snapshot timeline use real results from [sonald/knuth-rs](https://github.com/sonald/knuth-rs) at `fac975a`: callers, resolutions and certainty from `codeinsight callers`/`resolve`, Exact targets from `codeinsight exact-def` (rust-analyzer, Safe mode), and the `HookContext` history from `git show <commit>:crates/knuth-agent/src/hooks/types.rs`. Re-run those commands against a clean checkout of that commit when updating the data.
