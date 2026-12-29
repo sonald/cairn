@@ -399,6 +399,9 @@ def tampered_session(trace):
             yield "a question about another version", before + [event | {"version": event["version"] + 1}] + after
         if what == "ready":
             yield "a server that starts while the files change", before + [event | {"version": event["version"] + 1}] + after
+        if what == "switched" and event["how"] == "ok" and not {
+                "crash", "cancel", "close", "no files"} & {e["ev"] for e in before}:
+            yield "a switch that fails for no reason", before + [event | {"how": "failed"}] + after
         if what == "spawn":
             yield "a second restart", before + [event, event] + after
         if what == "idle":

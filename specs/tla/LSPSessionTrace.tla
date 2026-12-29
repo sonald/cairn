@@ -20,6 +20,7 @@ EXTENDS LSPSessionClient, Sequences, TLC
      [ev |-> "drop", id, n]         that request is about to be cancelled alone
      [ev |-> "switch"], [ev |-> "files", version, changed], [ev |-> "switched", how]
                                     a switch begins, has changed the files, and has ended
+     [ev |-> "no files"]            it could not change them
      [ev |-> "cancel"], [ev |-> "cancelled"], [ev |-> "close"], [ev |-> "closed"]
      [ev |-> "spawn", how]          the second server is about to start, or will not ("failed")
      [ev |-> "idle", state, running]
@@ -40,7 +41,8 @@ VARIABLES
     t,          \* which trace
     i,          \* its next event
     version,    \* that of the session's snapshot
-    files,      \* [version, changed] of the files as a switch has left them, "none" before
+    files,      \* The files as the last switch left them: [version, changed, done, failed], done if it
+                \*   has written them, failed if it could not
     calls,      \* The calls of "switch", "cancel" and "close" that have not returned:
                 \*   [name -> "called", "busy", or how it ended]
     nth,        \* [Reqs -> the number of its request]
@@ -56,7 +58,7 @@ traceVars == <<t, i, version, files, calls, nth, results, answers, dropping, sai
 More == i <= Len(Traces[t])
 Event == Traces[t][i]
 Is(ev) == More /\ Event.ev = ev /\ i' = i + 1
-NoFiles == [version |-> 0, changed |-> FALSE, done |-> FALSE]
+NoFiles == [version |-> 0, changed |-> FALSE, done |-> FALSE, failed |-> FALSE]
 
 -----------------------------------------------------------------------------
 (* What was recorded *)
@@ -84,7 +86,10 @@ Caller ==
     \/ /\ Is("closed") /\ calls["close"] = "ok" /\ closing = {} /\ calls' = [calls EXCEPT !["close"] = "none"]
        /\ UNCHANGED <<vars, nth, answers, results, dropping, files, said>>
     \/ /\ Is("files") /\ switch.pc = "changing"
-       /\ files' = [version |-> Event.version, changed |-> Event.changed, done |-> TRUE]
+       /\ files' = [version |-> Event.version, changed |-> Event.changed, done |-> TRUE, failed |-> FALSE]
+       /\ UNCHANGED <<vars, calls, nth, answers, results, dropping, said>>
+    \/ /\ Is("no files") /\ switch.pc = "changing"
+       /\ files' = [files EXCEPT !.failed = TRUE]
        /\ UNCHANGED <<vars, calls, nth, answers, results, dropping, said>>
     \/ /\ Is("spawn") /\ \E r \in Reqs : req[r].pc = "starting"
        /\ \A s \in said : s[1] /= "spawn"
@@ -188,7 +193,9 @@ Switch ==
        /\ version' = files.version
        /\ IF files.changed THEN Writes(client, <<"changed", files.version>>) ELSE UNCHANGED wire
        /\ UNCHANGED <<calls, files>>
-    \/ (SwitchSettles \/ SwitchFails) /\ UNCHANGED <<calls, files, version, wire>>
+    \/ SwitchSettles /\ UNCHANGED <<calls, files, version, wire>>
+    \/ /\ SwitchFails /\ UNCHANGED <<calls, files, version, wire>>
+       /\ files.failed \/ cancelled \/ switch.stopped \/ server[client] = "gone" \/ state = "unavailable"
     \/ /\ SwitchReturns /\ calls' = [calls EXCEPT !["switch"] = IF switch.pc = "done" THEN "ok" ELSE "failed"]
        /\ UNCHANGED <<files, version, wire>>
 

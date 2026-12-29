@@ -284,7 +284,10 @@ private final class SessionRun: @unchecked Sendable {
                 configChanged: false
             ) {
                 usleep(UInt32(pick(0...5_000)))
-                if breaks { throw ExactError.unavailable("no checkout") }
+                if breaks {
+                    trace.record("no files")
+                    throw ExactError.unavailable("no checkout")
+                }
                 try Data(next.text.utf8).write(to: file, options: .atomic)
                 trace.record("files", ["version": String(format: "%03d", next.number), "changed": changes ? "yes" : "no"])
             }
