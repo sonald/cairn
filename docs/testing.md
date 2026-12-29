@@ -52,6 +52,10 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 单个语言服务器会话的提问、切换版本、取消、关闭和崩溃后重启，也这样核对：[LSPSessionTraceTests](../Tests/CodeInsightExactTests/LSPSessionTraceTests.swift) 让几个线程对一个真实的会话随机做这些事，常常同时进行，对面是随机变慢、崩溃、回答“内容已变”的 [fragile_server.py](../Tests/CodeInsightExactTests/Fixtures/fragile_server.py)，重启有时失败。调用的开始和结果、服务器读到的每条消息和它那时手里的文件版本，以及停下来时的会话状态，记进 `.build/session-traces`，TLC 判断 [LSPSessionClient.tla](../specs/tla/LSPSessionClient.tla) 是否允许。没有覆盖：Pyright 和 TypeScript 等待切换完成的办法、服务器自己报告不可用，以及服务器卡住不答直到超时。
 
+一次 AI 提问用掉多少预算、怎么结束，也这样核对：[AIRunBudgetTests](../Tests/CodeInsightAITests/AIRunBudgetTests.swift) 用真实的 `AIRun` 和辅助进程，让假的服务商随机查资料、交好的或坏的草稿、直接用文字结束、报错或不答，常常超过轮数或上下文的上限；每轮的用量、交回的结果里写的剩余轮数和结局记进 `.build/budget-traces`，TLC 判断 [AIRunBudget.tla](../specs/tla/AIRunBudget.tla) 是否允许。没交草稿时再催一次由测试代劳，导读、旅程和提问各自的催促和更正要看它们自己的用例。
+
+辅助进程在服务商出错时重发一轮的规则，录制写在 Rust 里：[retry_trace.rs](../Helpers/cairn-ai/src/retry_trace.rs) 让服务商随机变慢、拒绝、说问题太长、中途断开或不答，同时随机提问、交结果、取消和关闭，记进 `.build/retry-traces`，TLC 判断 [AIRetry.tla](../specs/tla/AIRetry.tla) 是否允许。它和辅助进程的其他测试用 `cargo test --locked --manifest-path Helpers/cairn-ai/Cargo.toml --target-dir .build/cairn-ai` 运行，CI 里是 `helper` 任务。没有覆盖：真实的等待时长（测试里是 1 毫秒）、服务商要求的等待时间，以及 Anthropic 和 Responses 协议。
+
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 
 远端目录的测试不连 ssh：`SSHTransport` 的命令前缀换成把参数交给本机 zsh 的命令，对临时目录跑同一段远端脚本；`RemoteSnapshotTests`（`engine` 域）核对各脚本路径与本地 `WorktreeSnapshot` 一致，`RemoteProjectTests`（`app` 域）走打开到断线重连与会话恢复的完整旅程。本机 PATH 上有 `zstd` 时默认路径断言为 zstd，否则为 gzip。真机冒烟 `realHostCapturesAgreeAcrossScriptPaths` 默认跳过，只有显式设置 `CAIRN_SSH_TEST_TARGET=主机:/绝对路径` 时连接该主机，只读不写。
