@@ -115,6 +115,9 @@ private final class SessionRun: @unchecked Sendable {
     private let clients: Clients
     private let settles: Bool
     private let part: Part
+    /// The second server will not start; and the first one is gone before anything is open, so that
+    /// a switch has nothing to send that would tell.
+    private let mayNotStart: Bool, crashesUnasked: Bool
     private let lock = NSLock()
     private var random: LSPTraceTests.Random
     private var version = Version(number: 0)
@@ -150,6 +153,8 @@ private final class SessionRun: @unchecked Sendable {
             .appendingPathComponent("Fixtures/fragile_server.py").path
         let clients = Clients()
         let mayNotStart = Int.random(in: 0..<4, using: &random) == 0
+        let crashesUnasked = mayNotStart && seed / 4 % 2 == 0
+        (self.mayNotStart, self.crashesUnasked) = (mayNotStart, crashesUnasked)
         let session = try LSPLanguageSession.start(
             makeClient: {
                 let name = clients.next
@@ -161,6 +166,7 @@ private final class SessionRun: @unchecked Sendable {
                 let client = try LSPClient(
                     executableURL: URL(fileURLWithPath: "/usr/bin/python3"),
                     arguments: [script, trace.url.path, "\(name)", "\(seed * 10 + name)", file.path]
+                        + (crashesUnasked ? ["unasked"] : [])
                 )
                 clients.add(client)
                 return client
@@ -187,13 +193,13 @@ private final class SessionRun: @unchecked Sendable {
     /// What comes while the second server starts, where little would come by itself. A third of the
     /// runs have nothing there, and a third always have a switch that may come too late.
     private func meddle() {
-        switch part == .together ? 0 : part == .meddled ? pick(1...2) : pick(0...6) {
+        switch crashesUnasked ? 3 : part == .together ? 0 : part == .meddled ? pick(1...2) : pick(0...6) {
         case 0: return
         case 1, 2:
-            start(within: 15) { self.switchVersion() }
+            start(within: mayNotStart ? 0 : 15) { self.switchVersion() }
             // The switch waits for the restart, and is not wanted any more then.
             start(within: 20) { self.chance(0.3) ? self.close() : self.cancel() }
-        case 3, 4: start(within: 15) { self.switchVersion() }
+        case 3, 4: start(within: mayNotStart ? 0 : 15) { self.switchVersion() }
         case 5: start(within: 5) { self.cancel() }
         default: start(within: 5) { self.close() }
         }
@@ -202,6 +208,8 @@ private final class SessionRun: @unchecked Sendable {
 
     /// Two wait for the server to load, and see the same crash if there is one.
     func askTogether() async {
+        // Longer than a server waits that crashes unasked
+        if crashesUnasked { usleep(60_000) }
         for asker in 1...2 { start(within: 1) { self.ask(asker) } }
         if part != .together, chance(0.5) { start(within: 60) { self.switchVersion() } }
         await withCheckedContinuation { done in group.notify(queue: .global()) { done.resume() } }
@@ -271,7 +279,7 @@ private final class SessionRun: @unchecked Sendable {
         defer { switching.unlock() }
         if switchFailed { return }
         let old = version
-        let changes = chance(0.5)
+        let changes = chance(crashesUnasked ? 0.2 : 0.5)
         let next = changes ? Version(number: old.number + 1) : old
         let breaks = chance(0.08)
         trace.record("switch")

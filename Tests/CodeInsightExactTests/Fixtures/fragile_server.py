@@ -1,6 +1,6 @@
 """A language server that answers slowly and may crash at any moment.
 
-usage: python3 fragile_server.py <log> <name> <seed> <version file>
+usage: python3 fragile_server.py <log> <name> <seed> <version file> [unasked]
 
 It adds what it does to <log>, for specs/tla/LSPSessionTrace.tla: each message it read, with the
 version of the document it has open or of the file on disk, and what it is about to answer.
@@ -19,6 +19,8 @@ name, chance = sys.argv[2], random.Random(int(sys.argv[3]))
 # 0: when nobody asks anything; otherwise at the first question after so many messages
 crashes_after = chance.choice([None, 0, chance.randint(1, 2), chance.randint(1, 12)] if name == "1"
                               else [None, None, 0, chance.randint(1, 12)])
+if sys.argv[5:] == ["unasked"]:
+    crashes_after = 0
 buffer = b""
 document = "none"
 
