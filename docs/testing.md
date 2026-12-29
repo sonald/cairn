@@ -46,7 +46,9 @@ AI 测试（`CodeInsightAITests`）启动真实的 `cairn-ai` 辅助进程，连
 
 多个 Cairn 进程共用的检出目录也这样核对：[CheckoutTraceTests](../Tests/CodeInsightGitTests/CheckoutTraceTests.swift) 用两个 `CheckoutStore` 当两个进程，随机领取、检出、释放、清理同两个目录，常常同时进行，中间有进程死掉、删不掉的文件和已经失效的使用者；每次调用的结果，以及停下来时磁盘上的样子，记进 `.build/checkout-traces`，TLC 判断 [CheckoutStore.tla](../specs/tla/CheckoutStore.tla) 是否允许。文件锁按打开的文件区分，不按进程，所以同一进程里的两个 store 也互相排斥。删除时忘了加锁这类错误要撞上几毫秒的空档才录得到，主要靠模型的 `FixManagementLock` 开关把关。没有覆盖：在创建目录的中途被杀（由 `checkoutConstructionAndCleanupInSeparateProcesses` 用真实进程测），以及换一个目标的依赖链接。
 
-仓库信任也这样核对：[TrustTraceTests](../Tests/CodeInsightAppModelTests/TrustTraceTests.swift) 用两组 `TrustRegistry`、`SharedTrust` 和真实的窗口模型当两个进程，共用一份信任文件，随机开关窗口、切换版本、授予和撤销信任，常常同时进行；语言服务器是只记下何时启动、何时退出的替身，启动和退出都可能慢几毫秒。每次操作的开始和结束、每个受信任服务器的启动和退出，以及停下来时的文件和窗口状态，记进 `.build/trust-traces`，TLC 判断 [TrustRevocation.tla](../specs/tla/TrustRevocation.tla) 是否允许。两个进程的窗口只通过文件互相影响，所以每段录制按进程各核对一次，否则可能的顺序太多。没有覆盖：读写失败的信任文件、没能启动的监视，以及服务器崩溃后的自动重启。
+仓库信任也这样核对：[TrustTraceTests](../Tests/CodeInsightAppModelTests/TrustTraceTests.swift) 用两组 `TrustRegistry`、`SharedTrust` 和真实的窗口模型当两个进程，共用一份信任文件，随机开关窗口、切换版本、授予和撤销信任，常常同时进行；语言服务器是只记下何时启动、何时退出的替身，启动和退出都可能慢几毫秒。每次操作的开始和结束、每个受信任服务器的启动和退出，以及停下来时的文件和窗口状态，记进 `.build/trust-traces`，TLC 判断 [TrustRevocation.tla](../specs/tla/TrustRevocation.tla) 是否允许。两个进程的窗口只通过文件互相影响，所以每段录制按进程各核对一次，否则可能的顺序太多。没有覆盖：读写失败的信任文件、没能启动的监视，以及服务器崩溃后的自动重启（下一段有）。
+
+一个窗口怎么启动、停放、重启和关闭语言服务器，也这样核对：[ExactTraceTests](../Tests/CodeInsightAppModelTests/ExactTraceTests.swift) 对一个 `ExactCoordinator` 随机切换版本、作废、清掉停放的服务器、向已崩溃的服务器提问（触发重启）、授予和撤销信任、清理检出目录、关闭，常常同时进行；检出目录和信任文件是真的，服务器是只记下何时启动、何时退出的替身，有时启动失败或拒绝切换。每个操作、每次启动和退出，以及每一步之后协调者手里有什么，记进 `.build/exact-traces`，TLC 判断 [ExactCoordinator.tla](../specs/tla/ExactCoordinator.tla) 是否允许。没有覆盖：几种语言或几个分析单元、远端项目，以及按内存占用清掉停放的服务器。
 
 概览评分的请求（Jev、OpenAI Decisions 和 Cloudflare Clef 各自的地址、请求体与回复解析，分成几个请求时的合并与整体失败）、重试与按服务分开的缓存在 [ScoringClientTests](../Tests/CodeInsightAITests/ScoringClientTests.swift)（`URLProtocol` 桩，只用假密钥，失败输出不打印鉴权头），阅读区接线在 `ReaderSkeletonTests`，骨架评分不变量在 `SkeletonScoreTests`。各家请求体的形状和问题数上限在 `SkeletonTests`。真实服务不在测试里调用。
 

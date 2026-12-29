@@ -5,10 +5,10 @@ usage: python3 scripts/check-traces.py <tla2tools.jar> <trace dir>
 
 The directory's name says which model: ai-traces (AITrace.swift, AIRunTrace.tla), lsp-traces
 (LSPTraceTests.swift, LSPPipeTrace.tla), workspace-traces (WorkspaceTraceTests.swift,
-WorkspaceTrace.tla), checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla) or
-trust-traces (TrustTraceTests.swift, TrustTrace.tla). Every recorded run must be a behaviour of
-the model. To show that the check can fail, each one is also changed in ways the code never
-behaves, and TLC must refuse every one.
+WorkspaceTrace.tla), checkout-traces (CheckoutTraceTests.swift, CheckoutTrace.tla),
+trust-traces (TrustTraceTests.swift, TrustTrace.tla) or exact-traces (ExactTraceTests.swift,
+ExactTrace.tla). Every recorded run must be a behaviour of the model. To show that the check can
+fail, each one is also changed in ways the code never behaves, and TLC must refuse every one.
 """
 import json
 import re
@@ -285,6 +285,90 @@ def trust_data(traces, recordings):
     return {}, {}
 
 
+def exact_traces(path):
+    """The events with names for servers and restarts as the model gives them: the first that is free."""
+    servers, restarts, calls, trace = {}, {}, {}, []
+
+    def first_free(names):
+        return min(set(range(1, len(names) + 2)) - set(names.values()))
+
+    for line in path.read_text().splitlines():
+        event = json.loads(line)
+        shown = event.pop("shown", None)
+        if event["ev"] == "start":
+            servers[event["id"]] = first_free(servers)
+            event["id"] = servers[event["id"]]
+        elif event["ev"] == "exit":
+            event["id"] = servers.pop(event["id"])
+        elif event["ev"] == "call":
+            calls[event["id"]] = event["op"]
+            restarts[event["id"]] = event["r"] = first_free(restarts) if event["op"] == "ask" else 0
+        elif event["ev"] == "ret":
+            event |= {"op": calls[event["id"]], "r": restarts.pop(event["id"])}
+        elif shown:
+            # 99: a server that has exited must not answer.
+            event |= shown | {"active": servers.get(shown["active"], 99) if shown["active"] else 0}
+        trace.append(event)
+    return [trace]
+
+
+def tampered_exact(trace):
+    """Changes between one idle moment and the next; TLC starts from the first."""
+    look = {"active": 0, "slots": [], "checkout": False, "suspended": False}
+    start, trust, running = 0, True, {}
+    for end, idle in enumerate(trace):
+        if idle["ev"] != "idle":
+            continue
+        before = [{"ev": "from"} | look | {"servers": list(running.values()), "trust": trust}]
+        part = trace[start:end]
+        ops = [event.get("op", event["ev"]) for event in part if event["ev"] in ("call", "prepare", "invalidate")]
+        last = [op for op in ops if op not in ("ask", "grant")][-1:]
+        old = {id: server["trusted"] for id, server in running.items()}
+        for n, event in enumerate(part):
+            rest = part[:n] + part[n + 1:]
+            if event["ev"] == "exit":
+                yield "a server that never exits", before + rest + [idle]
+                # Later than it may be: after a call that waits for it has returned
+                started = max((m for m in range(n) if part[m]["ev"] == "start" and part[m]["id"] == event["id"]),
+                              default=-1)
+                trusted = part[started]["trusted"] if started >= 0 else old[event["id"]]
+                for m in range(n, len(rest)):
+                    if rest[m]["ev"] != "ret" or rest[m]["op"] not in ("revoke", "shutdown"):
+                        continue
+                    called = next(k for k, e in enumerate(rest) if e["ev"] == "call" and e["id"] == rest[m]["id"])
+                    if rest[m]["op"] == "revoke" and trusted or rest[m]["op"] == "shutdown" and not any(
+                            e["ev"] == "prepare" for e in rest[called:m]):
+                        yield f"a server that outlives a {rest[m]['op']}", before + rest[:m + 1] + [event]
+                        break
+            if event["ev"] == "start" and not {"grant", "revoke"} & set(ops):
+                # A restart takes the trust of the server that crashed.
+                if (not trust) not in old.values():
+                    yield "a server with the wrong trust", before + part[:n] + [event | {"trusted": not trust}]
+        if "revoke" not in ops:
+            yield "a revoke nobody asked for", before + part + [idle | {"suspended": True}]
+        if not {"prepare", "ask"} & set(ops):
+            yield "a server nobody asked for", before + part + [
+                {"ev": "start", "id": 8, "slot": "worktree", "trusted": trust}]
+        if last == ["prepare"] and idle["active"]:
+            yield "a prepared server that does not answer", before + part + [idle | {"active": 0}]
+        if idle["checkout"] and "checkout" in idle["slots"]:
+            yield "a server whose checkout is gone", before + part + [idle | {"checkout": False}]
+        if last and last[0] in ("clear", "shutdown"):
+            yield "a checkout that was not deleted", before + part + [idle | {"checkout": True}]
+        for event in part:
+            if event["ev"] == "start":
+                running[event["id"]] = {key: event[key] for key in ("id", "slot", "trusted")}
+            elif event["ev"] == "exit":
+                del running[event["id"]]
+            elif event["ev"] == "call" and event["op"] in ("grant", "revoke"):
+                trust = event["op"] == "grant"
+        start, look = end + 1, {key: idle[key] for key in look}
+
+
+def exact_data(traces, recordings):
+    return {}, {}
+
+
 def tla(value):
     if isinstance(value, bool):
         return str(value).upper()
@@ -323,6 +407,7 @@ KINDS = {
     "workspace-traces": ("WorkspacePublication", "WorkspaceTrace", workspace_traces, tampered_workspace, workspace_data),
     "checkout-traces": ("CheckoutStore", "CheckoutTrace", checkout_traces, tampered_checkout, checkout_data),
     "trust-traces": ("TrustRevocation", "TrustTrace", trust_traces, tampered_trust, trust_data),
+    "exact-traces": ("ExactCoordinator", "ExactTrace", exact_traces, tampered_exact, exact_data),
     "lsp-traces": ("LSPPipe", "LSPPipeTrace", lsp_traces, tampered_lsp, lsp_data),
 }
 
