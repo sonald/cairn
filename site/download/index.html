@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Download the Cairn 0.8.0 preview for Macs with Apple silicon, and see how to open it the first time.">
+  <meta name="theme-color" content="#ece6da">
+  <title>Download Cairn for Mac</title>
+  <link rel="canonical" href="https://cairn.sonald.me/download/">
+  <meta property="og:title" content="Download Cairn for Mac">
+  <meta property="og:url" content="https://cairn.sonald.me/download/">
+  <meta property="og:description" content="The 0.8.0 preview for Macs with Apple silicon, and how to open it the first time.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="https://cairn.sonald.me/assets/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="../favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="header wrap">
+    <a class="mark" href="../" aria-label="Cairn home">
+      <svg viewBox="0 0 22 26" aria-hidden="true"><ellipse cx="11" cy="22" rx="10" ry="4"/><ellipse cx="11" cy="14.5" rx="7.5" ry="3.5"/><ellipse cx="11" cy="8" rx="5.5" ry="3"/><ellipse class="cap" cx="11" cy="3" rx="3.5" ry="2.4"/></svg>
+      Cairn
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="../#tour">Tour</a>
+      <a href="https://github.com/sonald/cairn">GitHub <span aria-hidden="true">↗</span></a>
+    </nav>
+  </header>
+
+  <main id="main" class="download wrap">
+    <h1>Download Cairn</h1>
+    <p class="lede">Version 0.8.0 is a preview for Macs with Apple silicon, running macOS 14 or later. It is free and open source.</p>
+    <div class="cta">
+      <a class="btn dark" href="https://github.com/sonald/cairn/releases/download/v0.8.0/Cairn-0.8.0-macOS-arm64.zip">Download for Mac <span aria-hidden="true">↓</span></a>
+      <a class="btn ghost" href="https://github.com/sonald/cairn/releases/tag/v0.8.0">What’s new in 0.8.0</a>
+    </div>
+    <p class="meta">Cairn-0.8.0-macOS-arm64.zip · 14 MB · MIT · no build for Intel Macs, Windows or Linux</p>
+
+    <section class="section" aria-labelledby="open-title">
+      <div class="section-head">
+        <h2 id="open-title">Opening it the first time</h2>
+        <p>This build is not notarized: Apple has not checked it, so macOS blocks it until you allow it. If you would rather not, <a href="../#start">build Cairn from source</a>.</p>
+      </div>
+      <ol class="route">
+        <li>
+          <span class="cairn" aria-hidden="true"><i style="width:30px"></i></span>
+          <h3>Install</h3>
+          <p>Unzip the download and move Cairn.app to Applications.</p>
+        </li>
+        <li>
+          <span class="cairn" aria-hidden="true"><i style="width:18px"></i><i style="width:32px"></i></span>
+          <h3>Try to open it</h3>
+          <p>macOS shows a warning instead. Close it; the next step is what lets Cairn open.</p>
+        </li>
+        <li>
+          <span class="cairn" aria-hidden="true"><i style="width:14px"></i><i style="width:24px"></i><i style="width:36px"></i></span>
+          <h3>Allow it</h3>
+          <p>In System Settings → Privacy &amp; Security, find the note about Cairn and click Open Anyway.</p>
+        </li>
+      </ol>
+    </section>
+
+    <section class="basecamp" aria-labelledby="terminal-title">
+      <div>
+        <h2 id="terminal-title">Or use Terminal</h2>
+        <p>The first command prints the download’s checksum, which should match the one shown. The second does the same job as Open Anyway, once Cairn is in Applications.</p>
+      </div>
+      <pre class="term" tabindex="0" aria-label="Commands to check the download and allow Cairn to open"><span class="p">$ </span>shasum -a 256 ~/Downloads/Cairn-0.8.0-macOS-arm64.zip
+<span class="c"># 72f4e0a60a2df2f62a37c2a7575e84679ec75e33f7a7f6189f3325d18ccd5fdb</span>
+<span class="p">$ </span>xattr -dr com.apple.quarantine /Applications/Cairn.app</pre>
+    </section>
+  </main>
+
+  <footer class="footer wrap">
+    <span>Cairn · MIT License</span>
+    <nav aria-label="Footer navigation">
+      <a href="https://github.com/sonald/cairn/releases">All releases</a>
+      <a href="https://github.com/sonald/cairn/blob/main/LICENSE">License</a>
+      <a href="https://github.com/sonald/cairn">GitHub</a>
+    </nav>
+  </footer>
+</body>
+</html>
