@@ -18,6 +18,10 @@ In the repository's **Settings → Pages**, select **GitHub Actions** as the sou
 
 Workflow configuration follows [GitHub's Pages documentation](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).
 
+## Download page
+
+`download/index.html` is its own page so that Cloudflare Web Analytics, which counts page views but not clicks, can show how many people go on to download. For each release, update its version, file link, size and SHA-256, and the two “0.8.0 preview” links on the homepage.
+
 ## Demo data
 
 The interactive reader and snapshot timeline use real results from [sonald/knuth-rs](https://github.com/sonald/knuth-rs) at `fac975a`: callers, resolutions and certainty from `codeinsight callers`/`resolve`, Exact targets from `codeinsight exact-def` (rust-analyzer, Safe mode), and the `HookContext` history from `git show <commit>:crates/knuth-agent/src/hooks/types.rs`. Re-run those commands against a clean checkout of that commit when updating the data.

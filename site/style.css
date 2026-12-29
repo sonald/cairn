@@ -220,6 +220,10 @@ html:not(.js) .step-shot { display: block; width: 100%; height: auto; margin-top
 .term .c { color: #8e8a78; }
 .term .p { color: #e0b27e; user-select: none; }
 
+/* download page */
+.download { padding-top: 40px; }
+.download .lede { margin-bottom: 30px; }
+
 .footer { display: flex; justify-content: space-between; gap: 20px; padding: 30px 0 40px; border-top: 1px solid var(--line); font-size: 13px; color: var(--muted); }
 .footer nav { gap: 22px; font-size: 13px; }
 
