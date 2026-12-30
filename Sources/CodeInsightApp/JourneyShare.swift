@@ -200,7 +200,9 @@ struct JourneyShareView: View {
                     item(localized("journey.share.answer"), checked: $draft.journey.answerChecked, id: "answer") {
                         field("journey.share.answer", text: $draft.journey.answer)
                     }
-                    ForEach(journey.steps.indices, id: \.self) { index in step(index) }
+                    // Steps are edited here, never added, removed or moved. The same source can appear twice.
+                    let rows = journey.steps.indices.map { (id: "step:\($0)", position: $0) }
+                    ForEach(rows, id: \.id) { row in step(row.position) }
                     VStack(alignment: .leading, spacing: 6) {
                         Text(localized("journey.share.note")).font(.headline)
                         Text(localized("journey.share.note.placeholder")).font(.callout).foregroundStyle(.secondary)
