@@ -148,6 +148,8 @@ struct JourneyView: View {
             .accessibilityIdentifier("journey.new")
             if let route = model.journey, !composing {
                 Menu {
+                    Button(localized("journey.share")) { panel?.onShareJourney?() }
+                        .disabled(!canOpen).accessibilityIdentifier("journey.share")
                     Button(localized("journey.freeze")) { panel?.onFreeze?() }
                         .disabled(!canOpen).accessibilityIdentifier("journey.freeze")
                     Button(localized("guide.regenerate")) { generate(route.question) }
