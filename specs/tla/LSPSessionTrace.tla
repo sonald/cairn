@@ -97,8 +97,10 @@ Caller ==
        /\ UNCHANGED <<vars, calls, nth, answers, results, dropping, files>>
     \/ /\ Is("idle") /\ Settled /\ \A name \in DOMAIN calls : calls[name] = "none"
        /\ state = Event.state
-       /\ Cardinality({c \in Clients : Runs(c)}) = Event.running
-       /\ server[client] = "gone" => state \in {"unavailable", "closed"}
+       /\ LET running == Cardinality({c \in Clients : Runs(c)})
+              isHeard == server[client] = "gone" => state \in {"unavailable", "closed"}
+          \* A server writes that it crashes just before it exits; until then it is there.
+          IN Event.running = IF isHeard THEN running ELSE running + 1
        /\ UNCHANGED <<vars, calls, nth, answers, results, dropping, files, said>>
 
 (* A server reads what it was sent, in that order. *)
@@ -177,7 +179,10 @@ Requests(r) ==
     \/ RestartStarts(r) /\ <<"spawn", "ok">> \in said /\ UNCHANGED <<results, answers, wire, hit, dropping>>
     \/ /\ RestartFails(r) /\ UNCHANGED <<answers, wire, hit, dropping>>
        /\ IF req[r].pc = "starting" THEN <<"spawn", "failed">> \in said ELSE server[2] = "gone" \/ hit
-       /\ Gets(r, "failed") \/ (hit /\ Gets(r, "nil"))
+       \* A request that restarts before it asked anything takes this for a crash, and gives up if it
+       \* is dropped by then.
+       /\ \/ Gets(r, "failed")
+          \/ (hit \/ (req[r].pc = "initing" /\ req[r].first /\ req[r].dropped)) /\ Gets(r, "nil")
     \/ RestartInitialized(r) /\ <<"ready", 2>> \in said /\ UNCHANGED <<results, answers, wire, hit, dropping>>
     \/ RestartEnds(r) /\ UNCHANGED <<results, answers, wire, hit, dropping>>
 
