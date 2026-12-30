@@ -19,6 +19,7 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
     var onJourneyExit: (() -> Void)?
     var onJourneyDismiss: (() -> Void)?
     var onFreeze: (() -> Void)?
+    var onShareJourney: (() -> Void)?
     private let mode = NSSegmentedControl(
         labels: [localized("journey.file"), localized("journey.readingSet")],
         trackingMode: .selectOne, target: nil, action: nil)

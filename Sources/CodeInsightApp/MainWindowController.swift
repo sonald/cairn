@@ -197,6 +197,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         conversation: AIConversationModel(hasKey: { AIKeychain.exists() }), appModel: model)
     let guideController: GuidePanelController
     private var journeyOrigin: NavigationRecord?
+    let journeySharing = JourneySharing()
     private var journeyLanding: UInt64?
     private var journeyRequest: UUID?
     /// Screen rects of recently hovered tokens, so the card anchors to the
@@ -3903,6 +3904,10 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guideController.onFreeze = { [weak self] in
             guard let self else { return }
             freezeJourney(guideController.journeys, in: model)
+        }
+        guideController.onShareJourney = { [weak self] in
+            guard let self else { return }
+            shareJourney(guideController.journeys)
         }
     }
 

@@ -137,6 +137,37 @@ struct JourneyIntegrationTests {
         window.setPanelVisible(.guide, true)
         panel.onJourneyExit?()
         try await wait("exit") { model.selectedFile == origin && panel.readerNote == nil && !writer.isVerifying }
+        // Sharing quotes the same source, and says so when it is not in Git.
+        window.journeySharing.isPublic = { _ in Issue.record("Nothing here is on GitHub"); return false }
+        panel.onShareJourney?()
+        try await wait("share sheet") { window.journeySharing.draft?.origin == .uncommitted }
+        let draft = try #require(window.journeySharing.draft)
+        let sheet = try #require(window.window?.attachedSheet)
+        #expect(draft.journey.checkedCount == 0)
+        #expect(draft.journey.answer == route.steps[last].connection)
+        for (shared, step) in zip(draft.journey.steps, route.steps) {
+            let text = try String(contentsOf: root.appendingPathComponent(step.path), encoding: .utf8)
+            let lines = text.components(separatedBy: "\n")
+            #expect(shared.source.trimmingCharacters(in: .newlines)
+                == lines[(step.startLine - 1)..<step.endLine].joined(separator: "\n").trimmingCharacters(in: .newlines))
+        }
+        #expect(draft.highlights.contains { !$0.isEmpty })
+        let page = try draft.page()
+        #expect(!page.contains(scratch.path) && !page.contains(NSUserName() + "/"))
+        if let folder = ProcessInfo.processInfo.environment["CAIRN_JOURNEY_SCREENSHOTS"] {
+            let content = try #require(sheet.contentView)
+            content.layoutSubtreeIfNeeded()
+            let bitmap = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.cacheDisplay(in: content.bounds, to: bitmap)
+            let output = URL(fileURLWithPath: folder)
+            try bitmap.representation(using: .png, properties: [:])?
+                .write(to: output.appendingPathComponent("share-\(fixture).png"))
+            try Data(page.utf8).write(to: output.appendingPathComponent("share-\(fixture).html"))
+        }
+        draft.journey.note = "kept"
+        window.window?.endSheet(sheet)
+        try await wait("closed sheet") { window.journeySharing.draft == nil }
+        #expect(await window.journeySharing.prepare(route, in: try #require(writer.snapshot))?.journey.note == "kept")
         panel.onFreeze?()
         try await wait("reading set") {
             if case .readingSet = model.tabStrip.activeTab?.content { return true }
