@@ -160,7 +160,7 @@ final class EmptyStateView: NSView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let urls = draggedURLs(from: sender)
         setDropHighlighted(false)
-        guard isAcceptedProjectDrop(urls), let root = urls.first else { return false }
+        guard isAcceptedDrop(urls), let root = urls.first else { return false }
         onOpenDropped(root)
         return true
     }
@@ -210,9 +210,13 @@ final class EmptyStateView: NSView {
     private func updateDropHighlight(
         for sender: any NSDraggingInfo
     ) -> NSDragOperation {
-        let accepted = isAcceptedProjectDrop(draggedURLs(from: sender))
+        let accepted = isAcceptedDrop(draggedURLs(from: sender))
         setDropHighlighted(accepted)
         return accepted ? .copy : []
+    }
+
+    private func isAcceptedDrop(_ urls: [URL]) -> Bool {
+        isAcceptedProjectDrop(urls) || (urls.count == 1 && SharedJourney.isPage(urls[0]))
     }
 
     private func draggedURLs(from sender: any NSDraggingInfo) -> [URL] {

@@ -1,4 +1,5 @@
 import AppKit
+import CodeInsightAI
 import CodeInsightAppModel
 import CodeInsightCore
 import CodeInsightEngine
@@ -359,4 +360,43 @@ private final class LockedDecisions {
         defer { index += 1 }
         return script.indices.contains(index) ? script[index] : .cancelQuit
     }
+}
+
+// MARK: - A shared journey opens the project that holds its code
+
+@MainActor
+@Test
+func aSharedPageOpensItsProjectAtTheStep() async throws {
+    let storageRoot = lifecycleTemporaryDirectory()
+    defer { try? FileManager.default.removeItem(at: storageRoot) }
+    let source = "pub fn alpha() {}\npub fn beta() {}\n"
+    let project = try lifecycleMakeProject(["src/lib.rs": source])
+    defer { try? FileManager.default.removeItem(at: project) }
+    let delegate = lifecycleAppDelegate(
+        sessionURL: storageRoot.appendingPathComponent("session.json"),
+        defaults: UserDefaults(suiteName: NSTemporaryDirectory() + "MWLifecycle-\(UUID().uuidString)")!
+    )
+    delegate.launch(offscreen: true)
+    let window = try #require(delegate.projectWindows.first)
+    let step = SharedJourney.Step(
+        title: "Beta", path: "src/lib.rs", startLine: 2, endLine: 2, explanation: "Does nothing.", connection: "The end.",
+        followUp: nil, source: "pub fn beta() {}", contentID: ContentID.sha256(of: Array(source.utf8)).transferHex, checked: false)
+    let journey = SharedJourney(question: "What is here?", steps: [step], note: "", repository: nil, revision: nil,
+                                model: "fixture", createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+    let page = storageRoot.appendingPathComponent("journey.html")
+    try FileManager.default.createDirectory(at: storageRoot, withIntermediateDirectories: true)
+    try Data(JourneyPage.html(journey, highlights: []).utf8).write(to: page)
+
+    var asked = 0
+    delegate.journeyOpener.ask = { _, destination, _ in
+        asked += 1
+        #expect(destination == nil)
+        return .folder(project)
+    }
+    delegate.enqueueOpenRequest(root: page)
+    try #require(await lifecycleWaitUntil(window.readerController.selfTestJourneySelection?.contains("fn beta()") == true))
+    #expect(asked == 1 && delegate.projectWindows.count == 1)
+    let route = window.guideController.journeys.journey
+    #expect(route?.question == "What is here?" && route?.shared?.checked == [false])
+    #expect(window.projectURL?.lastPathComponent == project.lastPathComponent)
 }

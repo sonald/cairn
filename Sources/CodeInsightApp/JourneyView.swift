@@ -254,6 +254,22 @@ struct JourneyView: View {
                 Text(localizedFormat("journey.reviewSteps", flagged.map { String($0 + 1) }.joined(separator: ", ")))
                     .foregroundStyle(.orange).font(.callout)
             }
+            if let shared = route.shared {
+                Text(localizedFormat("journey.shared", shared.checked.filter { $0 }.count + (shared.answerChecked ? 1 : 0),
+                                     shared.checked.count + 1))
+                    .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("journey.shared")
+                if !shared.note.isEmpty {
+                    DisclosureGroup(localized("journey.page.note")) {
+                        ScrollView {
+                            JourneyNote.prose(shared.note).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 160)
+                    }
+                    .font(.callout)
+                }
+            }
             if model.isStale {
                 Label(localized("journey.stale"), systemImage: "exclamationmark.triangle")
                     .font(.callout).foregroundStyle(.orange)
@@ -276,7 +292,8 @@ struct JourneyView: View {
                             (id: "\(route.id):\($0.offset)", position: $0.offset, item: $0.element)
                         }
                         ForEach(rows, id: \.id) { row in
-                            step(row.item, index: row.position, current: row.position == route.index)
+                            step(row.item, index: row.position, current: row.position == route.index,
+                                 unchecked: route.shared.map { !$0.checked[row.position] } ?? false)
                                 .id(row.id)
                         }
                     }
@@ -290,7 +307,7 @@ struct JourneyView: View {
         }
     }
 
-    private func step(_ item: Journey.Step, index: Int, current: Bool) -> some View {
+    private func step(_ item: Journey.Step, index: Int, current: Bool, unchecked: Bool) -> some View {
         let location = "\(item.path):\(item.startLine)–\(item.endLine)"
         let filename = (item.path as NSString).lastPathComponent
         let note = model.isStale || (current && (!active || exploring))
@@ -313,6 +330,7 @@ struct JourneyView: View {
                             Text(filename).lineLimit(1).truncationMode(.middle)
                             Text("·").fixedSize()
                             Text("\(item.startLine)–\(item.endLine)").fixedSize()
+                            if unchecked { Text("· " + localized("journey.page.unchecked")).fixedSize() }
                         }
                         .font(.system(size: 11).monospacedDigit()).foregroundStyle(.secondary)
                     }

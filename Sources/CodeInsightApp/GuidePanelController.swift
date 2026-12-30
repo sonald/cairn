@@ -128,6 +128,14 @@ final class GuidePanelController: NSViewController, WKNavigationDelegate, WKScri
         switchGuideMode()
     }
 
+    /// Shows a shared route; false when this version does not hold its code.
+    func adopt(_ route: Journey) async -> Bool {
+        showJourneys()
+        journeys.show(AISnapshot(model: appModel))
+        journeyHost.rootView.blocker = journeys.blocker(project: journeys.snapshot?.root)
+        return await journeys.adopt(route)
+    }
+
     /// Not while the reader looks at the file guide or the panel is away.
     func openGeneratedJourney() {
         if isShowing, mode.selectedSegment == 1 { onJourneyStep?(0) }

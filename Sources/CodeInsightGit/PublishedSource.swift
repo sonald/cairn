@@ -33,6 +33,11 @@ public struct PublishedSource: Equatable, Sendable {
         }
     }
 
+    /// Whether `name` is a plain `owner/name`, safe in an address and a path.
+    public static func isGitHubRepository(_ name: String) -> Bool {
+        gitHubRepository("https://github.com/" + name) == name && !name.hasSuffix("/.") && !name.hasSuffix("/..")
+    }
+
     /// `owner/name` of an HTTPS, SSH or scp-style address. Whatever else the
     /// address holds, such as a token, is dropped.
     static func gitHubRepository(_ address: String) -> String? {

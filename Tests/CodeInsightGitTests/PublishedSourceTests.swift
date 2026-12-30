@@ -20,6 +20,14 @@ func gitHubRepositoryKeepsOnlyOwnerAndName(_ address: String, _ expected: String
 }
 
 @Test
+func repositoryNamesFromOutsideArePlain() {
+    #expect(PublishedSource.isGitHubRepository("sonald/cairn"))
+    for name in ["sonald/..", "sonald/.", "a/b/c", "a", "-x", "a/b?c", "a/b.git", "https://github.com/a/b", ""] {
+        #expect(!PublishedSource.isGitHubRepository(name), "\(name)")
+    }
+}
+
+@Test
 func publishedSourceNeedsEveryFileAsCommitted() throws {
     let fixture = try GitFixture()
     defer { fixture.remove() }
