@@ -262,7 +262,8 @@ struct JourneyShareView: View {
                 Text(Self.numbered(step)).font(.system(size: 11, design: .monospaced))
                     .fixedSize().textSelection(.enabled).padding(8)
             }
-            .frame(height: min(CGFloat(step.endLine - step.startLine + 1) * 14 + 20, 260))
+            // Room for a scroll bar that is always shown, which would cover the last line.
+            .frame(height: min(CGFloat(step.endLine - step.startLine + 1) * 14 + 34, 260))
             .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
             field("journey.share.explanation", text: $draft.journey.steps[index].explanation)
             // The last one is the answer, above.
@@ -298,6 +299,7 @@ struct JourneyShareView: View {
 
     private func field(_ label: String, text: Binding<String>) -> some View {
         TextField(localized(label), text: text, axis: .vertical)
-            .textFieldStyle(.roundedBorder).labelsHidden().accessibilityLabel(localized(label))
+            .textFieldStyle(.roundedBorder).labelsHidden()
+            .help(localized(label)).accessibilityLabel(localized(label))
     }
 }
