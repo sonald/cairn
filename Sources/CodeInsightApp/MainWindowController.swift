@@ -183,7 +183,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     private var pendingRefreshContentID: ContentID?
     private var sessionRestoreTask: Task<Void, Never>?
     private var outlineFollowArbitration = OutlineFollowArbitration()
-    private var currentReaderSettings = ReaderSettings()
+    private(set) var currentReaderSettings = ReaderSettings()
     /// The open file's Git change ages for the overview ruler, by what they were computed for.
     private var changeAges: (key: ChangeAgeKey, ages: [(lines: ClosedRange<Int>, age: OverviewChangeAge)])?
     private var changeAgeRequest: (key: ChangeAgeKey, task: Task<Void, Never>)?

@@ -3,6 +3,8 @@ import CodeInsightAI
 import CodeInsightCore
 import CodeInsightEngine
 import CodeInsightGit
+import CodeInsightReaderCore
+import CodeInsightReaderUI
 
 /// A shared journey whose code was found, on its way into that project's window.
 struct JourneyArrival {
@@ -137,13 +139,26 @@ extension MainWindowController: NSDraggingDestination {
     /// A saved page dropped anywhere in the window. The start screen takes its
     /// own drops, folders included.
     func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        droppedPage(sender) == nil ? [] : .copy
+        let accepted = droppedPage(sender) != nil
+        setDropHighlighted(accepted)
+        return accepted ? .copy : []
     }
 
+    func draggingExited(_ sender: (any NSDraggingInfo)?) { setDropHighlighted(false) }
+
     func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        setDropHighlighted(false)
         guard let page = droppedPage(sender) else { return false }
         openDropped(page)
         return true
+    }
+
+    /// The start screen's own sign that it takes the drop.
+    private func setDropHighlighted(_ highlighted: Bool) {
+        guard let view = window?.contentView else { return }
+        view.wantsLayer = true
+        view.layer?.borderWidth = highlighted ? 2 : 0
+        view.layer?.borderColor = highlighted ? ReaderTheme(settings: currentReaderSettings).accentColor.cgColor : nil
     }
 
     private func droppedPage(_ sender: any NSDraggingInfo) -> URL? {
