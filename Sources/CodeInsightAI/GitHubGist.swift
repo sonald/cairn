@@ -48,7 +48,7 @@ public final class GitHubGist: Sendable {
     }
 
     /// Public by design; registered under the maintainer's account with device flow on.
-    public static let clientID = ""
+    public static let clientID = "Ov23liNgqfNVaIXDXSj9"
     /// The name `site/j/viewer.js` asks for.
     static let fileName = "cairn-journey.html"
 
