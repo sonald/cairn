@@ -96,4 +96,23 @@ struct JourneyPageTests {
         value.question = "src/a.rs:3\nwhy?"
         #expect(JourneyShareDraft(journey: value).fileName == "src a.rs 3 why?.html")
     }
+
+    /// `site/j/` rebuilds shared pages from what it knows, so it has to know all the app writes.
+    @Test func theReadingPageKnowsWhatThePageUses() throws {
+        let site = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../site/j").standardized
+        let viewer = try String(contentsOf: site.appending(path: "viewer.js"), encoding: .utf8)
+        let style = try String(contentsOf: site.appending(path: "page.css"), encoding: .utf8)
+        let draft = JourneyShareDraft(journey: journey())
+        draft.origin = .published(PublishedSource(commit: commit, repository: "sonald/cairn"))
+        draft.journey.note = "Tried it."
+        let html = try draft.page()
+        let inline = try #require(html.firstMatch(of: #/<style>\s*([\s\S]*?)\s*<\/style>/#))
+        #expect(style.trimmingCharacters(in: .whitespacesAndNewlines) == String(inline.1))
+        let body = try #require(html.range(of: "<body>")).upperBound
+        let known = Set(viewer.matches(of: #/[a-z0-9]+/#).map { String($0.0) })
+        for match in html[body...].matches(of: #/<([a-z0-9]+)(?: [^>]*?class="([^"]*)")?/#) where match.1 != "script" {
+            #expect(known.contains(String(match.1)), "element \(match.1)")
+            for name in (match.2 ?? "").split(separator: " ") { #expect(known.contains(String(name)), "class \(name)") }
+        }
+    }
 }

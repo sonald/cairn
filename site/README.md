@@ -26,6 +26,10 @@ Workflow configuration follows [GitHub's Pages documentation](https://docs.githu
 
 `zh/routes/<name>/index.html` is a self-contained page that answers one question about another project's source, in Chinese, readable without Cairn. `uv-second-install` quotes uv 0.14.0 at commit `5fa93ac02c84`; its timings, inode numbers and cache behavior come from running that release on Linux (ext4, Python 3.13.18), and its macOS notes only from the source. Quoted lines and links are pinned to that commit, so a new uv release does not change them; to cover a newer version, check every step again.
 
+## Shared journeys
+
+`j/` shows a Code Journey its author keeps in a GitHub gist: `/j/#owner/gist-id`, plus `/step` to land on one. `viewer.js` fetches `cairn-journey.html` from `gist.githubusercontent.com` in the reader's browser. Anyone can write a gist, so it never shows that page as it is: it rebuilds it from the elements, classes and links it knows, and the page's Content Security Policy allows no inline script or style. `page.css` is a copy of the style in `Sources/CodeInsightApp/JourneyPage.swift`; `JourneyPageTests` fails when the two, or the names `viewer.js` knows, drift apart.
+
 ## Demo data
 
 The interactive reader and snapshot timeline use real results from [sonald/knuth-rs](https://github.com/sonald/knuth-rs) at `fac975a`: callers, resolutions and certainty from `codeinsight callers`/`resolve`, Exact targets from `codeinsight exact-def` (rust-analyzer, Safe mode), and the `HookContext` history from `git show <commit>:crates/knuth-agent/src/hooks/types.rs`. Re-run those commands against a clean checkout of that commit when updating the data.
