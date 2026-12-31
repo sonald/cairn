@@ -200,6 +200,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
     let journeySharing = JourneySharing()
     private var journeyLanding: UInt64?
     private var journeyRequest: UUID?
+    private var journeyArrival: JourneyArrival?
     /// Screen rects of recently hovered tokens, so the card anchors to the
     /// token it shows even after the pointer moved on.
     private var symbolHoverAnchors: [SymbolHoverModel.Token: NSRect] = [:]
@@ -389,6 +390,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         contextButton.act(on: self, #selector(toggleContext(_:)))
         refreshIndexButton.act(on: self, #selector(refreshProjectIndex(_:)))
         window.delegate = self
+        window.registerForDraggedTypes([.fileURL])
         model.exactCoordinator.onProfileOutdated = { [weak self] in
             guard let self, self.canRefreshIndex else { return }
             self.refreshIndex()
@@ -2154,6 +2156,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
             guard let self, !isClosing else { return }
             render()
             observe()
+            landJourney()
         })
     }
 
@@ -3908,6 +3911,45 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate,
         guideController.onShareJourney = { [weak self] in
             guard let self else { return }
             shareJourney(guideController.journeys)
+        }
+    }
+
+    func openDropped(_ url: URL) { onOpenProject(url, self) }
+
+    func receive(_ arrival: JourneyArrival) {
+        journeyArrival = arrival
+        landJourney()
+    }
+
+    /// Goes to a shared journey's step once the project is open at its
+    /// version, which this asks for once: a switch that fails says so itself,
+    /// and a reader who picks another version meanwhile keeps it.
+    private func landJourney() {
+        guard let arrival = journeyArrival, !isClosing else { return }
+        if case .failed = model.projectState {
+            journeyArrival = nil
+            return
+        }
+        guard !model.isRestoringSession, model.snapshotPhase == .fullReady else { return }
+        cancelSessionRestore()
+        if model.currentRevision != arrival.route.revision {
+            guard !arrival.switched else {
+                journeyArrival = nil
+                return
+            }
+            journeyArrival?.switched = true
+            if let revision = arrival.route.revision {
+                model.switchToCommit(revision, leaving: currentJumpRecord())
+            } else {
+                model.switchToWorktree(leaving: currentJumpRecord())
+            }
+            return
+        }
+        journeyArrival = nil
+        setPanelVisible(.guide, true)
+        Task { [weak self] in
+            guard let self, await guideController.adopt(arrival.route) else { return }
+            openJourneyStep(arrival.route.index)
         }
     }
 

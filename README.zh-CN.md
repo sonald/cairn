@@ -54,6 +54,8 @@
 
 分析默认使用 Safe 模式：语言服务器不能联网，Rust 构建脚本与 proc macros 关闭。分析之外，打开 Markdown 预览会下载其中链接的 http 和 https 图片。用户明确信任项目后可以开启这些分析步骤，并允许向项目 `target` 目录写入，网络仍关闭。语言服务和依赖需已存在于本机。缺少依赖时，点状态栏的精确分析会给出当前分析单元的安装命令；有 `Cargo.lock` 的 Rust 项目可点“下载依赖”运行 `cargo fetch --locked`；有 `go.sum`、没有 `vendor/` 的 Go 模块则对仓库外的清单副本运行 `go mod download`。这两种下载都由用户点击触发。TypeScript 与 Python 的安装会运行包脚本，Cairn 只复制命令并打开终端，不代为执行。
 
+把主题导读分享为网页时，会向 github.com 请求一次，确认引用的提交是否公开。打开别人分享的导读而本机没有对应代码时，可以用本机的 git 从 GitHub 下载那一个提交；只在你点击后下载，不使用已保存的登录信息，也不运行仓库里的 hook 和 filter。
+
 AI 提问发往“设置 → AI”中配置的地址，API 密钥存放在钥匙串；选 ChatGPT 套餐时发往 api.openai.com，登录令牌存放在钥匙串。在设置中保存服务商即表示同意：对打开的项目提问或生成导读时，代码片段、提交说明、历史改动和还没提交的改动，以及阅读区打开的文件名和可见行号，可能发往该服务商。切换服务商后在原对话中追问，新的服务商会收到仍保留的对话历史，包括先前的工具结果。历史工具省略作者字段，并去除提交说明中带邮箱的尾注。文件名表明可能含密钥的文件（如 `.env`、私钥）不会列给模型或供其读取；你自己选中的代码仍会发送。回答不加载远程图片或其他资源。联网搜索默认关闭；打开并保存 Tavily 密钥后，AI 提问可以搜索网页，每次搜索前显示搜索词，经你同意才发送到 Tavily（api.tavily.com），打开的网页由 Cairn 直接访问，不带 Cookie。在“设置 → AI”选定评分服务并保存密钥后，打开 Rust、Python、TypeScript、JavaScript 或 Go 文件的 Overview 会把该文件的代码（已去掉注释、文档字符串和空行）发送到所选的那一个服务：TypeSafe Jev（api.typesafe.ai）、OpenAI Decisions（api.openai.com）或 Cloudflare Clef（api.cloudflare.com），由它判断骨架保留哪些函数和语句；本机只保存评分。没有密钥时 Overview 只用本地规则，不联网。
 
 ## 构建与运行

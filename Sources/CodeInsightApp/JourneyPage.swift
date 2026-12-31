@@ -14,7 +14,7 @@ struct SharedJourney: Codable, Equatable, Sendable {
         /// In the last step, the answer to the question.
         var connection: String
         let followUp: String?
-        let source: String
+        var source: String
         /// SHA-256 of the whole file.
         let contentID: String
         var checked = false
@@ -55,14 +55,12 @@ enum JourneyPage {
 
     /// `highlights`: per step, the spans within its `source`.
     static func html(_ journey: SharedJourney, highlights: [[Highlight]]) throws -> String {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        encoder.outputFormatting = .sortedKeys
         // No `<` in the JSON: quoted code cannot close the element it is in.
-        let data = String(decoding: try encoder.encode(journey), as: UTF8.self)
+        let data = String(decoding: try journey.encoded(), as: UTF8.self)
             .replacingOccurrences(of: "<", with: "\\u003c")
         let question = GuideHTML.escape(journey.question)
         let summary = GuideHTML.escape(journey.answer.replacingOccurrences(of: "`", with: ""))
+        let payload = journey.linkPayload
         let crowded = journey.steps.count > 7
         let rail = journey.steps.enumerated().map { index, step in
             let title = GuideHTML.escape(step.title.replacingOccurrences(of: "`", with: ""))
@@ -70,11 +68,12 @@ enum JourneyPage {
         }.joined()
         let steps = journey.steps.enumerated().map { index, step in
             let last = index == journey.steps.count - 1
+            let open = payload.map { opening($0, at: index) } ?? ""
             return """
             <li id="s\(index + 1)" class="step"><div class="say">\(stones(index + 1))<div>\
             <h2>\(inline(step.title))</h2>\(step.checked ? "" : unchecked)\(paragraphs(step.explanation))\
             \(last ? "" : paragraphs(step.connection, "next"))</div></div>\
-            \(code(step, in: journey, spans: highlights.indices.contains(index) ? highlights[index] : []))</li>
+            \(code(step, in: journey, spans: highlights.indices.contains(index) ? highlights[index] : [], open: open))</li>
             """
         }.joined(separator: "\n")
         let note = journey.note.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +90,7 @@ enum JourneyPage {
         <header class="in"><a class="mark" href="https://cairn.sonald.me">\(stones(4))Cairn</a><span>\(text("journey.page.kind"))</span></header>
         <main><div class="in top"><h1>\(question)</h1>
         <div class="answer"><b>\(text("journey.page.answer"))</b>\(journey.answerChecked ? "" : unchecked)\(paragraphs(journey.answer))</div>
-        <p class="status">\(status(journey))</p></div>
+        <p class="status">\(status(journey))</p>\(payload.map { "<p class=\"open\">\(opening($0, at: 0))<span>\(getting)</span></p>" } ?? "")</div>
         <nav class="rail"><ol class="in">\(rail)</ol></nav>
         <ol class="in route">\(steps)</ol>
         \(note.isEmpty ? "" : "<section class=\"in note\"><h2>\(text("journey.page.note"))</h2>\(paragraphs(note))</section>")
@@ -125,6 +124,16 @@ enum JourneyPage {
         return lines.map { "<p>\($0)</p>" }.joined()
     }
 
+    private static func opening(_ payload: String, at index: Int) -> String {
+        "<a class=\"go\" href=\"\(SharedJourney.scheme)://journey?step=\(index + 1)&amp;data=\(payload)\">\(text("journey.page.open"))</a>"
+    }
+
+    /// The link does nothing on a Mac without Cairn.
+    private static var getting: String {
+        text("journey.page.get").replacingOccurrences(of: "%@",
+            with: "<a href=\"https://cairn.sonald.me/download/\">\(text("journey.page.download"))</a>")
+    }
+
     /// Only code spans are styled; the rest of the model's text stays inert.
     private static func inline(_ text: String) -> String {
         GuideHTML.escape(text).replacing(#/`([^`\n]+)`/#) { "<code>\($0.1)</code>" }
@@ -155,14 +164,14 @@ enum JourneyPage {
         return "https://github.com/\(repository)/blob/\(revision)/\(path)\(plain)\(lines)"
     }
 
-    private static func code(_ step: SharedJourney.Step, in journey: SharedJourney, spans: [Highlight]) -> String {
+    private static func code(_ step: SharedJourney.Step, in journey: SharedJourney, spans: [Highlight], open: String) -> String {
         let name = GuideHTML.escape(step.path).replacingOccurrences(of: "/", with: "/<wbr>") + "<b>:\(step.startLine)</b>"
         let caption = link(to: step, in: journey).map { "<a href=\"\(GuideHTML.escape($0))\">\(name)</a>" } ?? name
         let rows = lines(step.source, spans: spans).enumerated().map { index, line in
             "<div><em>\(step.startLine + index)</em><span>\(line.isEmpty ? " " : line)</span></div>"
         }.joined()
         return """
-        <figure class="code"><figcaption>\(caption)</figcaption>\
+        <figure class="code"><figcaption><span>\(caption)</span>\(open)</figcaption>\
         <div class="scroll" tabindex="0" role="region" aria-label="\(GuideHTML.escape(step.path))"><div class="lines">\(rows)</div></div></figure>
         """
     }
@@ -234,6 +243,9 @@ enum JourneyPage {
     h1{font-size:clamp(27px,3.6vw,42px);max-width:24em}
     .answer{margin-top:20px;max-width:46em}.answer b{margin-right:10px}.answer p{margin:6px 0 0}
     .status{margin:16px 0 0;font-size:14px;color:var(--muted)}
+    .open{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin:16px 0 0;font-size:14px;color:var(--muted)}
+    .go{flex:none;color:var(--ochre);font:600 13px/1.5 var(--sans);white-space:nowrap}
+    .open .go{background:var(--ochre);color:var(--paper);border-radius:8px;padding:7px 16px;font-size:15px;text-decoration:none}
     .unchecked{display:inline-block;border:1px solid var(--ochre);color:var(--ochre);border-radius:99px;padding:0 9px;font:13px/1.6 var(--sans);margin-bottom:8px}
     .rail{position:sticky;top:0;z-index:2;background:var(--paper2);border-block:1px solid var(--line)}
     .rail ol{display:flex}.rail li{flex:1 1 0}
@@ -246,7 +258,7 @@ enum JourneyPage {
     .next{border-left:3px solid var(--ochre);padding-left:12px;color:var(--muted);font-size:15px}
     .say p:last-child{margin-bottom:0}
     figure{margin:0}.code{background:var(--card);border:1px solid var(--line);border-radius:12px;overflow:hidden}
-    .code figcaption{padding:9px 16px;border-bottom:1px solid var(--line);font:13px/1.5 var(--mono)}.code figcaption b{font-weight:400;color:var(--muted)}
+    .code figcaption{display:flex;justify-content:space-between;gap:4px 16px;flex-wrap:wrap;padding:9px 16px;border-bottom:1px solid var(--line);font:13px/1.5 var(--mono)}.code figcaption b{font-weight:400;color:var(--muted)}
     .scroll{overflow:auto;max-height:36em}.lines{font:13px/1.65 var(--mono);padding-block:10px;min-width:100%;width:max-content;overflow-wrap:normal;tab-size:4}
     .lines div{display:grid;grid-template-columns:4.4em auto;white-space:pre;padding-right:18px}
     .lines em{font-style:normal;color:var(--cm);text-align:right;padding-right:1.2em;user-select:none;-webkit-user-select:none}
@@ -255,6 +267,6 @@ enum JourneyPage {
     footer{font-size:14px;color:var(--muted);padding-block:24px 36px}footer p{margin:0 0 6px}
     @media(max-width:820px){.step{grid-template-columns:minmax(0,1fr)}.rail span{display:none}.say{grid-template-columns:34px minmax(0,1fr);gap:14px}.stones{width:34px}}
     @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
-    @media print{.rail{display:none}.scroll{max-height:none;overflow:visible}.lines{width:auto}.lines div{white-space:pre-wrap}.step{break-inside:avoid}}
+    @media print{.rail,.open,.go{display:none}.scroll{max-height:none;overflow:visible}.lines{width:auto}.lines div{white-space:pre-wrap}.step{break-inside:avoid}}
     """
 }

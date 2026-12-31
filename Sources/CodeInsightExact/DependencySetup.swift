@@ -214,47 +214,59 @@ public struct DependencySetup: Equatable, Sendable {
         in directory: URL,
         environment: [String: String]
     ) async throws {
-        let process = Process()
-        process.executableURL = tool
-        process.arguments = arguments
-        process.currentDirectoryURL = directory
-        process.environment = environment
-        // A file, not a pipe: the tool logs one line per package and a full pipe would stall it.
-        let log = FileManager.default.temporaryDirectory
-            .appendingPathComponent("cairn-\(tool.lastPathComponent)-fetch-\(UUID().uuidString).log")
-        FileManager.default.createFile(atPath: log.path, contents: nil)
-        defer { try? FileManager.default.removeItem(at: log) }
-        process.standardError = try FileHandle(forWritingTo: log)
-        process.standardOutput = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        let status: Int32 = try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
-                do {
-                    try Task.checkCancellation()
-                    try process.run()
-                    // Cancellation can arrive after the check, before the process is running.
-                    if Task.isCancelled, process.isRunning { process.terminate() }
-                } catch {
-                    process.terminationHandler = nil
-                    continuation.resume(throwing: error)
-                }
-            }
-        } onCancel: {
-            // Terminating a process that never launched raises.
-            if process.isRunning { process.terminate() }
-        }
-        try Task.checkCancellation()
-        guard status == 0 else {
-            let output = String(decoding: (try? Data(contentsOf: log)) ?? Data(), as: UTF8.self)
-            let lastLine = output.split(whereSeparator: \.isNewline).last.map(String.init)
-            throw ExactError.unavailable(
-                lastLine ?? "\(tool.lastPathComponent) \(arguments[0]) exited with status \(status)"
-            )
+        if let problem = try await runTool(tool, arguments, in: directory, environment: environment) {
+            throw ExactError.unavailable(problem)
         }
     }
     #endif
 }
+
+#if os(macOS)
+/// Runs `tool` to its end. nil when it succeeds, else its last line on stderr.
+/// Cancelling the task terminates it.
+public func runTool(
+    _ tool: URL,
+    _ arguments: [String],
+    in directory: URL,
+    environment: [String: String]
+) async throws -> String? {
+    let process = Process()
+    process.executableURL = tool
+    process.arguments = arguments
+    process.currentDirectoryURL = directory
+    process.environment = environment
+    // A file, not a pipe: the tool logs one line per package and a full pipe would stall it.
+    let log = FileManager.default.temporaryDirectory
+        .appendingPathComponent("cairn-\(tool.lastPathComponent)-fetch-\(UUID().uuidString).log")
+    FileManager.default.createFile(atPath: log.path, contents: nil)
+    defer { try? FileManager.default.removeItem(at: log) }
+    process.standardError = try FileHandle(forWritingTo: log)
+    process.standardOutput = FileHandle.nullDevice
+    process.standardInput = FileHandle.nullDevice
+    let status: Int32 = try await withTaskCancellationHandler {
+        try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+            do {
+                try Task.checkCancellation()
+                try process.run()
+                // Cancellation can arrive after the check, before the process is running.
+                if Task.isCancelled, process.isRunning { process.terminate() }
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    } onCancel: {
+        // Terminating a process that never launched raises.
+        if process.isRunning { process.terminate() }
+    }
+    try Task.checkCancellation()
+    guard status != 0 else { return nil }
+    let output = String(decoding: (try? Data(contentsOf: log)) ?? Data(), as: UTF8.self)
+    return output.split(whereSeparator: \.isNewline).last.map(String.init)
+        ?? "\(tool.lastPathComponent) \(arguments[0]) exited with status \(status)"
+}
+#endif
 
 /// The modules a Go unit downloads for: each `use` directory of its
 /// `go.work`, else the unit itself.

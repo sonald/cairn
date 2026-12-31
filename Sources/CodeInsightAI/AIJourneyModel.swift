@@ -12,10 +12,39 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
         public let connection: String
         public let followUp: String?
 
+        public init(title: String, path: String, startLine: Int, endLine: Int,
+                    explanation: String, connection: String, followUp: String?) {
+            self.title = title
+            self.path = path
+            self.startLine = startLine
+            self.endLine = endLine
+            self.explanation = explanation
+            self.connection = connection
+            self.followUp = followUp
+        }
+
+        fileprivate var located: Bool {
+            path.isPlainRelativePath && startLine > 0 && startLine <= endLine
+        }
+
         fileprivate var valid: Bool {
-            path.isPlainRelativePath
-                && startLine > 0 && startLine <= endLine
+            located
                 && [title, explanation, connection].allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+        }
+    }
+
+    /// What came with a route from a shared page.
+    public struct Shared: Codable, Sendable, Equatable {
+        /// The steps its author checked, in order.
+        public let checked: [Bool]
+        public let answerChecked: Bool
+        /// The author's own addition.
+        public let note: String
+
+        public init(checked: [Bool], answerChecked: Bool, note: String) {
+            self.checked = checked
+            self.answerChecked = answerChecked
+            self.note = note
         }
     }
 
@@ -31,6 +60,14 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
     public let contentIDs: [String: ContentID]
     public fileprivate(set) var index: Int
     fileprivate var lastOpened: Date
+    /// nil for a route made here.
+    public fileprivate(set) var shared: Shared? = nil
+
+    /// Someone else may have left a text empty; the model may not.
+    fileprivate var readable: Bool {
+        steps.indices.contains(index)
+            && steps.allSatisfy { (shared == nil ? $0.valid : $0.located) && contentIDs[$0.path] != nil }
+    }
 
     fileprivate func verified(in snapshot: AISnapshot) -> Bool {
         guard revision == snapshot.revision else { return false }
@@ -40,6 +77,15 @@ public struct Journey: Codable, Sendable, Identifiable, Equatable {
             if steps.contains(where: { $0.path == path && $0.endLine > count }) { return false }
         }
         return true
+    }
+}
+
+extension Journey {
+    /// A route from a shared page.
+    public init(id: UUID, question: String, revision: String?, model: String, createdAt: Date,
+                steps: [Step], contentIDs: [String: ContentID], index: Int, shared: Shared) {
+        self.init(id: id, question: question, revision: revision, snapshotID: nil, model: model, createdAt: createdAt,
+                  steps: steps, contentIDs: contentIDs, index: index, lastOpened: Date(), shared: shared)
     }
 }
 
@@ -163,8 +209,7 @@ public final class AIJourneyModel {
                   let data = try? Data(contentsOf: url),
                   let saved = try? JSONDecoder().decode(Journey.self, from: data),
                   saved.id.uuidString == url.deletingPathExtension().lastPathComponent,
-                  saved.steps.indices.contains(saved.index),
-                  saved.steps.allSatisfy({ $0.valid && saved.contentIDs[$0.path] != nil })
+                  saved.readable
             else { return nil }
             return saved
         }.sorted { $0.lastOpened > $1.lastOpened }
@@ -183,6 +228,20 @@ public final class AIJourneyModel {
         journey = saved
         save(saved, in: snapshot)
         verify(saved, in: snapshot, submitting: false)
+    }
+
+    /// Keeps a shared route with the reader's own and shows it. False when the
+    /// version in front does not hold the code it quotes.
+    public func adopt(_ route: Journey) async -> Bool {
+        guard let snapshot, route.revision == snapshot.revision, route.readable else { return false }
+        cancel()
+        state = .idle
+        question = route.question
+        guard save(route, in: snapshot) else { return false }
+        verify(route, in: snapshot, submitting: false)
+        // Showing the same version again starts the check over.
+        while isVerifying, let verification { await verification.value }
+        return journey?.id == route.id && !isStale
     }
 
     public func advance(to index: Int) {

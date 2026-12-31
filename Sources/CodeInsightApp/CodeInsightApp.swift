@@ -83,6 +83,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
     // Launch Services open requests (§5.2): queued until launch finished;
     // processed strictly serially afterwards.
     private(set) var pendingOpenURLs: [URL] = []
+    let journeyOpener = JourneyOpener()
+    /// Shared journeys by the project about to open for them.
+    private var journeyArrivals: [URL: JourneyArrival] = [:]
     private var receivedExplicitOpenRequest = false
     private var launchFinished = false
     private(set) var isDrainingOpenRequests = false
@@ -597,14 +600,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         guard !isTerminating else { return }
         let source = requestSources.firstIndex { $0.root == url.standardizedFileURL }
             .flatMap { requestSources.remove(at: $0).window }
+        if url.scheme?.lowercased() == SharedJourney.scheme || SharedJourney.isPage(url) {
+            // Asking and downloading take time; other projects open meanwhile.
+            Task { await openSharedJourney(url, from: source) }
+            return
+        }
         switch Self.projectIdentity(for: url) {
         case .failure(let failure): reportOpenFailure(failure.message, preferredWindow: source)
         case .success(let identity): await openProjectIdentity(identity, from: source)
         }
     }
 
-    private func reportOpenFailure(_ message: String, preferredWindow: MainWindowController?) {
-        let alert = NSAlert(localized("app.open.failed"), detail: message)
+    /// Opens the project that holds a shared journey's code at its version;
+    /// the window then goes to the step.
+    func openSharedJourney(_ url: URL, from source: MainWindowController?) async {
+        do {
+            let (journey, step) = try await Task.detached { try SharedJourney.open(url) }.value
+            let window = source ?? activeWindowOrder.last
+            let projects = activeWindowOrder.reversed().compactMap(\.projectURL)
+                + recentProjectsStore.paths.map { URL(fileURLWithPath: $0, isDirectory: true) }
+            guard let place = await journeyOpener.locate(journey, among: projects, over: window?.window),
+                  !isTerminating else { return }
+            let arrival = JourneyArrival(route: try journey.route(at: step, revision: place.revision))
+            journeyArrivals[place.root.resolvingSymlinksInPath().standardizedFileURL] = arrival
+            enqueueOpenRequest(root: place.root, sourceWindow: window)
+        } catch {
+            let key = if case SharedJourney.Unreadable.newer = error { "journey.open.newer" } else { "journey.open.unreadable" }
+            reportOpenFailure(localized(key), title: localized("journey.open.failed"), preferredWindow: source)
+        }
+    }
+
+    private func reportOpenFailure(
+        _ message: String, title: String = localized("app.open.failed"), preferredWindow: MainWindowController?
+    ) {
+        let alert = NSAlert(title, detail: message)
         // The error surfaces in the window that started the request; a
         // missing one falls back to the most recent project window rather
         // than a stranger's (§6.2).
@@ -625,6 +654,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
                 await existing.waitForCloseCompletion()
             } else {
                 activateWindow(existing)
+                journeyArrivals.removeValue(forKey: identity).map(existing.receive)
                 return
             }
         }
@@ -644,6 +674,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation,
         // with the languages its worktree contains.
         destination.openProject(root: identity)
         activateWindow(destination)
+        journeyArrivals.removeValue(forKey: identity).map(destination.receive)
     }
 
     private func activateWindow(_ controller: MainWindowController) {
