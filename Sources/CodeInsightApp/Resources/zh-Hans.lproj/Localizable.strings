@@ -1201,7 +1201,7 @@
 "journey.link.delete" = "删除链接";
 "journey.link.signOut" = "退出 GitHub";
 "journey.link.about" = "生成链接会把这个网页存进你 GitHub 账号里的私密 Gist。拿到链接的人都能看，你可以随时删除。";
-"journey.link.code" = "要把网页存进你的 GitHub 账号，请在 GitHub 上输入这个代码。Cairn 只申请读写 Gist，不能访问你的仓库。";
+"journey.link.code" = "要把网页存进你的 GitHub 账号，请在 GitHub 上输入这个代码。Cairn 只申请读写 Gist，不能访问你的仓库。上传的是你点按钮时的内容，之后的修改请用“更新链接”。";
 "journey.link.openGitHub" = "复制代码并打开 GitHub";
 "journey.link.waiting" = "正在等待 GitHub 确认…";
 "journey.link.cancelSignIn" = "停止";

@@ -261,7 +261,7 @@ struct JourneyShareView: View {
     }
 
     private func publish() {
-        link.publish(title: { draft.journey.question }, page: draft.page)
+        link.publish(title: draft.journey.question, page: draft.page)
     }
 
     @ViewBuilder private var source: some View {

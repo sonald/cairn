@@ -40,11 +40,15 @@ final class JourneyLinkSharing {
 
     var isBusy: Bool { task != nil }
 
-    /// `page` is read when it is uploaded, which can be after a sign-in.
-    func publish(title: @escaping () -> String, page: @escaping () throws -> String) {
+    /// Uploads what the author agreed to when they asked for the link: `page` is
+    /// made here, so an edit during a sign-in waits for the next update.
+    func publish(title: String, page: () throws -> String) {
+        guard !isBusy else { return }
+        let confirmed: String
+        do { confirmed = try page() } catch { return phase = .failed(Self.describe(error)) }
         run { [self] in
             let made = try await signedIn {
-                try await self.gist.publish(try page(), title: title(), over: self.address)
+                try await self.gist.publish(confirmed, title: title, over: self.address)
             }
             remember(made)
             copyLink()
