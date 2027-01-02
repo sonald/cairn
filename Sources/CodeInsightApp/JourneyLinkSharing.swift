@@ -153,16 +153,12 @@ struct JourneyLinkStatus: View {
                     Text(code.text).font(.title2.monospaced().weight(.semibold)).textSelection(.enabled)
                         .accessibilityIdentifier("journey.link.code")
                     Button(localized("journey.link.openGitHub"), action: link.openSignIn)
-                    ProgressView().controlSize(.small)
-                    Text(localized("journey.link.waiting")).foregroundStyle(.secondary)
                     Spacer()
                     Button(localized("journey.link.cancelSignIn"), action: link.cancelSignIn)
                 }
+                progress("journey.link.waiting")
             case .working:
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(localized("journey.link.working")).foregroundStyle(.secondary)
-                }
+                progress("journey.link.working")
             case .failed(let reason):
                 Label(reason, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -175,6 +171,13 @@ struct JourneyLinkStatus: View {
             Button(localized("journey.link.delete"), role: .destructive, action: link.delete)
             Button(localized("main.cancel"), role: .cancel) {}
         } message: { Text(localized("journey.link.delete.message")) }
+    }
+
+    private func progress(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(localized(text)).foregroundStyle(.secondary)
+        }
     }
 
     @ViewBuilder private var published: some View {
