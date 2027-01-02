@@ -1,0 +1,6 @@
+/* Only what page.css, the app's own style, does not have. */
+#message{padding-block:18vh;text-align:center;color:var(--muted)}
+#message:empty{display:none}
+.host{background:var(--paper2);border-bottom:1px solid var(--line);font-size:13px;color:var(--muted)}
+.host p{margin:0;padding-block:8px}
+@media print{.host{display:none}}

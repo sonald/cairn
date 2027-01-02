@@ -103,6 +103,7 @@ final class JourneySharing {
     }
     private(set) var draft: JourneyShareDraft?
     private var drafts: [UUID: JourneyShareDraft] = [:]
+    private var links: [UUID: JourneyLinkSharing] = [:]
 
     /// nil when the source changed since the route was written.
     func prepare(_ route: Journey, in snapshot: AISnapshot) async -> JourneyShareDraft? {
@@ -127,18 +128,23 @@ final class JourneySharing {
         draft.origin = await isPublic(source) ? .published(source) : .unconfirmed(source)
     }
 
-    func present(_ draft: JourneyShareDraft, on window: NSWindow) {
+    func present(_ draft: JourneyShareDraft, of route: UUID, on window: NSWindow) {
         guard self.draft == nil else { return }
         self.draft = draft
+        let link = links[route] ?? JourneyLinkSharing(route: route)
+        links[route] = link
         let sheet = NSWindow(contentViewController: NSHostingController(rootView: JourneyShareView(
-            draft: draft,
+            draft: draft, link: link,
             cancel: { [weak self, weak window] in self?.dismiss(from: window) },
             save: { [weak self, weak window] in self?.save(draft, from: window) })))
         sheet.styleMask = [.titled, .resizable]
         sheet.title = localized("journey.share.title")
         sheet.setContentSize(NSSize(width: 760, height: 640))
         sheet.contentMinSize = NSSize(width: 560, height: 420)
-        window.beginSheet(sheet) { [weak self] _ in self?.draft = nil }
+        window.beginSheet(sheet) { [weak self] _ in
+            link.cancelSignIn()
+            self?.draft = nil
+        }
     }
 
     private func dismiss(from window: NSWindow?) {
@@ -170,7 +176,7 @@ extension MainWindowController {
                 return NSAlert(localized("journey.share.failed")).beginSheetModal(for: window, completionHandler: nil)
             }
             guard let self, let window, journeys.journey?.id == route.id, window.attachedSheet == nil else { return }
-            journeySharing.present(draft, on: window)
+            journeySharing.present(draft, of: route.id, on: window)
             await journeySharing.findOrigin(of: draft, route: route, in: snapshot)
         }
     }
@@ -178,8 +184,10 @@ extension MainWindowController {
 
 struct JourneyShareView: View {
     @Bindable var draft: JourneyShareDraft
+    let link: JourneyLinkSharing
     let cancel: () -> Void
     let save: () -> Void
+    @State private var confirmsUpload = false
 
     private var journey: SharedJourney { draft.journey }
 
@@ -215,19 +223,45 @@ struct JourneyShareView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
+            if link.isAvailable {
+                JourneyLinkStatus(link: link).padding(.horizontal, 20).padding(.top, 12)
+            }
             HStack {
                 Text(localizedFormat("journey.share.progress", journey.checkedCount, journey.checkCount))
                     .monospacedDigit().foregroundStyle(.secondary)
                     .accessibilityIdentifier("journey.share.progress")
                 Spacer()
-                Button(localized("main.cancel"), action: cancel).keyboardShortcut(.cancelAction)
-                Button(localized("journey.share.save"), action: save).buttonStyle(.borderedProminent)
-                    .disabled(draft.origin == .checking)
-                    .accessibilityIdentifier("journey.share.save")
+                Button(localized(link.address == nil ? "main.cancel" : "journey.link.close"), action: cancel)
+                    .keyboardShortcut(.cancelAction)
+                if link.isAvailable {
+                    saveButton
+                    Button(localized(link.address == nil ? "journey.link.make" : "journey.link.update")) {
+                        if case .published = draft.origin { publish() } else { confirmsUpload = true }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(draft.origin == .checking || link.isBusy)
+                    .accessibilityIdentifier("journey.link.make")
+                } else {
+                    saveButton.buttonStyle(.borderedProminent)
+                }
             }
             .padding(.horizontal, 20).padding(.vertical, 12)
         }
         .frame(minWidth: 560, minHeight: 420)
+        .alert(localized("journey.link.private"), isPresented: $confirmsUpload) {
+            Button(localized("journey.link.make"), action: publish)
+            Button(localized("main.cancel"), role: .cancel) {}
+        } message: { Text(localizedFormat("journey.link.private.message", draft.files.joined(separator: ", "))) }
+    }
+
+    private var saveButton: some View {
+        Button(localized("journey.share.save"), action: save)
+            .disabled(draft.origin == .checking)
+            .accessibilityIdentifier("journey.share.save")
+    }
+
+    private func publish() {
+        link.publish(title: draft.journey.question, page: draft.page)
     }
 
     @ViewBuilder private var source: some View {
